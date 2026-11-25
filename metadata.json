@@ -1,0 +1,6 @@
+{
+  "name": "सांदीपनि शाजापुर",
+  "description": "सरदार वल्लभभाई पटेल सांदीपनि विद्यालय शाजापुर के लिए विद्यार्थी प्रबंधन, उपस्थिति डैशबोर्ड, रिपोर्ट और दस्तावेज़ प्रबंधन ऐप।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

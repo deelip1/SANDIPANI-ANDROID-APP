@@ -1,0 +1,776 @@
+package com.example.data.repository
+
+import android.content.Context
+import com.example.R
+import com.example.data.firestore.OperationType
+import com.example.data.firestore.handleFirestoreError
+import com.example.data.model.BOOTSTRAP_PRINCIPAL_EMAIL
+import com.example.data.model.EduPortalStatus
+import com.example.data.model.MissingInfoScanReport
+import com.example.data.model.SCHOOL_CLASSES
+import com.example.data.model.StaffRole
+import com.example.data.model.Student
+import com.example.data.model.StudentCategory
+import com.example.data.model.StudentGender
+import com.example.data.model.TransportMode
+import com.example.data.model.UdiseStatus
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+/**
+ * Dedicated repository contract for storing and retrieving [Student] records
+ * (including name, roll number, class/section information, and full profile metadata)
+ * backed by Cloud Firestore.
+ */
+interface StudentRepository {
+
+    /** Streams all student records accessible to [userId] in real time, sorted by class, section, roll number, and name. */
+    fun observeStudents(userId: String): Flow<List<Student>>
+
+    /** Streams student records for a specific [className] (and optional [section]) in real time. */
+    fun observeStudentsByClass(
+        userId: String,
+        className: String,
+        section: String? = null
+    ): Flow<List<Student>>
+
+    /** Streams a single student record by [studentId] in real time. */
+    fun observeStudentById(userId: String, studentId: String): Flow<Student?>
+
+    /**
+     * Streams student records accessible to [userId] filtered by free-text [query]
+     * (name, class, section, roll number, parent name, IDs, village, bus route),
+     * optional [className], and optional [section].
+     */
+    fun observeFilteredStudents(
+        userId: String,
+        query: String = "",
+        className: String? = null,
+        section: String? = null
+    ): Flow<List<Student>>
+
+    /** One-shot retrieval of all student records accessible to [userId]. */
+    suspend fun getStudents(userId: String): Result<List<Student>>
+
+    /** One-shot search of student records in Firestore by [query], [className], and [section]. */
+    suspend fun searchStudents(
+        userId: String,
+        query: String = "",
+        className: String? = null,
+        section: String? = null
+    ): Result<List<Student>>
+
+    /**
+     * Scans student documents directly from Cloud Firestore (optionally scoped by [className]
+     * and [section]) and produces a [MissingInfoScanReport] highlighting missing Aadhaar, mobile,
+     * Samagra ID, and other profile fields.
+     */
+    suspend fun scanStudentsMissingInfo(
+        userId: String,
+        className: String? = null,
+        section: String? = null
+    ): Result<MissingInfoScanReport>
+
+    /** One-shot retrieval of student records belonging to [className] (and optional [section]). */
+    suspend fun getStudentsByClass(
+        userId: String,
+        className: String,
+        section: String? = null
+    ): Result<List<Student>>
+
+    /** One-shot retrieval of a single student record by its Firestore document [studentId]. */
+    suspend fun getStudentById(studentId: String): Result<Student?>
+
+    /** Finds a student by [className], [section], and [rollNo] within the user's accessible records. */
+    suspend fun findStudentByRollNumber(
+        userId: String,
+        className: String,
+        section: String,
+        rollNo: String
+    ): Result<Student?>
+
+    /** Creates and stores a new [Student] document in Firestore and returns its generated document ID. */
+    suspend fun createStudent(
+        student: Student,
+        ownerId: String,
+        authorizedUids: List<String>
+    ): Result<String>
+
+    /** Batch-imports multiple [Student] records in Firestore chunks of 200 and returns the count written. */
+    suspend fun importStudentsBatch(
+        students: List<Student>,
+        ownerId: String,
+        authorizedUids: List<String>
+    ): Result<Int>
+
+    /** Updates changed fields between [existing] and [updated]. Restricted strictly to Admin or Principal roles. */
+    suspend fun updateStudent(
+        existing: Student,
+        updated: Student,
+        effectiveRoleOverride: StaffRole? = null
+    ): Result<Unit>
+
+    /** Permanently deletes a student record by [studentId]. Restricted strictly to Admin or Principal roles. */
+    suspend fun deleteStudent(
+        studentId: String,
+        effectiveRoleOverride: StaffRole? = null
+    ): Result<Unit>
+}
+
+/**
+ * Thrown (and wrapped in [Result.failure]) when a non-Admin, non-Principal user attempts to
+ * Edit or Delete a student record in Firestore.
+ */
+class StudentRoleAccessDeniedException(message: String) : SecurityException(message)
+
+/**
+ * Cloud Firestore implementation of [StudentRepository] bound to the provisioned named database
+ * (`R.string.firestore_database_id`). Enforces fail-fast authentication checks, server timestamps,
+ * structured error reporting, and 1:1 parity with `firestore.rules`.
+ */
+class FirestoreStudentRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) : StudentRepository {
+
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(): String {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            throw IllegalStateException("Google साइन-इन आवश्यक है।")
+        }
+        return uid
+    }
+
+    private fun currentUserName(): String {
+        val user = auth.currentUser
+        return (user?.displayName?.takeIf { it.isNotBlank() }
+            ?: user?.email?.substringBefore("@")
+            ?: "Staff").take(100)
+    }
+
+    private fun isBootstrapPrincipal(): Boolean {
+        val user = auth.currentUser ?: return false
+        return user.email.equals(BOOTSTRAP_PRINCIPAL_EMAIL, ignoreCase = true) && user.isEmailVerified
+    }
+
+    /**
+     * Resolves the authenticated user's authoritative role from Firestore `staff_profiles/{uid}`
+     * (with verified bootstrap Principal and school owner fallback). Defaults to [StaffRole.TEACHER]
+     * (least privilege) when no privileged role is found.
+     */
+    private suspend fun resolveAuthoritativeUserRole(uid: String): StaffRole {
+        if (isBootstrapPrincipal()) return StaffRole.PRINCIPAL
+        val profileSnap = db.collection(COLLECTION_STAFF_PROFILES).document(uid).get().await()
+        if (profileSnap.exists()) {
+            return StaffRole.safeValueOf(profileSnap.getString("role"))
+        }
+        val settingsSnap = db.collection(COLLECTION_SCHOOL_SETTINGS).document(uid).get().await()
+        return if (settingsSnap.exists()) StaffRole.PRINCIPAL else StaffRole.TEACHER
+    }
+
+    /**
+     * Evaluates whether the active user is authorized to Edit or Delete a student record based on
+     * their authoritative Firestore role and Principal-configured [com.example.data.model.SchoolSettings].
+     * Note: [effectiveRoleOverride] can only downgrade privileges (e.g. Principal testing Teacher/Parent
+     * mode) and can NEVER elevate a lower role.
+     */
+    private suspend fun requireAuthorizedForStudentMutation(
+        uid: String,
+        ownerId: String,
+        isDelete: Boolean,
+        actionLabel: String,
+        effectiveRoleOverride: StaffRole?
+    ): StaffRole {
+        val authoritativeRole = resolveAuthoritativeUserRole(uid)
+        val effectiveRole = resolveEffectiveRole(authoritativeRole, effectiveRoleOverride)
+        if (effectiveRole.isAdminOrPrincipal) return effectiveRole
+
+        val settingsSnap = if (ownerId.isNotBlank()) {
+            db.collection(COLLECTION_SCHOOL_SETTINGS).document(ownerId).get().await()
+        } else {
+            null
+        }
+        val settings = settingsSnap?.toObject(
+            com.example.data.model.SchoolSettings::class.java,
+            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        )
+        val perms = settings?.let {
+            com.example.data.model.EffectivePermissions.from(it, effectiveRole)
+        }
+
+        val allowed = if (isDelete) {
+            perms?.canDeleteStudent == true
+        } else {
+            perms?.canEditAnyStudentField == true
+        }
+        if (!allowed) {
+            throw StudentRoleAccessDeniedException(
+                "अनुमति अस्वीकृत: प्रिंसिपल/एडमिन द्वारा '${effectiveRole.hindiLabel}' भूमिका के लिए $actionLabel अधिकार बंद है।"
+            )
+        }
+        return effectiveRole
+    }
+
+    private fun logStreamErrorIfActive(
+        error: Throwable,
+        operationType: OperationType,
+        path: String,
+        uid: String
+    ) {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) return
+        val exceptionToLog = firestoreError ?: (error as? Exception)
+        if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+            handleFirestoreError(exceptionToLog, operationType, path)
+        }
+    }
+
+    override fun observeStudents(userId: String): Flow<List<Student>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        emitAll(
+            db.collection(COLLECTION_STUDENTS)
+                .whereArrayContains("authorizedUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        Student::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(STUDENT_COMPARATOR)
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_STUDENTS, uid)
+                    throw error
+                }
+        )
+    }
+
+    override fun observeStudentsByClass(
+        userId: String,
+        className: String,
+        section: String?
+    ): Flow<List<Student>> {
+        val targetClass = className.trim()
+        val targetSection = section?.trim()?.takeIf { it.isNotEmpty() }
+        return observeStudents(userId).map { students ->
+            students.filter { student ->
+                student.className.equals(targetClass, ignoreCase = true) &&
+                    (targetSection == null || student.section.equals(targetSection, ignoreCase = true))
+            }
+        }
+    }
+
+    override fun observeStudentById(userId: String, studentId: String): Flow<Student?> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        require(studentId.isNotBlank()) { "अमान्य विद्यार्थी आईडी।" }
+        val docPath = "$COLLECTION_STUDENTS/$studentId"
+        emitAll(
+            db.collection(COLLECTION_STUDENTS)
+                .document(studentId)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(
+                            Student::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.GET, docPath, uid)
+                    throw error
+                }
+        )
+    }
+
+    override fun observeFilteredStudents(
+        userId: String,
+        query: String,
+        className: String?,
+        section: String?
+    ): Flow<List<Student>> = observeStudents(userId).map { students ->
+        students.filter { matchesSearchCriteria(it, query, className, section) }
+    }
+
+    override suspend fun getStudents(userId: String): Result<List<Student>> {
+        return try {
+            val uid = requireUserId()
+            require(uid == userId) { "Session mismatch" }
+            val snapshot = db.collection(COLLECTION_STUDENTS)
+                .whereArrayContains("authorizedUids", uid)
+                .get()
+                .await()
+            val students = snapshot.toObjects(
+                Student::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).sortedWith(STUDENT_COMPARATOR)
+            Result.success(students)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, COLLECTION_STUDENTS)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun searchStudents(
+        userId: String,
+        query: String,
+        className: String?,
+        section: String?
+    ): Result<List<Student>> = getStudents(userId).map { students ->
+        students.filter { matchesSearchCriteria(it, query, className, section) }
+    }
+
+    override suspend fun scanStudentsMissingInfo(
+        userId: String,
+        className: String?,
+        section: String?
+    ): Result<MissingInfoScanReport> = getStudents(userId).map { students ->
+        val scoped = students.filter { matchesSearchCriteria(it, "", className, section) }
+        StudentMissingInfoScanner.analyze(scoped)
+    }
+
+    override suspend fun getStudentsByClass(
+        userId: String,
+        className: String,
+        section: String?
+    ): Result<List<Student>> {
+        val targetClass = className.trim()
+        val targetSection = section?.trim()?.takeIf { it.isNotEmpty() }
+        if (targetClass.isEmpty()) {
+            return Result.failure(IllegalArgumentException("कक्षा चुनना आवश्यक है।"))
+        }
+        return getStudents(userId).map { students ->
+            students.filter { student ->
+                student.className.equals(targetClass, ignoreCase = true) &&
+                    (targetSection == null || student.section.equals(targetSection, ignoreCase = true))
+            }
+        }
+    }
+
+    override suspend fun getStudentById(studentId: String): Result<Student?> {
+        val docPath = "$COLLECTION_STUDENTS/$studentId"
+        return try {
+            requireUserId()
+            require(studentId.isNotBlank()) { "अमान्य विद्यार्थी आईडी।" }
+            val snap = db.collection(COLLECTION_STUDENTS).document(studentId).get().await()
+            val student = if (snap.exists()) {
+                snap.toObject(
+                    Student::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            } else null
+            Result.success(student)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun findStudentByRollNumber(
+        userId: String,
+        className: String,
+        section: String,
+        rollNo: String
+    ): Result<Student?> {
+        val normalizedRoll = rollNo.trim()
+        if (normalizedRoll.isEmpty()) return Result.success(null)
+        return getStudentsByClass(userId, className, section).map { list ->
+            list.firstOrNull { it.rollNo.trim().equals(normalizedRoll, ignoreCase = true) }
+        }
+    }
+
+    override suspend fun createStudent(
+        student: Student,
+        ownerId: String,
+        authorizedUids: List<String>
+    ): Result<String> {
+        var docPath = COLLECTION_STUDENTS
+        return try {
+            val uid = requireUserId()
+            validateRequiredStudentFields(student)
+
+            val docRef = db.collection(COLLECTION_STUDENTS).document()
+            docPath = docRef.path
+            val safeAuthorized = (authorizedUids + ownerId + uid).distinct().take(50)
+            val payload = buildCreatePayload(student, ownerId, safeAuthorized, uid, currentUserName())
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun importStudentsBatch(
+        students: List<Student>,
+        ownerId: String,
+        authorizedUids: List<String>
+    ): Result<Int> {
+        return try {
+            val uid = requireUserId()
+            require(students.isNotEmpty()) { "इम्पोर्ट करने के लिए कोई विद्यार्थी नहीं है।" }
+            val safeAuthorized = (authorizedUids + ownerId + uid).distinct().take(50)
+            val staffName = currentUserName()
+            var importedCount = 0
+
+            students.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { stu ->
+                    if (stu.name.trim().isNotEmpty() && stu.className.trim().isNotEmpty()) {
+                        val normalized = if (stu.section.isBlank()) stu.copy(section = "A") else stu
+                        val docRef = db.collection(COLLECTION_STUDENTS).document()
+                        val payload = buildCreatePayload(normalized, ownerId, safeAuthorized, uid, staffName)
+                        batch.set(docRef, payload)
+                        importedCount++
+                    }
+                }
+                batch.commit().await()
+            }
+            Result.success(importedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, COLLECTION_STUDENTS)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun updateStudent(
+        existing: Student,
+        updated: Student,
+        effectiveRoleOverride: StaffRole?
+    ): Result<Unit> {
+        val docPath = "$COLLECTION_STUDENTS/${existing.id}"
+        return try {
+            val uid = requireUserId()
+            requireAuthorizedForStudentMutation(
+                uid = uid,
+                ownerId = existing.ownerId,
+                isDelete = false,
+                actionLabel = "एडिट (Edit)",
+                effectiveRoleOverride = effectiveRoleOverride
+            )
+            require(existing.id.isNotBlank()) { "अमान्य विद्यार्थी आईडी।" }
+            validateRequiredStudentFields(updated)
+
+            val diff = buildUpdateDiff(existing, updated)
+            if (diff.isEmpty()) {
+                return Result.success(Unit)
+            }
+
+            diff["updatedByUid"] = uid
+            diff["updatedByName"] = currentUserName()
+            diff["updatedAt"] = FieldValue.serverTimestamp()
+
+            db.collection(COLLECTION_STUDENTS).document(existing.id).update(diff).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun deleteStudent(
+        studentId: String,
+        effectiveRoleOverride: StaffRole?
+    ): Result<Unit> {
+        val docPath = "$COLLECTION_STUDENTS/$studentId"
+        return try {
+            val uid = requireUserId()
+            require(studentId.isNotBlank()) { "अमान्य विद्यार्थी आईडी।" }
+            val existingSnap = db.collection(COLLECTION_STUDENTS).document(studentId).get().await()
+            val ownerId = existingSnap.getString("ownerId").orEmpty()
+            requireAuthorizedForStudentMutation(
+                uid = uid,
+                ownerId = ownerId,
+                isDelete = true,
+                actionLabel = "डिलीट (Delete)",
+                effectiveRoleOverride = effectiveRoleOverride
+            )
+            db.collection(COLLECTION_STUDENTS).document(studentId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        const val COLLECTION_STUDENTS = "students"
+        const val COLLECTION_STAFF_PROFILES = "staff_profiles"
+        const val COLLECTION_SCHOOL_SETTINGS = "school_settings"
+
+        /**
+         * Pure role check helper: returns true only for [StaffRole.ADMIN] or [StaffRole.PRINCIPAL].
+         */
+        fun canRoleEditOrDeleteStudent(role: StaffRole): Boolean = role.canEditOrDeleteStudents
+
+        /**
+         * Pure role check helper for raw Firestore role strings (e.g., "ADMIN", "PRINCIPAL", "TEACHER").
+         */
+        fun canRoleEditOrDeleteStudent(
+            roleRaw: String?,
+            isBootstrapPrincipal: Boolean = false
+        ): Boolean = isBootstrapPrincipal || StaffRole.safeValueOf(roleRaw).canEditOrDeleteStudents
+
+        /**
+         * Combines the authoritative Firestore role with an optional UI preview override.
+         * The override can only narrow permissions (e.g. Principal testing Teacher/Staff/Student/Parent)
+         * and can NEVER escalate a lower-privilege user.
+         */
+        fun resolveEffectiveRole(
+            authoritativeRole: StaffRole,
+            overrideRole: StaffRole?
+        ): StaffRole {
+            if (overrideRole == null) return authoritativeRole
+            val rank: (StaffRole) -> Int = {
+                when (it) {
+                    StaffRole.PRINCIPAL -> 6
+                    StaffRole.ADMIN -> 5
+                    StaffRole.TEACHER -> 4
+                    StaffRole.STAFF -> 3
+                    StaffRole.DRIVER -> 2
+                    StaffRole.CONDUCTOR -> 2
+                    StaffRole.PARENT -> 1
+                    StaffRole.STUDENT -> 0
+                }
+            }
+            return if (rank(overrideRole) < rank(authoritativeRole)) overrideRole else authoritativeRole
+        }
+
+        /**
+         * Throws [StudentRoleAccessDeniedException] if [role] is neither [StaffRole.ADMIN] nor
+         * [StaffRole.PRINCIPAL].
+         */
+        fun requireAdminOrPrincipalRole(role: StaffRole, actionLabel: String = "Edit / Delete") {
+            if (!canRoleEditOrDeleteStudent(role)) {
+                throw StudentRoleAccessDeniedException(
+                    "अनुमति अस्वीकृत: विद्यार्थी रिकॉर्ड $actionLabel करने का अधिकार केवल Admin या Principal को है। (Only Admin or Principal roles can Edit or Delete student records.)"
+                )
+            }
+        }
+
+        val STUDENT_COMPARATOR: Comparator<Student> = compareBy<Student>(
+            { classSortIndex(it.className) },
+            { it.className },
+            { it.section },
+            { it.rollNo.trim().toIntOrNull() ?: Int.MAX_VALUE },
+            { it.rollNo.trim() },
+            { it.name.lowercase() }
+        )
+
+        private fun classSortIndex(className: String): Int {
+            val idx = SCHOOL_CLASSES.indexOfFirst { it.equals(className.trim(), ignoreCase = true) }
+            return if (idx >= 0) idx else (className.trim().toIntOrNull()?.plus(100) ?: 999)
+        }
+
+        internal fun validateRequiredStudentFields(student: Student) {
+            require(student.name.trim().isNotEmpty()) { "विद्यार्थी का नाम आवश्यक है।" }
+            require(student.className.trim().isNotEmpty()) { "कक्षा चुनना आवश्यक है।" }
+            require(student.section.trim().isNotEmpty()) { "सेक्शन चुनना आवश्यक है।" }
+        }
+
+        /**
+         * Evaluates whether [student] matches the given search [query] (supporting multi-token
+         * queries across name, class, section, roll number, parent names, IDs, village, and bus route)
+         * plus optional [className] and [section] filters.
+         */
+        fun matchesSearchCriteria(
+            student: Student,
+            query: String = "",
+            className: String? = null,
+            section: String? = null
+        ): Boolean {
+            val targetClass = className?.trim()?.takeIf { it.isNotEmpty() && !it.equals("ALL", ignoreCase = true) }
+            if (targetClass != null && !student.className.trim().equals(targetClass, ignoreCase = true)) {
+                return false
+            }
+
+            val targetSection = section?.trim()?.takeIf { it.isNotEmpty() && !it.equals("ALL", ignoreCase = true) }
+            if (targetSection != null && !student.section.trim().equals(targetSection, ignoreCase = true)) {
+                return false
+            }
+
+            val tokens = query.trim().lowercase()
+                .split(Regex("\\s+"))
+                .filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) return true
+
+            val cls = student.className.trim().lowercase()
+            val sec = student.section.trim().lowercase()
+            val searchableFields = listOf(
+                student.name.lowercase(),
+                cls,
+                sec,
+                "$cls-$sec",
+                "$cls$sec",
+                "class $cls",
+                "class$cls",
+                "कक्षा $cls",
+                "section $sec",
+                "सेक्शन $sec",
+                student.rollNo.lowercase(),
+                student.scholarNo.lowercase(),
+                student.fatherName.lowercase(),
+                student.motherName.lowercase(),
+                student.mobileNumber.lowercase(),
+                student.aadhaarNumber.lowercase(),
+                student.samagraId.lowercase(),
+                student.apaarId.lowercase(),
+                student.penNumber.lowercase(),
+                student.villageName.lowercase(),
+                student.busRouteNo.lowercase()
+            )
+
+            return tokens.all { token ->
+                searchableFields.any { field -> field.contains(token) }
+            }
+        }
+
+        internal fun buildCreatePayload(
+            student: Student,
+            ownerId: String,
+            safeAuthorized: List<String>,
+            uid: String,
+            staffName: String
+        ): Map<String, Any> = mapOf(
+            "ownerId" to ownerId,
+            "authorizedUids" to safeAuthorized,
+            "scholarNo" to student.scholarNo.trim().take(40),
+            "rollNo" to student.rollNo.trim().take(20),
+            "name" to student.name.trim().take(120),
+            "fatherName" to student.fatherName.trim().take(120),
+            "motherName" to student.motherName.trim().take(120),
+            "dateOfBirth" to student.dateOfBirth.trim().take(20),
+            "gender" to StudentGender.safeValueOf(student.gender).name,
+            "category" to StudentCategory.safeValueOf(student.category).name,
+            "bloodGroup" to student.bloodGroup.trim().take(10),
+            "className" to student.className.trim().take(20),
+            "section" to student.section.trim().take(10),
+            "busRouteNo" to student.busRouteNo.trim().take(40),
+            "transportMode" to TransportMode.safeValueOf(student.transportMode).name,
+            "previousSchool" to student.previousSchool.trim().take(200),
+            "mobileNumber" to student.mobileNumber.trim().take(20),
+            "alternateMobile" to student.alternateMobile.trim().take(20),
+            "email" to student.email.trim().take(150),
+            "villageName" to student.villageName.trim().take(100),
+            "address" to student.address.trim().take(300),
+            "aadhaarNumber" to student.aadhaarNumber.trim().take(20),
+            "penNumber" to student.penNumber.trim().uppercase().take(24),
+            "samagraId" to student.samagraId.trim().take(20),
+            "apaarId" to student.apaarId.trim().take(20),
+            "udiseStatus" to UdiseStatus.safeValueOf(student.udiseStatus).name,
+            "eduPortalStatus" to EduPortalStatus.safeValueOf(student.eduPortalStatus).name,
+            "photoBase64" to student.photoBase64.take(150000),
+            "parentsPhotoBase64" to student.parentsPhotoBase64.take(150000),
+            "studentPhotoUrl" to student.studentPhotoUrl.trim().take(500),
+            "parentsPhotoUrl" to student.parentsPhotoUrl.trim().take(500),
+            "aadhaarCardDocRef" to student.aadhaarCardDocRef.trim().take(300),
+            "previousMarksheetDocRef" to student.previousMarksheetDocRef.trim().take(300),
+            "documentRefs" to student.documentRefs.entries
+                .take(20)
+                .associate { (k, v) -> k.take(60) to v.trim().take(300) },
+            "documentCount" to 0L,
+            "updatedByUid" to uid,
+            "updatedByName" to staffName.take(100),
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        internal fun buildUpdateDiff(existing: Student, updated: Student): MutableMap<String, Any> {
+            val diff = mutableMapOf<String, Any>()
+            fun putIfChanged(key: String, oldVal: String, newVal: String, maxLen: Int) {
+                val trimmed = newVal.trim().take(maxLen)
+                if (oldVal != trimmed) diff[key] = trimmed
+            }
+
+            putIfChanged("scholarNo", existing.scholarNo, updated.scholarNo, 40)
+            putIfChanged("rollNo", existing.rollNo, updated.rollNo, 20)
+            putIfChanged("name", existing.name, updated.name, 120)
+            putIfChanged("fatherName", existing.fatherName, updated.fatherName, 120)
+            putIfChanged("motherName", existing.motherName, updated.motherName, 120)
+            putIfChanged("dateOfBirth", existing.dateOfBirth, updated.dateOfBirth, 20)
+
+            val newGender = StudentGender.safeValueOf(updated.gender).name
+            if (existing.gender != newGender) diff["gender"] = newGender
+
+            val newCategory = StudentCategory.safeValueOf(updated.category).name
+            if (existing.category != newCategory) diff["category"] = newCategory
+
+            putIfChanged("bloodGroup", existing.bloodGroup, updated.bloodGroup, 10)
+            putIfChanged("className", existing.className, updated.className, 20)
+            putIfChanged("section", existing.section, updated.section, 10)
+            putIfChanged("busRouteNo", existing.busRouteNo, updated.busRouteNo, 40)
+
+            val newTransport = TransportMode.safeValueOf(updated.transportMode).name
+            if (existing.transportMode != newTransport) diff["transportMode"] = newTransport
+
+            putIfChanged("previousSchool", existing.previousSchool, updated.previousSchool, 200)
+            putIfChanged("mobileNumber", existing.mobileNumber, updated.mobileNumber, 20)
+            putIfChanged("alternateMobile", existing.alternateMobile, updated.alternateMobile, 20)
+            putIfChanged("email", existing.email, updated.email, 150)
+            putIfChanged("villageName", existing.villageName, updated.villageName, 100)
+            putIfChanged("address", existing.address, updated.address, 300)
+            putIfChanged("aadhaarNumber", existing.aadhaarNumber, updated.aadhaarNumber, 20)
+            putIfChanged("penNumber", existing.penNumber, updated.penNumber.uppercase(), 24)
+            putIfChanged("samagraId", existing.samagraId, updated.samagraId, 20)
+            putIfChanged("apaarId", existing.apaarId, updated.apaarId, 20)
+
+            val newUdise = UdiseStatus.safeValueOf(updated.udiseStatus).name
+            if (existing.udiseStatus != newUdise) diff["udiseStatus"] = newUdise
+
+            val newPortal = EduPortalStatus.safeValueOf(updated.eduPortalStatus).name
+            if (existing.eduPortalStatus != newPortal) diff["eduPortalStatus"] = newPortal
+
+            if (existing.photoBase64 != updated.photoBase64) {
+                diff["photoBase64"] = updated.photoBase64.take(150000)
+            }
+            if (existing.parentsPhotoBase64 != updated.parentsPhotoBase64) {
+                diff["parentsPhotoBase64"] = updated.parentsPhotoBase64.take(150000)
+            }
+            putIfChanged("studentPhotoUrl", existing.studentPhotoUrl, updated.studentPhotoUrl, 500)
+            putIfChanged("parentsPhotoUrl", existing.parentsPhotoUrl, updated.parentsPhotoUrl, 500)
+            putIfChanged("aadhaarCardDocRef", existing.aadhaarCardDocRef, updated.aadhaarCardDocRef, 300)
+            putIfChanged("previousMarksheetDocRef", existing.previousMarksheetDocRef, updated.previousMarksheetDocRef, 300)
+            val sanitizedDocRefs = updated.documentRefs.entries
+                .take(20)
+                .associate { (k, v) -> k.take(60) to v.trim().take(300) }
+            if (existing.documentRefs != sanitizedDocRefs) {
+                diff["documentRefs"] = sanitizedDocRefs
+            }
+            return diff
+        }
+    }
+}

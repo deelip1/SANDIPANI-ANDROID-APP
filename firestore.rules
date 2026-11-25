@@ -1,0 +1,962 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 0. Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL PRIMITIVE HELPERS ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrapPrincipal() {
+      return isSignedIn() &&
+             'email' in request.auth.token &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email == 'jaiswaldilip8@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isValidAuthorizedUids(uids, ownerId) {
+      return uids is list &&
+             uids.size() >= 1 &&
+             uids.size() <= 50 &&
+             ownerId in uids &&
+             uids[0] is string;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNonEmptyStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function getSchoolSettings(ownerId) {
+      return get(/databases/$(database)/documents/school_settings/$(ownerId)).data;
+    }
+
+    function hasSchoolSettings(ownerId) {
+      return exists(/databases/$(database)/documents/school_settings/$(ownerId));
+    }
+
+    function hasStaffProfile(uid) {
+      return exists(/databases/$(database)/documents/staff_profiles/$(uid));
+    }
+
+    function getStaffProfile(uid) {
+      return get(/databases/$(database)/documents/staff_profiles/$(uid)).data;
+    }
+
+    // Authoritative role resolution:
+    // 1) Bootstrap principal or workspace owner -> PRINCIPAL
+    // 2) Admin-assigned role in school_settings/{ownerId}.roleByUid[uid]
+    // 3) staff_profiles/{uid}.role for same ownerId
+    // 4) Least-privilege fallback -> STUDENT
+    function getUserRoleForSchool(ownerId) {
+      return (isBootstrapPrincipal() || request.auth.uid == ownerId)
+        ? 'PRINCIPAL'
+        : (hasSchoolSettings(ownerId) &&
+            'roleByUid' in getSchoolSettings(ownerId) &&
+            request.auth.uid in getSchoolSettings(ownerId).roleByUid)
+          ? getSchoolSettings(ownerId).roleByUid[request.auth.uid]
+          : (hasStaffProfile(request.auth.uid) &&
+              getStaffProfile(request.auth.uid).ownerId == ownerId)
+            ? getStaffProfile(request.auth.uid).role
+            : 'STUDENT';
+    }
+
+    function isAdminOrPrincipal(ownerId) {
+      return getUserRoleForSchool(ownerId) in ['PRINCIPAL', 'ADMIN'];
+    }
+
+    function canTeacherEditStudent(ownerId) {
+      return hasSchoolSettings(ownerId) && (
+        getSchoolSettings(ownerId).teacherCanEditBasicInfo == true ||
+        getSchoolSettings(ownerId).teacherCanEditContactAddress == true ||
+        getSchoolSettings(ownerId).teacherCanEditGovernmentIds == true ||
+        getSchoolSettings(ownerId).teacherCanEditAcademicTransport == true
+      );
+    }
+
+    function canTeacherDeleteStudent(ownerId) {
+      return hasSchoolSettings(ownerId) &&
+             getSchoolSettings(ownerId).teacherCanDeleteStudent == true;
+    }
+
+    function canStudentParentEditContact(ownerId) {
+      return hasSchoolSettings(ownerId) &&
+             'studentParentCanEditContact' in getSchoolSettings(ownerId) &&
+             getSchoolSettings(ownerId).studentParentCanEditContact == true;
+    }
+
+    // --- ROLE-BASED DOCUMENT ACCESS HELPERS (Enforced on /student_documents) ---
+
+    function canRoleListDocuments(ownerId) {
+      return isAdminOrPrincipal(ownerId) ||
+             (hasSchoolSettings(ownerId) &&
+               request.auth.uid in getSchoolSettings(ownerId).authorizedUids && (
+                 (getUserRoleForSchool(ownerId) == 'TEACHER' &&
+                   (!('teacherCanViewDocuments' in getSchoolSettings(ownerId)) ||
+                     getSchoolSettings(ownerId).teacherCanViewDocuments == true)) ||
+                 (getUserRoleForSchool(ownerId) in ['STUDENT', 'PARENT'] &&
+                   'studentCanViewDocuments' in getSchoolSettings(ownerId) &&
+                   getSchoolSettings(ownerId).studentCanViewDocuments == true) ||
+                 (getUserRoleForSchool(ownerId) == 'STAFF' &&
+                   'staffCanViewDocuments' in getSchoolSettings(ownerId) &&
+                   getSchoolSettings(ownerId).staffCanViewDocuments == true)
+               ));
+    }
+
+    function isDocTypeAllowedForRole(ownerId, docType) {
+      return isAdminOrPrincipal(ownerId) ||
+             (getUserRoleForSchool(ownerId) == 'TEACHER' &&
+               (!('restrictedDocTypesForTeachers' in getSchoolSettings(ownerId)) ||
+                 !(docType in getSchoolSettings(ownerId).restrictedDocTypesForTeachers))) ||
+             (getUserRoleForSchool(ownerId) in ['STUDENT', 'PARENT'] &&
+               (!('restrictedDocTypesForStudents' in getSchoolSettings(ownerId)) ||
+                 !(docType in getSchoolSettings(ownerId).restrictedDocTypesForStudents))) ||
+             (getUserRoleForSchool(ownerId) == 'STAFF');
+    }
+
+    function canRoleUploadDocument(ownerId, docType) {
+      return isAdminOrPrincipal(ownerId) ||
+             (hasSchoolSettings(ownerId) &&
+               request.auth.uid in getSchoolSettings(ownerId).authorizedUids &&
+               isDocTypeAllowedForRole(ownerId, docType) && (
+                 (getUserRoleForSchool(ownerId) == 'TEACHER' &&
+                   (('teacherCanUploadDocuments' in getSchoolSettings(ownerId) &&
+                       getSchoolSettings(ownerId).teacherCanUploadDocuments == true) ||
+                     (!('teacherCanUploadDocuments' in getSchoolSettings(ownerId)) &&
+                       getSchoolSettings(ownerId).teacherCanUploadPhotoDocs == true))) ||
+                 (getUserRoleForSchool(ownerId) in ['STUDENT', 'PARENT'] &&
+                   'studentCanUploadDocuments' in getSchoolSettings(ownerId) &&
+                   getSchoolSettings(ownerId).studentCanUploadDocuments == true) ||
+                 (getUserRoleForSchool(ownerId) == 'STAFF' &&
+                   'staffCanUploadDocuments' in getSchoolSettings(ownerId) &&
+                   getSchoolSettings(ownerId).staffCanUploadDocuments == true)
+               ));
+    }
+
+    function canRoleDeleteDocument(ownerId, docType) {
+      return isAdminOrPrincipal(ownerId) ||
+             (hasSchoolSettings(ownerId) &&
+               request.auth.uid in getSchoolSettings(ownerId).authorizedUids &&
+               isDocTypeAllowedForRole(ownerId, docType) && (
+                 (getUserRoleForSchool(ownerId) == 'TEACHER' &&
+                   'teacherCanDeleteDocuments' in getSchoolSettings(ownerId) &&
+                   getSchoolSettings(ownerId).teacherCanDeleteDocuments == true) ||
+                 (getUserRoleForSchool(ownerId) in ['STUDENT', 'PARENT'] &&
+                   'studentCanDeleteDocuments' in getSchoolSettings(ownerId) &&
+                   getSchoolSettings(ownerId).studentCanDeleteDocuments == true) ||
+                 (getUserRoleForSchool(ownerId) == 'STAFF' &&
+                   'staffCanDeleteDocuments' in getSchoolSettings(ownerId) &&
+                   getSchoolSettings(ownerId).staffCanDeleteDocuments == true)
+               ));
+    }
+
+    // --- ENTITY VALIDATION BLUEPRINTS ---
+
+    function isValidSchoolSettings(data) {
+      return data.keys().hasAll([
+               'ownerId', 'authorizedUids', 'schoolName', 'academicSession',
+               'teacherCanAddStudent', 'teacherCanDeleteStudent',
+               'teacherCanEditBasicInfo', 'teacherCanEditContactAddress',
+               'teacherCanEditGovernmentIds', 'teacherCanEditAcademicTransport',
+               'teacherCanUploadPhotoDocs', 'teacherCanMarkAttendance',
+               'teacherCanExportReports', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'authorizedUids', 'roleByUid', 'schoolName', 'academicSession',
+               'teacherCanAddStudent', 'teacherCanDeleteStudent',
+               'teacherCanEditBasicInfo', 'teacherCanEditContactAddress',
+               'teacherCanEditGovernmentIds', 'teacherCanEditAcademicTransport',
+               'teacherCanUploadPhotoDocs', 'teacherCanMarkAttendance',
+               'teacherCanExportReports', 'teacherCanSendWhatsApp',
+               'teacherCanTrackLocation', 'staffCanViewStudents',
+               'staffCanEditContact', 'staffCanSendWhatsApp', 'staffCanTrackLocation',
+               'studentParentCanViewAttendance', 'studentParentCanShareLocation',
+               'studentParentCanEditContact',
+               'teacherCanViewDocuments', 'teacherCanUploadDocuments', 'teacherCanDeleteDocuments',
+               'studentCanViewDocuments', 'studentCanUploadDocuments', 'studentCanDeleteDocuments',
+               'staffCanViewDocuments', 'staffCanUploadDocuments', 'staffCanDeleteDocuments',
+               'restrictedDocTypesForStudents', 'restrictedDocTypesForTeachers',
+               'customClasses', 'customSections',
+               'classWhatsAppGroups',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             isValidAuthorizedUids(data.authorizedUids, data.ownerId) &&
+             (!('roleByUid' in data) || (data.roleByUid is map && data.roleByUid.size() <= 50)) &&
+             isNonEmptyStr(data.schoolName, 2, 160) &&
+             isNonEmptyStr(data.academicSession, 2, 30) &&
+             data.teacherCanAddStudent is bool &&
+             data.teacherCanDeleteStudent is bool &&
+             data.teacherCanEditBasicInfo is bool &&
+             data.teacherCanEditContactAddress is bool &&
+             data.teacherCanEditGovernmentIds is bool &&
+             data.teacherCanEditAcademicTransport is bool &&
+             data.teacherCanUploadPhotoDocs is bool &&
+             data.teacherCanMarkAttendance is bool &&
+             data.teacherCanExportReports is bool &&
+             (!('teacherCanSendWhatsApp' in data) || data.teacherCanSendWhatsApp is bool) &&
+             (!('teacherCanTrackLocation' in data) || data.teacherCanTrackLocation is bool) &&
+             (!('staffCanViewStudents' in data) || data.staffCanViewStudents is bool) &&
+             (!('staffCanEditContact' in data) || data.staffCanEditContact is bool) &&
+             (!('staffCanSendWhatsApp' in data) || data.staffCanSendWhatsApp is bool) &&
+             (!('staffCanTrackLocation' in data) || data.staffCanTrackLocation is bool) &&
+             (!('studentParentCanViewAttendance' in data) || data.studentParentCanViewAttendance is bool) &&
+             (!('studentParentCanShareLocation' in data) || data.studentParentCanShareLocation is bool) &&
+             (!('studentParentCanEditContact' in data) || data.studentParentCanEditContact is bool) &&
+             (!('teacherCanViewDocuments' in data) || data.teacherCanViewDocuments is bool) &&
+             (!('teacherCanUploadDocuments' in data) || data.teacherCanUploadDocuments is bool) &&
+             (!('teacherCanDeleteDocuments' in data) || data.teacherCanDeleteDocuments is bool) &&
+             (!('studentCanViewDocuments' in data) || data.studentCanViewDocuments is bool) &&
+             (!('studentCanUploadDocuments' in data) || data.studentCanUploadDocuments is bool) &&
+             (!('studentCanDeleteDocuments' in data) || data.studentCanDeleteDocuments is bool) &&
+             (!('staffCanViewDocuments' in data) || data.staffCanViewDocuments is bool) &&
+             (!('staffCanUploadDocuments' in data) || data.staffCanUploadDocuments is bool) &&
+             (!('staffCanDeleteDocuments' in data) || data.staffCanDeleteDocuments is bool) &&
+             (!('restrictedDocTypesForStudents' in data) || (data.restrictedDocTypesForStudents is list && data.restrictedDocTypesForStudents.size() <= 10)) &&
+             (!('restrictedDocTypesForTeachers' in data) || (data.restrictedDocTypesForTeachers is list && data.restrictedDocTypesForTeachers.size() <= 10)) &&
+             (!('customClasses' in data) || (data.customClasses is list && data.customClasses.size() <= 30)) &&
+             (!('customSections' in data) || (data.customSections is list && data.customSections.size() <= 20)) &&
+             (!('classWhatsAppGroups' in data) || (data.classWhatsAppGroups is map && data.classWhatsAppGroups.size() <= 60)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStaffProfile(data) {
+      return data.keys().hasAll([
+               'userId', 'ownerId', 'displayName', 'email', 'role',
+               'designation', 'assignedClass', 'assignedSection',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'ownerId', 'staffUniqueId', 'displayName', 'email', 'role',
+               'designation', 'assignedClass', 'assignedSection',
+               'dateOfBirth', 'mobileNumber', 'photoBase64',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.userId) &&
+             isValidId(data.ownerId) &&
+             (!('staffUniqueId' in data) || isStr(data.staffUniqueId, 32)) &&
+             isNonEmptyStr(data.displayName, 1, 100) &&
+             isStr(data.email, 150) &&
+             data.role in ['PRINCIPAL', 'ADMIN', 'TEACHER', 'STAFF', 'DRIVER', 'CONDUCTOR', 'STUDENT', 'PARENT'] &&
+             isStr(data.designation, 80) &&
+             isStr(data.assignedClass, 20) &&
+             isStr(data.assignedSection, 10) &&
+             (!('dateOfBirth' in data) || isStr(data.dateOfBirth, 20)) &&
+             (!('mobileNumber' in data) || isStr(data.mobileNumber, 20)) &&
+             (!('photoBase64' in data) || isStr(data.photoBase64, 150000)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasOnly([
+               'ownerId', 'authorizedUids', 'scholarNo', 'rollNo', 'name',
+               'fatherName', 'motherName', 'dateOfBirth', 'gender', 'category',
+               'bloodGroup', 'className', 'section', 'busRouteNo', 'transportMode',
+               'previousSchool', 'mobileNumber', 'alternateMobile', 'email',
+               'villageName', 'address', 'aadhaarNumber', 'penNumber', 'panNumber', 'samagraId',
+               'apaarId', 'udiseStatus', 'eduPortalStatus', 'photoBase64',
+               'parentsPhotoBase64', 'studentPhotoUrl', 'parentsPhotoUrl',
+               'aadhaarCardDocRef', 'previousMarksheetDocRef', 'documentRefs',
+               'documentCount', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             isValidAuthorizedUids(data.authorizedUids, data.ownerId) &&
+             data.scholarNo is string && data.scholarNo.size() <= 40 &&
+             data.rollNo is string && data.rollNo.size() <= 20 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+             data.fatherName is string && data.fatherName.size() <= 120 &&
+             data.motherName is string && data.motherName.size() <= 120 &&
+             data.dateOfBirth is string && data.dateOfBirth.size() <= 20 &&
+             data.gender in ['MALE', 'FEMALE', 'OTHER'] &&
+             data.category in ['GEN', 'OBC', 'SC', 'ST', 'EWS'] &&
+             data.bloodGroup is string && data.bloodGroup.size() <= 10 &&
+             data.className is string && data.className.size() >= 1 && data.className.size() <= 20 &&
+             data.section is string && data.section.size() >= 1 && data.section.size() <= 10 &&
+             data.busRouteNo is string && data.busRouteNo.size() <= 40 &&
+             data.transportMode in ['SCHOOL_BUS', 'SELF', 'PRIVATE_VAN', 'WALKING'] &&
+             data.previousSchool is string && data.previousSchool.size() <= 200 &&
+             data.mobileNumber is string && data.mobileNumber.size() <= 20 &&
+             data.alternateMobile is string && data.alternateMobile.size() <= 20 &&
+             data.email is string && data.email.size() <= 150 &&
+             data.villageName is string && data.villageName.size() <= 100 &&
+             data.address is string && data.address.size() <= 300 &&
+             data.aadhaarNumber is string && data.aadhaarNumber.size() <= 20 &&
+             data.penNumber is string && data.penNumber.size() <= 24 &&
+             (!('panNumber' in data) || (data.panNumber is string && data.panNumber.size() <= 20)) &&
+             data.samagraId is string && data.samagraId.size() <= 20 &&
+             data.apaarId is string && data.apaarId.size() <= 20 &&
+             data.udiseStatus in ['IMPORTED', 'PROFILE_INCOMPLETE', 'COMPLETED'] &&
+             data.eduPortalStatus in ['MAPPED', 'TC', 'UNMAPPED'] &&
+             data.photoBase64 is string && data.photoBase64.size() <= 150000 &&
+             data.parentsPhotoBase64 is string && data.parentsPhotoBase64.size() <= 150000 &&
+             (!('studentPhotoUrl' in data) || (data.studentPhotoUrl is string && data.studentPhotoUrl.size() <= 500)) &&
+             (!('parentsPhotoUrl' in data) || (data.parentsPhotoUrl is string && data.parentsPhotoUrl.size() <= 500)) &&
+             (!('aadhaarCardDocRef' in data) || (data.aadhaarCardDocRef is string && data.aadhaarCardDocRef.size() <= 300)) &&
+             (!('previousMarksheetDocRef' in data) || (data.previousMarksheetDocRef is string && data.previousMarksheetDocRef.size() <= 300)) &&
+             (!('documentRefs' in data) || (data.documentRefs is map && data.documentRefs.size() <= 20)) &&
+             data.documentCount is int && data.documentCount >= 0 && data.documentCount <= 100 &&
+             isValidId(data.updatedByUid) &&
+             data.updatedByName is string && data.updatedByName.size() <= 100 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidStudentDocument(data) {
+      return data.keys().hasAll([
+               'ownerId', 'authorizedUids', 'studentId', 'studentName', 'docType',
+               'title', 'fileName', 'mimeType', 'fileSizeBytes', 'contentBase64',
+               'uploadedByUid', 'uploadedByName', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'authorizedUids', 'studentId', 'studentName', 'docType',
+               'title', 'fileName', 'mimeType', 'fileSizeBytes', 'contentBase64',
+               'uploadedByUid', 'uploadedByName', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             isValidAuthorizedUids(data.authorizedUids, data.ownerId) &&
+             isValidId(data.studentId) &&
+             isNonEmptyStr(data.studentName, 1, 120) &&
+             data.docType in [
+               'AADHAAR_CARD', 'PREVIOUS_MARKSHEET', 'SAMAGRA_CARD',
+               'BIRTH_CERTIFICATE', 'TRANSFER_CERTIFICATE', 'CASTE_CERTIFICATE', 'OTHER'
+             ] &&
+             isNonEmptyStr(data.title, 1, 120) &&
+             isNonEmptyStr(data.fileName, 1, 160) &&
+             isNonEmptyStr(data.mimeType, 3, 80) &&
+             data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 600000 &&
+             isStr(data.contentBase64, 650000) &&
+             isValidId(data.uploadedByUid) &&
+             isStr(data.uploadedByName, 100) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAttendanceRecord(data) {
+      return data.keys().hasAll([
+               'ownerId', 'authorizedUids', 'dateIso', 'className', 'section',
+               'totalStudents', 'presentCount', 'absentCount', 'leaveCount',
+               'entries', 'markedByUid', 'markedByName', 'markedByRole',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'authorizedUids', 'dateIso', 'className', 'section',
+               'totalStudents', 'presentCount', 'absentCount', 'leaveCount',
+               'entries', 'markedByUid', 'markedByName', 'markedByRole',
+               'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             isValidAuthorizedUids(data.authorizedUids, data.ownerId) &&
+             data.dateIso is string && data.dateIso.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             isNonEmptyStr(data.className, 1, 20) &&
+             isNonEmptyStr(data.section, 1, 10) &&
+             data.totalStudents is int && data.totalStudents >= 0 && data.totalStudents <= 500 &&
+             data.presentCount is int && data.presentCount >= 0 && data.presentCount <= 500 &&
+             data.absentCount is int && data.absentCount >= 0 && data.absentCount <= 500 &&
+             data.leaveCount is int && data.leaveCount >= 0 && data.leaveCount <= 500 &&
+             (data.presentCount + data.absentCount + data.leaveCount) <= data.totalStudents &&
+             data.entries is map && data.entries.size() <= 500 &&
+             isValidId(data.markedByUid) &&
+             isStr(data.markedByName, 100) &&
+             data.markedByRole in ['PRINCIPAL', 'ADMIN', 'TEACHER'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /school_settings/{ownerId} {
+      allow get: if isSignedIn() && isValidId(ownerId) && (
+        isBootstrapPrincipal() ||
+        request.auth.uid == ownerId ||
+        request.auth.uid in existing().authorizedUids
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrapPrincipal() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(ownerId) &&
+        isValidSchoolSettings(incoming()) &&
+        incoming().ownerId == ownerId &&
+        (request.auth.uid == ownerId || isBootstrapPrincipal());
+
+      allow update: if isSignedIn() &&
+        isValidId(ownerId) &&
+        isValidSchoolSettings(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt && (
+          ((request.auth.uid == ownerId || isBootstrapPrincipal() || isAdminOrPrincipal(ownerId)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorizedUids', 'roleByUid', 'schoolName', 'academicSession',
+              'teacherCanAddStudent', 'teacherCanDeleteStudent',
+              'teacherCanEditBasicInfo', 'teacherCanEditContactAddress',
+              'teacherCanEditGovernmentIds', 'teacherCanEditAcademicTransport',
+              'teacherCanUploadPhotoDocs', 'teacherCanMarkAttendance',
+              'teacherCanExportReports', 'teacherCanSendWhatsApp',
+              'teacherCanTrackLocation', 'staffCanViewStudents',
+              'staffCanEditContact', 'staffCanSendWhatsApp', 'staffCanTrackLocation',
+              'studentParentCanViewAttendance', 'studentParentCanShareLocation',
+              'studentParentCanEditContact',
+              'teacherCanViewDocuments', 'teacherCanUploadDocuments', 'teacherCanDeleteDocuments',
+              'studentCanViewDocuments', 'studentCanUploadDocuments', 'studentCanDeleteDocuments',
+              'staffCanViewDocuments', 'staffCanUploadDocuments', 'staffCanDeleteDocuments',
+              'restrictedDocTypesForStudents', 'restrictedDocTypesForTeachers',
+              'customClasses', 'customSections',
+              'classWhatsAppGroups',
+              'updatedAt'
+            ])) ||
+          (request.auth.uid in existing().authorizedUids &&
+            getUserRoleForSchool(ownerId) == 'TEACHER' &&
+            (!('teacherCanSendWhatsApp' in existing()) || existing().teacherCanSendWhatsApp == true) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['classWhatsAppGroups', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(ownerId) && (
+        request.auth.uid == ownerId || isBootstrapPrincipal()
+      );
+    }
+
+    match /staff_profiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (
+        isBootstrapPrincipal() ||
+        request.auth.uid == userId ||
+        existing().ownerId == request.auth.uid ||
+        (hasSchoolSettings(existing().ownerId) &&
+          request.auth.uid in getSchoolSettings(existing().ownerId).authorizedUids)
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrapPrincipal() ||
+        resource.data.userId == request.auth.uid ||
+        resource.data.ownerId == request.auth.uid ||
+        (hasSchoolSettings(resource.data.ownerId) &&
+          request.auth.uid in getSchoolSettings(resource.data.ownerId).authorizedUids)
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidStaffProfile(incoming()) &&
+        incoming().userId == userId && (
+          isBootstrapPrincipal() ||
+          (request.auth.uid == userId && incoming().ownerId == userId && incoming().role == 'PRINCIPAL') ||
+          (request.auth.uid == userId && incoming().ownerId != userId && incoming().role in ['TEACHER', 'STAFF', 'DRIVER', 'CONDUCTOR', 'STUDENT', 'PARENT'])
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidStaffProfile(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && (
+          // Principal / Admin full role & profile update
+          ((isBootstrapPrincipal() || existing().ownerId == request.auth.uid || isAdminOrPrincipal(existing().ownerId)) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'staffUniqueId', 'displayName', 'designation', 'assignedClass', 'assignedSection',
+              'dateOfBirth', 'mobileNumber', 'photoBase64', 'role', 'ownerId', 'updatedAt'
+            ])) ||
+          // Self profile update (cannot self-escalate role or switch ownerId)
+          (request.auth.uid == userId &&
+            incoming().role == existing().role &&
+            incoming().ownerId == existing().ownerId &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'staffUniqueId', 'displayName', 'designation', 'assignedClass', 'assignedSection',
+              'dateOfBirth', 'mobileNumber', 'photoBase64', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isSignedIn() && isValidId(userId) && (
+        isBootstrapPrincipal() || existing().ownerId == request.auth.uid
+      );
+    }
+
+    match /students/{studentId} {
+      allow get: if isSignedIn() && isValidId(studentId) && (
+        isBootstrapPrincipal() ||
+        existing().ownerId == request.auth.uid ||
+        request.auth.uid in existing().authorizedUids
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrapPrincipal() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(studentId) &&
+        isValidStudent(incoming()) &&
+        incoming().updatedByUid == request.auth.uid && (
+          isAdminOrPrincipal(incoming().ownerId) ||
+          (request.auth.uid in incoming().authorizedUids &&
+            getUserRoleForSchool(incoming().ownerId) == 'TEACHER' &&
+            hasSchoolSettings(incoming().ownerId) &&
+            getSchoolSettings(incoming().ownerId).teacherCanAddStudent == true)
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(studentId) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        isValidStudent(incoming()) && (
+          isAdminOrPrincipal(existing().ownerId) ||
+          (request.auth.uid in existing().authorizedUids &&
+            incoming().authorizedUids == existing().authorizedUids &&
+            getUserRoleForSchool(existing().ownerId) == 'TEACHER' &&
+            canTeacherEditStudent(existing().ownerId)) ||
+          (request.auth.uid in existing().authorizedUids &&
+            incoming().authorizedUids == existing().authorizedUids &&
+            getUserRoleForSchool(existing().ownerId) in ['STAFF', 'STUDENT', 'PARENT'] &&
+            ((getUserRoleForSchool(existing().ownerId) == 'STAFF' &&
+                'staffCanEditContact' in getSchoolSettings(existing().ownerId) &&
+                getSchoolSettings(existing().ownerId).staffCanEditContact == true) ||
+              (getUserRoleForSchool(existing().ownerId) in ['STUDENT', 'PARENT'] &&
+                canStudentParentEditContact(existing().ownerId))) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'mobileNumber', 'alternateMobile', 'email', 'villageName', 'address',
+              'updatedByUid', 'updatedByName', 'updatedAt'
+            ])) ||
+          (request.auth.uid in existing().authorizedUids &&
+            incoming().authorizedUids == existing().authorizedUids &&
+            getUserRoleForSchool(existing().ownerId) in ['TEACHER', 'DRIVER', 'CONDUCTOR'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'busRouteNo', 'transportMode', 'updatedByUid', 'updatedByName', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isSignedIn() &&
+        isValidId(studentId) && (
+          isAdminOrPrincipal(existing().ownerId) ||
+          (request.auth.uid in existing().authorizedUids &&
+            getUserRoleForSchool(existing().ownerId) == 'TEACHER' &&
+            canTeacherDeleteStudent(existing().ownerId))
+        );
+    }
+
+    // Strict Role-Based & Category-Aware Document Access Control
+    match /student_documents/{docId} {
+      allow get: if isSignedIn() && isValidId(docId) && (
+        isAdminOrPrincipal(existing().ownerId) ||
+        (request.auth.uid in existing().authorizedUids &&
+          canRoleListDocuments(existing().ownerId) &&
+          isDocTypeAllowedForRole(existing().ownerId, existing().docType))
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrapPrincipal() ||
+        resource.data.ownerId == request.auth.uid ||
+        (request.auth.uid in resource.data.authorizedUids &&
+          canRoleListDocuments(resource.data.ownerId))
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(docId) &&
+        isValidStudentDocument(incoming()) &&
+        incoming().uploadedByUid == request.auth.uid &&
+        exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
+        canRoleUploadDocument(incoming().ownerId, incoming().docType);
+
+      allow update: if isSignedIn() &&
+        isValidId(docId) &&
+        isValidStudentDocument(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().studentId == existing().studentId &&
+        incoming().createdAt == existing().createdAt && (
+          (isAdminOrPrincipal(existing().ownerId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorizedUids', 'title', 'docType', 'updatedAt'
+            ])) ||
+          (request.auth.uid in existing().authorizedUids &&
+            canRoleUploadDocument(existing().ownerId, incoming().docType) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'docType', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(docId) &&
+        canRoleDeleteDocument(existing().ownerId, existing().docType);
+    }
+
+    match /attendance_records/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && (
+        isBootstrapPrincipal() ||
+        existing().ownerId == request.auth.uid ||
+        request.auth.uid in existing().authorizedUids
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrapPrincipal() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(recordId) &&
+        isValidAttendanceRecord(incoming()) &&
+        incoming().markedByUid == request.auth.uid && (
+          isAdminOrPrincipal(incoming().ownerId) ||
+          (request.auth.uid in incoming().authorizedUids &&
+            getUserRoleForSchool(incoming().ownerId) == 'TEACHER' &&
+            hasSchoolSettings(incoming().ownerId) &&
+            getSchoolSettings(incoming().ownerId).teacherCanMarkAttendance == true)
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(recordId) &&
+        isValidAttendanceRecord(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().dateIso == existing().dateIso &&
+        incoming().className == existing().className &&
+        incoming().section == existing().section &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().markedByUid == request.auth.uid && (
+          (isAdminOrPrincipal(existing().ownerId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'authorizedUids', 'totalStudents', 'presentCount', 'absentCount',
+              'leaveCount', 'entries', 'markedByUid', 'markedByName', 'markedByRole', 'updatedAt'
+            ])) ||
+          (request.auth.uid in existing().authorizedUids &&
+            incoming().authorizedUids == existing().authorizedUids &&
+            getUserRoleForSchool(existing().ownerId) == 'TEACHER' &&
+            hasSchoolSettings(existing().ownerId) &&
+            getSchoolSettings(existing().ownerId).teacherCanMarkAttendance == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'totalStudents', 'presentCount', 'absentCount',
+              'leaveCount', 'entries', 'markedByUid', 'markedByName', 'markedByRole', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isSignedIn() && isValidId(recordId) && (
+        isAdminOrPrincipal(existing().ownerId)
+      );
+    }
+
+    function isValidLocationCheckIn(data) {
+      return data.keys().hasAll([
+               'ownerId', 'authorizedUids', 'userId', 'subjectName', 'subjectRole',
+               'className', 'section', 'latitude', 'longitude', 'accuracyMeters',
+               'addressNote', 'capturedAtMillis', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'authorizedUids', 'userId', 'subjectName', 'subjectRole',
+               'className', 'section', 'latitude', 'longitude', 'accuracyMeters',
+               'addressNote', 'capturedAtMillis', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             isValidAuthorizedUids(data.authorizedUids, data.ownerId) &&
+             isValidId(data.userId) &&
+             isNonEmptyStr(data.subjectName, 1, 120) &&
+             data.subjectRole in ['PRINCIPAL', 'ADMIN', 'TEACHER', 'STAFF', 'DRIVER', 'CONDUCTOR', 'STUDENT', 'PARENT'] &&
+             isStr(data.className, 20) &&
+             isStr(data.section, 10) &&
+             data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+             data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+             data.accuracyMeters is number && data.accuracyMeters >= 0 && data.accuracyMeters <= 100000 &&
+             isStr(data.addressNote, 200) &&
+             data.capturedAtMillis is int && data.capturedAtMillis >= 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /location_checkins/{checkInId} {
+      allow get: if isSignedIn() && isValidId(checkInId) && (
+        isBootstrapPrincipal() ||
+        existing().ownerId == request.auth.uid ||
+        existing().userId == request.auth.uid ||
+        request.auth.uid in existing().authorizedUids
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrapPrincipal() ||
+        resource.data.ownerId == request.auth.uid ||
+        resource.data.userId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(checkInId) &&
+        isValidLocationCheckIn(incoming()) &&
+        incoming().userId == request.auth.uid && (
+          isAdminOrPrincipal(incoming().ownerId) ||
+          request.auth.uid in incoming().authorizedUids
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(checkInId) &&
+        isValidLocationCheckIn(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt && (
+          isAdminOrPrincipal(existing().ownerId) ||
+          (existing().userId == request.auth.uid && incoming().authorizedUids == existing().authorizedUids)
+        );
+
+      allow delete: if isSignedIn() && isValidId(checkInId) && (
+        isAdminOrPrincipal(existing().ownerId) ||
+        existing().userId == request.auth.uid
+      );
+    }
+
+    // --- SCHOOL BUS ROUTES & IN-CHARGE TEACHER MASTER ---
+
+    function isValidBusRoute(data) {
+      return data.keys().hasAll([
+               'ownerId', 'authorizedUids', 'routeNo', 'routeName', 'busNumber',
+               'stops', 'driverName', 'driverMobile', 'driverUid',
+               'conductorName', 'conductorMobile', 'conductorUid',
+               'inchargeTeacherName', 'inchargeTeacherMobile', 'inchargeTeacherUid',
+               'active', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'authorizedUids', 'routeNo', 'routeName', 'busNumber',
+               'stops', 'routeWaypoints', 'driverName', 'driverMobile', 'driverUid', 'driverStaffId',
+               'conductorName', 'conductorMobile', 'conductorUid', 'conductorStaffId',
+               'inchargeTeacherName', 'inchargeTeacherMobile', 'inchargeTeacherUid', 'inchargeTeacherStaffId',
+               'inchargeTeacher2Name', 'inchargeTeacher2Mobile', 'inchargeTeacher2Uid', 'inchargeTeacher2StaffId',
+               'active', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             isValidAuthorizedUids(data.authorizedUids, data.ownerId) &&
+             isNonEmptyStr(data.routeNo, 1, 40) &&
+             isNonEmptyStr(data.routeName, 1, 120) &&
+             isNonEmptyStr(data.busNumber, 1, 40) &&
+             isStr(data.stops, 300) &&
+             (!('routeWaypoints' in data) || (data.routeWaypoints is list && data.routeWaypoints.size() <= 30)) &&
+             isStr(data.driverName, 100) &&
+             isStr(data.driverMobile, 20) &&
+             isStr(data.driverUid, 128) &&
+             (!('driverStaffId' in data) || isStr(data.driverStaffId, 32)) &&
+             isStr(data.conductorName, 100) &&
+             isStr(data.conductorMobile, 20) &&
+             isStr(data.conductorUid, 128) &&
+             (!('conductorStaffId' in data) || isStr(data.conductorStaffId, 32)) &&
+             isStr(data.inchargeTeacherName, 100) &&
+             isStr(data.inchargeTeacherMobile, 20) &&
+             isStr(data.inchargeTeacherUid, 128) &&
+             (!('inchargeTeacherStaffId' in data) || isStr(data.inchargeTeacherStaffId, 32)) &&
+             (!('inchargeTeacher2Name' in data) || isStr(data.inchargeTeacher2Name, 100)) &&
+             (!('inchargeTeacher2Mobile' in data) || isStr(data.inchargeTeacher2Mobile, 20)) &&
+             (!('inchargeTeacher2Uid' in data) || isStr(data.inchargeTeacher2Uid, 128)) &&
+             (!('inchargeTeacher2StaffId' in data) || isStr(data.inchargeTeacher2StaffId, 32)) &&
+             data.active is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /bus_routes/{routeId} {
+      allow get: if isSignedIn() && isValidId(routeId) && (
+        isBootstrapPrincipal() ||
+        existing().ownerId == request.auth.uid ||
+        request.auth.uid in existing().authorizedUids ||
+        existing().driverUid == request.auth.uid ||
+        existing().conductorUid == request.auth.uid ||
+        existing().inchargeTeacherUid == request.auth.uid ||
+        ('inchargeTeacher2Uid' in existing() && existing().inchargeTeacher2Uid == request.auth.uid)
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrapPrincipal() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids ||
+        resource.data.driverUid == request.auth.uid ||
+        resource.data.conductorUid == request.auth.uid ||
+        resource.data.inchargeTeacherUid == request.auth.uid ||
+        ('inchargeTeacher2Uid' in resource.data && resource.data.inchargeTeacher2Uid == request.auth.uid)
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(routeId) &&
+        isValidBusRoute(incoming()) &&
+        isAdminOrPrincipal(incoming().ownerId);
+
+      allow update: if isSignedIn() &&
+        isValidId(routeId) &&
+        isValidBusRoute(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        isAdminOrPrincipal(existing().ownerId);
+
+      allow delete: if isSignedIn() && isValidId(routeId) &&
+        isAdminOrPrincipal(existing().ownerId);
+    }
+
+    // --- BUS ROUTE ARRIVAL / DEPARTURE BOARDING ATTENDANCE ---
+
+    function isValidTransportAttendance(data) {
+      return data.keys().hasAll([
+               'ownerId', 'authorizedUids', 'dateIso', 'routeId', 'routeNo',
+               'busNumber', 'tripType', 'totalStudents', 'boardedCount',
+               'arrivedDroppedCount', 'absentCount', 'entries', 'entryTimestamps',
+               'markedByUid', 'markedByName', 'markedByRole', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'authorizedUids', 'dateIso', 'routeId', 'routeNo',
+               'busNumber', 'tripType', 'totalStudents', 'boardedCount',
+               'arrivedDroppedCount', 'absentCount', 'entries', 'entryTimestamps',
+               'markedByUid', 'markedByName', 'markedByRole', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             isValidAuthorizedUids(data.authorizedUids, data.ownerId) &&
+             data.dateIso is string && data.dateIso.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             isValidId(data.routeId) &&
+             isNonEmptyStr(data.routeNo, 1, 40) &&
+             isNonEmptyStr(data.busNumber, 1, 40) &&
+             data.tripType in ['MORNING_PICKUP', 'AFTERNOON_DROP'] &&
+             data.totalStudents is int && data.totalStudents >= 0 && data.totalStudents <= 500 &&
+             data.boardedCount is int && data.boardedCount >= 0 && data.boardedCount <= 500 &&
+             data.arrivedDroppedCount is int && data.arrivedDroppedCount >= 0 && data.arrivedDroppedCount <= 500 &&
+             data.absentCount is int && data.absentCount >= 0 && data.absentCount <= 500 &&
+             (data.boardedCount + data.arrivedDroppedCount + data.absentCount) <= data.totalStudents &&
+             data.entries is map && data.entries.size() <= 500 &&
+             data.entryTimestamps is map && data.entryTimestamps.size() <= 500 &&
+             isValidId(data.markedByUid) &&
+             isStr(data.markedByName, 100) &&
+             data.markedByRole in ['PRINCIPAL', 'ADMIN', 'TEACHER', 'DRIVER', 'CONDUCTOR'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /transport_attendance/{recordId} {
+      allow get: if isSignedIn() && isValidId(recordId) && (
+        isBootstrapPrincipal() ||
+        existing().ownerId == request.auth.uid ||
+        request.auth.uid in existing().authorizedUids
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrapPrincipal() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(recordId) &&
+        isValidTransportAttendance(incoming()) &&
+        incoming().markedByUid == request.auth.uid && (
+          isAdminOrPrincipal(incoming().ownerId) ||
+          (request.auth.uid in incoming().authorizedUids &&
+            getUserRoleForSchool(incoming().ownerId) in ['TEACHER', 'DRIVER', 'CONDUCTOR'])
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(recordId) &&
+        isValidTransportAttendance(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().dateIso == existing().dateIso &&
+        incoming().routeId == existing().routeId &&
+        incoming().tripType == existing().tripType &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().markedByUid == request.auth.uid && (
+          isAdminOrPrincipal(existing().ownerId) ||
+          (request.auth.uid in existing().authorizedUids &&
+            incoming().authorizedUids == existing().authorizedUids &&
+            getUserRoleForSchool(existing().ownerId) in ['TEACHER', 'DRIVER', 'CONDUCTOR'])
+        );
+
+      allow delete: if isSignedIn() && isValidId(recordId) &&
+        isAdminOrPrincipal(existing().ownerId);
+    }
+
+    // --- BUS LIVE GPS LOCATIONS (ADMIN ROUTE MAP VISUALIZATION) ---
+
+    function isValidBusLiveLocation(data) {
+      return data.keys().hasAll([
+               'ownerId', 'authorizedUids', 'routeId', 'routeNo', 'busNumber',
+               'driverName', 'latitude', 'longitude', 'speedKmh', 'bearing',
+               'accuracyMeters', 'statusNote', 'updatedByUid', 'updatedByName',
+               'updatedByRole', 'capturedAtMillis', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'ownerId', 'authorizedUids', 'routeId', 'routeNo', 'busNumber',
+               'driverName', 'latitude', 'longitude', 'speedKmh', 'bearing',
+               'accuracyMeters', 'statusNote', 'updatedByUid', 'updatedByName',
+               'updatedByRole', 'capturedAtMillis', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             isValidAuthorizedUids(data.authorizedUids, data.ownerId) &&
+             isValidId(data.routeId) &&
+             isNonEmptyStr(data.routeNo, 1, 40) &&
+             isNonEmptyStr(data.busNumber, 1, 40) &&
+             isStr(data.driverName, 100) &&
+             data.latitude is number && data.latitude >= -90 && data.latitude <= 90 &&
+             data.longitude is number && data.longitude >= -180 && data.longitude <= 180 &&
+             data.speedKmh is number && data.speedKmh >= 0 && data.speedKmh <= 250 &&
+             data.bearing is number && data.bearing >= 0 && data.bearing <= 360 &&
+             data.accuracyMeters is number && data.accuracyMeters >= 0 && data.accuracyMeters <= 100000 &&
+             isStr(data.statusNote, 200) &&
+             isValidId(data.updatedByUid) &&
+             isStr(data.updatedByName, 100) &&
+             data.updatedByRole in ['PRINCIPAL', 'ADMIN', 'TEACHER', 'DRIVER', 'CONDUCTOR'] &&
+             data.capturedAtMillis is int && data.capturedAtMillis > 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /bus_live_locations/{routeId} {
+      allow get: if isSignedIn() && isValidId(routeId) && (
+        isBootstrapPrincipal() ||
+        existing().ownerId == request.auth.uid ||
+        request.auth.uid in existing().authorizedUids
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrapPrincipal() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.authorizedUids
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(routeId) &&
+        isValidBusLiveLocation(incoming()) &&
+        incoming().routeId == routeId &&
+        incoming().updatedByUid == request.auth.uid && (
+          isAdminOrPrincipal(incoming().ownerId) ||
+          (request.auth.uid in incoming().authorizedUids &&
+            getUserRoleForSchool(incoming().ownerId) in ['TEACHER', 'DRIVER', 'CONDUCTOR'])
+        );
+
+      allow update: if isSignedIn() &&
+        isValidId(routeId) &&
+        isValidBusLiveLocation(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().routeId == existing().routeId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid && (
+          isAdminOrPrincipal(existing().ownerId) ||
+          (request.auth.uid in existing().authorizedUids &&
+            incoming().authorizedUids == existing().authorizedUids &&
+            getUserRoleForSchool(existing().ownerId) in ['TEACHER', 'DRIVER', 'CONDUCTOR'])
+        );
+
+      allow delete: if isSignedIn() && isValidId(routeId) &&
+        isAdminOrPrincipal(existing().ownerId);
+    }
+  }
+}

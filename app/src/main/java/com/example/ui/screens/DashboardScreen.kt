@@ -1,0 +1,771 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.EditCalendar
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.example.R
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.EffectivePermissions
+import com.example.data.model.OverallAttendanceSummary
+import com.example.data.model.PrincipalDashboardAnalytics
+import com.example.data.model.SCHOOL_FULL_NAME_HI
+import com.example.data.model.SchoolSettings
+import com.example.data.model.Student
+import com.example.data.repository.PrincipalAttendanceAggregator
+import com.example.ui.components.AttendanceDonutChart
+import com.example.ui.components.AttendanceTrendLineChartCard
+import com.example.ui.components.ClassAggregateRowCard
+import com.example.ui.components.ClassAttendanceBarChartCard
+import com.example.ui.components.ConsolidatedDayReportCard
+import com.example.ui.components.DateSelectorBar
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.PrincipalAttendanceCalendarCard
+import com.example.ui.components.RecentAttendanceStatsCard
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StudentCountSummaryGrid
+import com.example.ui.theme.CrimsonAbsent
+import com.example.ui.theme.CrimsonAbsentContainer
+import com.example.ui.theme.EmeraldPresent
+import com.example.ui.theme.EmeraldPresentContainer
+import com.example.ui.theme.OnSaffronContainer
+import com.example.ui.theme.RoyalIndigo
+import com.example.ui.theme.RoyalIndigoDark
+import com.example.ui.theme.SaffronContainer
+import com.example.ui.theme.SaffronGold
+import com.example.ui.theme.SandipaniSchoolTheme
+import com.example.ui.viewmodel.SchoolViewModel
+import java.util.Locale
+
+private enum class DashboardViewMode(val label: String, val testTag: String) {
+    OVERVIEW("विश्लेषण चार्ट", "dashboard_mode_overview"),
+    CALENDAR("कैलेंडर रिपोर्ट", "dashboard_mode_calendar")
+}
+
+private enum class DashboardClassFilter(val label: String) {
+    ALL("सभी कक्षाएं"),
+    MARKED("दर्ज"),
+    PENDING("बाकी"),
+    LOW_ATTENDANCE("<75% कम")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DashboardScreen(
+    schoolName: String,
+    summary: OverallAttendanceSummary,
+    analytics: PrincipalDashboardAnalytics,
+    permissions: EffectivePermissions,
+    isActualPrincipal: Boolean,
+    previewTeacherMode: Boolean,
+    onSelectDate: (String) -> Unit,
+    onPrevDay: () -> Unit,
+    onNextDay: () -> Unit,
+    onTodayClick: () -> Unit,
+    onToggleTeacherPreview: (Boolean) -> Unit,
+    onOpenClassAttendance: (className: String, section: String) -> Unit,
+    onExportAttendancePdf: () -> Unit,
+    onAddFirstStudent: () -> Unit,
+    modifier: Modifier = Modifier,
+    students: List<Student> = emptyList(),
+    attendanceRecords: List<AttendanceRecord> = emptyList(),
+    onOpenStudentsTab: () -> Unit = {},
+    onOpenAttendanceTab: () -> Unit = {}
+) {
+    val todayIso = remember { SchoolViewModel.todayIso() }
+    val isToday = summary.dateIso == todayIso
+    var viewMode by remember { mutableStateOf(DashboardViewMode.OVERVIEW) }
+    var classFilter by remember { mutableStateOf(DashboardClassFilter.ALL) }
+
+    val filteredClasses by remember(analytics.classAggregates, classFilter) {
+        derivedStateOf {
+            when (classFilter) {
+                DashboardClassFilter.ALL -> analytics.classAggregates
+                DashboardClassFilter.MARKED -> analytics.classAggregates.filter { it.hasAnyMarked }
+                DashboardClassFilter.PENDING -> analytics.classAggregates.filter { !it.isFullyMarked }
+                DashboardClassFilter.LOW_ATTENDANCE -> analytics.classAggregates.filter {
+                    it.hasAnyMarked && it.presentPercent < PrincipalAttendanceAggregator.LOW_ATTENDANCE_THRESHOLD_PCT
+                }
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("dashboard_lazy_column"),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // 1. Official School Identity & Principal/Teacher Header Card
+        item {
+            SchoolIdentityHeaderCard(
+                schoolName = schoolName,
+                actingAsPrincipal = permissions.actingAsPrincipal,
+                isActualPrincipal = isActualPrincipal,
+                previewTeacherMode = previewTeacherMode,
+                onToggleTeacherPreview = onToggleTeacherPreview
+            )
+        }
+
+        // 1.5 Student Counts Summary Cards Grid (Total, Gender Split, Today's Rate, Contact Readiness)
+        item {
+            StudentCountSummaryGrid(
+                students = students,
+                summary = summary,
+                onOpenStudentsTab = onOpenStudentsTab,
+                onOpenAttendanceTab = onOpenAttendanceTab
+            )
+        }
+
+        // 2. View Mode Switcher: Visual Analytics Overview vs Calendar Consolidated Report
+        item {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                DashboardViewMode.entries.forEachIndexed { index, mode ->
+                    SegmentedButton(
+                        selected = viewMode == mode,
+                        onClick = { viewMode = mode },
+                        shape = SegmentedButtonDefaults.itemShape(
+                            index = index,
+                            count = DashboardViewMode.entries.size
+                        ),
+                        icon = {
+                            SegmentedButtonDefaults.Icon(active = viewMode == mode) {
+                                Icon(
+                                    imageVector = if (mode == DashboardViewMode.OVERVIEW) {
+                                        Icons.Default.BarChart
+                                    } else {
+                                        Icons.Default.CalendarMonth
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        },
+                        modifier = Modifier.testTag(mode.testTag)
+                    ) {
+                        Text(mode.label, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
+
+        if (viewMode == DashboardViewMode.CALENDAR) {
+            // Calendar-based Date Picker with Daily Attendance Badges
+            item {
+                PrincipalAttendanceCalendarCard(
+                    selectedDateIso = summary.dateIso,
+                    todayIso = todayIso,
+                    daySummaries = analytics.calendarDaySummaries,
+                    onSelectDate = onSelectDate,
+                    onJumpToday = onTodayClick
+                )
+            }
+
+            // Consolidated All-Classes Attendance Report for the Selected Date
+            item {
+                ConsolidatedDayReportCard(
+                    dateIso = summary.dateIso,
+                    summary = summary,
+                    classAggregates = analytics.classAggregates,
+                    canExportPdf = permissions.canExportReports,
+                    canEditAttendance = permissions.canMarkAttendance || permissions.actingAsPrincipal,
+                    onExportPdf = onExportAttendancePdf,
+                    onOpenClassAttendance = onOpenClassAttendance
+                )
+            }
+
+            // Class-wise Visual Bar Chart for the Selected Calendar Date
+            item {
+                ClassAttendanceBarChartCard(
+                    analytics = analytics,
+                    canEditAttendance = permissions.canMarkAttendance || permissions.actingAsPrincipal,
+                    onOpenClassAttendance = onOpenClassAttendance
+                )
+            }
+        } else {
+            // Date Selector Bar
+            item {
+                DateSelectorBar(
+                    dateIso = summary.dateIso,
+                    isToday = isToday,
+                    onPrevDay = onPrevDay,
+                    onNextDay = onNextDay,
+                    onTodayClick = onTodayClick
+                )
+            }
+
+            // Overall Attendance Hero Card (Donut Chart + KPIs + PDF Export)
+            item {
+                OverallAttendanceHeroCard(
+                    summary = summary,
+                    canExportReports = permissions.canExportReports,
+                    onExportAttendancePdf = onExportAttendancePdf
+                )
+            }
+
+            // Interactive Class-wise Attendance Percentage Bar Chart (Firestore Aggregated)
+            item {
+                ClassAttendanceBarChartCard(
+                    analytics = analytics,
+                    canEditAttendance = permissions.canMarkAttendance || permissions.actingAsPrincipal,
+                    onOpenClassAttendance = onOpenClassAttendance
+                )
+            }
+
+            // Recent Attendance Stats & Latest Sessions Summary Card
+            item {
+                RecentAttendanceStatsCard(
+                    attendanceRecords = attendanceRecords,
+                    sevenDayTrend = analytics.sevenDayTrend,
+                    canMarkAttendance = permissions.canMarkAttendance || permissions.actingAsPrincipal,
+                    onOpenClassAttendance = onOpenClassAttendance,
+                    onOpenAttendanceTab = onOpenAttendanceTab
+                )
+            }
+
+            // 7-Day School Attendance Trend Line Chart (Firestore Aggregated)
+            item {
+                AttendanceTrendLineChartCard(trendPoints = analytics.sevenDayTrend)
+            }
+        }
+
+        // 6. Unmarked Classes Alert Banner (Direct Principal Manual Entry)
+        if (summary.unmarkedSections.isNotEmpty()) {
+            item {
+                UnmarkedSectionsAlertCard(
+                    summary = summary,
+                    actingAsPrincipal = permissions.actingAsPrincipal,
+                    onOpenClassAttendance = onOpenClassAttendance
+                )
+            }
+        }
+
+        // 7. Class-wise & Section-wise Detailed Breakdown + Filter Chips
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionHeader(
+                    title = "कक्षावार एवं सेक्शनवार उपस्थिति",
+                    subtitle = "Class-wise Combined % & Section Quick Jump"
+                )
+                if (analytics.classAggregates.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(DashboardClassFilter.entries) { filter ->
+                            val count = when (filter) {
+                                DashboardClassFilter.ALL -> analytics.classAggregates.size
+                                DashboardClassFilter.MARKED -> analytics.classAggregates.count { it.hasAnyMarked }
+                                DashboardClassFilter.PENDING -> analytics.classAggregates.count { !it.isFullyMarked }
+                                DashboardClassFilter.LOW_ATTENDANCE -> analytics.lowAttendanceClassesCount
+                            }
+                            FilterChip(
+                                selected = classFilter == filter,
+                                onClick = { classFilter = filter },
+                                label = { Text("${filter.label} ($count)") },
+                                modifier = Modifier.testTag("dashboard_filter_${filter.name}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (analytics.classAggregates.isEmpty()) {
+            item {
+                EmptyStateCard(
+                    icon = Icons.Default.School,
+                    title = "अभी कोई विद्यार्थी दर्ज नहीं है",
+                    description = "कक्षावार उपस्थिति चार्ट और PDF रिपोर्ट देखने के लिए पहले विद्यार्थी जोड़ें।",
+                    action = if (permissions.canAddStudent) {
+                        {
+                            Button(
+                                onClick = onAddFirstStudent,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("dashboard_add_first_student")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text("पहला विद्यार्थी जोड़ें")
+                            }
+                        }
+                    } else null
+                )
+            }
+        } else if (filteredClasses.isEmpty()) {
+            item {
+                EmptyStateCard(
+                    icon = Icons.Default.School,
+                    title = "इस श्रेणी में कोई कक्षा नहीं मिली",
+                    description = "सभी कक्षाओं को देखने के लिए ऊपर 'सभी कक्षाएं' फ़िल्टर चुनें।"
+                )
+            }
+        } else {
+            items(
+                items = filteredClasses,
+                key = { it.className }
+            ) { aggregate ->
+                ClassAggregateRowCard(
+                    aggregate = aggregate,
+                    canEdit = permissions.canMarkAttendance || permissions.actingAsPrincipal,
+                    onOpenSection = onOpenClassAttendance
+                )
+            }
+        }
+
+        item { Spacer(Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun SchoolIdentityHeaderCard(
+    schoolName: String,
+    actingAsPrincipal: Boolean,
+    isActualPrincipal: Boolean,
+    previewTeacherMode: Boolean,
+    onToggleTeacherPreview: (Boolean) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Image(
+                painter = painterResource(id = R.drawable.img_school_banner),
+                contentDescription = SCHOOL_FULL_NAME_HI,
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_official_school_banner")
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Brush.linearGradient(listOf(RoyalIndigoDark, RoyalIndigo)))
+                    .padding(16.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            color = SaffronGold,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = if (actingAsPrincipal) "प्राचार्य / एडमिन डैशबोर्ड" else "शिक्षक डैशबोर्ड",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (isActualPrincipal) {
+                            Surface(
+                                color = Color.White.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier
+                                    .clickable { onToggleTeacherPreview(!previewTeacherMode) }
+                                    .testTag("toggle_teacher_preview_chip")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AdminPanelSettings,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = if (previewTeacherMode) "प्रिंसिपल व्यू" else "शिक्षक प्रीव्यू",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.img_school_logo),
+                                contentDescription = "विद्यालय लोगो",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(3.dp)
+                                    .testTag("dashboard_official_school_logo")
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "समेकित कक्षावार उपस्थिति चार्ट एवं विश्लेषण डैशबोर्ड",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverallAttendanceHeroCard(
+    summary: OverallAttendanceSummary,
+    canExportReports: Boolean,
+    onExportAttendancePdf: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(modifier = Modifier.padding(18.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "ओवरऑल उपस्थिति सारांश",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Overall School Attendance (${summary.markedSectionsCount}/${summary.totalSectionsCount} सेक्शन दर्ज)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (canExportReports && summary.totalSectionsCount > 0) {
+                    FilledTonalButton(
+                        onClick = onExportAttendancePdf,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_export_pdf_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PictureAsPdf,
+                            contentDescription = "PDF रिपोर्ट",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("PDF रिपोर्ट", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                AttendanceDonutChart(
+                    presentPercent = summary.presentPercent,
+                    absentPercent = summary.absentPercent,
+                    hasData = summary.totalMarkedStudents > 0,
+                    size = 126.dp
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    KpiRowBadge(
+                        label = "कुल विद्यार्थी (Total)",
+                        value = "${summary.totalEnrolled}",
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        accentColor = MaterialTheme.colorScheme.primary
+                    )
+                    KpiRowBadge(
+                        label = "उपस्थित (Present)",
+                        value = "${summary.totalPresent} (${formatPct(summary.presentPercent)})",
+                        containerColor = EmeraldPresentContainer,
+                        accentColor = EmeraldPresent
+                    )
+                    KpiRowBadge(
+                        label = "अनुपस्थित (Absent/Leave)",
+                        value = "${summary.totalAbsent + summary.totalLeave} (${formatPct(summary.absentPercent)})",
+                        containerColor = CrimsonAbsentContainer,
+                        accentColor = CrimsonAbsent
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnmarkedSectionsAlertCard(
+    summary: OverallAttendanceSummary,
+    actingAsPrincipal: Boolean,
+    onOpenClassAttendance: (className: String, section: String) -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = SaffronContainer)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.WarningAmber,
+                    contentDescription = "अपूर्ण उपस्थिति",
+                    tint = SaffronGold,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${summary.unmarkedSections.size} सेक्शन की उपस्थिति अभी दर्ज नहीं हुई",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = OnSaffronContainer
+                    )
+                    Text(
+                        text = if (actingAsPrincipal)
+                            "यदि शिक्षक ने उपस्थिति नहीं लगाई है, तो आप सीधे यहीं से दर्ज कर सकते हैं:"
+                        else
+                            "नीचे किसी भी कक्षा पर टैप करके दैनिक उपस्थिति दर्ज करें:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = OnSaffronContainer
+                    )
+                }
+            }
+
+            summary.unmarkedSections.take(5).forEach { pending ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text(
+                                text = "कक्षा ${pending.className} - सेक्शन ${pending.section}",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${pending.totalStudents} विद्यार्थी",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Button(
+                            onClick = { onOpenClassAttendance(pending.className, pending.section) },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = SaffronGold),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("direct_mark_${pending.className}_${pending.section}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.EditCalendar,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("सीधे दर्ज करें", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KpiRowBadge(
+    label: String,
+    value: String,
+    containerColor: Color,
+    accentColor: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = accentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = accentColor
+            )
+        }
+    }
+}
+
+private fun formatPct(value: Double): String = String.format(Locale.US, "%.1f%%", value)
+
+@Preview(showBackground = true)
+@Composable
+private fun DashboardScreenPreview() {
+    val dateIso = "2026-11-21"
+    val students = listOf(
+        Student(id = "1", name = "आरव", className = "8", section = "A"),
+        Student(id = "2", name = "प्रिया", className = "8", section = "A"),
+        Student(id = "3", name = "कबीर", className = "10", section = "A")
+    )
+    val records = listOf(
+        AttendanceRecord(
+            id = "r1",
+            dateIso = dateIso,
+            className = "8",
+            section = "A",
+            totalStudents = 20,
+            presentCount = 17,
+            absentCount = 2,
+            leaveCount = 1
+        ),
+        AttendanceRecord(
+            id = "r2",
+            dateIso = dateIso,
+            className = "10",
+            section = "A",
+            totalStudents = 25,
+            presentCount = 15,
+            absentCount = 10,
+            leaveCount = 0
+        )
+    )
+    val analytics = PrincipalAttendanceAggregator.aggregate(dateIso, students, records)
+    val summary = OverallAttendanceSummary(
+        dateIso = dateIso,
+        totalEnrolled = 45,
+        totalMarkedStudents = 45,
+        totalPresent = 32,
+        totalAbsent = 12,
+        totalLeave = 1,
+        markedSectionsCount = 2,
+        totalSectionsCount = 2,
+        classSummaries = analytics.classAggregates.flatMap { it.sections }
+    )
+    SandipaniSchoolTheme {
+        DashboardScreen(
+            schoolName = SCHOOL_FULL_NAME_HI,
+            summary = summary,
+            analytics = analytics,
+            permissions = EffectivePermissions.from(SchoolSettings(), actingAsPrincipal = true),
+            isActualPrincipal = true,
+            previewTeacherMode = false,
+            onSelectDate = {},
+            onPrevDay = {},
+            onNextDay = {},
+            onTodayClick = {},
+            onToggleTeacherPreview = {},
+            onOpenClassAttendance = { _, _ -> },
+            onExportAttendancePdf = {},
+            onAddFirstStudent = {},
+            students = students,
+            attendanceRecords = records
+        )
+    }
+}

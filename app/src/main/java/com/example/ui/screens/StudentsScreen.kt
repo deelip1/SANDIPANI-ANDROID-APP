@@ -1,0 +1,1514 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.DirectionsBus
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.FilterList
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Numbers
+import androidx.compose.material.icons.filled.People
+import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.model.DocumentType
+import com.example.data.model.EduPortalStatus
+import com.example.data.model.EffectivePermissions
+import com.example.data.model.SCHOOL_FULL_NAME_HI
+import com.example.data.model.Student
+import com.example.data.model.StudentDocument
+import com.example.data.model.StudentGender
+import com.example.data.model.TransportMode
+import com.example.data.model.UdiseStatus
+import com.example.ui.components.DirectWhatsAppComposerDialog
+import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.PermissionLockedBanner
+import com.example.ui.components.StudentAvatar
+import com.example.ui.theme.CrimsonAbsent
+import com.example.ui.theme.CrimsonAbsentContainer
+import com.example.ui.theme.EmeraldPresent
+import com.example.ui.theme.EmeraldPresentContainer
+import com.example.ui.theme.SaffronContainer
+import com.example.ui.theme.SaffronGold
+import com.example.util.CommunicationAndLocationHelper
+import com.example.util.MediaStorageHelper
+
+@Composable
+fun StudentsListScreen(
+    allStudents: List<Student>,
+    filteredStudents: List<Student>,
+    searchQuery: String,
+    selectedClass: String,
+    selectedSection: String,
+    onSearchQueryChange: (String) -> Unit,
+    onSelectClass: (String) -> Unit,
+    onSelectSection: (String) -> Unit,
+    onClearFilters: () -> Unit,
+    permissions: EffectivePermissions,
+    onAddStudent: () -> Unit,
+    onBatchImport: () -> Unit = {},
+    onSelectStudent: (Student) -> Unit,
+    modifier: Modifier = Modifier,
+    schoolName: String = SCHOOL_FULL_NAME_HI,
+    classWhatsAppGroups: Map<String, String> = emptyMap(),
+    onOpenClassWhatsAppGroup: (className: String, section: String, defaultMessage: String) -> Unit = { _, _, _ -> },
+    onShowMessage: (String) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val availableClasses = remember(allStudents) {
+        listOf("ALL") + allStudents.map { it.className }.distinct()
+            .sortedWith(compareBy({ it.toIntOrNull() ?: 99 }, { it }))
+    }
+
+    val classCounts = remember(allStudents) {
+        allStudents.groupingBy { it.className }.eachCount()
+    }
+
+    val availableSections = remember(allStudents, selectedClass) {
+        val scoped = if (selectedClass == "ALL") allStudents
+        else allStudents.filter { it.className.equals(selectedClass, ignoreCase = true) }
+        val sections = scoped.map { it.section }.filter { it.isNotBlank() }.distinct().sorted()
+        if (sections.isEmpty()) emptyList() else listOf("ALL") + sections
+    }
+
+    val hasActiveFilter = searchQuery.isNotBlank() || selectedClass != "ALL" || selectedSection != "ALL"
+    val canMessage = permissions.canSendWhatsApp || permissions.actingAsPrincipal
+    val contactReadyCount = remember(allStudents) {
+        allStudents.count { it.mobileNumber.isNotBlank() || it.alternateMobile.isNotBlank() }
+    }
+
+    var isWhatsAppSelectMode by remember { mutableStateOf(false) }
+    val selectedStudentIds = remember { mutableStateListOf<String>() }
+    var composerTargetStudents by remember { mutableStateOf<List<Student>?>(null) }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 12.dp,
+                bottom = if (selectedStudentIds.isNotEmpty()) 148.dp else 88.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Student Management Dashboard Summary Strip
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("student_management_dashboard_summary")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "विद्यार्थी प्रबंधन डैशबोर्ड (Student Dashboard)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "Firestore लाइव सूची • संपर्क • डायरेक्ट WhatsApp व कक्षा ग्रुप",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            DashboardMiniStat("कुल विद्यार्थी", "${allStudents.size}", Modifier.weight(1f))
+                            DashboardMiniStat("कक्षाएं", "${classCounts.size}", Modifier.weight(1f))
+                            DashboardMiniStat("संपर्क उपलब्ध", "$contactReadyCount", Modifier.weight(1f))
+                            DashboardMiniStat("WhatsApp ग्रुप", "${classWhatsAppGroups.count { it.value.isNotBlank() }}", Modifier.weight(1f))
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (canMessage) {
+                                OutlinedButton(
+                                    onClick = {
+                                        isWhatsAppSelectMode = !isWhatsAppSelectMode
+                                        if (!isWhatsAppSelectMode) selectedStudentIds.clear()
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("toggle_whatsapp_select_mode")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isWhatsAppSelectMode) Icons.Default.Close else Icons.Default.CheckBox,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = if (isWhatsAppSelectMode) "चयन बंद करें" else "मल्टी WhatsApp",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val cls = if (selectedClass == "ALL") {
+                                        allStudents.firstOrNull()?.className ?: "8"
+                                    } else {
+                                        selectedClass
+                                    }
+                                    val sec = if (selectedSection == "ALL") "A" else selectedSection
+                                    onOpenClassWhatsAppGroup(
+                                        cls,
+                                        sec,
+                                        "📢 कक्षा $cls-$sec सूचना — $schoolName\n"
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("open_class_whatsapp_group_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Groups,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "कक्षा WhatsApp ग्रुप",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Search Bar (Name, Class, Section, Roll No, Parent, Mobile, IDs, Village, Bus Route)
+            item {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = { Text("नाम, कक्षा, सेक्शन (उदा. 8-A), रोल नं. या मोबाइल खोजें...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = "खोजें") },
+                    trailingIcon = {
+                        if (searchQuery.isNotBlank()) {
+                            IconButton(
+                                onClick = { onSearchQueryChange("") },
+                                modifier = Modifier.testTag("clear_search_query_button")
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "खोज साफ़ करें")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("students_search_input")
+                )
+            }
+
+            // Quick Action Bar: CSV / Excel Batch Import & Add Student
+            if (permissions.canAddStudent) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = onBatchImport,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_batch_import_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.UploadFile,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "CSV / Excel इम्पोर्ट",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = onAddStudent,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("top_add_student_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "नया विद्यार्थी",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Class Filter Chips
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(availableClasses) { cls ->
+                        val count = if (cls == "ALL") allStudents.size else (classCounts[cls] ?: 0)
+                        FilterChip(
+                            selected = selectedClass == cls,
+                            onClick = { onSelectClass(cls) },
+                            label = { Text(if (cls == "ALL") "सभी कक्षाएं ($count)" else "कक्षा $cls ($count)") },
+                            modifier = Modifier.testTag("filter_class_$cls")
+                        )
+                    }
+                }
+            }
+
+            // Section Filter Chips
+            if (availableSections.size > 1) {
+                item {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(availableSections) { sec ->
+                            FilterChip(
+                                selected = selectedSection == sec,
+                                onClick = { onSelectSection(sec) },
+                                label = { Text(if (sec == "ALL") "सभी सेक्शन" else "सेक्शन $sec") },
+                                modifier = Modifier.testTag("filter_section_$sec")
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Active Filter / Match Count Bar
+            if (allStudents.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FilterList,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = if (hasActiveFilter) {
+                                    "${filteredStudents.size} / ${allStudents.size} विद्यार्थी मिले"
+                                } else {
+                                    "कुल ${allStudents.size} विद्यार्थी"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("student_search_results_count")
+                            )
+                        }
+                        if (hasActiveFilter) {
+                            TextButton(
+                                onClick = onClearFilters,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                modifier = Modifier.testTag("clear_student_filters_button")
+                            ) {
+                                Text("फ़िल्टर साफ़ करें")
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (filteredStudents.isEmpty()) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Default.People,
+                        title = if (allStudents.isEmpty()) "कोई विद्यार्थी दर्ज नहीं है" else "खोज के अनुसार कोई विद्यार्थी नहीं मिला",
+                        description = if (allStudents.isEmpty())
+                            "विद्यार्थियों का नाम, रोल नंबर, कक्षा, सेक्शन, आधार, समग्र, फोटो और दस्तावेज़ जोड़ने के लिए नीचे '+' बटन दबाएं।"
+                        else
+                            "कृपया अन्य नाम, कक्षा या सेक्शन फ़िल्टर आज़माएं।",
+                        action = when {
+                            allStudents.isEmpty() && permissions.canAddStudent -> {
+                                {
+                                    Button(
+                                        onClick = onAddStudent,
+                                        modifier = Modifier.testTag("empty_add_student_button")
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = null)
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("नया विद्यार्थी जोड़ें")
+                                    }
+                                }
+                            }
+                            hasActiveFilter -> {
+                                {
+                                    OutlinedButton(
+                                        onClick = onClearFilters,
+                                        modifier = Modifier.testTag("empty_reset_filters_button")
+                                    ) {
+                                        Text("सभी विद्यार्थी दिखाएं (Reset)")
+                                    }
+                                }
+                            }
+                            else -> null
+                        }
+                    )
+                }
+            } else {
+                items(filteredStudents, key = { it.id }) { student ->
+                    val isSelected = selectedStudentIds.contains(student.id)
+                    StudentListCard(
+                        student = student,
+                        isSelectMode = isWhatsAppSelectMode,
+                        isSelected = isSelected,
+                        canSendWhatsApp = canMessage,
+                        onToggleSelect = {
+                            if (isSelected) selectedStudentIds.remove(student.id)
+                            else selectedStudentIds.add(student.id)
+                        },
+                        onClick = {
+                            if (isWhatsAppSelectMode) {
+                                if (isSelected) selectedStudentIds.remove(student.id)
+                                else selectedStudentIds.add(student.id)
+                            } else {
+                                onSelectStudent(student)
+                            }
+                        },
+                        onDirectWhatsApp = { composerTargetStudents = listOf(student) },
+                        onCallStudent = {
+                            val phone = student.mobileNumber.ifBlank { student.alternateMobile }
+                            CommunicationAndLocationHelper.openPhoneDialer(context, phone)
+                                .onFailure { onShowMessage(it.localizedMessage ?: "मान्य मोबाइल नंबर उपलब्ध नहीं है।") }
+                        },
+                        onOpenLocationMap = {
+                            val query = listOf(student.villageName, student.address, "Shajapur, Madhya Pradesh")
+                                .filter { it.isNotBlank() }
+                                .joinToString(", ")
+                            CommunicationAndLocationHelper.openGoogleMapsAddress(context, query)
+                                .onFailure { onShowMessage("Google Maps खोलने में त्रुटि।") }
+                        }
+                    )
+                }
+            }
+        }
+
+        if (isWhatsAppSelectMode && selectedStudentIds.isNotEmpty()) {
+            val selectedObjects = remember(allStudents, selectedStudentIds.size) {
+                allStudents.filter { selectedStudentIds.contains(it.id) }
+            }
+            Surface(
+                tonalElevation = 8.dp,
+                shadowElevation = 10.dp,
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "${selectedObjects.size} चयनित",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Button(
+                        onClick = { composerTargetStudents = selectedObjects },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("send_selected_students_whatsapp_button")
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("WhatsApp संदेश भेजें")
+                    }
+                }
+            }
+        } else if (permissions.canAddStudent) {
+            FloatingActionButton(
+                onClick = onAddStudent,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(18.dp)
+                    .testTag("fab_add_student")
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "नया विद्यार्थी जोड़ें")
+            }
+        }
+    }
+
+    val dialogTargets = composerTargetStudents
+    if (dialogTargets != null) {
+        DirectWhatsAppComposerDialog(
+            selectedStudents = dialogTargets,
+            schoolName = schoolName,
+            onDismiss = { composerTargetStudents = null },
+            onSendToStudent = { stu, text ->
+                val phone = stu.mobileNumber.ifBlank { stu.alternateMobile }
+                CommunicationAndLocationHelper.openWhatsAppChat(context, phone, text)
+                    .onFailure { onShowMessage(it.localizedMessage ?: "WhatsApp खोलने में त्रुटि।") }
+            },
+            onShareToGroup = { text ->
+                CommunicationAndLocationHelper.shareTextToWhatsAppGroup(context, text)
+                    .onFailure { onShowMessage(it.localizedMessage ?: "WhatsApp शेयर विफल।") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DashboardMiniStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun StudentListCard(
+    student: Student,
+    isSelectMode: Boolean = false,
+    isSelected: Boolean = false,
+    canSendWhatsApp: Boolean = false,
+    onToggleSelect: () -> Unit = {},
+    onClick: () -> Unit,
+    onDirectWhatsApp: () -> Unit = {},
+    onCallStudent: () -> Unit = {},
+    onOpenLocationMap: () -> Unit = {}
+) {
+    val missingCount = remember(student) {
+        listOf(
+            student.aadhaarNumber,
+            student.mobileNumber,
+            student.samagraId,
+            student.apaarId,
+            student.email
+        ).count { it.isBlank() }
+    }
+    val hasPhone = student.mobileNumber.isNotBlank() || student.alternateMobile.isNotBlank()
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("student_card_${student.id}"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isSelected) {
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isSelectMode) {
+                    Checkbox(
+                        checked = isSelected,
+                        onCheckedChange = { onToggleSelect() },
+                        modifier = Modifier.testTag("student_select_checkbox_${student.id}")
+                    )
+                    Spacer(Modifier.width(4.dp))
+                }
+                StudentAvatar(
+                    name = student.name,
+                    photoBase64 = student.photoBase64,
+                    size = 52.dp
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = student.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "कक्षा ${student.className}-${student.section}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    if (student.fatherName.isNotBlank() || student.villageName.isNotBlank()) {
+                        Text(
+                            text = listOfNotNull(
+                                student.fatherName.takeIf { it.isNotBlank() }?.let { "पिता: $it" },
+                                student.villageName.takeIf { it.isNotBlank() }
+                            ).joinToString(" • "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (student.rollNo.isNotBlank()) {
+                            MiniChip(Icons.Default.Numbers, "रोल ${student.rollNo}", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
+                        }
+                        if (student.mobileNumber.isNotBlank()) {
+                            MiniChip(Icons.Default.Phone, student.mobileNumber, MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (student.email.isNotBlank()) {
+                            MiniChip(Icons.Default.Email, student.email, MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (student.busRouteNo.isNotBlank()) {
+                            MiniChip(Icons.Default.DirectionsBus, student.busRouteNo, SaffronContainer, SaffronGold)
+                        }
+                        if (student.documentCount > 0) {
+                            MiniChip(Icons.Default.AttachFile, "${student.documentCount} Docs", EmeraldPresentContainer, EmeraldPresent)
+                        }
+                        if (missingCount > 0) {
+                            MiniChip(Icons.Default.Warning, "$missingCount अपूर्ण", CrimsonAbsentContainer, CrimsonAbsent)
+                        }
+                    }
+                }
+            }
+
+            // Quick Contact Action Row (1-tap Direct WhatsApp, Call, Google Maps)
+            if (!isSelectMode && (canSendWhatsApp || hasPhone || student.villageName.isNotBlank())) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (canSendWhatsApp) {
+                        Surface(
+                            onClick = onDirectWhatsApp,
+                            shape = RoundedCornerShape(10.dp),
+                            color = EmeraldPresentContainer,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("student_whatsapp_btn_${student.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "WhatsApp संदेश", tint = EmeraldPresent, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("WhatsApp", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = EmeraldPresent)
+                            }
+                        }
+                    }
+                    if (hasPhone) {
+                        Surface(
+                            onClick = onCallStudent,
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("student_call_btn_${student.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Call, contentDescription = "कॉल करें", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("कॉल", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                    Surface(
+                        onClick = onOpenLocationMap,
+                        shape = RoundedCornerShape(10.dp),
+                        color = SaffronContainer,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("student_maps_btn_${student.id}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Default.LocationOn, contentDescription = "Google Maps", tint = SaffronGold, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Maps", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = SaffronGold)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MiniChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    text: String,
+    bg: Color,
+    fg: Color
+) {
+    Surface(color = bg, shape = RoundedCornerShape(6.dp)) {
+        Row(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(12.dp))
+            Spacer(Modifier.width(3.dp))
+            Text(text = text, style = MaterialTheme.typography.labelSmall, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun StudentDetailScreen(
+    student: Student,
+    documents: List<StudentDocument>,
+    permissions: EffectivePermissions,
+    isBusy: Boolean,
+    onBack: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit,
+    onUploadDocument: (
+        docType: DocumentType,
+        title: String,
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Long,
+        base64: String
+    ) -> Unit,
+    onDeleteDocument: (StudentDocument) -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    BackHandler(onBack = onBack)
+
+    val context = LocalContext.current
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showUploadDialog by remember { mutableStateOf(false) }
+    var previewDocument by remember { mutableStateOf<StudentDocument?>(null) }
+    val allowedUploadDocTypes = remember(permissions.restrictedDocTypes, permissions.actingAsPrincipal) {
+        DocumentType.entries.filter { permissions.canAccessDocType(it.name) }
+    }
+    var selectedDocType by remember(allowedUploadDocTypes) {
+        mutableStateOf(allowedUploadDocTypes.firstOrNull() ?: DocumentType.OTHER)
+    }
+    var customDocTitle by remember(selectedDocType) { mutableStateOf(selectedDocType.hindiLabel) }
+
+    val handlePickedUri: (android.net.Uri?) -> Unit = { uri ->
+        if (uri != null) {
+            MediaStorageHelper.processDocumentForUpload(context, uri)
+                .onSuccess { processed ->
+                    showUploadDialog = false
+                    onUploadDocument(
+                        selectedDocType,
+                        customDocTitle.ifBlank { selectedDocType.hindiLabel },
+                        processed.fileName,
+                        processed.mimeType,
+                        processed.sizeBytes,
+                        processed.base64Content
+                    )
+                }
+                .onFailure { err ->
+                    onShowMessage(err.localizedMessage ?: "दस्तावेज़ प्रोसेस करने में त्रुटि")
+                }
+        }
+    }
+
+    val photoDocPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia(),
+        onResult = handlePickedUri
+    )
+    val fileDocPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+        onResult = handlePickedUri
+    )
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = student.name,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("detail_back_button")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "वापस जाएं")
+                    }
+                },
+                actions = {
+                    if (permissions.canEditAnyStudentField) {
+                        IconButton(onClick = onEdit, modifier = Modifier.testTag("detail_edit_button")) {
+                            Icon(Icons.Default.Edit, contentDescription = "संपादित करें")
+                        }
+                    }
+                    if (permissions.canDeleteStudent) {
+                        IconButton(onClick = { showDeleteConfirm = true }, modifier = Modifier.testTag("detail_delete_button")) {
+                            Icon(Icons.Default.Delete, contentDescription = "हटाएं", tint = CrimsonAbsent)
+                        }
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // Profile Hero Header
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        StudentAvatar(
+                            name = student.name,
+                            photoBase64 = student.photoBase64,
+                            size = 74.dp
+                        )
+                        Spacer(Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = student.name,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "कक्षा ${student.className} - सेक्शन ${student.section}" +
+                                    if (student.rollNo.isNotBlank()) " • रोल नं. ${student.rollNo}" else "",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (student.scholarNo.isNotBlank()) {
+                                Text(
+                                    text = "स्कॉलर क्र.: ${student.scholarNo}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                            if (student.bloodGroup.isNotBlank()) {
+                                Surface(
+                                    color = CrimsonAbsentContainer,
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = "ब्लड ग्रुप: ${student.bloodGroup}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CrimsonAbsent,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick Direct Communication Bar (WhatsApp, Call, Google Maps)
+            item {
+                val phone = student.mobileNumber.ifBlank { student.alternateMobile }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (permissions.canSendWhatsApp || permissions.actingAsPrincipal) {
+                        Button(
+                            onClick = {
+                                val msg = "नमस्ते ${student.fatherName.ifBlank { student.name }} जी, $SCHOOL_FULL_NAME_HI की ओर से कक्षा ${student.className}-${student.section} के विद्यार्थी ${student.name} के संबंध में संदेश।"
+                                CommunicationAndLocationHelper.openWhatsAppChat(context, phone, msg)
+                                    .onFailure { onShowMessage(it.localizedMessage ?: "मान्य मोबाइल नंबर दर्ज करें।") }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPresent),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("detail_whatsapp_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(5.dp))
+                            Text("WhatsApp", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            CommunicationAndLocationHelper.openPhoneDialer(context, phone)
+                                .onFailure { onShowMessage(it.localizedMessage ?: "मान्य मोबाइल नंबर उपलब्ध नहीं है।") }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("detail_call_button")
+                    ) {
+                        Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("कॉल", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val query = listOf(student.villageName, student.address, "Shajapur, Madhya Pradesh")
+                                .filter { it.isNotBlank() }
+                                .joinToString(", ")
+                            CommunicationAndLocationHelper.openGoogleMapsAddress(context, query)
+                                .onFailure { onShowMessage("Google Maps खोलने में त्रुटि।") }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("detail_maps_button")
+                    ) {
+                        Icon(Icons.Default.LocationOn, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text("Maps", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            if (!permissions.canEditAnyStudentField && !permissions.canDeleteStudent) {
+                item {
+                    PermissionLockedBanner(
+                        "प्रिंसिपल / एडमिन द्वारा आपकी भूमिका के लिए विद्यार्थी रिकॉर्ड Edit / Delete अनुमति बंद की गई है।"
+                    )
+                }
+            }
+
+            // Personal & Family Info
+            item {
+                DetailSectionCard(
+                    title = "व्यक्तिगत एवं पारिवारिक जानकारी (Basic Info)",
+                    rows = listOf(
+                        "पिता का नाम" to student.fatherName,
+                        "माता का नाम" to student.motherName,
+                        "जन्म तिथि (DOB)" to student.dateOfBirth,
+                        "लिंग (Gender)" to StudentGender.safeValueOf(student.gender).hindiLabel,
+                        "वर्ग (Category)" to student.category,
+                        "ब्लड ग्रुप" to student.bloodGroup
+                    )
+                )
+            }
+
+            // Parents Photo (if uploaded)
+            if (student.parentsPhotoBase64.isNotBlank()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            StudentAvatar(
+                                name = student.fatherName.ifBlank { "P" },
+                                photoBase64 = student.parentsPhotoBase64,
+                                size = 56.dp
+                            )
+                            Column {
+                                Text(
+                                    text = "माता-पिता फोटो (Parents Photo)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = listOf(student.fatherName, student.motherName)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(" / ")
+                                        .ifBlank { "अपलोड किया गया" },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Government IDs & Portal Status
+            item {
+                DetailSectionCard(
+                    title = "सरकारी पहचान एवं पोर्टल स्थिति (Gov IDs & Portals)",
+                    rows = listOf(
+                        "आधार नंबर (Aadhaar)" to student.aadhaarNumber,
+                        "समग्र आईडी (Samagra ID)" to student.samagraId,
+                        "अपार / आहार आईडी (APAAR / Ahaar)" to student.apaarId,
+                        "पेन नंबर (PEN Number)" to student.penNumber,
+                        "UDISE+ स्थिति" to UdiseStatus.safeValueOf(student.udiseStatus).hindiLabel,
+                        "एजुकेशन पोर्टल 3.0" to EduPortalStatus.safeValueOf(student.eduPortalStatus).hindiLabel
+                    )
+                )
+            }
+
+            // Contact & Address
+            item {
+                DetailSectionCard(
+                    title = "संपर्क एवं पता (Contact & Address)",
+                    rows = listOf(
+                        "मोबाइल नंबर" to student.mobileNumber,
+                        "वैकल्पिक मोबाइल" to student.alternateMobile,
+                        "ईमेल आईडी" to student.email,
+                        "गांव का नाम" to student.villageName,
+                        "पूरा पता" to student.address
+                    )
+                )
+            }
+
+            // Academic & Transport
+            item {
+                DetailSectionCard(
+                    title = "परिवहन एवं पूर्व विद्यालय (Transport & Academic)",
+                    rows = listOf(
+                        "परिवहन माध्यम" to TransportMode.safeValueOf(student.transportMode).hindiLabel,
+                        "बस रूट क्रमांक" to student.busRouteNo,
+                        "प्रीवियस स्कूल डिटेल" to student.previousSchool
+                    )
+                )
+            }
+
+            // Secure Documents Vault
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "सुरक्षित दस्तावेज़ वॉल्ट (Documents Vault)",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "आधार कार्ड, पिछली मार्कशीट, समग्र कार्ड आदि (${documents.size})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (permissions.canUploadDocuments && allowedUploadDocTypes.isNotEmpty()) {
+                                Button(
+                                    onClick = { showUploadDialog = true },
+                                    enabled = !isBusy,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    modifier = Modifier.testTag("upload_document_button")
+                                ) {
+                                    Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("अपलोड", style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+
+                        if (!permissions.canViewDocuments) {
+                            PermissionLockedBanner(
+                                "Firestore सुरक्षा नीति: आपकी भूमिका (${permissions.activeRole.englishLabel}) के लिए विद्यार्थी दस्तावेज़ देखने की अनुमति बंद है।"
+                            )
+                        } else {
+                            if (!permissions.canUploadDocuments) {
+                                PermissionLockedBanner(
+                                    "Firestore सुरक्षा नीति: आपकी भूमिका (${permissions.activeRole.englishLabel}) के लिए दस्तावेज़ अपलोड की अनुमति बंद है।"
+                                )
+                            }
+                            if (permissions.restrictedDocTypes.isNotEmpty() && !permissions.actingAsPrincipal) {
+                                val blockedLabels = permissions.restrictedDocTypes.joinToString(", ") {
+                                    DocumentType.safeValueOf(it).hindiLabel
+                                }
+                                Surface(
+                                    color = SaffronContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "प्रतिबंधित श्रेणियां (Admin Lock): $blockedLabels",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SaffronGold,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+
+                            if (documents.isEmpty()) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "अभी कोई अनुमत दस्तावेज़ उपलब्ध नहीं है।",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(14.dp)
+                                    )
+                                }
+                            } else {
+                                documents.forEach { doc ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                if (doc.mimeType.startsWith("image/")) {
+                                                    previewDocument = doc
+                                                } else {
+                                                    MediaStorageHelper.openStoredDocument(context, doc)
+                                                        .onFailure { err ->
+                                                            onShowMessage(err.localizedMessage ?: "दस्तावेज़ खोलने में त्रुटि")
+                                                        }
+                                                }
+                                            }
+                                            .testTag("student_doc_${doc.id}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (doc.mimeType.startsWith("image/")) Icons.Default.Image else Icons.Default.Description,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
+                                            Spacer(Modifier.width(10.dp))
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = doc.title.ifBlank { DocumentType.safeValueOf(doc.docType).hindiLabel },
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                Text(
+                                                    text = "${DocumentType.safeValueOf(doc.docType).englishLabel} • ${(doc.fileSizeBytes / 1024).coerceAtLeast(1)} KB",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = {
+                                                    if (doc.mimeType.startsWith("image/")) {
+                                                        previewDocument = doc
+                                                    } else {
+                                                        MediaStorageHelper.openStoredDocument(context, doc)
+                                                            .onFailure { onShowMessage("दस्तावेज़ खोलने के लिए उपयुक्त ऐप नहीं मिला।") }
+                                                    }
+                                                }
+                                            ) {
+                                                Icon(Icons.Default.FolderOpen, contentDescription = "दस्तावेज़ देखें")
+                                            }
+                                            if (permissions.canDeleteDocuments && permissions.canAccessDocType(doc.docType)) {
+                                                IconButton(onClick = { onDeleteDocument(doc) }) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "दस्तावेज़ हटाएं", tint = CrimsonAbsent)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showUploadDialog) {
+        AlertDialog(
+            onDismissRequest = { showUploadDialog = false },
+            title = { Text("दस्तावेज़ अपलोड करें (Upload Document)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "दस्तावेज़ का प्रकार चुनें:",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        allowedUploadDocTypes.forEach { dt ->
+                            FilterChip(
+                                selected = selectedDocType == dt,
+                                onClick = {
+                                    selectedDocType = dt
+                                    customDocTitle = dt.hindiLabel
+                                },
+                                label = { Text(dt.hindiLabel, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = customDocTitle,
+                        onValueChange = { customDocTitle = it },
+                        label = { Text("दस्तावेज़ शीर्षक (Title)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                photoDocPicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("pick_doc_image_button")
+                        ) {
+                            Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("गैलरी फोटो", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Button(
+                            onClick = {
+                                fileDocPicker.launch(arrayOf("application/pdf", "image/*"))
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("pick_doc_pdf_button")
+                        ) {
+                            Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("PDF / फ़ाइल", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showUploadDialog = false }) { Text("बंद करें") }
+            }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("विद्यार्थी रिकॉर्ड हटाएं?") },
+            text = { Text("क्या आप '${student.name}' का रिकॉर्ड स्थायी रूप से हटाना चाहते हैं?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = CrimsonAbsent)
+                ) { Text("हटाएं (Delete)") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("रद्द करें") }
+            }
+        )
+    }
+
+    val previewing = previewDocument
+    if (previewing != null) {
+        val docBitmap = remember(previewing.contentBase64) {
+            MediaStorageHelper.decodeBase64ToImageBitmap(previewing.contentBase64)
+        }
+        AlertDialog(
+            onDismissRequest = { previewDocument = null },
+            title = { Text(previewing.title.ifBlank { DocumentType.safeValueOf(previewing.docType).hindiLabel }) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (docBitmap != null) {
+                        Image(
+                            bitmap = docBitmap,
+                            contentDescription = previewing.title,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(300.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                    } else {
+                        Text("इमेज प्रीव्यू लोड नहीं हो सका।")
+                    }
+                    Text(
+                        text = "${previewing.fileName} • ${(previewing.fileSizeBytes / 1024).coerceAtLeast(1)} KB",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        MediaStorageHelper.openStoredDocument(context, previewing)
+                            .onFailure { onShowMessage("दस्तावेज़ खोलने के लिए उपयुक्त ऐप नहीं मिला।") }
+                    }
+                ) { Text("बाहर खोलें") }
+            },
+            dismissButton = {
+                TextButton(onClick = { previewDocument = null }) { Text("बंद करें") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DetailSectionCard(
+    title: String,
+    rows: List<Pair<String, String>>
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+            HorizontalDivider()
+            rows.forEach { (label, value) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(0.45f)
+                    )
+                    Text(
+                        text = value.ifBlank { "दर्ज नहीं (Missing)" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (value.isNotBlank()) FontWeight.Medium else FontWeight.SemiBold,
+                        color = if (value.isNotBlank()) MaterialTheme.colorScheme.onSurface else CrimsonAbsent,
+                        modifier = Modifier.weight(0.55f)
+                    )
+                }
+            }
+        }
+    }
+}

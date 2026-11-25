@@ -1,0 +1,1221 @@
+package com.example.ui.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.auth.AuthRolePolicy
+import com.example.auth.LoginPortalChoice
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.AttendanceStatus
+import com.example.data.model.BusBoardingStatus
+import com.example.data.model.BusLiveLocation
+import com.example.data.model.BusRoute
+import com.example.data.model.BusTripType
+import com.example.data.model.ClassSectionAttendanceSummary
+import com.example.data.model.EffectivePermissions
+import com.example.data.model.LocationCheckIn
+import com.example.data.model.MissingFieldFilter
+import com.example.data.model.MissingInfoScanReport
+import com.example.data.model.OverallAttendanceSummary
+import com.example.data.model.PrincipalDashboardAnalytics
+import com.example.data.model.SchoolSettings
+import com.example.data.model.StaffProfile
+import com.example.data.model.StaffRole
+import com.example.data.model.Student
+import com.example.data.model.StudentDocument
+import com.example.data.model.TransportAttendanceRecord
+import com.example.data.repository.FirestoreStudentRepository
+import com.example.data.repository.PrincipalAttendanceAggregator
+import com.example.data.repository.SchoolRepository
+import com.example.data.repository.StudentMissingInfoScanner
+import com.example.util.BirthdayCelebrant
+import com.example.util.BirthdayHelper
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+sealed interface UiState<out T> {
+    data object Loading : UiState<Nothing>
+    data class Success<T>(val data: T) : UiState<T>
+    data class Error(val message: String) : UiState<Nothing>
+}
+
+data class PendingDocumentUpload(
+    val docType: String,
+    val title: String,
+    val fileName: String,
+    val mimeType: String,
+    val fileSizeBytes: Long,
+    val base64Content: String
+)
+
+class SchoolViewModel(
+    private val repository: SchoolRepository,
+    val currentUserId: String,
+    private val initialPortal: LoginPortalChoice = LoginPortalChoice.ADMIN_PRINCIPAL
+) : ViewModel() {
+
+    private val _selectedDateIso = MutableStateFlow(todayIso())
+    val selectedDateIso: StateFlow<String> = _selectedDateIso.asStateFlow()
+
+    // Allows Principal/Admin to test Teacher, Staff, Driver/Conductor, or Student/Parent views live
+    private val _previewRoleOverride = MutableStateFlow<StaffRole?>(
+        when (initialPortal) {
+            LoginPortalChoice.TEACHER -> StaffRole.TEACHER
+            LoginPortalChoice.STUDENT_PARENT -> StaffRole.PARENT
+            LoginPortalChoice.TRANSPORT_CREW -> StaffRole.CONDUCTOR
+            LoginPortalChoice.ADMIN_PRINCIPAL -> null
+        }
+    )
+    val previewRoleOverride: StateFlow<StaffRole?> = _previewRoleOverride.asStateFlow()
+
+    val previewTeacherMode: StateFlow<Boolean> = _previewRoleOverride
+        .map { it == StaffRole.TEACHER }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), initialPortal == LoginPortalChoice.TEACHER)
+
+    private val _initializedProfile = MutableStateFlow<StaffProfile?>(null)
+
+    private val _roleAccessNotice = MutableStateFlow<String?>(null)
+    val roleAccessNotice: StateFlow<String?> = _roleAccessNotice.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _workspaceReady = MutableStateFlow(false)
+    val workspaceReady: StateFlow<Boolean> = _workspaceReady.asStateFlow()
+
+    private val _studentSearchQuery = MutableStateFlow("")
+    val studentSearchQuery: StateFlow<String> = _studentSearchQuery.asStateFlow()
+
+    private val _selectedStudentClassFilter = MutableStateFlow("ALL")
+    val selectedStudentClassFilter: StateFlow<String> = _selectedStudentClassFilter.asStateFlow()
+
+    private val _selectedStudentSectionFilter = MutableStateFlow("ALL")
+    val selectedStudentSectionFilter: StateFlow<String> = _selectedStudentSectionFilter.asStateFlow()
+
+    private val _isScanningMissingInfo = MutableStateFlow(false)
+    val isScanningMissingInfo: StateFlow<Boolean> = _isScanningMissingInfo.asStateFlow()
+
+    private val _lastFirestoreScanReport = MutableStateFlow<MissingInfoScanReport?>(null)
+
+    init {
+        initializeWorkspace()
+    }
+
+    fun initializeWorkspace() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = withTimeoutOrNull(4_000L) {
+                repository.ensureWorkspaceInitialized()
+            }
+            if (result == null) {
+                Log.w(TAG, "Workspace init timed out; proceeding with live Firestore listeners")
+            } else {
+                result.onSuccess { profile ->
+                    _initializedProfile.value = profile
+                    applyLoginPortalChoiceInternal(
+                        authoritativeRole = StaffRole.safeValueOf(profile.role),
+                        portal = initialPortal
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = "वर्कस्पेस सेटअप त्रुटि: ${err.localizedMessage ?: "अज्ञात त्रुटि"}"
+                }
+            }
+            _workspaceReady.value = true
+            _isBusy.value = false
+        }
+    }
+
+    private fun applyLoginPortalChoiceInternal(
+        authoritativeRole: StaffRole,
+        portal: LoginPortalChoice
+    ) {
+        val decision = AuthRolePolicy.evaluateLoginAccess(
+            authoritativeRole = authoritativeRole,
+            requestedPortal = portal
+        )
+        _previewRoleOverride.value = decision.previewRoleOverride
+        if (decision.accessDeniedReason != null) {
+            _roleAccessNotice.value = decision.accessDeniedReason
+            _statusMessage.value = decision.accessDeniedReason
+        } else if (decision.previewRoleOverride != null) {
+            _roleAccessNotice.value = null
+            _statusMessage.value = "${decision.previewRoleOverride.hindiLabel} प्रीव्यू मोड सक्रिय है — प्रिंसिपल सेटिंग्स के अनुसार अनुमतियां लागू हैं।"
+        } else {
+            _roleAccessNotice.value = null
+        }
+    }
+
+    fun dismissRoleAccessNotice() {
+        _roleAccessNotice.value = null
+    }
+
+    val staffProfileState: StateFlow<UiState<StaffProfile?>> =
+        repository.observeStaffProfile(currentUserId)
+            .map<StaffProfile?, UiState<StaffProfile?>> { UiState.Success(it) }
+            .catch { emit(handleStreamError("staffProfile", it)) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val settingsState: StateFlow<UiState<SchoolSettings>> =
+        repository.observeSchoolSettings(currentUserId)
+            .map<SchoolSettings?, UiState<SchoolSettings>> {
+                UiState.Success(it ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId)))
+            }
+            .catch { emit(handleStreamError("settings", it)) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val studentsState: StateFlow<UiState<List<Student>>> =
+        repository.observeStudents(currentUserId)
+            .map<List<Student>, UiState<List<Student>>> { UiState.Success(it) }
+            .catch { emit(handleStreamError("students", it)) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val attendanceState: StateFlow<UiState<List<AttendanceRecord>>> =
+        repository.observeAttendanceRecords(currentUserId)
+            .map<List<AttendanceRecord>, UiState<List<AttendanceRecord>>> { UiState.Success(it) }
+            .catch { emit(handleStreamError("attendance", it)) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val documentsState: StateFlow<UiState<List<StudentDocument>>> =
+        repository.observeDocuments(currentUserId)
+            .map<List<StudentDocument>, UiState<List<StudentDocument>>> { UiState.Success(it) }
+            .catch { emit(handleStreamError("documents", it)) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val locationCheckInsState: StateFlow<UiState<List<LocationCheckIn>>> =
+        repository.observeLocationCheckIns(currentUserId)
+            .map<List<LocationCheckIn>, UiState<List<LocationCheckIn>>> { UiState.Success(it) }
+            .catch { emit(handleStreamError("location_checkins", it)) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val busRoutesState: StateFlow<UiState<List<BusRoute>>> =
+        repository.observeBusRoutes(currentUserId)
+            .map<List<BusRoute>, UiState<List<BusRoute>>> { UiState.Success(it) }
+            .catch { emit(handleStreamError("bus_routes", it)) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val transportAttendanceState: StateFlow<UiState<List<TransportAttendanceRecord>>> =
+        repository.observeTransportAttendance(currentUserId)
+            .map<List<TransportAttendanceRecord>, UiState<List<TransportAttendanceRecord>>> { UiState.Success(it) }
+            .catch { emit(handleStreamError("transport_attendance", it)) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    val busLiveLocationsState: StateFlow<UiState<List<BusLiveLocation>>> =
+        repository.observeBusLiveLocations(currentUserId)
+            .map<List<BusLiveLocation>, UiState<List<BusLiveLocation>>> { UiState.Success(it) }
+            .catch { emit(handleStreamError("bus_live_locations", it)) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val schoolStaffState: StateFlow<List<StaffProfile>> =
+        settingsState
+            .map { ((it as? UiState.Success)?.data?.ownerId).orEmpty().ifBlank { currentUserId } }
+            .flatMapLatest { ownerId ->
+                repository.observeSchoolStaffProfiles(currentUserId, ownerId)
+            }
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val birthdayCelebrants: StateFlow<List<BirthdayCelebrant>> =
+        combine(studentsState, schoolStaffState) { stuState, staffList ->
+            val students = (stuState as? UiState.Success)?.data.orEmpty()
+            BirthdayHelper.findBirthdayCelebrants(
+                students = students,
+                staffMembers = staffList
+            )
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val todaysBirthdays: StateFlow<List<BirthdayCelebrant>> =
+        birthdayCelebrants
+            .map { list -> list.filter { it.isToday } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val currentStaffRole: StateFlow<StaffRole> = combine(
+        staffProfileState,
+        _initializedProfile,
+        settingsState
+    ) { profState, initProf, setState ->
+        val profile = (profState as? UiState.Success)?.data ?: initProf
+        val settings = (setState as? UiState.Success)?.data
+        val mappedRole = settings?.roleByUid?.get(currentUserId)?.let { StaffRole.safeValueOf(it) }
+        when {
+            settings?.ownerId == currentUserId -> StaffRole.PRINCIPAL
+            mappedRole != null -> mappedRole
+            profile != null -> StaffRole.safeValueOf(profile.role)
+            else -> StaffRole.TEACHER
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), StaffRole.TEACHER)
+
+    val effectiveRole: StateFlow<StaffRole> = combine(
+        currentStaffRole,
+        _previewRoleOverride
+    ) { authoritative, preview ->
+        FirestoreStudentRepository.resolveEffectiveRole(authoritative, preview)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), StaffRole.TEACHER)
+
+    val isActualPrincipal: StateFlow<Boolean> = combine(
+        currentStaffRole,
+        _initializedProfile,
+        settingsState
+    ) { role, initProf, setState ->
+        val settings = (setState as? UiState.Success)?.data
+        role.isAdminOrPrincipal ||
+            initProf?.ownerId == currentUserId ||
+            settings?.ownerId == currentUserId
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), false)
+
+    val effectivePermissions: StateFlow<EffectivePermissions> =
+        combine(settingsState, effectiveRole) { setState, role ->
+            val settings = (setState as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            EffectivePermissions.from(settings, role)
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            EffectivePermissions.from(SchoolSettings(), StaffRole.TEACHER)
+        )
+
+    val accessibleDocuments: StateFlow<List<StudentDocument>> =
+        combine(documentsState, effectivePermissions) { docState, perms ->
+            if (!perms.canViewDocuments) {
+                emptyList()
+            } else {
+                (docState as? UiState.Success)?.data.orEmpty()
+                    .filter { perms.canAccessDocType(it.docType) }
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val accessibleBusRoutes: StateFlow<List<BusRoute>> =
+        combine(busRoutesState, effectiveRole, isActualPrincipal) { routeState, role, actualPrincipal ->
+            val allRoutes = (routeState as? UiState.Success)?.data.orEmpty()
+            if (role.isTransportCrew && !actualPrincipal) {
+                // Driver & Conductor strictly see only routes assigned to their UID
+                allRoutes.filter {
+                    it.driverUid.equals(currentUserId, ignoreCase = false) ||
+                        it.conductorUid.equals(currentUserId, ignoreCase = false)
+                }
+            } else if (role.isTransportCrew && actualPrincipal) {
+                // Principal previewing Driver/Conductor mode sees assigned routes or all routes for testing
+                val assigned = allRoutes.filter {
+                    it.driverUid == currentUserId || it.conductorUid == currentUserId
+                }
+                assigned.ifEmpty { allRoutes }
+            } else {
+                allRoutes
+            }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val overallAttendanceSummary: StateFlow<OverallAttendanceSummary> =
+        combine(studentsState, attendanceState, _selectedDateIso) { stuState, attState, dateIso ->
+            val students = (stuState as? UiState.Success)?.data.orEmpty()
+            val records = (attState as? UiState.Success)?.data.orEmpty()
+                .filter { it.dateIso == dateIso }
+            computeAttendanceSummary(dateIso, students, records)
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            OverallAttendanceSummary(todayIso(), 0, 0, 0, 0, 0, 0, 0, emptyList())
+        )
+
+    val principalDashboardAnalytics: StateFlow<PrincipalDashboardAnalytics> =
+        combine(studentsState, attendanceState, _selectedDateIso) { stuState, attState, dateIso ->
+            val students = (stuState as? UiState.Success)?.data.orEmpty()
+            val allRecords = (attState as? UiState.Success)?.data.orEmpty()
+            PrincipalAttendanceAggregator.aggregate(
+                dateIso = dateIso,
+                students = students,
+                allAttendanceRecords = allRecords
+            )
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            PrincipalDashboardAnalytics(dateIso = todayIso())
+        )
+
+    val missingInfoReport: StateFlow<MissingInfoScanReport> =
+        combine(studentsState, _lastFirestoreScanReport) { state, explicitScan ->
+            val students = (state as? UiState.Success)?.data
+            if (students != null) {
+                val scannedAt = explicitScan?.scannedAtMillis?.takeIf { it > 0L }
+                    ?: System.currentTimeMillis()
+                StudentMissingInfoScanner.analyze(students, scannedAtMillis = scannedAt)
+            } else {
+                explicitScan ?: MissingInfoScanReport()
+            }
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            MissingInfoScanReport()
+        )
+
+    val missingDataCounts: StateFlow<Map<MissingFieldFilter, Int>> =
+        missingInfoReport.map { it.fieldCounts }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
+
+    val filteredStudents: StateFlow<List<Student>> = combine(
+        studentsState,
+        _studentSearchQuery,
+        _selectedStudentClassFilter,
+        _selectedStudentSectionFilter
+    ) { stuState, query, classFilter, sectionFilter ->
+        val students = (stuState as? UiState.Success)?.data.orEmpty()
+        students.filter { student ->
+            FirestoreStudentRepository.matchesSearchCriteria(
+                student = student,
+                query = query,
+                className = classFilter,
+                section = sectionFilter
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    fun updateStudentSearchQuery(query: String) {
+        _studentSearchQuery.value = query
+    }
+
+    fun selectStudentClassFilter(className: String) {
+        _selectedStudentClassFilter.value = className
+        // Reset section filter when switching class if current section might not apply
+        if (className == "ALL") {
+            _selectedStudentSectionFilter.value = "ALL"
+        }
+    }
+
+    fun selectStudentSectionFilter(section: String) {
+        _selectedStudentSectionFilter.value = section
+    }
+
+    fun clearStudentFilters() {
+        _studentSearchQuery.value = ""
+        _selectedStudentClassFilter.value = "ALL"
+        _selectedStudentSectionFilter.value = "ALL"
+    }
+
+    fun setSelectedDate(dateIso: String) {
+        _selectedDateIso.value = dateIso
+    }
+
+    fun shiftSelectedDate(deltaDays: Int) {
+        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val cal = Calendar.getInstance()
+        runCatching { sdf.parse(_selectedDateIso.value) }.getOrNull()?.let { cal.time = it }
+        cal.add(Calendar.DAY_OF_MONTH, deltaDays)
+        _selectedDateIso.value = sdf.format(cal.time)
+    }
+
+    fun setTodayDate() {
+        _selectedDateIso.value = todayIso()
+    }
+
+    fun setPreviewRole(role: StaffRole?) {
+        _previewRoleOverride.value = role
+    }
+
+    fun toggleTeacherPreview(enabled: Boolean) {
+        _previewRoleOverride.value = if (enabled) StaffRole.TEACHER else null
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    fun showMessage(msg: String) {
+        _statusMessage.value = msg
+    }
+
+    /**
+     * Explicitly scans the Firestore `students` collection for missing critical information
+     * (Aadhaar number, mobile number, Samagra ID, etc.) and reports the live scan summary.
+     */
+    fun scanMissingInfoFromFirestore() {
+        viewModelScope.launch {
+            _isScanningMissingInfo.value = true
+            val res = repository.scanStudentsMissingInfo(currentUserId)
+            _isScanningMissingInfo.value = false
+            res.onSuccess { report ->
+                _lastFirestoreScanReport.value = report
+                _statusMessage.value = if (report.totalScanned == 0) {
+                    "Firestore स्कैन पूर्ण: अभी कोई विद्यार्थी रिकॉर्ड दर्ज नहीं है।"
+                } else if (report.studentsWithCriticalMissing == 0) {
+                    "Firestore स्कैन पूर्ण (${report.totalScanned} विद्यार्थी): सभी ज़रूरी जानकारी पूर्ण हैं!"
+                } else {
+                    "Firestore स्कैन पूर्ण: ${report.totalScanned} में से ${report.studentsWithCriticalMissing} विद्यार्थियों में ज़रूरी जानकारी अधूरी है।"
+                }
+            }.onFailure { err ->
+                _statusMessage.value = "Firestore स्कैन विफल: ${err.localizedMessage ?: "कृपया नेटवर्क जांचें"}"
+            }
+        }
+    }
+
+    // --- ACTIONS ---
+
+    fun createStudent(
+        student: Student,
+        pendingDocuments: List<PendingDocumentUpload> = emptyList(),
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.canAddStudent) {
+                _statusMessage.value = "प्रिंसिपल द्वारा नया विद्यार्थी जोड़ने की अनुमति बंद है।"
+                onComplete(false)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            _isBusy.value = true
+            val res = repository.createStudent(student, settings.ownerId, settings.authorizedUids)
+            res.onSuccess { newId ->
+                val createdStudent = student.copy(
+                    id = newId,
+                    ownerId = settings.ownerId,
+                    authorizedUids = (settings.authorizedUids + settings.ownerId + currentUserId).distinct()
+                )
+                var docFailures = 0
+                if (perms.canUploadDocuments) {
+                    pendingDocuments.forEach { doc ->
+                        if (perms.canAccessDocType(doc.docType)) {
+                            val docRes = repository.uploadStudentDocument(
+                                student = createdStudent,
+                                docType = doc.docType,
+                                title = doc.title,
+                                fileName = doc.fileName,
+                                mimeType = doc.mimeType,
+                                fileSizeBytes = doc.fileSizeBytes,
+                                contentBase64 = doc.base64Content
+                            )
+                            if (docRes.isFailure) docFailures++
+                        } else {
+                            docFailures++
+                        }
+                    }
+                }
+                _isBusy.value = false
+                _statusMessage.value = if (docFailures == 0) {
+                    if (pendingDocuments.isNotEmpty())
+                        "विद्यार्थी '${student.name}' एवं ${pendingDocuments.size} दस्तावेज़ सुरक्षित सेव किए गए।"
+                    else
+                        "विद्यार्थी '${student.name}' सफलतापूर्वक जोड़ा गया।"
+                } else {
+                    "विद्यार्थी सेव हुआ, परंतु $docFailures दस्तावेज़ अपलोड नहीं हो सके।"
+                }
+                onComplete(true)
+            }.onFailure { err ->
+                _isBusy.value = false
+                _statusMessage.value = "त्रुटि: ${err.localizedMessage ?: "विद्यार्थी सेव नहीं हो सका"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun importStudentsBatch(
+        students: List<Student>,
+        onComplete: (Boolean, Int) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.canAddStudent) {
+                _statusMessage.value = "प्रिंसिपल द्वारा नए विद्यार्थी इम्पोर्ट करने की अनुमति बंद है।"
+                onComplete(false, 0)
+                return@launch
+            }
+            if (students.isEmpty()) {
+                _statusMessage.value = "इम्पोर्ट करने के लिए कोई मान्य विद्यार्थी रिकॉर्ड नहीं है।"
+                onComplete(false, 0)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            _isBusy.value = true
+            val res = repository.importStudentsBatch(students, settings.ownerId, settings.authorizedUids)
+            _isBusy.value = false
+            res.onSuccess { count ->
+                _statusMessage.value = "सफलतापूर्वक $count विद्यार्थी Firestore में इम्पोर्ट किए गए।"
+                onComplete(true, count)
+            }.onFailure { err ->
+                _statusMessage.value = "बल्क इम्पोर्ट विफल: ${err.localizedMessage ?: "त्रुटि"}"
+                onComplete(false, 0)
+            }
+        }
+    }
+
+    fun updateStudent(
+        existing: Student,
+        updated: Student,
+        pendingDocuments: List<PendingDocumentUpload> = emptyList(),
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            if (!effectivePermissions.value.canEditAnyStudentField) {
+                _statusMessage.value = "प्रिंसिपल / एडमिन द्वारा आपकी भूमिका के लिए विद्यार्थी रिकॉर्ड एडिट करने की अनुमति बंद है।"
+                onComplete(false)
+                return@launch
+            }
+            val roleOverride = _previewRoleOverride.value
+            _isBusy.value = true
+            val res = repository.updateStudent(existing, updated, roleOverride)
+            res.onSuccess {
+                var docFailures = 0
+                val currentPerms = effectivePermissions.value
+                if (currentPerms.canUploadDocuments) {
+                    pendingDocuments.forEach { doc ->
+                        if (currentPerms.canAccessDocType(doc.docType)) {
+                            val docRes = repository.uploadStudentDocument(
+                                student = existing,
+                                docType = doc.docType,
+                                title = doc.title,
+                                fileName = doc.fileName,
+                                mimeType = doc.mimeType,
+                                fileSizeBytes = doc.fileSizeBytes,
+                                contentBase64 = doc.base64Content
+                            )
+                            if (docRes.isFailure) docFailures++
+                        } else {
+                            docFailures++
+                        }
+                    }
+                }
+                _isBusy.value = false
+                _statusMessage.value = if (docFailures == 0) {
+                    if (pendingDocuments.isNotEmpty())
+                        "विद्यार्थी जानकारी एवं ${pendingDocuments.size} नए दस्तावेज़ अपडेट किए गए।"
+                    else
+                        "विद्यार्थी जानकारी अपडेट की गई।"
+                } else {
+                    "प्रोफ़ाइल अपडेट हुई, परंतु $docFailures दस्तावेज़ अपलोड विफल रहे।"
+                }
+                onComplete(true)
+            }.onFailure { err ->
+                _isBusy.value = false
+                _statusMessage.value = "अपडेट विफल: ${err.localizedMessage ?: "विद्यार्थी एडिट करने की अनुमति नहीं है"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun deleteStudent(student: Student, onComplete: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            if (!effectivePermissions.value.canDeleteStudent) {
+                _statusMessage.value = "प्रिंसिपल / एडमिन द्वारा आपकी भूमिका के लिए विद्यार्थी रिकॉर्ड हटाने की अनुमति बंद है।"
+                onComplete(false)
+                return@launch
+            }
+            val roleOverride = _previewRoleOverride.value
+            _isBusy.value = true
+            val res = repository.deleteStudent(student.id, roleOverride)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "'${student.name}' का रिकॉर्ड हटाया गया।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = "हटाने में त्रुटि: ${err.localizedMessage ?: "रिकॉर्ड हटाने की अनुमति नहीं है"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun uploadDocument(
+        student: Student,
+        docType: String,
+        title: String,
+        fileName: String,
+        mimeType: String,
+        fileSizeBytes: Long,
+        base64Content: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.canUploadDocuments) {
+                _statusMessage.value = "Firestore सुरक्षा नीति: आपकी भूमिका (${perms.activeRole.englishLabel}) के लिए दस्तावेज़ अपलोड की अनुमति बंद है।"
+                onComplete(false)
+                return@launch
+            }
+            if (!perms.canAccessDocType(docType)) {
+                _statusMessage.value = "Firestore सुरक्षा नीति: इस दस्तावेज़ श्रेणी के लिए आपकी भूमिका प्रतिबंधित है।"
+                onComplete(false)
+                return@launch
+            }
+            _isBusy.value = true
+            val res = repository.uploadStudentDocument(
+                student = student,
+                docType = docType,
+                title = title,
+                fileName = fileName,
+                mimeType = mimeType,
+                fileSizeBytes = fileSizeBytes,
+                contentBase64 = base64Content
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "दस्तावेज़ '$title' सुरक्षित रूप से स्टोर किया गया।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = "अपलोड विफल: ${err.localizedMessage ?: "त्रुटि"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun deleteDocument(doc: StudentDocument) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.canDeleteDocuments || !perms.canAccessDocType(doc.docType)) {
+                _statusMessage.value = "Firestore सुरक्षा नीति: आपकी भूमिका (${perms.activeRole.englishLabel}) को यह दस्तावेज़ हटाने की अनुमति नहीं है।"
+                return@launch
+            }
+            _isBusy.value = true
+            val res = repository.deleteStudentDocument(doc)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "दस्तावेज़ हटाया गया।"
+            }.onFailure { err ->
+                _statusMessage.value = "त्रुटि: ${err.localizedMessage ?: "दस्तावेज़ नहीं हटाया जा सका"}"
+            }
+        }
+    }
+
+    fun saveAttendance(
+        dateIso: String,
+        className: String,
+        section: String,
+        entries: Map<String, AttendanceStatus>,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.canMarkAttendance) {
+                _statusMessage.value = "प्रिंसिपल द्वारा उपस्थिति दर्ज करने की अनुमति बंद है।"
+                onComplete(false)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            val role = if (perms.actingAsPrincipal) StaffRole.PRINCIPAL else StaffRole.TEACHER
+            _isBusy.value = true
+            val res = repository.saveAttendance(
+                ownerId = settings.ownerId,
+                authorizedUids = settings.authorizedUids,
+                dateIso = dateIso,
+                className = className,
+                section = section,
+                entries = entries.mapValues { it.value.name },
+                markedByRole = role
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "कक्षा $className-$section की उपस्थिति ($dateIso) सेव की गई।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = "उपस्थिति सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun saveSingleStudentAttendance(
+        student: Student,
+        dateIso: String,
+        status: AttendanceStatus,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.canMarkAttendance) {
+                _statusMessage.value = "प्रिंसिपल द्वारा उपस्थिति दर्ज करने की अनुमति बंद है।"
+                onComplete(false)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            val role = if (perms.actingAsPrincipal) StaffRole.PRINCIPAL else StaffRole.TEACHER
+            _isBusy.value = true
+            val res = repository.saveSingleStudentAttendance(
+                ownerId = settings.ownerId,
+                authorizedUids = settings.authorizedUids,
+                student = student,
+                dateIso = dateIso,
+                status = status,
+                markedByRole = role
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _selectedDateIso.value = dateIso
+                _statusMessage.value = "${student.name} (${student.className}-${student.section}) की उपस्थिति ($dateIso: ${status.hindiLabel}) Firestore में सेव की गई।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = "उपस्थिति सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun updatePermissions(updatedSettings: SchoolSettings) {
+        viewModelScope.launch {
+            if (!isActualPrincipal.value) {
+                _statusMessage.value = "केवल प्रिंसिपल / एडमिन परमिशन बदल सकते हैं।"
+                return@launch
+            }
+            _isBusy.value = true
+            val res = repository.updateSchoolPermissions(updatedSettings)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "रोल परमिशन सेटिंग्स सफलतापूर्वक अपडेट की गईं।"
+            }.onFailure { err ->
+                _statusMessage.value = "सेटिंग्स अपडेट विफल: ${err.localizedMessage ?: "त्रुटि"}"
+            }
+        }
+    }
+
+    fun addAuthorizedMember(
+        memberUid: String,
+        assignedRole: StaffRole = StaffRole.TEACHER,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val settings = (settingsState.value as? UiState.Success)?.data ?: return@launch
+            _isBusy.value = true
+            val res = repository.authorizeTeacherUid(
+                ownerId = settings.ownerId,
+                teacherUidRaw = memberUid,
+                assignedRole = assignedRole,
+                existingRoleMap = settings.roleByUid
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "${assignedRole.hindiLabel} एक्सेस सफलतापूर्वक जोड़ा गया।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = "त्रुटि: ${err.localizedMessage ?: "एक्सेस नहीं जोड़ा जा सका"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun updateMemberRole(memberUid: String, newRole: StaffRole) {
+        viewModelScope.launch {
+            if (!isActualPrincipal.value) {
+                _statusMessage.value = "केवल प्रिंसिपल / एडमिन यूज़र भूमिका बदल सकते हैं।"
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data ?: return@launch
+            _isBusy.value = true
+            val res = repository.updateMemberRole(
+                ownerId = settings.ownerId,
+                memberUidRaw = memberUid,
+                newRole = newRole,
+                existingRoleMap = settings.roleByUid
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "यूज़र की भूमिका '${newRole.hindiLabel}' अपडेट की गई (Firestore में लागू)।"
+            }.onFailure { err ->
+                _statusMessage.value = "भूमिका अपडेट विफल: ${err.localizedMessage ?: "त्रुटि"}"
+            }
+        }
+    }
+
+    fun addAuthorizedTeacher(teacherUid: String, onComplete: (Boolean) -> Unit = {}) {
+        addAuthorizedMember(teacherUid, StaffRole.TEACHER, onComplete)
+    }
+
+    fun removeAuthorizedTeacher(teacherUid: String) {
+        viewModelScope.launch {
+            val settings = (settingsState.value as? UiState.Success)?.data ?: return@launch
+            _isBusy.value = true
+            val res = repository.revokeTeacherUid(settings.ownerId, teacherUid, settings.roleByUid)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "यूज़र एक्सेस हटाया गया।"
+            }.onFailure { err ->
+                _statusMessage.value = "त्रुटि: ${err.localizedMessage ?: "एक्सेस नहीं हटाया जा सका"}"
+            }
+        }
+    }
+
+    fun recordLocationCheckIn(
+        subjectName: String,
+        subjectRole: StaffRole,
+        className: String,
+        section: String,
+        latitude: Double,
+        longitude: Double,
+        accuracyMeters: Double,
+        addressNote: String
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.canShareOwnLocation && !perms.actingAsPrincipal) {
+                _statusMessage.value = "प्रिंसिपल द्वारा आपकी भूमिका के लिए GPS लोकेशन शेयरिंग बंद की गई है।"
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            _isBusy.value = true
+            val res = repository.saveLocationCheckIn(
+                ownerId = settings.ownerId,
+                authorizedUids = settings.authorizedUids,
+                subjectName = subjectName,
+                subjectRole = subjectRole,
+                className = className,
+                section = section,
+                latitude = latitude,
+                longitude = longitude,
+                accuracyMeters = accuracyMeters,
+                addressNote = addressNote,
+                capturedAtMillis = System.currentTimeMillis()
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "लाइव GPS लोकेशन चेक-इन सफलतापूर्वक सेव किया गया।"
+            }.onFailure { err ->
+                _statusMessage.value = "लोकेशन सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
+            }
+        }
+    }
+
+    fun saveClassWhatsAppGroup(classKey: String, groupUrl: String) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.actingAsPrincipal && !perms.canSendWhatsApp) {
+                _statusMessage.value = "कक्षा WhatsApp ग्रुप लिंक जोड़ने की अनुमति नहीं है।"
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            _isBusy.value = true
+            val res = repository.saveClassWhatsAppGroup(
+                ownerId = settings.ownerId,
+                classKey = classKey,
+                groupUrl = groupUrl,
+                existingGroups = settings.classWhatsAppGroups
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = if (groupUrl.isBlank()) {
+                    "कक्षा $classKey का WhatsApp ग्रुप लिंक हटाया गया।"
+                } else {
+                    "कक्षा $classKey का WhatsApp ग्रुप लिंक सुरक्षित सेव किया गया।"
+                }
+            }.onFailure { err ->
+                _statusMessage.value = "WhatsApp ग्रुप लिंक सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
+            }
+        }
+    }
+
+    fun updateOwnStaffProfile(
+        displayName: String,
+        designation: String,
+        dateOfBirth: String,
+        mobileNumber: String
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.updateOwnStaffProfile(
+                displayName = displayName,
+                designation = designation,
+                dateOfBirth = dateOfBirth,
+                mobileNumber = mobileNumber
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "आपकी प्रोफ़ाइल और जन्मदिन जानकारी सुरक्षित सेव की गई।"
+            }.onFailure { err ->
+                _statusMessage.value = "प्रोफ़ाइल अपडेट विफल: ${err.localizedMessage ?: "त्रुटि"}"
+            }
+        }
+    }
+
+    // --- BUS TRANSPORTATION & CLASSES/SECTIONS MASTER ACTIONS ---
+
+    fun saveBusRoute(
+        route: BusRoute,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            if (!effectivePermissions.value.canManageBusRoutes) {
+                _statusMessage.value = "केवल प्रिंसिपल / एडमिन बस रूट व बस प्रभारी शिक्षक सेट कर सकते हैं।"
+                onComplete(false)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            _isBusy.value = true
+            val res = repository.saveBusRoute(route, settings.ownerId, settings.authorizedUids)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "बस रूट '${route.routeNo} (${route.busNumber})' सुरक्षित सेव किया गया।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = "बस रूट सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun deleteBusRoute(route: BusRoute) {
+        viewModelScope.launch {
+            if (!effectivePermissions.value.canManageBusRoutes) {
+                _statusMessage.value = "केवल प्रिंसिपल / एडमिन बस रूट हटा सकते हैं।"
+                return@launch
+            }
+            _isBusy.value = true
+            val res = repository.deleteBusRoute(route.id)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "बस रूट '${route.routeNo}' हटाया गया।"
+            }.onFailure { err ->
+                _statusMessage.value = "बस रूट हटाने में त्रुटि: ${err.localizedMessage ?: "त्रुटि"}"
+            }
+        }
+    }
+
+    fun updateBusRouteWaypoints(
+        route: BusRoute,
+        waypoints: List<String>,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            if (!effectivePermissions.value.canManageBusRoutes) {
+                _statusMessage.value = "केवल प्रिंसिपल / एडमिन रूट मैप पथ अपडेट कर सकते हैं।"
+                onComplete(false)
+                return@launch
+            }
+            _isBusy.value = true
+            val res = repository.updateBusRouteWaypoints(route.id, waypoints)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "रूट '${route.routeNo}' का GPS मार्ग (${waypoints.size} स्टॉप) सुरक्षित सेव हुआ।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = "रूट मार्ग सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun publishBusLiveLocation(
+        route: BusRoute,
+        latitude: Double,
+        longitude: Double,
+        speedKmh: Double,
+        bearing: Double,
+        accuracyMeters: Double,
+        statusNote: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            val role = effectiveRole.value
+            val myStaffId = (staffProfileState.value as? UiState.Success)?.data?.resolvedUniqueId.orEmpty()
+            val allowed = perms.actingAsPrincipal ||
+                role.isTransportCrew ||
+                (role == StaffRole.TEACHER && (route.isInchargeTeacher(currentUserId, myStaffId) || perms.canMarkTransportAttendance))
+            if (!allowed) {
+                _statusMessage.value = "लाइव बस लोकेशन ब्रॉडकास्ट करने की अनुमति नहीं है।"
+                onComplete(false)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            _isBusy.value = true
+            val res = repository.publishBusLiveLocation(
+                ownerId = settings.ownerId,
+                authorizedUids = settings.authorizedUids,
+                route = route,
+                latitude = latitude,
+                longitude = longitude,
+                speedKmh = speedKmh,
+                bearing = bearing,
+                accuracyMeters = accuracyMeters,
+                statusNote = statusNote,
+                updatedByRole = role,
+                capturedAtMillis = System.currentTimeMillis()
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "बस ${route.busNumber} (${route.routeNo}) की लाइव GPS लोकेशन अपडेट हुई।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = "लाइव लोकेशन अपडेट विफल: ${err.localizedMessage ?: "त्रुटि"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun saveTransportAttendance(
+        dateIso: String,
+        route: BusRoute,
+        tripType: BusTripType,
+        entries: Map<String, BusBoardingStatus>,
+        entryTimestamps: Map<String, String>,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            val role = effectiveRole.value
+            val myStaffId = (staffProfileState.value as? UiState.Success)?.data?.resolvedUniqueId.orEmpty()
+            val isMappedIncharge = route.isInchargeTeacher(currentUserId, myStaffId)
+            val isMappedCrew = route.isAssignedCrew(currentUserId, myStaffId)
+            val allowed = perms.actingAsPrincipal ||
+                (role.isTransportCrew && (isMappedCrew || isActualPrincipal.value)) ||
+                (role == StaffRole.TEACHER && (isMappedIncharge || perms.canMarkTransportAttendance))
+            if (!allowed) {
+                _statusMessage.value = "इस बस रूट की उपस्थिति दर्ज करने की अनुमति नहीं है।"
+                onComplete(false)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            _isBusy.value = true
+            val res = repository.saveTransportAttendance(
+                ownerId = settings.ownerId,
+                authorizedUids = settings.authorizedUids,
+                dateIso = dateIso,
+                route = route,
+                tripType = tripType,
+                entries = entries.mapValues { it.value.name },
+                entryTimestamps = entryTimestamps,
+                markedByRole = role
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "बस ${route.busNumber} (${route.routeNo}) — ${tripType.hindiLabel} उपस्थिति सेव की गई।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = "बस उपस्थिति सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun assignStudentsToBusRoute(
+        studentIdsToAssign: List<String>,
+        studentIdsToUnassign: List<String>,
+        routeNo: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            if (!effectivePermissions.value.canAssignStudentRoutes) {
+                _statusMessage.value = "आपको विद्यार्थियों को बस रूट आवंटित करने की अनुमति नहीं है।"
+                onComplete(false)
+                return@launch
+            }
+            _isBusy.value = true
+            val res = repository.assignStudentsToBusRoute(studentIdsToAssign, studentIdsToUnassign, routeNo)
+            _isBusy.value = false
+            res.onSuccess { count ->
+                _statusMessage.value = "रूट '$routeNo' हेतु $count विद्यार्थियों का बस असाइनमेंट अपडेट हुआ।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = "रूट असाइनमेंट विफल: ${err.localizedMessage ?: "त्रुटि"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun updateCustomClassesAndSections(
+        classes: List<String>,
+        sections: List<String>
+    ) {
+        viewModelScope.launch {
+            if (!effectivePermissions.value.canManageBusRoutes) {
+                _statusMessage.value = "केवल प्रिंसिपल / एडमिन कक्षा व सेक्शन जोड़/बदल/हटा सकते हैं।"
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            _isBusy.value = true
+            val res = repository.updateCustomClassesAndSections(settings.ownerId, classes, sections)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "कक्षा एवं सेक्शन सूची सफलतापूर्वक अपडेट की गई।"
+            }.onFailure { err ->
+                _statusMessage.value = "अपडेट विफल: ${err.localizedMessage ?: "त्रुटि"}"
+            }
+        }
+    }
+
+    private fun computeAttendanceSummary(
+        dateIso: String,
+        students: List<Student>,
+        recordsForDate: List<AttendanceRecord>
+    ): OverallAttendanceSummary {
+        val groupedStudents = students.groupBy { it.className to it.section }
+        val recordByClassSec = recordsForDate.associateBy { it.className to it.section }
+        val allKeys = (groupedStudents.keys + recordByClassSec.keys)
+            .sortedWith(compareBy({ it.first.toIntOrNull() ?: 99 }, { it.first }, { it.second }))
+
+        val summaries = allKeys.map { (cls, sec) ->
+            val enrolled = groupedStudents[cls to sec]?.size ?: 0
+            val rec = recordByClassSec[cls to sec]
+            val total = if (rec != null) maxOf(enrolled, rec.totalStudents.toInt()) else enrolled
+            ClassSectionAttendanceSummary(
+                className = cls,
+                section = sec,
+                totalStudents = total,
+                presentCount = rec?.presentCount?.toInt() ?: 0,
+                absentCount = rec?.absentCount?.toInt() ?: 0,
+                leaveCount = rec?.leaveCount?.toInt() ?: 0,
+                attendanceMarked = rec != null,
+                markedByName = rec?.markedByName ?: "",
+                markedByRole = rec?.markedByRole ?: "",
+                record = rec
+            )
+        }
+
+        val totalEnrolled = summaries.sumOf { it.totalStudents }
+        val markedSummaries = summaries.filter { it.attendanceMarked }
+        val totalMarkedStudents = markedSummaries.sumOf { it.totalStudents }
+        val totalPresent = markedSummaries.sumOf { it.presentCount }
+        val totalAbsent = markedSummaries.sumOf { it.absentCount }
+        val totalLeave = markedSummaries.sumOf { it.leaveCount }
+
+        return OverallAttendanceSummary(
+            dateIso = dateIso,
+            totalEnrolled = totalEnrolled,
+            totalMarkedStudents = totalMarkedStudents,
+            totalPresent = totalPresent,
+            totalAbsent = totalAbsent,
+            totalLeave = totalLeave,
+            markedSectionsCount = markedSummaries.size,
+            totalSectionsCount = summaries.size,
+            classSummaries = summaries
+        )
+    }
+
+    private fun handleStreamError(streamName: String, error: Throwable): UiState.Error {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val rootError = firestoreError ?: error
+        Log.w(TAG, "Error observing $streamName", rootError)
+        return UiState.Error(rootError.localizedMessage ?: "डेटा लोड करने में त्रुटि")
+    }
+
+    companion object {
+        private const val TAG = "SchoolViewModel"
+        private const val STOP_TIMEOUT_MS = 5000L
+
+        fun todayIso(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    }
+}

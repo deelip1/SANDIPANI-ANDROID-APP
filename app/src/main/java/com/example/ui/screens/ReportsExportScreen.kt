@@ -1,0 +1,353 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.ReportProblem
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.TableRows
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.model.EffectivePermissions
+import com.example.data.model.MissingInfoScanReport
+import com.example.data.model.OverallAttendanceSummary
+import com.example.data.model.Student
+import com.example.ui.components.PermissionLockedBanner
+import com.example.ui.components.SectionHeader
+
+enum class ExportFormat(val label: String, val extension: String) {
+    EXCEL("Excel (.xlsx)", "xlsx"),
+    PDF("PDF (.pdf)", "pdf"),
+    CSV("CSV (.csv)", "csv")
+}
+
+private enum class ReportsSectionTab(val label: String, val testTag: String) {
+    MISSING_INFO("अपूर्ण डेटा स्कैन", "reports_tab_missing_info"),
+    EXPORT_CENTER("डेटा एक्सपोर्ट", "reports_tab_exports")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ReportsExportScreen(
+    students: List<Student>,
+    attendanceSummary: OverallAttendanceSummary,
+    missingInfoReport: MissingInfoScanReport,
+    isScanningMissingInfo: Boolean,
+    permissions: EffectivePermissions,
+    onScanMissingInfo: () -> Unit,
+    onExportAttendancePdf: (saveToDevice: Boolean) -> Unit,
+    onExportStudents: (format: ExportFormat, title: String, slug: String, list: List<Student>, saveToDevice: Boolean) -> Unit,
+    onEditStudent: (Student) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var activeTab by remember { mutableStateOf(ReportsSectionTab.MISSING_INFO) }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        // Top Segmented Switcher between Missing Info Scanner & Export Center
+        Surface(
+            tonalElevation = 2.dp,
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                    ReportsSectionTab.entries.forEachIndexed { index, tab ->
+                        SegmentedButton(
+                            selected = activeTab == tab,
+                            onClick = { activeTab = tab },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = index,
+                                count = ReportsSectionTab.entries.size
+                            ),
+                            icon = {
+                                SegmentedButtonDefaults.Icon(active = activeTab == tab) {
+                                    Icon(
+                                        imageVector = if (tab == ReportsSectionTab.MISSING_INFO) {
+                                            Icons.Default.ReportProblem
+                                        } else {
+                                            Icons.Default.Download
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            },
+                            modifier = Modifier.testTag(tab.testTag)
+                        ) {
+                            val badge = if (tab == ReportsSectionTab.MISSING_INFO && missingInfoReport.studentsWithCriticalMissing > 0) {
+                                " (${missingInfoReport.studentsWithCriticalMissing})"
+                            } else ""
+                            Text("${tab.label}$badge", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+        }
+
+        when (activeTab) {
+            ReportsSectionTab.MISSING_INFO -> {
+                MissingInfoReportScreen(
+                    report = missingInfoReport,
+                    isScanning = isScanningMissingInfo,
+                    permissions = permissions,
+                    onScanFirestore = onScanMissingInfo,
+                    onExportStudents = onExportStudents,
+                    onEditStudent = onEditStudent,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            ReportsSectionTab.EXPORT_CENTER -> {
+                ExportCenterContent(
+                    students = students,
+                    attendanceSummary = attendanceSummary,
+                    permissions = permissions,
+                    onExportAttendancePdf = onExportAttendancePdf,
+                    onExportStudents = onExportStudents,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExportCenterContent(
+    students: List<Student>,
+    attendanceSummary: OverallAttendanceSummary,
+    permissions: EffectivePermissions,
+    onExportAttendancePdf: (saveToDevice: Boolean) -> Unit,
+    onExportStudents: (format: ExportFormat, title: String, slug: String, list: List<Student>, saveToDevice: Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        if (!permissions.canExportReports) {
+            item {
+                PermissionLockedBanner("प्रिंसिपल द्वारा शिक्षकों के लिए रिपोर्ट डाउनलोड/एक्सपोर्ट बंद किया गया है।")
+            }
+        }
+
+        // 1. Attendance PDF Export Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SectionHeader(
+                        title = "उपस्थिति रिपोर्ट (Attendance PDF Report)",
+                        subtitle = "दिनांक ${attendanceSummary.dateIso} • कक्षावार व सेक्शनवार उपस्थित / अनुपस्थित %"
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { onExportAttendancePdf(false) },
+                            enabled = permissions.canExportReports && attendanceSummary.totalSectionsCount > 0,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("export_attendance_pdf_share")
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("PDF देखें / शेयर")
+                        }
+                        OutlinedButton(
+                            onClick = { onExportAttendancePdf(true) },
+                            enabled = permissions.canExportReports && attendanceSummary.totalSectionsCount > 0,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("export_attendance_pdf_save")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("सेव करें")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Full Student Database Export (Excel / PDF / CSV)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SectionHeader(
+                        title = "संपूर्ण विद्यार्थी डेटाबेस डाउनलोड",
+                        subtitle = "Full School Database (${students.size} विद्यार्थी) — Excel, PDF एवं CSV फॉर्मेट"
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ExportFormatButton(
+                            label = "Excel\n(.xlsx)",
+                            icon = Icons.Default.TableChart,
+                            enabled = permissions.canExportReports && students.isNotEmpty(),
+                            testTag = "export_all_excel",
+                            onClick = {
+                                onExportStudents(ExportFormat.EXCEL, "संपूर्ण विद्यार्थी डेटाबेस", "All_Students", students, false)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ExportFormatButton(
+                            label = "PDF\n(.pdf)",
+                            icon = Icons.Default.PictureAsPdf,
+                            enabled = permissions.canExportReports && students.isNotEmpty(),
+                            testTag = "export_all_pdf",
+                            onClick = {
+                                onExportStudents(ExportFormat.PDF, "संपूर्ण विद्यार्थी डेटाबेस", "All_Students", students, false)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        ExportFormatButton(
+                            label = "CSV\n(.csv)",
+                            icon = Icons.Default.TableRows,
+                            enabled = permissions.canExportReports && students.isNotEmpty(),
+                            testTag = "export_all_csv",
+                            onClick = {
+                                onExportStudents(ExportFormat.CSV, "संपूर्ण विद्यार्थी डेटाबेस", "All_Students", students, false)
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = {
+                                onExportStudents(ExportFormat.EXCEL, "संपूर्ण विद्यार्थी डेटाबेस", "All_Students", students, true)
+                            },
+                            enabled = permissions.canExportReports && students.isNotEmpty(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("save_all_excel")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Excel सेव", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onExportStudents(ExportFormat.CSV, "संपूर्ण विद्यार्थी डेटाबेस", "All_Students", students, true)
+                            },
+                            enabled = permissions.canExportReports && students.isNotEmpty(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("save_all_csv")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("CSV सेव", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun ExportFormatButton(
+    label: String,
+    icon: ImageVector,
+    enabled: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .heightIn(min = 76.dp)
+            .clickable(enabled = enabled, onClick = onClick)
+            .testTag(testTag),
+        shape = RoundedCornerShape(14.dp),
+        color = if (enabled) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = if (enabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

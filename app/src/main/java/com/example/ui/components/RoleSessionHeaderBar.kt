@@ -1,0 +1,392 @@
+package com.example.ui.components
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GppMaybe
+import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.example.data.model.StaffRole
+import com.example.ui.theme.SandipaniSchoolTheme
+
+/**
+ * Compact top session bar that clearly distinguishes between active Admin/Principal
+ * and Teacher workspaces, lets a Principal testing Teacher mode return with 1 tap,
+ * and provides an accessible Sign-Out action.
+ */
+@Composable
+fun RoleSessionHeaderBar(
+    displayName: String,
+    email: String,
+    authoritativeRole: StaffRole,
+    actingAsPrincipal: Boolean,
+    isActualPrincipal: Boolean,
+    previewTeacherMode: Boolean,
+    roleAccessNotice: String?,
+    onReturnToAdminMode: () -> Unit,
+    onDismissAccessNotice: () -> Unit,
+    onRequestSignOut: () -> Unit,
+    modifier: Modifier = Modifier,
+    activeRole: StaffRole = if (actingAsPrincipal) authoritativeRole else StaffRole.TEACHER,
+    onOpenAiChat: (() -> Unit)? = null,
+    onOpenLocationTracker: (() -> Unit)? = null
+) {
+    val isPreviewingLowerRole = isActualPrincipal && !actingAsPrincipal
+    val badgeContainerColor = when {
+        actingAsPrincipal -> MaterialTheme.colorScheme.primaryContainer
+        activeRole.isStudentOrParent -> MaterialTheme.colorScheme.secondaryContainer
+        else -> MaterialTheme.colorScheme.tertiaryContainer
+    }
+    val badgeContentColor = when {
+        actingAsPrincipal -> MaterialTheme.colorScheme.onPrimaryContainer
+        activeRole.isStudentOrParent -> MaterialTheme.colorScheme.onSecondaryContainer
+        else -> MaterialTheme.colorScheme.onTertiaryContainer
+    }
+    val roleLabel = when {
+        actingAsPrincipal && authoritativeRole == StaffRole.ADMIN -> "एडमिन"
+        actingAsPrincipal -> "प्राचार्य / एडमिन"
+        isPreviewingLowerRole -> "${activeRole.englishLabel} (Test)"
+        else -> activeRole.hindiLabel
+    }
+    val roleSubtitle = when {
+        actingAsPrincipal -> "पूर्ण अधिकार सक्रिय"
+        activeRole == StaffRole.TEACHER -> "शिक्षक पोर्टल"
+        activeRole == StaffRole.STAFF -> "विद्यालय स्टाफ"
+        else -> "विद्यार्थी / अभिभावक"
+    }
+    val badgeIcon = when {
+        actingAsPrincipal -> Icons.Default.AdminPanelSettings
+        activeRole == StaffRole.TEACHER -> Icons.Default.School
+        activeRole == StaffRole.STAFF -> Icons.Default.Badge
+        else -> Icons.Default.Groups
+    }
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 2.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = badgeContainerColor,
+                    border = BorderStroke(1.dp, badgeContentColor.copy(alpha = 0.22f)),
+                    modifier = Modifier.testTag("active_role_badge")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = badgeIcon,
+                            contentDescription = roleLabel,
+                            tint = badgeContentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = roleLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = badgeContentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (actingAsPrincipal) {
+                                        Icons.Default.VerifiedUser
+                                    } else {
+                                        Icons.Default.Lock
+                                    },
+                                    contentDescription = null,
+                                    tint = badgeContentColor.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = roleSubtitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeContentColor.copy(alpha = 0.9f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = displayName.ifBlank { "स्टाफ सदस्य" },
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (email.isNotBlank()) {
+                        Text(
+                            text = email,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (isPreviewingLowerRole || (isActualPrincipal && previewTeacherMode)) {
+                    Surface(
+                        onClick = onReturnToAdminMode,
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.testTag("switch_to_admin_mode_chip")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SwapHoriz,
+                                contentDescription = "Admin/Principal मोड पर लौटें",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Admin",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
+                }
+
+                if (onOpenLocationTracker != null) {
+                    IconButton(
+                        onClick = onOpenLocationTracker,
+                        modifier = Modifier.testTag("topbar_location_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = "मोबाइल GPS लोकेशन ट्रैकर",
+                            tint = MaterialTheme.colorScheme.tertiary
+                        )
+                    }
+                }
+
+                if (onOpenAiChat != null) {
+                    IconButton(
+                        onClick = onOpenAiChat,
+                        modifier = Modifier.testTag("topbar_ai_chat_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = "Gemini AI विद्यालय सहायक",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = onRequestSignOut,
+                    modifier = Modifier.testTag("topbar_sign_out_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = "साइन आउट (Sign Out)",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            AnimatedVisibility(visible = !roleAccessNotice.isNullOrBlank()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("role_access_denied_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.GppMaybe,
+                            contentDescription = "भूमिका प्रतिबंध सूचना",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = roleAccessNotice.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onDismissAccessNotice,
+                            modifier = Modifier.testTag("dismiss_role_notice_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "सूचना बंद करें",
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        }
+    }
+}
+
+@Composable
+fun SignOutConfirmationDialog(
+    displayName: String,
+    roleLabel: String,
+    onDismiss: () -> Unit,
+    onConfirmSignOut: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.Logout,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error
+            )
+        },
+        title = {
+            Text(
+                text = "साइन आउट करें?",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = "${displayName.ifBlank { "स्टाफ सदस्य" }} ($roleLabel) के रूप में आपका सत्र बंद हो जाएगा। दोबारा लॉग-इन के लिए Google सत्यापन आवश्यक होगा।",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmSignOut,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                ),
+                modifier = Modifier.testTag("confirm_sign_out_button")
+            ) {
+                Text("साइन आउट")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_sign_out_button")
+            ) {
+                Text("रद्द करें")
+            }
+        }
+    )
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun RoleSessionHeaderBarPrincipalPreview() {
+    SandipaniSchoolTheme {
+        RoleSessionHeaderBar(
+            displayName = "दिलीप जायसवाल",
+            email = "jaiswaldilip8@gmail.com",
+            authoritativeRole = StaffRole.PRINCIPAL,
+            actingAsPrincipal = true,
+            isActualPrincipal = true,
+            previewTeacherMode = false,
+            roleAccessNotice = null,
+            onReturnToAdminMode = {},
+            onDismissAccessNotice = {},
+            onRequestSignOut = {}
+        )
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun RoleSessionHeaderBarTeacherDeniedPreview() {
+    SandipaniSchoolTheme {
+        RoleSessionHeaderBar(
+            displayName = "सुनीता शर्मा",
+            email = "teacher@school.edu.in",
+            authoritativeRole = StaffRole.TEACHER,
+            actingAsPrincipal = false,
+            isActualPrincipal = false,
+            previewTeacherMode = false,
+            roleAccessNotice = "प्रवेश प्रतिबंधित: आपका खाता Firestore में 'शिक्षक (Teacher)' भूमिका में पंजीकृत है।",
+            onReturnToAdminMode = {},
+            onDismissAccessNotice = {},
+            onRequestSignOut = {}
+        )
+    }
+}

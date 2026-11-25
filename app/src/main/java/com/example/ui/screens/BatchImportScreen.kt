@@ -1,0 +1,427 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import com.example.data.model.EffectivePermissions
+import com.example.data.model.SchoolSettings
+import com.example.data.model.Student
+import com.example.ui.components.ColumnMappingSectionCard
+import com.example.ui.components.DefaultFallbackClassCard
+import com.example.ui.components.ImportFileUploadCard
+import com.example.ui.components.ImportPreviewSectionCard
+import com.example.ui.components.PermissionLockedBanner
+import com.example.ui.theme.SandipaniSchoolTheme
+import com.example.util.RawSpreadsheetData
+import com.example.util.StudentImportField
+import com.example.util.StudentImportHelper
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun BatchImportScreen(
+    permissions: EffectivePermissions,
+    isBusy: Boolean,
+    snackbarHostState: SnackbarHostState,
+    onBack: () -> Unit,
+    onConfirmImport: (List<Student>) -> Unit,
+    onShowMessage: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    initialSpreadsheet: RawSpreadsheetData? = null
+) {
+    BackHandler(onBack = onBack)
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var rawSpreadsheet by remember { mutableStateOf(initialSpreadsheet) }
+    var columnMapping by remember {
+        mutableStateOf(initialSpreadsheet?.autoMapping ?: emptyMap())
+    }
+    var defaultClassName by remember { mutableStateOf("1") }
+    var defaultSection by remember { mutableStateOf("A") }
+    var isParsingFile by remember { mutableStateOf(false) }
+
+    val parseResult by remember(rawSpreadsheet, columnMapping, defaultClassName, defaultSection) {
+        derivedStateOf {
+            rawSpreadsheet?.let { raw ->
+                StudentImportHelper.buildStudentsWithMapping(
+                    fileName = raw.fileName,
+                    dataRows = raw.dataRows,
+                    columnMapping = columnMapping,
+                    defaultClassName = defaultClassName,
+                    defaultSection = defaultSection
+                )
+            }
+        }
+    }
+
+    val openSpreadsheetLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                isParsingFile = true
+                val result = withContext(Dispatchers.IO) {
+                    StudentImportHelper.readSpreadsheetFromUri(context, uri)
+                }
+                isParsingFile = false
+                result.onSuccess { data ->
+                    rawSpreadsheet = data
+                    columnMapping = data.autoMapping
+                    onShowMessage("${data.dataRows.size} पंक्तियाँ लोड हुईं। कृपया कॉलम मैपिंग जाँचें।")
+                }.onFailure { err ->
+                    onShowMessage(err.localizedMessage ?: "फ़ाइल पढ़ने में त्रुटि हुई।")
+                }
+            }
+        }
+    }
+
+    val saveTemplateLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val writeResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val csv = StudentImportHelper.generateSampleTemplateCsv()
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(csv.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: error("फ़ाइल सेव करने के लिए आउटपुट स्ट्रीम नहीं खुली।")
+                    }
+                }
+                writeResult.onSuccess {
+                    onShowMessage("सैंपल CSV टेम्पलेट सफलतापूर्वक सेव किया गया।")
+                }.onFailure { err ->
+                    onShowMessage(err.localizedMessage ?: "टेम्पलेट सेव करने में त्रुटि हुई।")
+                }
+            }
+        }
+    }
+
+    val validCount = parseResult?.validStudents?.size ?: 0
+    val skippedCount = parseResult?.skippedRowsCount ?: 0
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        contentWindowInsets = WindowInsets.safeDrawing,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "बैच इम्पोर्ट (CSV / Excel)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "विद्यार्थी डेटा कॉलम मैपिंग एवं Firestore अपलोड",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("batch_import_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "वापस जाएं"
+                        )
+                    }
+                }
+            )
+        },
+        bottomBar = {
+            if (rawSpreadsheet != null) {
+                Surface(
+                    tonalElevation = 6.dp,
+                    shadowElevation = 8.dp,
+                    color = MaterialTheme.colorScheme.surface
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "$validCount मान्य विद्यार्थी • $skippedCount छोड़े गए",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${columnMapping.size} फ़ील्ड मैप",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                val list = parseResult?.validStudents.orEmpty()
+                                if (list.isNotEmpty()) {
+                                    onConfirmImport(list)
+                                }
+                            },
+                            enabled = permissions.canAddStudent && !isBusy && !isParsingFile && validCount > 0,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .testTag("confirm_batch_import_button")
+                        ) {
+                            if (isBusy) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.5.dp,
+                                    color = MaterialTheme.colorScheme.onPrimary
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text("Firestore में सेव हो रहा है...")
+                            } else {
+                                Icon(Icons.Default.CloudUpload, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Firestore में इम्पोर्ट करें ($validCount विद्यार्थी)",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .testTag("batch_import_lazy_column"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            if (!permissions.canAddStudent) {
+                item {
+                    PermissionLockedBanner(
+                        message = "नए विद्यार्थी जोड़ने / बैच इम्पोर्ट की अनुमति प्रिंसिपल द्वारा बंद है।"
+                    )
+                }
+            }
+
+            item {
+                ImportFileUploadCard(
+                    rawSpreadsheet = rawSpreadsheet,
+                    isParsingFile = isParsingFile,
+                    canImport = permissions.canAddStudent,
+                    onPickFile = {
+                        openSpreadsheetLauncher.launch(
+                            arrayOf(
+                                "text/csv",
+                                "text/comma-separated-values",
+                                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                "application/csv",
+                                "text/plain",
+                                "*/*"
+                            )
+                        )
+                    },
+                    onDownloadTemplate = {
+                        saveTemplateLauncher.launch("sandipani_students_template.csv")
+                    }
+                )
+            }
+
+            if (rawSpreadsheet == null) {
+                item {
+                    ImportGuideCard()
+                }
+            } else {
+                val loaded = rawSpreadsheet!!
+                item {
+                    ColumnMappingSectionCard(
+                        rawSpreadsheet = loaded,
+                        columnMapping = columnMapping,
+                        onMapColumn = { colIdx, newField ->
+                            val updated = columnMapping.toMutableMap()
+                            if (newField == null) {
+                                updated.remove(colIdx)
+                            } else {
+                                // Ensure unique target field assignment across columns
+                                updated.entries.removeAll { it.value == newField }
+                                updated[colIdx] = newField
+                            }
+                            columnMapping = updated
+                        },
+                        onResetAutoMapping = {
+                            columnMapping = loaded.autoMapping
+                            onShowMessage("ऑटो-मैपिंग रीसेट की गई।")
+                        }
+                    )
+                }
+
+                item {
+                    DefaultFallbackClassCard(
+                        defaultClassName = defaultClassName,
+                        defaultSection = defaultSection,
+                        onSelectClass = { defaultClassName = it },
+                        onSelectSection = { defaultSection = it }
+                    )
+                }
+
+                parseResult?.let { currentPreview ->
+                    item {
+                        ImportPreviewSectionCard(
+                            parseResult = currentPreview,
+                            mappedColumnCount = columnMapping.size
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImportGuideCard() {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Info,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = "बैच इम्पोर्ट निर्देश (How It Works)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Text(
+                text = "1. ऊपर से अपनी .csv या .xlsx (Excel) फ़ाइल चुनें, या शुरुआत के लिए सैंपल CSV टेम्पलेट सेव करें।",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "2. ऐप आपके हिंदी/अंग्रेज़ी कॉलम हेडर (नाम, रोल नंबर, कक्षा, सेक्शन, पिता, माता, मोबाइल, आधार, समग्र, APAAR, PEN, UDISE आदि) को स्वतः मैप कर देगा।",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "3. आप किसी भी कॉलम को मैन्युअली बदल सकते हैं या 'छोड़ें (Skip)' चुन सकते हैं।",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = "4. प्रीव्यू की जांच के बाद 'Firestore में इम्पोर्ट करें' दबाएं — सभी रिकॉर्ड सुरक्षित रूप से क्लाउड डेटाबेस में जुड़ जाएंगे।",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun BatchImportScreenPreview() {
+    val sampleData = RawSpreadsheetData(
+        fileName = "class_8_students.xlsx",
+        isExcel = true,
+        headers = listOf("Roll No", "Student Name", "Class", "Section", "Father Name", "Mobile"),
+        dataRows = listOf(
+            listOf("1", "आरव शर्मा", "8", "A", "राजेश शर्मा", "9876543210"),
+            listOf("2", "प्रिया वर्मा", "8", "A", "सुरेश वर्मा", "9988776655")
+        ),
+        autoMapping = mapOf(
+            0 to StudentImportField.ROLL_NO,
+            1 to StudentImportField.NAME,
+            2 to StudentImportField.CLASS_NAME,
+            3 to StudentImportField.SECTION,
+            4 to StudentImportField.FATHER_NAME,
+            5 to StudentImportField.MOBILE_NUMBER
+        )
+    )
+    SandipaniSchoolTheme {
+        BatchImportScreen(
+            permissions = EffectivePermissions.from(SchoolSettings(), actingAsPrincipal = true),
+            isBusy = false,
+            snackbarHostState = remember { SnackbarHostState() },
+            onBack = {},
+            onConfirmImport = {},
+            onShowMessage = {},
+            initialSpreadsheet = sampleData
+        )
+    }
+}

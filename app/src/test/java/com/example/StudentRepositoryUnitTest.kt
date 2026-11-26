@@ -1091,4 +1091,119 @@ class StudentRepositoryUnitTest {
         assertEquals("अभी लाइव (Live)", com.example.ui.screens.BusMapRouteHelper.formatLastUpdatedAgo(now - 20_000L, now))
         assertEquals("5 मिनट पहले", com.example.ui.screens.BusMapRouteHelper.formatLastUpdatedAgo(now - 5 * 60_000L, now))
     }
+
+    @Test
+    fun `StudentDatabaseHelper validates name, roll, class, and contact details, and filters, sorts, and searches contacts`() {
+        val valid = com.example.util.StudentDatabaseHelper.validateStudentDatabaseEntry(
+            name = "आरव शर्मा",
+            rollNo = "12",
+            className = "8",
+            section = "A",
+            mobileNumber = "9876543210",
+            alternateMobile = "+919123456789",
+            email = "aarav.sharma@school.edu.in",
+            requireRollNo = true,
+            requirePrimaryMobile = true
+        )
+        assertTrue(valid.isValid)
+        assertNull(valid.firstErrorMessage)
+
+        val invalid = com.example.util.StudentDatabaseHelper.validateStudentDatabaseEntry(
+            name = "   ",
+            rollNo = "",
+            className = "8",
+            section = "A",
+            mobileNumber = "12345",
+            alternateMobile = "999",
+            email = "not-an-email",
+            requireRollNo = true,
+            requirePrimaryMobile = true
+        )
+        assertFalse(invalid.isValid)
+        assertNotNull(invalid.nameError)
+        assertNotNull(invalid.rollError)
+        assertNotNull(invalid.mobileError)
+        assertNotNull(invalid.alternateMobileError)
+        assertNotNull(invalid.emailError)
+
+        val s1 = Student(
+            id = "stu_1",
+            name = "Zoya Khan",
+            rollNo = "2",
+            className = "8",
+            section = "A",
+            mobileNumber = "",
+            alternateMobile = "",
+            email = "",
+            address = "Station Road"
+        )
+        val s2 = Student(
+            id = "stu_2",
+            name = "Aarav Sharma",
+            rollNo = "5",
+            className = "8",
+            section = "A",
+            mobileNumber = "9876543210",
+            alternateMobile = "9123456780",
+            email = "aarav@example.com",
+            villageName = "Shajapur",
+            address = "AB Road, Near Bus Stand"
+        )
+        val s3 = Student(
+            id = "stu_3",
+            name = "Meera Verma",
+            rollNo = "1",
+            className = "7",
+            section = "B",
+            mobileNumber = "9988776655",
+            email = ""
+        )
+        val list = listOf(s1, s2, s3)
+
+        // Contact metrics
+        val metrics = com.example.util.StudentDatabaseHelper.computeContactMetrics(list)
+        assertEquals(3, metrics.totalStudents)
+        assertEquals(2, metrics.withMobileCount)
+        assertEquals(1, metrics.missingMobileCount)
+        assertEquals(1, metrics.withEmailCount)
+        assertEquals(2, metrics.withAddressCount)
+
+        // Filtering & Sorting
+        val missingOnly = com.example.util.StudentDatabaseHelper.filterAndSort(
+            list,
+            com.example.util.StudentContactFilter.MISSING_MOBILE,
+            com.example.util.StudentSortOption.CLASS_ROLL
+        )
+        assertEquals(listOf("stu_1"), missingOnly.map { it.id })
+
+        val byName = com.example.util.StudentDatabaseHelper.filterAndSort(
+            list,
+            com.example.util.StudentContactFilter.ALL,
+            com.example.util.StudentSortOption.NAME_ASC
+        )
+        assertEquals(listOf("stu_2", "stu_3", "stu_1"), byName.map { it.id })
+
+        val missingFirst = com.example.util.StudentDatabaseHelper.filterAndSort(
+            list,
+            com.example.util.StudentContactFilter.ALL,
+            com.example.util.StudentSortOption.MISSING_CONTACT_FIRST
+        )
+        assertEquals("stu_1", missingFirst.first().id)
+
+        // Next roll suggestion & duplicate roll check
+        assertEquals("6", com.example.util.StudentDatabaseHelper.suggestNextRollNo(list, "8", "A"))
+        assertEquals(
+            s2,
+            com.example.util.StudentDatabaseHelper.findDuplicateRollStudent(list, "8", "A", "5")
+        )
+        assertNull(
+            com.example.util.StudentDatabaseHelper.findDuplicateRollStudent(list, "8", "A", "5", excludeStudentId = "stu_2")
+        )
+
+        // Expanded FirestoreStudentRepository contact search matches alternateMobile, email, and address
+        assertTrue(FirestoreStudentRepository.matchesSearchCriteria(s2, query = "9123456780"))
+        assertTrue(FirestoreStudentRepository.matchesSearchCriteria(s2, query = "aarav@example.com"))
+        assertTrue(FirestoreStudentRepository.matchesSearchCriteria(s2, query = "Bus Stand"))
+    }
 }
+

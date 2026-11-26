@@ -8,6 +8,8 @@
         "ownerId": { "type": "string", "description": "Principal UID owning the school workspace." },
         "authorizedUids": { "type": "array", "description": "List of member UIDs (including ownerId) authorized to access this school workspace." },
         "roleByUid": { "type": "object", "description": "Authoritative map of Firebase Auth UID to assigned role (PRINCIPAL, ADMIN, TEACHER, STAFF, STUDENT, PARENT)." },
+        "authorizedEmails": { "type": "array", "description": "List of lowercased staff/user emails registered by the Admin for zero-UID onboarding." },
+        "roleByEmail": { "type": "object", "description": "Authoritative map of lowercased registered email to assigned role." },
         "schoolName": { "type": "string", "description": "Official school name." },
         "academicSession": { "type": "string", "description": "Current academic year e.g. 2026-27." },
         "teacherCanAddStudent": { "type": "boolean", "description": "Whether teachers can add or import new students." },
@@ -326,6 +328,32 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "authorizedUids", "routeId", "routeNo", "busNumber", "latitude", "longitude", "updatedByUid", "capturedAtMillis", "createdAt", "updatedAt"]
+    },
+    "RegisteredUser": {
+      "title": "RegisteredUser",
+      "description": "Admin-registered teacher, staff, transport crew, student, or parent account keyed by human-readable Unique User ID (e.g., TCH-1001) with salted PBKDF2-SHA256 password hash and email login support.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Unique Teacher / User ID (e.g., TCH-1001, DRV-1001) matching document ID." },
+        "ownerId": { "type": "string", "description": "School workspace Principal UID." },
+        "fullName": { "type": "string", "description": "Full display name of the registered user." },
+        "email": { "type": "string", "description": "Normalized lowercased login email address." },
+        "mobileNumber": { "type": "string", "description": "Contact mobile number." },
+        "role": { "type": "string", "enum": ["PRINCIPAL", "ADMIN", "TEACHER", "STAFF", "DRIVER", "CONDUCTOR", "STUDENT", "PARENT"] },
+        "designation": { "type": "string", "description": "Designation or subject title." },
+        "assignedClass": { "type": "string", "description": "Primary assigned class." },
+        "assignedSection": { "type": "string", "description": "Primary assigned section." },
+        "busRouteNo": { "type": "string", "description": "Optional assigned bus route number." },
+        "passwordSalt": { "type": "string", "description": "Hex-encoded 128-bit cryptographic salt." },
+        "passwordHash": { "type": "string", "description": "Hex-encoded PBKDF2-HMAC-SHA256 derived password hash (never plaintext)." },
+        "linkedAuthUid": { "type": "string", "description": "Optional Firebase Auth UID auto-linked on sign-in." },
+        "active": { "type": "boolean", "description": "Whether account is active for login." },
+        "createdByUid": { "type": "string", "description": "Admin UID who created this registration." },
+        "createdByName": { "type": "string", "description": "Admin name who created this registration." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "ownerId", "fullName", "email", "role", "passwordSalt", "passwordHash", "active", "createdByUid", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -360,6 +388,10 @@
     "/bus_live_locations/{routeId}": {
       "schema": { "$ref": "#/entities/BusLiveLocation" },
       "description": "Real-time latest GPS coordinates, speed, and heading for each active school bus route."
+    },
+    "/registered_users/{regId}": {
+      "schema": { "$ref": "#/entities/RegisteredUser" },
+      "description": "Admin-registered teachers and school users keyed by Unique User ID (e.g., TCH-1001) with PBKDF2-SHA256 password hash and email login."
     }
   }
 }

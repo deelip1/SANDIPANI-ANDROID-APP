@@ -8,8 +8,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.layout.ContentScale
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -22,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -88,6 +92,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AttendanceRecord
 import com.example.data.model.DocumentType
 import com.example.data.model.EduPortalStatus
 import com.example.data.model.EffectivePermissions
@@ -100,15 +105,23 @@ import com.example.data.model.UdiseStatus
 import com.example.ui.components.DirectWhatsAppComposerDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PermissionLockedBanner
+import com.example.ui.components.StudentAttendanceOverviewCard
 import com.example.ui.components.StudentAvatar
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.CrimsonAbsentContainer
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
+import com.example.ui.theme.OnEmeraldPresentContainer
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
 import com.example.util.CommunicationAndLocationHelper
 import com.example.util.MediaStorageHelper
+import com.example.util.PrintableAttendanceReportData
+import com.example.util.StudentAttendanceAnalyticsHelper
+import com.example.util.StudentContactFilter
+import com.example.util.StudentDatabaseHelper
+import com.example.util.StudentSortOption
+import java.util.Locale
 
 @Composable
 fun StudentsListScreen(
@@ -129,7 +142,12 @@ fun StudentsListScreen(
     schoolName: String = SCHOOL_FULL_NAME_HI,
     classWhatsAppGroups: Map<String, String> = emptyMap(),
     onOpenClassWhatsAppGroup: (className: String, section: String, defaultMessage: String) -> Unit = { _, _, _ -> },
-    onShowMessage: (String) -> Unit = {}
+    onShowMessage: (String) -> Unit = {},
+    isBusy: Boolean = false,
+    onQuickCreateStudent: (student: Student, onDone: (Boolean) -> Unit) -> Unit = { _, _ -> },
+    onQuickUpdateStudent: (existing: Student, updated: Student, onDone: (Boolean) -> Unit) -> Unit = { _, _, _ -> },
+    onDeleteStudent: (student: Student, onDone: (Boolean) -> Unit) -> Unit = { _, _ -> },
+    onOpenFullEditForm: (Student) -> Unit = {}
 ) {
     val context = LocalContext.current
     val availableClasses = remember(allStudents) {
@@ -148,17 +166,50 @@ fun StudentsListScreen(
         if (sections.isEmpty()) emptyList() else listOf("ALL") + sections
     }
 
-    val hasActiveFilter = searchQuery.isNotBlank() || selectedClass != "ALL" || selectedSection != "ALL"
+    var contactFilter by remember { mutableStateOf(StudentContactFilter.ALL) }
+    var sortOption by remember { mutableStateOf(StudentSortOption.CLASS_ROLL) }
+    var quickDialogVisible by remember { mutableStateOf(false) }
+    var quickEditingStudent by remember { mutableStateOf<Student?>(null) }
+    var deleteTargetStudent by remember { mutableStateOf<Student?>(null) }
+    var desktopSelectedStudentId by remember { mutableStateOf<String?>(null) }
+
+    val contactMetrics = remember(filteredStudents) {
+        StudentDatabaseHelper.computeContactMetrics(filteredStudents)
+    }
+    val displayedStudents = remember(filteredStudents, contactFilter, sortOption) {
+        StudentDatabaseHelper.filterAndSort(filteredStudents, contactFilter, sortOption)
+    }
+
+    val hasActiveFilter = searchQuery.isNotBlank() ||
+        selectedClass != "ALL" ||
+        selectedSection != "ALL" ||
+        contactFilter != StudentContactFilter.ALL
     val canMessage = permissions.canSendWhatsApp || permissions.actingAsPrincipal
-    val contactReadyCount = remember(allStudents) {
-        allStudents.count { it.mobileNumber.isNotBlank() || it.alternateMobile.isNotBlank() }
+    val overallContactMetrics = remember(allStudents) {
+        StudentDatabaseHelper.computeContactMetrics(allStudents)
     }
 
     var isWhatsAppSelectMode by remember { mutableStateOf(false) }
     val selectedStudentIds = remember { mutableStateListOf<String>() }
     var composerTargetStudents by remember { mutableStateOf<List<Student>?>(null) }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    fun launchEmailIntent(student: Student) {
+        val emailAddress = student.email.trim()
+        if (emailAddress.isBlank()) {
+            onShowMessage("ईमेल आईडी उपलब्ध नहीं है।")
+            return
+        }
+        runCatching {
+            val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:$emailAddress"))
+            context.startActivity(intent)
+        }.onFailure {
+            onShowMessage("ईमेल ऐप खोलने में त्रुटि।")
+        }
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isWideDesktop = maxWidth >= 840.dp
+
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
@@ -169,7 +220,7 @@ fun StudentsListScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Student Management Dashboard Summary Strip
+            // Student Database Management Dashboard Summary Strip
             item {
                 Card(
                     shape = RoundedCornerShape(18.dp),
@@ -191,13 +242,13 @@ fun StudentsListScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "विद्यार्थी प्रबंधन डैशबोर्ड (Student Dashboard)",
+                                    text = "विद्यार्थी डेटाबेस प्रबंधन (Student Database)",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Text(
-                                    text = "Firestore लाइव सूची • संपर्क • डायरेक्ट WhatsApp व कक्षा ग्रुप",
+                                    text = "नाम • रोल नंबर • कक्षा • संपर्क विवरण • लाइव Firestore सिंक",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -210,8 +261,8 @@ fun StudentsListScreen(
                         ) {
                             DashboardMiniStat("कुल विद्यार्थी", "${allStudents.size}", Modifier.weight(1f))
                             DashboardMiniStat("कक्षाएं", "${classCounts.size}", Modifier.weight(1f))
-                            DashboardMiniStat("संपर्क उपलब्ध", "$contactReadyCount", Modifier.weight(1f))
-                            DashboardMiniStat("WhatsApp ग्रुप", "${classWhatsAppGroups.count { it.value.isNotBlank() }}", Modifier.weight(1f))
+                            DashboardMiniStat("मोबाइल उपलब्ध", "${overallContactMetrics.withMobileCount}", Modifier.weight(1f))
+                            DashboardMiniStat("ईमेल उपलब्ध", "${overallContactMetrics.withEmailCount}", Modifier.weight(1f))
                         }
 
                         Row(
@@ -307,18 +358,65 @@ fun StudentsListScreen(
                 )
             }
 
-            // Quick Action Bar: CSV / Excel Batch Import & Add Student
+            // Quick Action Bar: Quick Add (Name/Roll/Class/Contact), Full Form & Batch Import
             if (permissions.canAddStudent) {
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Button(
+                            onClick = {
+                                quickEditingStudent = null
+                                quickDialogVisible = true
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1.1f)
+                                .testTag("quick_add_student_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "त्वरित प्रविष्टि",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onAddStudent,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("top_add_student_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Description,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "पूर्ण फ़ॉर्म",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         OutlinedButton(
                             onClick = onBatchImport,
                             shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("open_batch_import_button")
@@ -326,34 +424,12 @@ fun StudentsListScreen(
                             Icon(
                                 imageVector = Icons.Default.UploadFile,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(17.dp)
                             )
-                            Spacer(Modifier.width(6.dp))
+                            Spacer(Modifier.width(5.dp))
                             Text(
-                                text = "CSV / Excel इम्पोर्ट",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Button(
-                            onClick = onAddStudent,
-                            shape = RoundedCornerShape(14.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("top_add_student_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "नया विद्यार्थी",
-                                style = MaterialTheme.typography.labelLarge,
+                                text = "CSV / Excel",
+                                style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -397,6 +473,19 @@ fun StudentsListScreen(
                 }
             }
 
+            // Contact Completeness Filters & Database Sort Bar
+            if (allStudents.isNotEmpty()) {
+                item {
+                    StudentDatabaseFilterStrip(
+                        contactMetrics = contactMetrics,
+                        selectedContactFilter = contactFilter,
+                        selectedSortOption = sortOption,
+                        onSelectContactFilter = { contactFilter = it },
+                        onSelectSortOption = { sortOption = it }
+                    )
+                }
+            }
+
             // Active Filter / Match Count Bar
             if (allStudents.isNotEmpty()) {
                 item {
@@ -419,7 +508,7 @@ fun StudentsListScreen(
                             )
                             Text(
                                 text = if (hasActiveFilter) {
-                                    "${filteredStudents.size} / ${allStudents.size} विद्यार्थी मिले"
+                                    "${displayedStudents.size} / ${allStudents.size} विद्यार्थी मिले"
                                 } else {
                                     "कुल ${allStudents.size} विद्यार्थी"
                                 },
@@ -431,7 +520,10 @@ fun StudentsListScreen(
                         }
                         if (hasActiveFilter) {
                             TextButton(
-                                onClick = onClearFilters,
+                                onClick = {
+                                    contactFilter = StudentContactFilter.ALL
+                                    onClearFilters()
+                                },
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                 modifier = Modifier.testTag("clear_student_filters_button")
                             ) {
@@ -442,20 +534,23 @@ fun StudentsListScreen(
                 }
             }
 
-            if (filteredStudents.isEmpty()) {
+            if (displayedStudents.isEmpty()) {
                 item {
                     EmptyStateCard(
                         icon = Icons.Default.People,
                         title = if (allStudents.isEmpty()) "कोई विद्यार्थी दर्ज नहीं है" else "खोज के अनुसार कोई विद्यार्थी नहीं मिला",
                         description = if (allStudents.isEmpty())
-                            "विद्यार्थियों का नाम, रोल नंबर, कक्षा, सेक्शन, आधार, समग्र, फोटो और दस्तावेज़ जोड़ने के लिए नीचे '+' बटन दबाएं।"
+                            "विद्यार्थियों का नाम, रोल नंबर, कक्षा और संपर्क विवरण Firestore में जोड़ने के लिए '+' या 'त्वरित प्रविष्टि' दबाएं।"
                         else
-                            "कृपया अन्य नाम, कक्षा या सेक्शन फ़िल्टर आज़माएं।",
+                            "कृपया अन्य नाम, कक्षा, सेक्शन या संपर्क फ़िल्टर आज़माएं।",
                         action = when {
                             allStudents.isEmpty() && permissions.canAddStudent -> {
                                 {
                                     Button(
-                                        onClick = onAddStudent,
+                                        onClick = {
+                                            quickEditingStudent = null
+                                            quickDialogVisible = true
+                                        },
                                         modifier = Modifier.testTag("empty_add_student_button")
                                     ) {
                                         Icon(Icons.Default.Add, contentDescription = null)
@@ -467,7 +562,10 @@ fun StudentsListScreen(
                             hasActiveFilter -> {
                                 {
                                     OutlinedButton(
-                                        onClick = onClearFilters,
+                                        onClick = {
+                                            contactFilter = StudentContactFilter.ALL
+                                            onClearFilters()
+                                        },
                                         modifier = Modifier.testTag("empty_reset_filters_button")
                                     ) {
                                         Text("सभी विद्यार्थी दिखाएं (Reset)")
@@ -478,14 +576,46 @@ fun StudentsListScreen(
                         }
                     )
                 }
+            } else if (isWideDesktop && !isWhatsAppSelectMode) {
+                item {
+                    StudentDatabaseDesktopTable(
+                        students = displayedStudents,
+                        selectedStudentId = desktopSelectedStudentId,
+                        permissions = permissions,
+                        canSendWhatsApp = canMessage,
+                        onSelectRow = { desktopSelectedStudentId = it.id },
+                        onOpenFullProfile = onSelectStudent,
+                        onQuickEdit = { stu ->
+                            quickEditingStudent = stu
+                            quickDialogVisible = true
+                        },
+                        onRequestDelete = { stu -> deleteTargetStudent = stu },
+                        onCallStudent = { stu ->
+                            val phone = stu.mobileNumber.ifBlank { stu.alternateMobile }
+                            CommunicationAndLocationHelper.openPhoneDialer(context, phone)
+                                .onFailure { onShowMessage(it.localizedMessage ?: "मान्य मोबाइल नंबर उपलब्ध नहीं है।") }
+                        },
+                        onWhatsAppStudent = { stu -> composerTargetStudents = listOf(stu) },
+                        onEmailStudent = { stu -> launchEmailIntent(stu) },
+                        onOpenMaps = { stu ->
+                            val query = listOf(stu.villageName, stu.address, "Shajapur, Madhya Pradesh")
+                                .filter { it.isNotBlank() }
+                                .joinToString(", ")
+                            CommunicationAndLocationHelper.openGoogleMapsAddress(context, query)
+                                .onFailure { onShowMessage("Google Maps खोलने में त्रुटि।") }
+                        }
+                    )
+                }
             } else {
-                items(filteredStudents, key = { it.id }) { student ->
+                items(displayedStudents, key = { it.id }) { student ->
                     val isSelected = selectedStudentIds.contains(student.id)
                     StudentListCard(
                         student = student,
                         isSelectMode = isWhatsAppSelectMode,
                         isSelected = isSelected,
                         canSendWhatsApp = canMessage,
+                        canQuickEdit = permissions.canEditAnyStudentField,
+                        canDelete = permissions.canDeleteStudent,
                         onToggleSelect = {
                             if (isSelected) selectedStudentIds.remove(student.id)
                             else selectedStudentIds.add(student.id)
@@ -498,12 +628,18 @@ fun StudentsListScreen(
                                 onSelectStudent(student)
                             }
                         },
+                        onQuickEdit = {
+                            quickEditingStudent = student
+                            quickDialogVisible = true
+                        },
+                        onRequestDelete = { deleteTargetStudent = student },
                         onDirectWhatsApp = { composerTargetStudents = listOf(student) },
                         onCallStudent = {
                             val phone = student.mobileNumber.ifBlank { student.alternateMobile }
                             CommunicationAndLocationHelper.openPhoneDialer(context, phone)
                                 .onFailure { onShowMessage(it.localizedMessage ?: "मान्य मोबाइल नंबर उपलब्ध नहीं है।") }
                         },
+                        onEmailStudent = { launchEmailIntent(student) },
                         onOpenLocationMap = {
                             val query = listOf(student.villageName, student.address, "Shajapur, Madhya Pradesh")
                                 .filter { it.isNotBlank() }
@@ -587,6 +723,66 @@ fun StudentsListScreen(
             }
         )
     }
+
+    if (quickDialogVisible) {
+        val editing = quickEditingStudent
+        StudentQuickDatabaseDialog(
+            editingStudent = editing,
+            existingStudents = allStudents,
+            initialClass = selectedClass,
+            initialSection = selectedSection,
+            isBusy = isBusy,
+            onDismiss = {
+                quickDialogVisible = false
+                quickEditingStudent = null
+            },
+            onSave = { student, isEdit ->
+                if (isEdit && editing != null) {
+                    onQuickUpdateStudent(editing, student) { ok ->
+                        if (ok) {
+                            quickDialogVisible = false
+                            quickEditingStudent = null
+                        }
+                    }
+                } else {
+                    onQuickCreateStudent(student) { ok ->
+                        if (ok) {
+                            quickDialogVisible = false
+                            quickEditingStudent = null
+                        }
+                    }
+                }
+            },
+            onOpenFullProfileForm = {
+                quickDialogVisible = false
+                quickEditingStudent = null
+                if (editing != null) {
+                    onOpenFullEditForm(editing)
+                } else {
+                    onAddStudent()
+                }
+            }
+        )
+    }
+
+    val deleteTarget = deleteTargetStudent
+    if (deleteTarget != null) {
+        DeleteStudentConfirmDialog(
+            student = deleteTarget,
+            isBusy = isBusy,
+            onDismiss = { deleteTargetStudent = null },
+            onConfirmDelete = {
+                onDeleteStudent(deleteTarget) { ok ->
+                    if (ok) {
+                        if (desktopSelectedStudentId == deleteTarget.id) {
+                            desktopSelectedStudentId = null
+                        }
+                        deleteTargetStudent = null
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -628,10 +824,15 @@ private fun StudentListCard(
     isSelectMode: Boolean = false,
     isSelected: Boolean = false,
     canSendWhatsApp: Boolean = false,
+    canQuickEdit: Boolean = false,
+    canDelete: Boolean = false,
     onToggleSelect: () -> Unit = {},
     onClick: () -> Unit,
+    onQuickEdit: () -> Unit = {},
+    onRequestDelete: () -> Unit = {},
     onDirectWhatsApp: () -> Unit = {},
     onCallStudent: () -> Unit = {},
+    onEmailStudent: () -> Unit = {},
     onOpenLocationMap: () -> Unit = {}
 ) {
     val missingCount = remember(student) {
@@ -754,12 +955,12 @@ private fun StudentListCard(
                 }
             }
 
-            // Quick Contact Action Row (1-tap Direct WhatsApp, Call, Google Maps)
-            if (!isSelectMode && (canSendWhatsApp || hasPhone || student.villageName.isNotBlank())) {
+            // Quick Contact & Record Management Action Row
+            if (!isSelectMode && (canSendWhatsApp || hasPhone || student.email.isNotBlank() || student.villageName.isNotBlank() || canQuickEdit || canDelete)) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (canSendWhatsApp) {
@@ -772,13 +973,13 @@ private fun StudentListCard(
                                 .testTag("student_whatsapp_btn_${student.id}")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "WhatsApp संदेश", tint = EmeraldPresent, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("WhatsApp", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = EmeraldPresent)
+                                Text("WhatsApp", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = EmeraldPresent, maxLines = 1)
                             }
                         }
                     }
@@ -792,32 +993,79 @@ private fun StudentListCard(
                                 .testTag("student_call_btn_${student.id}")
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Icon(Icons.Default.Call, contentDescription = "कॉल करें", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("कॉल", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                Text("कॉल", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, maxLines = 1)
                             }
                         }
                     }
-                    Surface(
-                        onClick = onOpenLocationMap,
-                        shape = RoundedCornerShape(10.dp),
-                        color = SaffronContainer,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("student_maps_btn_${student.id}")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                    if (student.email.isNotBlank()) {
+                        Surface(
+                            onClick = onEmailStudent,
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .testTag("student_email_btn_${student.id}")
                         ) {
-                            Icon(Icons.Default.LocationOn, contentDescription = "Google Maps", tint = SaffronGold, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Maps", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = SaffronGold)
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Email, contentDescription = "ईमेल भेजें", tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("ईमेल", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondaryContainer, maxLines = 1)
+                            }
+                        }
+                    } else {
+                        Surface(
+                            onClick = onOpenLocationMap,
+                            shape = RoundedCornerShape(10.dp),
+                            color = SaffronContainer,
+                            modifier = Modifier
+                                .weight(0.9f)
+                                .testTag("student_maps_btn_${student.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.LocationOn, contentDescription = "Google Maps", tint = SaffronGold, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Maps", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = SaffronGold, maxLines = 1)
+                            }
+                        }
+                    }
+                    if (canQuickEdit) {
+                        IconButton(
+                            onClick = onQuickEdit,
+                            modifier = Modifier.testTag("student_quick_edit_btn_${student.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "त्वरित एडिट",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (canDelete) {
+                        IconButton(
+                            onClick = onRequestDelete,
+                            modifier = Modifier.testTag("student_quick_delete_btn_${student.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "रिकॉर्ड हटाएं",
+                                tint = CrimsonAbsent,
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
@@ -864,11 +1112,17 @@ fun StudentDetailScreen(
         base64: String
     ) -> Unit,
     onDeleteDocument: (StudentDocument) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    attendanceRecords: List<AttendanceRecord> = emptyList(),
+    schoolName: String = SCHOOL_FULL_NAME_HI,
+    onPrintStudentAttendance: ((PrintableAttendanceReportData) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
+    val attendanceSummary = remember(student.id, attendanceRecords) {
+        StudentAttendanceAnalyticsHelper.computeProfileSummary(student.id, attendanceRecords)
+    }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showUploadDialog by remember { mutableStateOf(false) }
     var previewDocument by remember { mutableStateOf<StudentDocument?>(null) }
@@ -939,10 +1193,16 @@ fun StudentDetailScreen(
             )
         }
     ) { innerPadding ->
-        LazyColumn(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 840.dp),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
@@ -985,18 +1245,52 @@ fun StudentDetailScreen(
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                             }
-                            if (student.bloodGroup.isNotBlank()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
                                 Surface(
-                                    color = CrimsonAbsentContainer,
-                                    shape = RoundedCornerShape(8.dp)
+                                    color = if (attendanceSummary.totalRecordedDays == 0) {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    } else if (attendanceSummary.overallAttendancePercent >= 75.0) {
+                                        EmeraldPresentContainer
+                                    } else {
+                                        CrimsonAbsentContainer
+                                    },
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.testTag("detail_hero_attendance_pill")
                                 ) {
                                     Text(
-                                        text = "ब्लड ग्रुप: ${student.bloodGroup}",
+                                        text = if (attendanceSummary.totalRecordedDays > 0) {
+                                            "उपस्थिति: ${String.format(Locale.US, "%.1f%%", attendanceSummary.overallAttendancePercent)} (${attendanceSummary.presentDays}/${attendanceSummary.totalRecordedDays})"
+                                        } else {
+                                            "उपस्थिति: कोई रिकॉर्ड नहीं"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = CrimsonAbsent,
+                                        color = if (attendanceSummary.totalRecordedDays == 0) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else if (attendanceSummary.overallAttendancePercent >= 75.0) {
+                                            OnEmeraldPresentContainer
+                                        } else {
+                                            CrimsonAbsent
+                                        },
                                         fontWeight = FontWeight.Bold,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                     )
+                                }
+                                if (student.bloodGroup.isNotBlank()) {
+                                    Surface(
+                                        color = CrimsonAbsentContainer,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "ब्लड ग्रुप: ${student.bloodGroup}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = CrimsonAbsent,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1064,6 +1358,35 @@ fun StudentDetailScreen(
                         Text("Maps", style = MaterialTheme.typography.labelMedium)
                     }
                 }
+            }
+
+            // Overall Attendance Percentage & Date-by-Date History Card
+            item {
+                val phone = student.mobileNumber.ifBlank { student.alternateMobile }
+                StudentAttendanceOverviewCard(
+                    summary = attendanceSummary,
+                    canExportReports = permissions.canExportReports || permissions.actingAsPrincipal,
+                    canSendWhatsApp = permissions.canSendWhatsApp || permissions.actingAsPrincipal,
+                    onPrintAttendanceReport = onPrintStudentAttendance?.let { callback ->
+                        {
+                            val report = StudentAttendanceAnalyticsHelper.buildSingleStudentReportData(
+                                schoolName = schoolName,
+                                student = student,
+                                summary = attendanceSummary
+                            )
+                            callback(report)
+                        }
+                    },
+                    onShareParentWhatsApp = {
+                        val msg = StudentAttendanceAnalyticsHelper.buildParentWhatsAppSummary(
+                            schoolName = schoolName,
+                            student = student,
+                            summary = attendanceSummary
+                        )
+                        CommunicationAndLocationHelper.openWhatsAppChat(context, phone, msg)
+                            .onFailure { onShowMessage(it.localizedMessage ?: "मान्य मोबाइल नंबर दर्ज करें।") }
+                    }
+                )
             }
 
             if (!permissions.canEditAnyStudentField && !permissions.canDeleteStudent) {
@@ -1331,6 +1654,7 @@ fun StudentDetailScreen(
                     }
                 }
             }
+        }
         }
     }
 

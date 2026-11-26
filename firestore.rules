@@ -68,11 +68,28 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/staff_profiles/$(uid)).data;
     }
 
+    function hasVerifiedEmail() {
+      return isSignedIn() &&
+             'email' in request.auth.token &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email is string &&
+             request.auth.token.email.size() > 0;
+    }
+
+    function isEmailAuthorizedMember(ownerId) {
+      return hasVerifiedEmail() &&
+             hasSchoolSettings(ownerId) &&
+             'authorizedEmails' in getSchoolSettings(ownerId) &&
+             request.auth.token.email.lower() in getSchoolSettings(ownerId).authorizedEmails;
+    }
+
     // Authoritative role resolution:
     // 1) Bootstrap principal or workspace owner -> PRINCIPAL
     // 2) Admin-assigned role in school_settings/{ownerId}.roleByUid[uid]
-    // 3) staff_profiles/{uid}.role for same ownerId
-    // 4) Least-privilege fallback -> STUDENT
+    // 3) Admin-registered email role in school_settings/{ownerId}.roleByEmail[email]
+    // 4) staff_profiles/{uid}.role for same ownerId
+    // 5) Least-privilege fallback -> STUDENT
     function getUserRoleForSchool(ownerId) {
       return (isBootstrapPrincipal() || request.auth.uid == ownerId)
         ? 'PRINCIPAL'
@@ -80,10 +97,14 @@ service cloud.firestore {
             'roleByUid' in getSchoolSettings(ownerId) &&
             request.auth.uid in getSchoolSettings(ownerId).roleByUid)
           ? getSchoolSettings(ownerId).roleByUid[request.auth.uid]
-          : (hasStaffProfile(request.auth.uid) &&
-              getStaffProfile(request.auth.uid).ownerId == ownerId)
-            ? getStaffProfile(request.auth.uid).role
-            : 'STUDENT';
+          : (isEmailAuthorizedMember(ownerId) &&
+              'roleByEmail' in getSchoolSettings(ownerId) &&
+              request.auth.token.email.lower() in getSchoolSettings(ownerId).roleByEmail)
+            ? getSchoolSettings(ownerId).roleByEmail[request.auth.token.email.lower()]
+            : (hasStaffProfile(request.auth.uid) &&
+                getStaffProfile(request.auth.uid).ownerId == ownerId)
+              ? getStaffProfile(request.auth.uid).role
+              : 'STUDENT';
     }
 
     function isAdminOrPrincipal(ownerId) {
@@ -187,7 +208,8 @@ service cloud.firestore {
                'teacherCanExportReports', 'createdAt', 'updatedAt'
              ]) &&
              data.keys().hasOnly([
-               'ownerId', 'authorizedUids', 'roleByUid', 'schoolName', 'academicSession',
+               'ownerId', 'authorizedUids', 'roleByUid', 'authorizedEmails', 'roleByEmail',
+               'schoolName', 'academicSession',
                'teacherCanAddStudent', 'teacherCanDeleteStudent',
                'teacherCanEditBasicInfo', 'teacherCanEditContactAddress',
                'teacherCanEditGovernmentIds', 'teacherCanEditAcademicTransport',
@@ -208,6 +230,8 @@ service cloud.firestore {
              isValidId(data.ownerId) &&
              isValidAuthorizedUids(data.authorizedUids, data.ownerId) &&
              (!('roleByUid' in data) || (data.roleByUid is map && data.roleByUid.size() <= 50)) &&
+             (!('authorizedEmails' in data) || (data.authorizedEmails is list && data.authorizedEmails.size() <= 200)) &&
+             (!('roleByEmail' in data) || (data.roleByEmail is map && data.roleByEmail.size() <= 200)) &&
              isNonEmptyStr(data.schoolName, 2, 160) &&
              isNonEmptyStr(data.academicSession, 2, 30) &&
              data.teacherCanAddStudent is bool &&
@@ -395,13 +419,15 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(ownerId) && (
         isBootstrapPrincipal() ||
         request.auth.uid == ownerId ||
-        request.auth.uid in existing().authorizedUids
+        request.auth.uid in existing().authorizedUids ||
+        (hasVerifiedEmail() && 'authorizedEmails' in existing() && request.auth.token.email.lower() in existing().authorizedEmails)
       );
 
       allow list: if isSignedIn() && (
         isBootstrapPrincipal() ||
         resource.data.ownerId == request.auth.uid ||
-        request.auth.uid in resource.data.authorizedUids
+        request.auth.uid in resource.data.authorizedUids ||
+        (hasVerifiedEmail() && 'authorizedEmails' in resource.data && request.auth.token.email.lower() in resource.data.authorizedEmails)
       );
 
       allow create: if isSignedIn() &&
@@ -417,7 +443,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt && (
           ((request.auth.uid == ownerId || isBootstrapPrincipal() || isAdminOrPrincipal(ownerId)) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'authorizedUids', 'roleByUid', 'schoolName', 'academicSession',
+              'authorizedUids', 'roleByUid', 'authorizedEmails', 'roleByEmail',
+              'schoolName', 'academicSession',
               'teacherCanAddStudent', 'teacherCanDeleteStudent',
               'teacherCanEditBasicInfo', 'teacherCanEditContactAddress',
               'teacherCanEditGovernmentIds', 'teacherCanEditAcademicTransport',
@@ -435,7 +462,7 @@ service cloud.firestore {
               'classWhatsAppGroups',
               'updatedAt'
             ])) ||
-          (request.auth.uid in existing().authorizedUids &&
+          ((request.auth.uid in existing().authorizedUids || isEmailAuthorizedMember(ownerId)) &&
             getUserRoleForSchool(ownerId) == 'TEACHER' &&
             (!('teacherCanSendWhatsApp' in existing()) || existing().teacherCanSendWhatsApp == true) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['classWhatsAppGroups', 'updatedAt']))
@@ -452,7 +479,8 @@ service cloud.firestore {
         request.auth.uid == userId ||
         existing().ownerId == request.auth.uid ||
         (hasSchoolSettings(existing().ownerId) &&
-          request.auth.uid in getSchoolSettings(existing().ownerId).authorizedUids)
+          request.auth.uid in getSchoolSettings(existing().ownerId).authorizedUids) ||
+        isEmailAuthorizedMember(existing().ownerId)
       );
 
       allow list: if isSignedIn() && (
@@ -460,7 +488,8 @@ service cloud.firestore {
         resource.data.userId == request.auth.uid ||
         resource.data.ownerId == request.auth.uid ||
         (hasSchoolSettings(resource.data.ownerId) &&
-          request.auth.uid in getSchoolSettings(resource.data.ownerId).authorizedUids)
+          request.auth.uid in getSchoolSettings(resource.data.ownerId).authorizedUids) ||
+        isEmailAuthorizedMember(resource.data.ownerId)
       );
 
       allow create: if isSignedIn() &&
@@ -502,13 +531,15 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(studentId) && (
         isBootstrapPrincipal() ||
         existing().ownerId == request.auth.uid ||
-        request.auth.uid in existing().authorizedUids
+        request.auth.uid in existing().authorizedUids ||
+        isEmailAuthorizedMember(existing().ownerId)
       );
 
       allow list: if isSignedIn() && (
         isBootstrapPrincipal() ||
         resource.data.ownerId == request.auth.uid ||
-        request.auth.uid in resource.data.authorizedUids
+        request.auth.uid in resource.data.authorizedUids ||
+        isEmailAuthorizedMember(resource.data.ownerId)
       );
 
       allow create: if isSignedIn() &&
@@ -516,7 +547,7 @@ service cloud.firestore {
         isValidStudent(incoming()) &&
         incoming().updatedByUid == request.auth.uid && (
           isAdminOrPrincipal(incoming().ownerId) ||
-          (request.auth.uid in incoming().authorizedUids &&
+          ((request.auth.uid in incoming().authorizedUids || isEmailAuthorizedMember(incoming().ownerId)) &&
             getUserRoleForSchool(incoming().ownerId) == 'TEACHER' &&
             hasSchoolSettings(incoming().ownerId) &&
             getSchoolSettings(incoming().ownerId).teacherCanAddStudent == true)
@@ -608,13 +639,15 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(recordId) && (
         isBootstrapPrincipal() ||
         existing().ownerId == request.auth.uid ||
-        request.auth.uid in existing().authorizedUids
+        request.auth.uid in existing().authorizedUids ||
+        isEmailAuthorizedMember(existing().ownerId)
       );
 
       allow list: if isSignedIn() && (
         isBootstrapPrincipal() ||
         resource.data.ownerId == request.auth.uid ||
-        request.auth.uid in resource.data.authorizedUids
+        request.auth.uid in resource.data.authorizedUids ||
+        isEmailAuthorizedMember(resource.data.ownerId)
       );
 
       allow create: if isSignedIn() &&
@@ -622,7 +655,7 @@ service cloud.firestore {
         isValidAttendanceRecord(incoming()) &&
         incoming().markedByUid == request.auth.uid && (
           isAdminOrPrincipal(incoming().ownerId) ||
-          (request.auth.uid in incoming().authorizedUids &&
+          ((request.auth.uid in incoming().authorizedUids || isEmailAuthorizedMember(incoming().ownerId)) &&
             getUserRoleForSchool(incoming().ownerId) == 'TEACHER' &&
             hasSchoolSettings(incoming().ownerId) &&
             getSchoolSettings(incoming().ownerId).teacherCanMarkAttendance == true)
@@ -642,7 +675,7 @@ service cloud.firestore {
               'authorizedUids', 'totalStudents', 'presentCount', 'absentCount',
               'leaveCount', 'entries', 'markedByUid', 'markedByName', 'markedByRole', 'updatedAt'
             ])) ||
-          (request.auth.uid in existing().authorizedUids &&
+          ((request.auth.uid in existing().authorizedUids || isEmailAuthorizedMember(existing().ownerId)) &&
             incoming().authorizedUids == existing().authorizedUids &&
             getUserRoleForSchool(existing().ownerId) == 'TEACHER' &&
             hasSchoolSettings(existing().ownerId) &&
@@ -775,6 +808,7 @@ service cloud.firestore {
         isBootstrapPrincipal() ||
         existing().ownerId == request.auth.uid ||
         request.auth.uid in existing().authorizedUids ||
+        isEmailAuthorizedMember(existing().ownerId) ||
         existing().driverUid == request.auth.uid ||
         existing().conductorUid == request.auth.uid ||
         existing().inchargeTeacherUid == request.auth.uid ||
@@ -785,6 +819,7 @@ service cloud.firestore {
         isBootstrapPrincipal() ||
         resource.data.ownerId == request.auth.uid ||
         request.auth.uid in resource.data.authorizedUids ||
+        isEmailAuthorizedMember(resource.data.ownerId) ||
         resource.data.driverUid == request.auth.uid ||
         resource.data.conductorUid == request.auth.uid ||
         resource.data.inchargeTeacherUid == request.auth.uid ||
@@ -847,13 +882,15 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(recordId) && (
         isBootstrapPrincipal() ||
         existing().ownerId == request.auth.uid ||
-        request.auth.uid in existing().authorizedUids
+        request.auth.uid in existing().authorizedUids ||
+        isEmailAuthorizedMember(existing().ownerId)
       );
 
       allow list: if isSignedIn() && (
         isBootstrapPrincipal() ||
         resource.data.ownerId == request.auth.uid ||
-        request.auth.uid in resource.data.authorizedUids
+        request.auth.uid in resource.data.authorizedUids ||
+        isEmailAuthorizedMember(resource.data.ownerId)
       );
 
       allow create: if isSignedIn() &&
@@ -861,7 +898,7 @@ service cloud.firestore {
         isValidTransportAttendance(incoming()) &&
         incoming().markedByUid == request.auth.uid && (
           isAdminOrPrincipal(incoming().ownerId) ||
-          (request.auth.uid in incoming().authorizedUids &&
+          ((request.auth.uid in incoming().authorizedUids || isEmailAuthorizedMember(incoming().ownerId)) &&
             getUserRoleForSchool(incoming().ownerId) in ['TEACHER', 'DRIVER', 'CONDUCTOR'])
         );
 
@@ -875,7 +912,7 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().markedByUid == request.auth.uid && (
           isAdminOrPrincipal(existing().ownerId) ||
-          (request.auth.uid in existing().authorizedUids &&
+          ((request.auth.uid in existing().authorizedUids || isEmailAuthorizedMember(existing().ownerId)) &&
             incoming().authorizedUids == existing().authorizedUids &&
             getUserRoleForSchool(existing().ownerId) in ['TEACHER', 'DRIVER', 'CONDUCTOR'])
         );
@@ -956,6 +993,95 @@ service cloud.firestore {
         );
 
       allow delete: if isSignedIn() && isValidId(routeId) &&
+        isAdminOrPrincipal(existing().ownerId);
+    }
+
+    // --- ADMIN-REGISTERED USERS & TEACHERS (UNIQUE USER ID + SALTED PBKDF2-SHA256 CREDENTIALS) ---
+
+    function isValidRegisteredUser(data) {
+      return data.keys().hasAll([
+               'userId', 'ownerId', 'fullName', 'email', 'mobileNumber', 'role',
+               'designation', 'assignedClass', 'assignedSection', 'busRouteNo',
+               'passwordSalt', 'passwordHash', 'linkedAuthUid', 'active',
+               'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'ownerId', 'fullName', 'email', 'mobileNumber', 'role',
+               'designation', 'assignedClass', 'assignedSection', 'busRouteNo',
+               'passwordSalt', 'passwordHash', 'linkedAuthUid', 'active',
+               'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.userId) && data.userId.size() >= 4 && data.userId.size() <= 32 &&
+             isValidId(data.ownerId) &&
+             isNonEmptyStr(data.fullName, 1, 120) &&
+             isStr(data.email, 150) &&
+             isStr(data.mobileNumber, 20) &&
+             data.role in ['PRINCIPAL', 'ADMIN', 'TEACHER', 'STAFF', 'DRIVER', 'CONDUCTOR', 'STUDENT', 'PARENT'] &&
+             isStr(data.designation, 80) &&
+             isStr(data.assignedClass, 20) &&
+             isStr(data.assignedSection, 10) &&
+             isStr(data.busRouteNo, 40) &&
+             isNonEmptyStr(data.passwordSalt, 16, 128) &&
+             isNonEmptyStr(data.passwordHash, 32, 128) &&
+             isStr(data.linkedAuthUid, 128) &&
+             data.active is bool &&
+             isValidId(data.createdByUid) &&
+             isStr(data.createdByName, 100) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /registered_users/{regId} {
+      allow get: if isSignedIn() && isValidId(regId) && (
+        isBootstrapPrincipal() ||
+        existing().ownerId == request.auth.uid ||
+        isAdminOrPrincipal(existing().ownerId) ||
+        existing().linkedAuthUid == request.auth.uid ||
+        (hasVerifiedEmail() && existing().email != '' && existing().email == request.auth.token.email.lower())
+      );
+
+      allow list: if isSignedIn() && (
+        isBootstrapPrincipal() ||
+        resource.data.ownerId == request.auth.uid ||
+        isAdminOrPrincipal(resource.data.ownerId) ||
+        resource.data.linkedAuthUid == request.auth.uid ||
+        (hasVerifiedEmail() && resource.data.email != '' && resource.data.email == request.auth.token.email.lower())
+      );
+
+      allow create: if isSignedIn() &&
+        isValidId(regId) &&
+        isValidRegisteredUser(incoming()) &&
+        incoming().userId == regId &&
+        incoming().createdByUid == request.auth.uid &&
+        isAdminOrPrincipal(incoming().ownerId);
+
+      allow update: if isSignedIn() &&
+        isValidId(regId) &&
+        isValidRegisteredUser(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().createdByUid == existing().createdByUid && (
+          // Principal / Admin full account & credential management
+          (isAdminOrPrincipal(existing().ownerId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'email', 'mobileNumber', 'role', 'designation',
+              'assignedClass', 'assignedSection', 'busRouteNo',
+              'passwordSalt', 'passwordHash', 'linkedAuthUid', 'active', 'updatedAt'
+            ])) ||
+          // Verified user auto-linking own Auth UID or updating own password (cannot escalate role/active/owner)
+          (((existing().linkedAuthUid == request.auth.uid) ||
+              (hasVerifiedEmail() && existing().email != '' && existing().email == request.auth.token.email.lower())) &&
+            incoming().linkedAuthUid == request.auth.uid &&
+            incoming().role == existing().role &&
+            incoming().active == existing().active &&
+            incoming().email == existing().email &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'linkedAuthUid', 'passwordSalt', 'passwordHash', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isSignedIn() && isValidId(regId) &&
         isAdminOrPrincipal(existing().ownerId);
     }
   }

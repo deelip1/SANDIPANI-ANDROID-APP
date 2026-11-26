@@ -63,18 +63,22 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.LoginPortalChoice
+import com.example.auth.PendingPortalCredentials
 import com.example.auth.configureAppCheck
 import com.example.auth.signOutUser
 import com.example.data.model.BusRoute
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.SchoolSettings
+import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
 import com.example.data.model.TransportAttendanceRecord
 import com.example.data.repository.FirestoreAttendanceRepository
 import com.example.data.repository.SchoolRepository
+import com.example.ui.components.AttendancePrintExportDialog
 import com.example.ui.components.BirthdayCelebrationCard
 import com.example.ui.components.ClassWhatsAppGroupDialog
+import com.example.ui.components.FontSizeQuickDialog
 import com.example.ui.components.RoleSessionHeaderBar
 import com.example.ui.components.SignOutConfirmationDialog
 import com.example.ui.screens.AddStudentScreen
@@ -95,19 +99,28 @@ import com.example.ui.screens.StudentDetailScreen
 import com.example.ui.screens.StudentFormScreen
 import com.example.ui.screens.StudentsListScreen
 import com.example.ui.screens.TransportManagementScreen
+import com.example.ui.screens.UserCredentialLoginDialog
+import com.example.ui.screens.UserRegistrationScreen
 import com.example.ui.theme.SandipaniSchoolTheme
 import com.example.ui.viewmodel.AttendanceViewModel
 import com.example.ui.viewmodel.SchoolAiChatViewModel
 import com.example.ui.viewmodel.SchoolViewModel
 import com.example.ui.viewmodel.UiState
+import com.example.util.AppFontSizeOption
+import com.example.util.AttendancePrintManager
+import com.example.util.AttendancePrintScope
 import com.example.util.BirthdayHelper
 import com.example.util.CommunicationAndLocationHelper
 import com.example.util.ExportManager
 import com.example.util.ExportedArtifact
+import com.example.util.FontScalePreferenceStore
+import com.example.util.PrintableAttendanceReportData
+import com.example.util.PrintableOutputAction
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -116,8 +129,21 @@ class MainActivity : ComponentActivity() {
         configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
-            SandipaniSchoolTheme {
-                AppContent()
+            val appContext = applicationContext
+            val fontSizeOption by remember(appContext) {
+                FontScalePreferenceStore.observeFontSize(appContext)
+            }.collectAsStateWithLifecycle(initialValue = AppFontSizeOption.DEFAULT)
+            val prefScope = rememberCoroutineScope()
+
+            SandipaniSchoolTheme(fontScaleMultiplier = fontSizeOption.scaleFactor) {
+                AppContent(
+                    fontSizeOption = fontSizeOption,
+                    onSelectFontSize = { newOption ->
+                        prefScope.launch {
+                            FontScalePreferenceStore.saveFontSize(appContext, newOption)
+                        }
+                    }
+                )
             }
         }
     }
@@ -142,6 +168,7 @@ private sealed interface SubScreen {
     data object RoleAndDocumentAccess : SubScreen
     data object AdminBusRoutes : SubScreen
     data object BusRouteMap : SubScreen
+    data object UserRegistration : SubScreen
     data class StudentDetail(val studentId: String) : SubScreen
     data class StudentForm(val editingStudentId: String?) : SubScreen
 }
@@ -153,9 +180,13 @@ private data class WhatsAppGroupDialogState(
 )
 
 @Composable
-fun AppContent() {
+fun AppContent(
+    fontSizeOption: AppFontSizeOption = AppFontSizeOption.DEFAULT,
+    onSelectFontSize: (AppFontSizeOption) -> Unit = {}
+) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var requestedLoginPortal by remember { mutableStateOf(LoginPortalChoice.ADMIN_PRINCIPAL) }
+    var pendingCredentials by remember { mutableStateOf<PendingPortalCredentials?>(null) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -168,8 +199,9 @@ fun AppContent() {
     val user = currentUser
     if (user == null) {
         AuthScreen(
-            onAuthSuccess = { portal ->
+            onAuthSuccess = { portal, creds ->
                 requestedLoginPortal = portal
+                pendingCredentials = creds
                 currentUser = Firebase.auth.currentUser
             }
         )
@@ -179,8 +211,12 @@ fun AppContent() {
             AuthenticatedSchoolApp(
                 currentUserId = uid,
                 requestedPortal = requestedLoginPortal,
+                initialCredentials = pendingCredentials,
+                fontSizeOption = fontSizeOption,
+                onSelectFontSize = onSelectFontSize,
                 onSignedOut = {
                     requestedLoginPortal = LoginPortalChoice.ADMIN_PRINCIPAL
+                    pendingCredentials = null
                     currentUser = Firebase.auth.currentUser
                 }
             )
@@ -192,6 +228,9 @@ fun AppContent() {
 private fun AuthenticatedSchoolApp(
     currentUserId: String,
     requestedPortal: LoginPortalChoice,
+    initialCredentials: PendingPortalCredentials?,
+    fontSizeOption: AppFontSizeOption,
+    onSelectFontSize: (AppFontSizeOption) -> Unit,
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -207,7 +246,7 @@ private fun AuthenticatedSchoolApp(
                 }
                 val databaseId = app.getString(R.string.firestore_database_id)
                 val db = FirebaseFirestore.getInstance(databaseId)
-                SchoolViewModel(SchoolRepository(db), currentUserId, requestedPortal)
+                SchoolViewModel(SchoolRepository(db), currentUserId, requestedPortal, initialCredentials)
             }
         }
     )
@@ -237,6 +276,8 @@ private fun AuthenticatedSchoolApp(
     val attendanceStatusMessage by attendanceViewModel.statusMessage.collectAsStateWithLifecycle()
     val accessibleDocuments by viewModel.accessibleDocuments.collectAsStateWithLifecycle()
     val schoolStaffProfiles by viewModel.schoolStaffState.collectAsStateWithLifecycle()
+    val registeredUsers by viewModel.registeredUsersState.collectAsStateWithLifecycle()
+    val activeRegisteredSession by viewModel.activeRegisteredSession.collectAsStateWithLifecycle()
     val locationCheckInsState by viewModel.locationCheckInsState.collectAsStateWithLifecycle()
     val birthdayCelebrants by viewModel.birthdayCelebrants.collectAsStateWithLifecycle()
     val todaysBirthdays by viewModel.todaysBirthdays.collectAsStateWithLifecycle()
@@ -271,6 +312,27 @@ private fun AuthenticatedSchoolApp(
     val busLiveLocations = (busLiveLocationsState as? UiState.Success)?.data.orEmpty()
     val allDocuments = accessibleDocuments
     val locationCheckIns = (locationCheckInsState as? UiState.Success)?.data.orEmpty()
+    val combinedStaffDirectory = remember(schoolStaffProfiles, registeredUsers) {
+        val existingUniqueIds = schoolStaffProfiles.map { it.resolvedUniqueId.uppercase() }.toSet()
+        val syntheticRegistered = registeredUsers
+            .filter { it.active && it.userId.uppercase() !in existingUniqueIds }
+            .map { reg ->
+                StaffProfile(
+                    id = reg.linkedAuthUid.ifBlank { reg.userId },
+                    userId = reg.linkedAuthUid,
+                    ownerId = reg.ownerId,
+                    staffUniqueId = reg.userId,
+                    displayName = reg.fullName,
+                    email = reg.email,
+                    role = reg.role,
+                    designation = reg.designation,
+                    assignedClass = reg.assignedClass,
+                    assignedSection = reg.assignedSection,
+                    mobileNumber = reg.mobileNumber
+                )
+            }
+        (schoolStaffProfiles + syntheticRegistered).sortedBy { it.displayName.lowercase() }
+    }
 
     var currentTab by remember {
         mutableStateOf(
@@ -286,7 +348,10 @@ private fun AuthenticatedSchoolApp(
     var targetAttendanceClass by remember { mutableStateOf<String?>(null) }
     var targetAttendanceSection by remember { mutableStateOf<String?>(null) }
     var showSignOutDialog by remember { mutableStateOf(false) }
+    var showCredentialSwitchDialog by remember { mutableStateOf(false) }
+    var showFontSizeDialog by remember { mutableStateOf(false) }
     var whatsAppGroupDialogState by remember { mutableStateOf<WhatsAppGroupDialogState?>(null) }
+    var attendancePrintDialogRequest by remember { mutableStateOf<AttendancePrintDialogRequest?>(null) }
     var requestedNotificationPerm by remember { mutableStateOf(false) }
 
     // Android 13+ POST_NOTIFICATIONS runtime request for Today's Birthdays alerts
@@ -414,6 +479,17 @@ private fun AuthenticatedSchoolApp(
         }
         pendingSaveArtifact = null
     }
+    val saveHtmlLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/html")
+    ) { uri ->
+        val art = pendingSaveArtifact
+        if (uri != null && art != null) {
+            ExportManager.copyArtifactToUri(context, art, uri)
+                .onSuccess { viewModel.showMessage("प्रिंटेबल HTML फ़ाइल सफलतापूर्वक सेव की गई।") }
+                .onFailure { viewModel.showMessage("HTML फ़ाइल सेव करने में त्रुटि हुई।") }
+        }
+        pendingSaveArtifact = null
+    }
 
     fun handleAttendancePdfExport(saveToDevice: Boolean) {
         ExportManager.generateAttendanceReportPdf(
@@ -430,6 +506,96 @@ private fun AuthenticatedSchoolApp(
             }
         }.onFailure { err ->
             viewModel.showMessage("PDF बनाने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+        }
+    }
+
+    fun handlePrintableAttendanceAction(
+        report: PrintableAttendanceReportData,
+        action: PrintableOutputAction
+    ) {
+        when (action) {
+            PrintableOutputAction.PRINT_DIRECT -> {
+                AttendancePrintManager.generatePrintableAttendancePdf(context, report)
+                    .onSuccess { artifact ->
+                        AttendancePrintManager.printPdfArtifact(context, artifact, report.fileSlug)
+                            .onSuccess {
+                                attendancePrintDialogRequest = null
+                                viewModel.showMessage("प्रिंट डायलॉग खुल गया: ${artifact.displayName}")
+                            }
+                            .onFailure { err ->
+                                viewModel.showMessage("प्रिंट त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+                            }
+                    }
+                    .onFailure { err ->
+                        viewModel.showMessage("प्रिंट PDF बनाने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+                    }
+            }
+            PrintableOutputAction.PDF_PREVIEW_SHARE -> {
+                AttendancePrintManager.generatePrintableAttendancePdf(context, report)
+                    .onSuccess { artifact ->
+                        attendancePrintDialogRequest = null
+                        ExportManager.openPdfPreview(context, artifact)
+                        viewModel.showMessage("प्रिंटेबल PDF तैयार है: ${artifact.displayName}")
+                    }
+                    .onFailure { err ->
+                        viewModel.showMessage("PDF बनाने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+                    }
+            }
+            PrintableOutputAction.SAVE_PDF -> {
+                AttendancePrintManager.generatePrintableAttendancePdf(context, report)
+                    .onSuccess { artifact ->
+                        attendancePrintDialogRequest = null
+                        pendingSaveArtifact = artifact
+                        savePdfLauncher.launch(artifact.displayName)
+                    }
+                    .onFailure { err ->
+                        viewModel.showMessage("PDF बनाने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+                    }
+            }
+            PrintableOutputAction.HTML_PRINT_SHEET -> {
+                AttendancePrintManager.generatePrintableAttendanceHtml(context, report)
+                    .onSuccess { artifact ->
+                        attendancePrintDialogRequest = null
+                        ExportManager.shareExportedFile(context, artifact)
+                        viewModel.showMessage("प्रिंटेबल HTML शीट तैयार है: ${artifact.displayName}")
+                    }
+                    .onFailure { err ->
+                        viewModel.showMessage("HTML बनाने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+                    }
+            }
+            PrintableOutputAction.SAVE_HTML -> {
+                AttendancePrintManager.generatePrintableAttendanceHtml(context, report)
+                    .onSuccess { artifact ->
+                        attendancePrintDialogRequest = null
+                        pendingSaveArtifact = artifact
+                        saveHtmlLauncher.launch(artifact.displayName)
+                    }
+                    .onFailure { err ->
+                        viewModel.showMessage("HTML बनाने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+                    }
+            }
+            PrintableOutputAction.CSV_EXPORT -> {
+                AttendancePrintManager.generatePrintableAttendanceCsv(context, report)
+                    .onSuccess { artifact ->
+                        attendancePrintDialogRequest = null
+                        ExportManager.shareExportedFile(context, artifact)
+                        viewModel.showMessage("उपस्थिति CSV तैयार है: ${artifact.displayName}")
+                    }
+                    .onFailure { err ->
+                        viewModel.showMessage("CSV बनाने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+                    }
+            }
+            PrintableOutputAction.SAVE_CSV -> {
+                AttendancePrintManager.generatePrintableAttendanceCsv(context, report)
+                    .onSuccess { artifact ->
+                        attendancePrintDialogRequest = null
+                        pendingSaveArtifact = artifact
+                        saveCsvLauncher.launch(artifact.displayName)
+                    }
+                    .onFailure { err ->
+                        viewModel.showMessage("CSV बनाने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+                    }
+            }
         }
     }
 
@@ -547,11 +713,13 @@ private fun AuthenticatedSchoolApp(
     }
 
     val authUser = Firebase.auth.currentUser
-    val sessionDisplayName = staffProfile?.displayName?.takeIf { it.isNotBlank() }
+    val sessionDisplayName = activeRegisteredSession?.let { "${it.fullName} (${it.userId})" }
+        ?: staffProfile?.displayName?.takeIf { it.isNotBlank() }
         ?: authUser?.displayName?.takeIf { it.isNotBlank() }
         ?: authUser?.email?.substringBefore("@")
         ?: "विद्यालय सदस्य"
-    val sessionEmail = staffProfile?.email?.takeIf { it.isNotBlank() }
+    val sessionEmail = activeRegisteredSession?.email?.takeIf { it.isNotBlank() }
+        ?: staffProfile?.email?.takeIf { it.isNotBlank() }
         ?: authUser?.email.orEmpty()
     val liveSchoolContext = remember(
         settings.schoolName,
@@ -619,7 +787,7 @@ private fun AuthenticatedSchoolApp(
             AdminBusRoutesScreen(
                 routes = accessibleBusRoutes,
                 students = students,
-                staffProfiles = schoolStaffProfiles,
+                staffProfiles = combinedStaffDirectory,
                 canManageRoutes = permissions.canManageBusRoutes,
                 isBusy = isBusy,
                 snackbarHostState = snackbarHostState,
@@ -651,6 +819,29 @@ private fun AuthenticatedSchoolApp(
                 onSaveRouteWaypoints = { route, waypoints, onDone ->
                     viewModel.updateBusRouteWaypoints(route, waypoints, onDone)
                 },
+                onShowMessage = { viewModel.showMessage(it) }
+            )
+            return
+        }
+
+        SubScreen.UserRegistration -> {
+            UserRegistrationScreen(
+                schoolName = settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                registeredUsers = registeredUsers,
+                isActualPrincipal = isActualPrincipal,
+                isBusy = isBusy,
+                snackbarHostState = snackbarHostState,
+                onBack = { subScreen = SubScreen.None },
+                onRegisterUser = { id, name, email, mob, role, desig, cls, sec, bus, pw, onDone ->
+                    viewModel.registerNewUser(id, name, email, mob, role, desig, cls, sec, bus, pw, onDone)
+                },
+                onUpdateUser = { existing, name, email, mob, role, desig, cls, sec, bus, active, onDone ->
+                    viewModel.updateRegisteredUserDetails(existing, name, email, mob, role, desig, cls, sec, bus, active, onDone)
+                },
+                onResetPassword = { target, newPw, onDone ->
+                    viewModel.resetRegisteredUserPassword(target, newPw, onDone)
+                },
+                onDeleteUser = { target -> viewModel.deleteRegisteredUser(target) },
                 onShowMessage = { viewModel.showMessage(it) }
             )
             return
@@ -713,7 +904,8 @@ private fun AuthenticatedSchoolApp(
                         student = student,
                         dateIso = dateIso,
                         status = status,
-                        permissions = permissions
+                        permissions = permissions,
+                        markedByNameOverride = sessionDisplayName
                     ) { ok ->
                         if (ok) {
                             viewModel.setSelectedDate(dateIso)
@@ -762,7 +954,12 @@ private fun AuthenticatedSchoolApp(
                         )
                     },
                     onDeleteDocument = { doc -> viewModel.deleteDocument(doc) },
-                    onShowMessage = { viewModel.showMessage(it) }
+                    onShowMessage = { viewModel.showMessage(it) },
+                    attendanceRecords = attendanceRecords,
+                    schoolName = settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                    onPrintStudentAttendance = { report ->
+                        handlePrintableAttendanceAction(report, PrintableOutputAction.PRINT_DIRECT)
+                    }
                 )
             }
             return
@@ -823,6 +1020,16 @@ private fun AuthenticatedSchoolApp(
         )
     }
 
+    if (showCredentialSwitchDialog) {
+        UserCredentialLoginDialog(
+            isBusy = isBusy,
+            onDismiss = { showCredentialSwitchDialog = false },
+            onVerifyCredentials = { identifier, password, onResult ->
+                viewModel.verifyAndSwitchRegisteredSession(identifier, password, onResult)
+            }
+        )
+    }
+
     whatsAppGroupDialogState?.let { dialogState ->
         ClassWhatsAppGroupDialog(
             initialClass = dialogState.initialClass,
@@ -841,6 +1048,30 @@ private fun AuthenticatedSchoolApp(
             onShareActivityToWhatsApp = { text ->
                 CommunicationAndLocationHelper.shareTextToWhatsAppGroup(context, text)
                     .onFailure { viewModel.showMessage(it.localizedMessage ?: "WhatsApp शेयर विफल।") }
+            }
+        )
+    }
+
+    if (showFontSizeDialog) {
+        FontSizeQuickDialog(
+            currentOption = fontSizeOption,
+            onSelectOption = onSelectFontSize,
+            onDismiss = { showFontSizeDialog = false }
+        )
+    }
+
+    attendancePrintDialogRequest?.let { req ->
+        AttendancePrintExportDialog(
+            schoolName = settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+            initialDateIso = req.dateIso,
+            initialClass = req.className,
+            initialSection = req.section,
+            initialScope = req.scope,
+            students = students,
+            attendanceRecords = attendanceRecords,
+            onDismiss = { attendancePrintDialogRequest = null },
+            onExecuteAction = { report, action ->
+                handlePrintableAttendanceAction(report, action)
             }
         )
     }
@@ -868,7 +1099,8 @@ private fun AuthenticatedSchoolApp(
                     onDismissAccessNotice = { viewModel.dismissRoleAccessNotice() },
                     onRequestSignOut = { showSignOutDialog = true },
                     onOpenAiChat = { subScreen = SubScreen.AiChat },
-                    onOpenLocationTracker = { subScreen = SubScreen.LocationTracker }
+                    onOpenLocationTracker = { subScreen = SubScreen.LocationTracker },
+                    onOpenFontSizeDialog = { showFontSizeDialog = true }
                 )
             },
             bottomBar = {
@@ -987,36 +1219,59 @@ private fun AuthenticatedSchoolApp(
                                 }
                             )
 
-                            MainTab.ATTENDANCE -> AttendanceScreen(
-                                dateIso = selectedDateIso,
-                                initialClass = targetAttendanceClass,
-                                initialSection = targetAttendanceSection,
-                                students = students,
-                                attendanceRecords = attendanceRecords,
-                                permissions = permissions,
-                                isBusy = isBusy || attendanceIsSaving,
-                                onPrevDay = { viewModel.shiftSelectedDate(-1) },
-                                onNextDay = { viewModel.shiftSelectedDate(1) },
-                                onTodayClick = { viewModel.setTodayDate() },
-                                onSaveAttendance = { cls, sec, entries ->
-                                    attendanceViewModel.saveAttendance(
-                                        ownerId = settings.ownerId,
-                                        authorizedUids = settings.authorizedUids,
-                                        dateIso = selectedDateIso,
-                                        className = cls,
-                                        section = sec,
-                                        entries = entries,
-                                        permissions = permissions
-                                    )
-                                },
-                                onExportPdf = { handleAttendancePdfExport(false) },
-                                onOpenSingleAttendanceForm = { subScreen = SubScreen.RecordSingleAttendance },
-                                classWhatsAppGroups = settings.classWhatsAppGroups,
-                                onOpenClassWhatsAppGroup = { cls, sec, summaryText ->
-                                    whatsAppGroupDialogState = WhatsAppGroupDialogState(cls, sec, summaryText)
-                                },
-                                transportRecords = transportAttendanceRecords
-                            )
+                            MainTab.ATTENDANCE -> {
+                                val teacherAssignedClass = activeRegisteredSession?.assignedClass?.takeIf { it.isNotBlank() }
+                                    ?: staffProfile?.assignedClass?.takeIf { it.isNotBlank() }
+                                val teacherAssignedSection = activeRegisteredSession?.assignedSection?.takeIf { it.isNotBlank() }
+                                    ?: staffProfile?.assignedSection?.takeIf { it.isNotBlank() }
+                                AttendanceScreen(
+                                    dateIso = selectedDateIso,
+                                    initialClass = targetAttendanceClass,
+                                    initialSection = targetAttendanceSection,
+                                    students = students,
+                                    attendanceRecords = attendanceRecords,
+                                    permissions = permissions,
+                                    isBusy = isBusy || attendanceIsSaving,
+                                    onPrevDay = { viewModel.shiftSelectedDate(-1) },
+                                    onNextDay = { viewModel.shiftSelectedDate(1) },
+                                    onTodayClick = { viewModel.setTodayDate() },
+                                    onSaveAttendance = { cls, sec, entries ->
+                                        attendanceViewModel.saveAttendance(
+                                            ownerId = settings.ownerId,
+                                            authorizedUids = settings.authorizedUids,
+                                            dateIso = selectedDateIso,
+                                            className = cls,
+                                            section = sec,
+                                            entries = entries,
+                                            permissions = permissions,
+                                            markedByNameOverride = sessionDisplayName
+                                        )
+                                    },
+                                    onExportPdf = { handleAttendancePdfExport(false) },
+                                    onOpenSingleAttendanceForm = { subScreen = SubScreen.RecordSingleAttendance },
+                                    classWhatsAppGroups = settings.classWhatsAppGroups,
+                                    onOpenClassWhatsAppGroup = { cls, sec, summaryText ->
+                                        whatsAppGroupDialogState = WhatsAppGroupDialogState(cls, sec, summaryText)
+                                    },
+                                    transportRecords = transportAttendanceRecords,
+                                    defaultAssignedClass = teacherAssignedClass,
+                                    defaultAssignedSection = teacherAssignedSection,
+                                    onAddStudentClick = if (permissions.canAddStudent) {
+                                        { subScreen = SubScreen.AddStudent }
+                                    } else null,
+                                    onOpenPrintableAttendanceExport = { cls, sec ->
+                                        attendancePrintDialogRequest = AttendancePrintDialogRequest(
+                                            dateIso = selectedDateIso,
+                                            className = cls,
+                                            section = sec,
+                                            scope = AttendancePrintScope.SPECIFIC_CLASS_AND_DATE
+                                        )
+                                    },
+                                    onOpenStudentProfile = { stu ->
+                                        subScreen = SubScreen.StudentDetail(stu.id)
+                                    }
+                                )
+                            }
 
                             MainTab.STUDENTS -> StudentsListScreen(
                                 allStudents = students,
@@ -1037,7 +1292,20 @@ private fun AuthenticatedSchoolApp(
                                 onOpenClassWhatsAppGroup = { cls, sec, msg ->
                                     whatsAppGroupDialogState = WhatsAppGroupDialogState(cls, sec, msg)
                                 },
-                                onShowMessage = { viewModel.showMessage(it) }
+                                onShowMessage = { viewModel.showMessage(it) },
+                                isBusy = isBusy,
+                                onQuickCreateStudent = { newStudent, onDone ->
+                                    viewModel.createStudent(newStudent, onComplete = onDone)
+                                },
+                                onQuickUpdateStudent = { existing, updated, onDone ->
+                                    viewModel.updateStudent(existing, updated, onComplete = onDone)
+                                },
+                                onDeleteStudent = { target, onDone ->
+                                    viewModel.deleteStudent(target, onComplete = onDone)
+                                },
+                                onOpenFullEditForm = { target ->
+                                    subScreen = SubScreen.StudentForm(target.id)
+                                }
                             )
 
                             MainTab.TRANSPORT -> TransportManagementScreen(
@@ -1049,7 +1317,7 @@ private fun AuthenticatedSchoolApp(
                                 routes = accessibleBusRoutes,
                                 students = students,
                                 transportRecords = transportAttendanceRecords,
-                                staffProfiles = schoolStaffProfiles,
+                                staffProfiles = combinedStaffDirectory,
                                 isBusy = isBusy,
                                 onPrevDay = { viewModel.shiftSelectedDate(-1) },
                                 onNextDay = { viewModel.shiftSelectedDate(1) },
@@ -1089,7 +1357,15 @@ private fun AuthenticatedSchoolApp(
                                 onExportStudents = { format, title, slug, list, saveToDevice ->
                                     handleStudentsExport(format, title, slug, list, saveToDevice)
                                 },
-                                onEditStudent = { student -> subScreen = SubScreen.StudentForm(student.id) }
+                                onEditStudent = { student -> subScreen = SubScreen.StudentForm(student.id) },
+                                onOpenPrintableAttendanceExport = {
+                                    attendancePrintDialogRequest = AttendancePrintDialogRequest(
+                                        dateIso = selectedDateIso,
+                                        className = students.firstOrNull()?.className,
+                                        section = null,
+                                        scope = AttendancePrintScope.SPECIFIC_DATE_ALL_CLASSES
+                                    )
+                                }
                             )
 
                             MainTab.ADMIN -> AdminPanelScreen(
@@ -1136,7 +1412,21 @@ private fun AuthenticatedSchoolApp(
                                 },
                                 onOpenBusRouteMap = {
                                     subScreen = SubScreen.BusRouteMap
-                                }
+                                },
+                                registeredUsersCount = registeredUsers.size,
+                                activeRegisteredUserId = activeRegisteredSession?.userId,
+                                activeRegisteredUserName = activeRegisteredSession?.fullName,
+                                onOpenUserRegistration = {
+                                    subScreen = SubScreen.UserRegistration
+                                },
+                                onOpenCredentialSwitchDialog = {
+                                    showCredentialSwitchDialog = true
+                                },
+                                onClearRegisteredSession = {
+                                    viewModel.clearRegisteredSession()
+                                },
+                                fontSizeOption = fontSizeOption,
+                                onSelectFontSize = onSelectFontSize
                             )
                         }
                     }
@@ -1145,3 +1435,11 @@ private fun AuthenticatedSchoolApp(
         }
     }
 }
+
+private data class AttendancePrintDialogRequest(
+    val dateIso: String,
+    val className: String?,
+    val section: String?,
+    val scope: AttendancePrintScope
+)
+

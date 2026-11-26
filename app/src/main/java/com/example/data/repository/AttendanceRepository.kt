@@ -96,7 +96,8 @@ interface AttendanceRepository {
         className: String,
         section: String,
         entries: Map<String, String>,
-        markedByRole: StaffRole
+        markedByRole: StaffRole,
+        markedByNameOverride: String? = null
     ): Result<Unit>
 
     /**
@@ -109,7 +110,8 @@ interface AttendanceRepository {
         student: Student,
         dateIso: String,
         status: AttendanceStatus,
-        markedByRole: StaffRole
+        markedByRole: StaffRole,
+        markedByNameOverride: String? = null
     ): Result<Unit>
 
     /**
@@ -293,7 +295,8 @@ class FirestoreAttendanceRepository(
         className: String,
         section: String,
         entries: Map<String, String>,
-        markedByRole: StaffRole
+        markedByRole: StaffRole,
+        markedByNameOverride: String?
     ): Result<Unit> {
         val cleanOwner = ownerId.trim()
         val cleanDate = dateIso.trim()
@@ -316,7 +319,11 @@ class FirestoreAttendanceRepository(
                 .distinct()
                 .take(50)
             val safeRole = normalizeMarkerRole(markedByRole)
-            val markerName = currentUserName()
+            val markerName = markedByNameOverride
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?.take(100)
+                ?: currentUserName()
 
             val docRef = db.collection(COLLECTION_ATTENDANCE_RECORDS).document(recordId)
             val existing = docRef.get().await()
@@ -362,7 +369,8 @@ class FirestoreAttendanceRepository(
         student: Student,
         dateIso: String,
         status: AttendanceStatus,
-        markedByRole: StaffRole
+        markedByRole: StaffRole,
+        markedByNameOverride: String?
     ): Result<Unit> {
         val cleanOwner = ownerId.trim()
         val cleanDate = dateIso.trim()
@@ -406,7 +414,8 @@ class FirestoreAttendanceRepository(
                 className = student.className,
                 section = student.section,
                 entries = mergedEntries,
-                markedByRole = markedByRole
+                markedByRole = markedByRole,
+                markedByNameOverride = markedByNameOverride
             )
         } catch (e: CancellationException) {
             throw e

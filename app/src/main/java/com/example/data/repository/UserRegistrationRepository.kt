@@ -1,0 +1,464 @@
+package com.example.data.repository
+
+import com.example.data.firestore.OperationType
+import com.example.data.firestore.handleFirestoreError
+import com.example.data.model.RegisteredUser
+import com.example.data.model.StaffRole
+import com.example.util.PasswordSecurityHelper
+import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+/**
+ * Firestore repository for Admin-registered Teachers and School Users keyed by human-readable
+ * Unique User IDs (e.g. TCH-1001, DRV-1001, CND-1001) with salted PBKDF2-SHA256 password hashes
+ * and email-based auto-linking (eliminating manual Firebase Auth UID entry).
+ */
+class UserRegistrationRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    private fun requireUserId(): String {
+        val uid = auth.currentUser?.uid
+        if (uid.isNullOrBlank()) {
+            throw IllegalStateException("प्रमाणीकरण आवश्यक है।")
+        }
+        return uid
+    }
+
+    private fun currentUserName(): String {
+        val user = auth.currentUser
+        return (user?.displayName?.takeIf { it.isNotBlank() }
+            ?: user?.email?.substringBefore("@")
+            ?: "Admin").take(100)
+    }
+
+    fun observeRegisteredUsers(userId: String, ownerId: String): Flow<List<RegisteredUser>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = ownerId.ifBlank { uid }
+        val path = COLLECTION
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("ownerId", targetOwner)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        RegisteredUser::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(compareBy({ it.role }, { it.userId.lowercase() }))
+                }
+                .catch { error ->
+                    handleFirestoreError(error, OperationType.LIST, path)
+                    emit(emptyList())
+                }
+        )
+    }
+
+    /**
+     * Looks up a registered user by their verified email address on login.
+     * Allowed by Firestore rules strictly for the user matching request.auth.token.email.
+     */
+    suspend fun findRegisteredUserByVerifiedEmail(emailRaw: String): RegisteredUser? {
+        val normalizedEmail = emailRaw.trim().lowercase()
+        if (normalizedEmail.isBlank()) return null
+        return try {
+            val snap = db.collection(COLLECTION)
+                .whereEqualTo("email", normalizedEmail)
+                .limit(1)
+                .get()
+                .await()
+            snap.toObjects(
+                RegisteredUser::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).firstOrNull()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, COLLECTION)
+            null
+        }
+    }
+
+    /**
+     * Links the signed-in user's internal Auth UID to their email-matched RegisteredUser record
+     * so future sign-ins resolve instantaneously.
+     */
+    suspend fun linkAuthUidIfNeeded(registeredUser: RegisteredUser, authUid: String) {
+        if (registeredUser.userId.isBlank() || authUid.isBlank()) return
+        if (registeredUser.linkedAuthUid == authUid) return
+        runCatching {
+            db.collection(COLLECTION)
+                .document(registeredUser.userId)
+                .update(
+                    mapOf(
+                        "linkedAuthUid" to authUid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+        }
+    }
+
+    /**
+     * Registers a new Teacher / Staff / Crew / Student / Parent with a unique readable User ID,
+     * login email, and salted PBKDF2-SHA256 password hash stored in Firestore.
+     * Also syncs the user's email + role into school_settings.authorizedEmails / roleByEmail
+     * so the user gets immediate zero-UID access when signing in with their email.
+     */
+    suspend fun registerUser(
+        ownerId: String,
+        uniqueUserIdRaw: String,
+        fullNameRaw: String,
+        emailRaw: String,
+        mobileRaw: String,
+        role: StaffRole,
+        designationRaw: String,
+        assignedClassRaw: String,
+        assignedSectionRaw: String,
+        busRouteNoRaw: String,
+        plainPassword: String,
+        existingRoleByEmail: Map<String, String>
+    ): Result<RegisteredUser> {
+        val normalizedId = PasswordSecurityHelper.normalizeUserId(uniqueUserIdRaw)
+        val docPath = "$COLLECTION/$normalizedId"
+        return try {
+            val adminUid = requireUserId()
+            require(ownerId.isNotBlank()) { "विद्यालय Workspace ID उपलब्ध नहीं है।" }
+            require(PasswordSecurityHelper.isValidUserId(normalizedId)) {
+                "अमान्य यूनिक यूज़र ID। 4 से 32 अक्षर (जैसे TCH-1001) दर्ज करें।"
+            }
+            val fullName = fullNameRaw.trim().take(120)
+            require(fullName.isNotBlank()) { "पूरा नाम दर्ज करना आवश्यक है।" }
+
+            val normalizedEmail = emailRaw.trim().lowercase().take(150)
+            if (normalizedEmail.isNotBlank()) {
+                require(normalizedEmail.contains("@") && normalizedEmail.contains(".")) {
+                    "मान्य ईमेल पता दर्ज करें (उदा. teacher@gmail.com)।"
+                }
+            }
+
+            val pwCheck = PasswordSecurityHelper.validatePasswordStrength(plainPassword)
+            require(pwCheck.isValid) { pwCheck.message }
+
+            val docRef = db.collection(COLLECTION).document(normalizedId)
+            val existingSnap = docRef.get().await()
+            require(!existingSnap.exists()) {
+                "यूनिक आईडी '$normalizedId' पहले से पंजीकृत है। कृपया दूसरा यूनिक आईडी चुनें।"
+            }
+
+            val hashResult = PasswordSecurityHelper.hashPassword(plainPassword)
+            val designation = designationRaw.trim().ifBlank { role.hindiLabel }.take(80)
+            val mobile = mobileRaw.trim().take(20)
+            val assignedClass = assignedClassRaw.trim().take(20)
+            val assignedSection = assignedSectionRaw.trim().uppercase().take(10)
+            val busRouteNo = busRouteNoRaw.trim().take(40)
+
+            val payload = mapOf(
+                "userId" to normalizedId,
+                "ownerId" to ownerId,
+                "fullName" to fullName,
+                "email" to normalizedEmail,
+                "mobileNumber" to mobile,
+                "role" to role.name,
+                "designation" to designation,
+                "assignedClass" to assignedClass,
+                "assignedSection" to assignedSection,
+                "busRouteNo" to busRouteNo,
+                "passwordSalt" to hashResult.saltHex,
+                "passwordHash" to hashResult.hashHex,
+                "linkedAuthUid" to "",
+                "active" to true,
+                "createdByUid" to adminUid,
+                "createdByName" to currentUserName(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+
+            if (normalizedEmail.isNotBlank()) {
+                syncEmailAuthorizationInSettings(
+                    ownerId = ownerId,
+                    email = normalizedEmail,
+                    role = role,
+                    existingRoleByEmail = existingRoleByEmail
+                )
+            }
+
+            Result.success(
+                RegisteredUser(
+                    id = normalizedId,
+                    userId = normalizedId,
+                    ownerId = ownerId,
+                    fullName = fullName,
+                    email = normalizedEmail,
+                    mobileNumber = mobile,
+                    role = role.name,
+                    designation = designation,
+                    assignedClass = assignedClass,
+                    assignedSection = assignedSection,
+                    busRouteNo = busRouteNo,
+                    passwordSalt = hashResult.saltHex,
+                    passwordHash = hashResult.hashHex,
+                    linkedAuthUid = "",
+                    active = true,
+                    createdByUid = adminUid,
+                    createdByName = currentUserName()
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateRegisteredUserDetails(
+        existing: RegisteredUser,
+        fullNameRaw: String,
+        emailRaw: String,
+        mobileRaw: String,
+        role: StaffRole,
+        designationRaw: String,
+        assignedClassRaw: String,
+        assignedSectionRaw: String,
+        busRouteNoRaw: String,
+        active: Boolean,
+        existingRoleByEmail: Map<String, String>
+    ): Result<Unit> {
+        val docPath = "$COLLECTION/${existing.userId}"
+        return try {
+            requireUserId()
+            val fullName = fullNameRaw.trim().take(120)
+            require(fullName.isNotBlank()) { "पूरा नाम आवश्यक है।" }
+            val normalizedEmail = emailRaw.trim().lowercase().take(150)
+            if (normalizedEmail.isNotBlank()) {
+                require(normalizedEmail.contains("@") && normalizedEmail.contains(".")) {
+                    "मान्य ईमेल पता दर्ज करें।"
+                }
+            }
+
+            db.collection(COLLECTION).document(existing.userId).update(
+                mapOf(
+                    "fullName" to fullName,
+                    "email" to normalizedEmail,
+                    "mobileNumber" to mobileRaw.trim().take(20),
+                    "role" to role.name,
+                    "designation" to designationRaw.trim().ifBlank { role.hindiLabel }.take(80),
+                    "assignedClass" to assignedClassRaw.trim().take(20),
+                    "assignedSection" to assignedSectionRaw.trim().uppercase().take(10),
+                    "busRouteNo" to busRouteNoRaw.trim().take(40),
+                    "active" to active,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            // Keep school_settings authorizedEmails / roleByEmail synchronized
+            val updatedRoleMap = existingRoleByEmail.toMutableMap()
+            val oldEmail = existing.email.trim().lowercase()
+            if (oldEmail.isNotBlank() && (oldEmail != normalizedEmail || !active)) {
+                updatedRoleMap.remove(oldEmail)
+            }
+            if (normalizedEmail.isNotBlank() && active) {
+                updatedRoleMap[normalizedEmail] = role.name
+            }
+            updateSettingsEmailDirectory(
+                ownerId = existing.ownerId,
+                roleByEmail = updatedRoleMap
+            )
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun resetUserPassword(
+        registeredUser: RegisteredUser,
+        newPlainPassword: String
+    ): Result<Unit> {
+        val docPath = "$COLLECTION/${registeredUser.userId}"
+        return try {
+            requireUserId()
+            val pwCheck = PasswordSecurityHelper.validatePasswordStrength(newPlainPassword)
+            require(pwCheck.isValid) { pwCheck.message }
+
+            val hashResult = PasswordSecurityHelper.hashPassword(newPlainPassword)
+            db.collection(COLLECTION).document(registeredUser.userId).update(
+                mapOf(
+                    "passwordSalt" to hashResult.saltHex,
+                    "passwordHash" to hashResult.hashHex,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteRegisteredUser(
+        registeredUser: RegisteredUser,
+        existingRoleByEmail: Map<String, String>
+    ): Result<Unit> {
+        val docPath = "$COLLECTION/${registeredUser.userId}"
+        return try {
+            requireUserId()
+            db.collection(COLLECTION).document(registeredUser.userId).delete().await()
+            val oldEmail = registeredUser.email.trim().lowercase()
+            if (oldEmail.isNotBlank()) {
+                val updatedMap = existingRoleByEmail.toMutableMap().apply { remove(oldEmail) }
+                updateSettingsEmailDirectory(registeredUser.ownerId, updatedMap)
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Verifies a user's Unique User ID (e.g. TCH-1001) OR Email + Password against the salted
+     * PBKDF2-SHA256 hash stored in Firestore `registered_users`.
+     */
+    suspend fun verifyUserCredentials(
+        ownerId: String,
+        identifierRaw: String,
+        plainPassword: String
+    ): Result<RegisteredUser> {
+        return try {
+            val uid = requireUserId()
+            val identifier = identifierRaw.trim()
+            require(identifier.isNotBlank()) { "कृपया अपना यूनिक यूज़र ID या ईमेल दर्ज करें।" }
+            require(plainPassword.isNotEmpty()) { "कृपया पासवर्ड दर्ज करें।" }
+
+            val candidate: RegisteredUser? = if (identifier.contains("@")) {
+                val targetEmail = identifier.lowercase()
+                val snap = db.collection(COLLECTION)
+                    .whereEqualTo("email", targetEmail)
+                    .limit(1)
+                    .get()
+                    .await()
+                snap.toObjects(
+                    RegisteredUser::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).firstOrNull()
+            } else {
+                val normalizedId = PasswordSecurityHelper.normalizeUserId(identifier)
+                val directSnap = runCatching {
+                    db.collection(COLLECTION).document(normalizedId).get().await()
+                }.getOrNull()
+                val directUser = directSnap?.takeIf { it.exists() }?.toObject(
+                    RegisteredUser::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                directUser ?: run {
+                    // Fallback: query within authorized owner workspace if direct get was skipped
+                    if (ownerId.isNotBlank()) {
+                        runCatching {
+                            db.collection(COLLECTION)
+                                .whereEqualTo("ownerId", ownerId)
+                                .whereEqualTo("userId", normalizedId)
+                                .limit(1)
+                                .get()
+                                .await()
+                                .toObjects(
+                                    RegisteredUser::class.java,
+                                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                ).firstOrNull()
+                        }.getOrNull()
+                    } else null
+                }
+            }
+
+            if (candidate == null) {
+                return Result.failure(
+                    IllegalArgumentException("यूज़र ID या ईमेल '$identifier' इस खाते में उपलब्ध नहीं है। सुनिश्चित करें कि आपने सही Google ईमेल से साइन-इन किया है।")
+                )
+            }
+            if (!candidate.active) {
+                return Result.failure(
+                    IllegalStateException("यह खाता (${candidate.userId}) एडमिन द्वारा निष्क्रिय (Inactive) किया गया है।")
+                )
+            }
+            val passwordValid = PasswordSecurityHelper.verifyPassword(
+                plainPassword = plainPassword,
+                saltHex = candidate.passwordSalt,
+                expectedHashHex = candidate.passwordHash
+            )
+            if (!passwordValid) {
+                return Result.failure(
+                    IllegalArgumentException("गलत पासवर्ड। कृपया सही पासवर्ड दर्ज करें या एडमिन से रीसेट कराएँ।")
+                )
+            }
+
+            // Auto-link Auth UID if the signed-in Google email matches this registered account
+            val signedInEmail = auth.currentUser?.email?.trim()?.lowercase().orEmpty()
+            if (signedInEmail.isNotBlank() && signedInEmail == candidate.email.lowercase() && candidate.linkedAuthUid.isBlank()) {
+                linkAuthUidIfNeeded(candidate, uid)
+            }
+
+            Result.success(candidate)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, COLLECTION)
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun syncEmailAuthorizationInSettings(
+        ownerId: String,
+        email: String,
+        role: StaffRole,
+        existingRoleByEmail: Map<String, String>
+    ) {
+        val updatedRoleMap = existingRoleByEmail.toMutableMap().apply {
+            put(email.lowercase(), role.name)
+        }
+        updateSettingsEmailDirectory(ownerId, updatedRoleMap)
+    }
+
+    private suspend fun updateSettingsEmailDirectory(
+        ownerId: String,
+        roleByEmail: Map<String, String>
+    ) {
+        runCatching {
+            val cleanedMap = roleByEmail
+                .entries
+                .filter { it.key.isNotBlank() }
+                .take(200)
+                .associate { it.key.trim().lowercase() to it.value }
+            db.collection("school_settings").document(ownerId).update(
+                mapOf(
+                    "authorizedEmails" to cleanedMap.keys.toList(),
+                    "roleByEmail" to cleanedMap,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
+    companion object {
+        const val COLLECTION = "registered_users"
+    }
+}

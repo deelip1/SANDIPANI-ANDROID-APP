@@ -44,11 +44,16 @@ import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContactPhone
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Numbers
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -106,6 +111,7 @@ import com.example.ui.theme.RoyalIndigoDark
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
 import com.example.util.MediaStorageHelper
+import com.example.util.StudentDatabaseHelper
 
 /**
  * Dedicated Jetpack Compose screen for registering and saving a new [Student] to Cloud Firestore.
@@ -138,6 +144,16 @@ fun AddStudentScreen(
     // Inline validation flags
     var showNameError by remember { mutableStateOf(false) }
     var showRollError by remember { mutableStateOf(false) }
+    var mobileError by remember { mutableStateOf<String?>(null) }
+    var altMobileError by remember { mutableStateOf<String?>(null) }
+    var emailError by remember { mutableStateOf<String?>(null) }
+
+    // Contact Details (First-class database fields)
+    var mobileNumber by remember { mutableStateOf("") }
+    var alternateMobile by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var villageName by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
 
     // Optional Full-Profile Fields (expandable for quick vs detailed entry)
     var showOptionalDetails by remember { mutableStateOf(false) }
@@ -148,10 +164,6 @@ fun AddStudentScreen(
     var gender by remember { mutableStateOf(StudentGender.MALE.name) }
     var category by remember { mutableStateOf(StudentCategory.GEN.name) }
     var bloodGroup by remember { mutableStateOf("") }
-    var mobileNumber by remember { mutableStateOf("") }
-    var email by remember { mutableStateOf("") }
-    var villageName by remember { mutableStateOf("") }
-    var address by remember { mutableStateOf("") }
     var transportMode by remember { mutableStateOf(TransportMode.SCHOOL_BUS.name) }
     var busRouteNo by remember { mutableStateOf("") }
     var previousSchool by remember { mutableStateOf("") }
@@ -198,11 +210,15 @@ fun AddStudentScreen(
         rollNo = nextRoll
         showNameError = false
         showRollError = false
+        mobileError = null
+        altMobileError = null
+        emailError = null
         scholarNo = ""
         fatherName = ""
         motherName = ""
         dateOfBirth = ""
         mobileNumber = ""
+        alternateMobile = ""
         email = ""
         villageName = ""
         address = ""
@@ -216,20 +232,32 @@ fun AddStudentScreen(
     }
 
     fun submit(addAnother: Boolean) {
-        val trimmedName = studentName.trim()
-        val trimmedRoll = rollNo.trim()
-        showNameError = trimmedName.isEmpty()
-        showRollError = trimmedRoll.isEmpty()
+        val validation = StudentDatabaseHelper.validateStudentDatabaseEntry(
+            name = studentName,
+            rollNo = rollNo,
+            className = className,
+            section = section,
+            mobileNumber = mobileNumber,
+            alternateMobile = alternateMobile,
+            email = email,
+            requireRollNo = true,
+            requirePrimaryMobile = false
+        )
+        showNameError = validation.nameError != null
+        showRollError = validation.rollError != null
+        mobileError = validation.mobileError
+        altMobileError = validation.alternateMobileError
+        emailError = validation.emailError
 
-        if (showNameError || showRollError) {
-            onShowMessage("कृपया विद्यार्थी का नाम और रोल नंबर दर्ज करें।")
+        if (!validation.isValid) {
+            onShowMessage(validation.firstErrorMessage ?: "कृपया आवश्यक जानकारी सही ढंग से दर्ज करें।")
             return
         }
 
         val newStudent = Student(
             scholarNo = scholarNo.trim(),
-            rollNo = trimmedRoll,
-            name = trimmedName,
+            rollNo = rollNo.trim(),
+            name = studentName.trim(),
             fatherName = fatherName.trim(),
             motherName = motherName.trim(),
             dateOfBirth = dateOfBirth.trim(),
@@ -242,6 +270,7 @@ fun AddStudentScreen(
             transportMode = transportMode,
             previousSchool = previousSchool.trim(),
             mobileNumber = mobileNumber.trim(),
+            alternateMobile = alternateMobile.trim(),
             email = email.trim(),
             villageName = villageName.trim(),
             address = address.trim(),
@@ -603,6 +632,128 @@ fun AddStudentScreen(
                     }
                 }
 
+                // Dedicated Contact Details Card (Primary Mobile, Alternate Mobile, Email, Village & Address)
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("add_student_contact_card"),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ContactPhone,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column {
+                                    Text(
+                                        text = "संपर्क विवरण (Contact Details)",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "अभिभावक मोबाइल, वैकल्पिक नंबर, ईमेल और पता",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            OutlinedTextField(
+                                value = mobileNumber,
+                                onValueChange = {
+                                    mobileNumber = it.filter { ch -> ch.isDigit() || ch == '+' }.take(15)
+                                    if (mobileError != null) mobileError = null
+                                },
+                                label = { Text("प्राथमिक मोबाइल नंबर (Primary Mobile)") },
+                                placeholder = { Text("10 अंकों का मोबाइल नंबर") },
+                                leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
+                                isError = mobileError != null,
+                                supportingText = mobileError?.let { msg -> { Text(msg) } },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("add_student_mobile_input")
+                            )
+
+                            OutlinedTextField(
+                                value = alternateMobile,
+                                onValueChange = {
+                                    alternateMobile = it.filter { ch -> ch.isDigit() || ch == '+' }.take(15)
+                                    if (altMobileError != null) altMobileError = null
+                                },
+                                label = { Text("वैकल्पिक / आपातकालीन मोबाइल (Alternate Mobile)") },
+                                placeholder = { Text("माता-पिता या अभिभावक का दूसरा नंबर") },
+                                leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null) },
+                                isError = altMobileError != null,
+                                supportingText = altMobileError?.let { msg -> { Text(msg) } },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("add_student_alt_mobile_input")
+                            )
+
+                            OutlinedTextField(
+                                value = email,
+                                onValueChange = {
+                                    email = it.take(150)
+                                    if (emailError != null) emailError = null
+                                },
+                                label = { Text("ईमेल आईडी (Email Address)") },
+                                placeholder = { Text("student@example.com") },
+                                leadingIcon = { Icon(Icons.Default.Email, contentDescription = null) },
+                                isError = emailError != null,
+                                supportingText = emailError?.let { msg -> { Text(msg) } },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("add_student_email_input")
+                            )
+
+                            OutlinedTextField(
+                                value = villageName,
+                                onValueChange = { villageName = it.take(100) },
+                                label = { Text("गांव / मोहल्ला (Village / Locality)") },
+                                leadingIcon = { Icon(Icons.Default.LocationOn, contentDescription = null) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("add_student_village_input")
+                            )
+
+                            OutlinedTextField(
+                                value = address,
+                                onValueChange = { address = it.take(300) },
+                                label = { Text("पूरा पता (Full Address)") },
+                                leadingIcon = { Icon(Icons.Default.Home, contentDescription = null) },
+                                minLines = 2,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("add_student_address_input")
+                            )
+                        }
+                    }
+                }
+
                 // Expandable Optional School Profile Details
                 item {
                     Card(
@@ -628,7 +779,7 @@ fun AddStudentScreen(
                                         color = MaterialTheme.colorScheme.primary
                                     )
                                     Text(
-                                        text = "माता-पिता, मोबाइल, गांव, बस रूट, आधार, समग्र, APAAR, PEN, UDISE+",
+                                        text = "माता-पिता, बस रूट, आधार, समग्र, APAAR, PEN, UDISE+",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -710,37 +861,6 @@ fun AddStudentScreen(
                                             )
                                         }
                                     }
-
-                                    OutlinedTextField(
-                                        value = mobileNumber,
-                                        onValueChange = { mobileNumber = it.filter { ch -> ch.isDigit() || ch == '+' }.take(15) },
-                                        label = { Text("मोबाइल नंबर (Mobile Number)") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = email,
-                                        onValueChange = { email = it },
-                                        label = { Text("ईमेल आईडी (Email ID)") },
-                                        singleLine = true,
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = villageName,
-                                        onValueChange = { villageName = it },
-                                        label = { Text("गांव / मोहल्ला (Village Name)") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    OutlinedTextField(
-                                        value = address,
-                                        onValueChange = { address = it },
-                                        label = { Text("पूरा पता (Full Address)") },
-                                        minLines = 2,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
 
                                     Text("परिवहन माध्यम (Transport)", style = MaterialTheme.typography.labelMedium)
                                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

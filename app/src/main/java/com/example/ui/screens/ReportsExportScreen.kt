@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.TableRows
@@ -74,6 +75,7 @@ fun ReportsExportScreen(
     onExportAttendancePdf: (saveToDevice: Boolean) -> Unit,
     onExportStudents: (format: ExportFormat, title: String, slug: String, list: List<Student>, saveToDevice: Boolean) -> Unit,
     onEditStudent: (Student) -> Unit,
+    onOpenPrintableAttendanceExport: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var activeTab by remember { mutableStateOf(ReportsSectionTab.MISSING_INFO) }
@@ -143,6 +145,7 @@ fun ReportsExportScreen(
                     attendanceSummary = attendanceSummary,
                     permissions = permissions,
                     onExportAttendancePdf = onExportAttendancePdf,
+                    onOpenPrintableAttendanceExport = onOpenPrintableAttendanceExport,
                     onExportStudents = onExportStudents,
                     modifier = Modifier.weight(1f)
                 )
@@ -157,6 +160,7 @@ private fun ExportCenterContent(
     attendanceSummary: OverallAttendanceSummary,
     permissions: EffectivePermissions,
     onExportAttendancePdf: (saveToDevice: Boolean) -> Unit,
+    onOpenPrintableAttendanceExport: () -> Unit,
     onExportStudents: (format: ExportFormat, title: String, slug: String, list: List<Student>, saveToDevice: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -171,7 +175,7 @@ private fun ExportCenterContent(
             }
         }
 
-        // 1. Attendance PDF Export Card
+        // 1. Printable Student Attendance Export (By Specific Date or Class)
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -184,14 +188,27 @@ private fun ExportCenterContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     SectionHeader(
-                        title = "उपस्थिति रिपोर्ट (Attendance PDF Report)",
-                        subtitle = "दिनांक ${attendanceSummary.dateIso} • कक्षावार व सेक्शनवार उपस्थित / अनुपस्थित %"
+                        title = "प्रिंटेबल विद्यार्थी उपस्थिति पंजिका (Print / Export)",
+                        subtitle = "किसी भी दिनांक या कक्षा के विद्यार्थियों का नामवार उपस्थिति रिकॉर्ड प्रिंट, PDF, HTML व CSV में निकालें"
                     )
+                    Button(
+                        onClick = onOpenPrintableAttendanceExport,
+                        enabled = permissions.canExportReports && students.isNotEmpty(),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("open_printable_attendance_studio_btn")
+                    ) {
+                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("दिनांक / कक्षा अनुसार प्रिंट व एक्सपोर्ट चुनें")
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
+                        OutlinedButton(
                             onClick = { onExportAttendancePdf(false) },
                             enabled = permissions.canExportReports && attendanceSummary.totalSectionsCount > 0,
                             modifier = Modifier
@@ -201,7 +218,7 @@ private fun ExportCenterContent(
                         ) {
                             Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("PDF देखें / शेयर")
+                            Text("सारांश PDF (${attendanceSummary.dateIso})")
                         }
                         OutlinedButton(
                             onClick = { onExportAttendancePdf(true) },
@@ -213,7 +230,7 @@ private fun ExportCenterContent(
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("सेव करें")
+                            Text("सारांश सेव")
                         }
                     }
                 }

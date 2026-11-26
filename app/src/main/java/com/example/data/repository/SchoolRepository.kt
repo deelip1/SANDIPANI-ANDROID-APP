@@ -12,6 +12,7 @@ import com.example.data.model.BusRoute
 import com.example.data.model.BusTripType
 import com.example.data.model.LocationCheckIn
 import com.example.data.model.MissingInfoScanReport
+import com.example.data.model.RegisteredUser
 import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.SCHOOL_SECTIONS
@@ -31,10 +32,13 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
@@ -42,7 +46,8 @@ class SchoolRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
     val studentRepository: StudentRepository = FirestoreStudentRepository(db, auth),
-    val attendanceRepository: AttendanceRepository = FirestoreAttendanceRepository(db, auth)
+    val attendanceRepository: AttendanceRepository = FirestoreAttendanceRepository(db, auth),
+    val userRegistrationRepository: UserRegistrationRepository = UserRegistrationRepository(db, auth)
 ) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -116,6 +121,12 @@ class SchoolRepository(
                 }
             }
 
+            // Check if Admin pre-registered this user by Email in `registered_users` (Zero-UID onboarding)
+            val matchedRegisteredUser = if (!isBootstrapPrincipal()) {
+                userRegistrationRepository.findRegisteredUserByVerifiedEmail(currentUserEmail())
+                    ?.takeIf { it.active }
+            } else null
+
             // Check if a Principal already authorized this UID in their school_settings
             val matchingSettings = db.collection("school_settings")
                 .whereArrayContains("authorizedUids", uid)
@@ -127,33 +138,58 @@ class SchoolRepository(
             val role: StaffRole
             val ownerId: String
             val designation: String
+            val generatedStaffUniqueId: String
+            val resolvedName: String
+            val resolvedMobile: String
+            val resolvedClass: String
+            val resolvedSection: String
 
-            if (matchingSettings != null && !isBootstrapPrincipal()) {
+            if (matchedRegisteredUser != null && !isBootstrapPrincipal()) {
+                role = matchedRegisteredUser.staffRole
+                ownerId = matchedRegisteredUser.ownerId
+                designation = matchedRegisteredUser.designation.ifBlank { role.hindiLabel }
+                generatedStaffUniqueId = matchedRegisteredUser.userId
+                resolvedName = matchedRegisteredUser.fullName.ifBlank { currentUserName() }
+                resolvedMobile = matchedRegisteredUser.mobileNumber
+                resolvedClass = matchedRegisteredUser.assignedClass
+                resolvedSection = matchedRegisteredUser.assignedSection
+                userRegistrationRepository.linkAuthUidIfNeeded(matchedRegisteredUser, uid)
+            } else if (matchingSettings != null && !isBootstrapPrincipal()) {
                 val assigned = StaffRole.safeValueOf(matchingSettings.roleByUid[uid])
                 role = if (assigned == StaffRole.PRINCIPAL) StaffRole.TEACHER else assigned
                 ownerId = matchingSettings.ownerId
                 designation = role.hindiLabel
+                generatedStaffUniqueId = StaffProfile.generateUniqueId(role, uid)
+                resolvedName = currentUserName()
+                resolvedMobile = ""
+                resolvedClass = ""
+                resolvedSection = ""
             } else {
                 role = StaffRole.PRINCIPAL
                 ownerId = uid
                 designation = "प्राचार्य / एडमिन (Principal)"
+                generatedStaffUniqueId = StaffProfile.generateUniqueId(role, uid)
+                resolvedName = currentUserName()
+                resolvedMobile = ""
+                resolvedClass = ""
+                resolvedSection = ""
                 ensureSettingsDocExists(uid)
             }
 
-            val generatedStaffUniqueId = StaffProfile.generateUniqueId(role, uid)
-            val profileMap = mapOf(
-                "userId" to uid,
-                "ownerId" to ownerId,
-                "staffUniqueId" to generatedStaffUniqueId,
-                "displayName" to currentUserName(),
-                "email" to currentUserEmail(),
-                "role" to role.name,
-                "designation" to designation,
-                "assignedClass" to "",
-                "assignedSection" to "",
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
+            val profileMap = buildMap<String, Any> {
+                put("userId", uid)
+                put("ownerId", ownerId)
+                put("staffUniqueId", generatedStaffUniqueId)
+                put("displayName", resolvedName)
+                put("email", currentUserEmail())
+                put("role", role.name)
+                put("designation", designation)
+                put("assignedClass", resolvedClass)
+                put("assignedSection", resolvedSection)
+                if (resolvedMobile.isNotBlank()) put("mobileNumber", resolvedMobile)
+                put("createdAt", FieldValue.serverTimestamp())
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
             db.collection("staff_profiles").document(uid).set(profileMap).await()
             val saved = db.collection("staff_profiles").document(uid).get().await()
                 .toObject(StaffProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -162,10 +198,13 @@ class SchoolRepository(
                     userId = uid,
                     ownerId = ownerId,
                     staffUniqueId = generatedStaffUniqueId,
-                    displayName = currentUserName(),
+                    displayName = resolvedName,
                     email = currentUserEmail(),
                     role = role.name,
-                    designation = designation
+                    designation = designation,
+                    assignedClass = resolvedClass,
+                    assignedSection = resolvedSection,
+                    mobileNumber = resolvedMobile
                 )
             Result.success(saved)
         } catch (e: CancellationException) {
@@ -227,9 +266,11 @@ class SchoolRepository(
 
     // --- REALTIME OBSERVATION STREAMS ---
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun observeSchoolSettings(userId: String): Flow<SchoolSettings?> = flow {
         val uid = requireUserId()
         require(uid == userId) { "Session mismatch" }
+        val email = currentUserEmail().trim().lowercase()
         val path = "school_settings"
         emitAll(
             db.collection(path)
@@ -242,12 +283,38 @@ class SchoolRepository(
                     )
                     list.firstOrNull { it.ownerId == uid } ?: list.firstOrNull()
                 }
+                .flatMapLatest { byUid ->
+                    if (byUid != null || email.isBlank()) {
+                        flowOf(byUid)
+                    } else {
+                        db.collection(path)
+                            .whereArrayContains("authorizedEmails", email)
+                            .snapshots()
+                            .map { snap ->
+                                snap.toObjects(
+                                    SchoolSettings::class.java,
+                                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                                ).firstOrNull()
+                            }
+                            .catch { emit(null) }
+                    }
+                }
                 .catch { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, path, uid)
                     throw error
                 }
         )
     }
+
+    fun observeRegisteredUsers(userId: String, ownerId: String): Flow<List<RegisteredUser>> =
+        userRegistrationRepository.observeRegisteredUsers(userId, ownerId)
+
+    suspend fun verifyRegisteredUserCredentials(
+        ownerId: String,
+        identifier: String,
+        plainPassword: String
+    ): Result<RegisteredUser> =
+        userRegistrationRepository.verifyUserCredentials(ownerId, identifier, plainPassword)
 
     fun observeStaffProfile(userId: String): Flow<StaffProfile?> = flow {
         val uid = requireUserId()

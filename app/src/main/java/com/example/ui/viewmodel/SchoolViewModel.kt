@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.auth.AuthRolePolicy
 import com.example.auth.LoginPortalChoice
+import com.example.auth.PendingPortalCredentials
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceStatus
 import com.example.data.model.BusBoardingStatus
@@ -18,6 +19,7 @@ import com.example.data.model.MissingFieldFilter
 import com.example.data.model.MissingInfoScanReport
 import com.example.data.model.OverallAttendanceSummary
 import com.example.data.model.PrincipalDashboardAnalytics
+import com.example.data.model.RegisteredUser
 import com.example.data.model.SchoolSettings
 import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
@@ -67,7 +69,8 @@ data class PendingDocumentUpload(
 class SchoolViewModel(
     private val repository: SchoolRepository,
     val currentUserId: String,
-    private val initialPortal: LoginPortalChoice = LoginPortalChoice.ADMIN_PRINCIPAL
+    private val initialPortal: LoginPortalChoice = LoginPortalChoice.ADMIN_PRINCIPAL,
+    private val initialCredentials: PendingPortalCredentials? = null
 ) : ViewModel() {
 
     private val _selectedDateIso = MutableStateFlow(todayIso())
@@ -83,6 +86,9 @@ class SchoolViewModel(
         }
     )
     val previewRoleOverride: StateFlow<StaffRole?> = _previewRoleOverride.asStateFlow()
+
+    private val _activeRegisteredSession = MutableStateFlow<RegisteredUser?>(null)
+    val activeRegisteredSession: StateFlow<RegisteredUser?> = _activeRegisteredSession.asStateFlow()
 
     val previewTeacherMode: StateFlow<Boolean> = _previewRoleOverride
         .map { it == StaffRole.TEACHER }
@@ -123,6 +129,7 @@ class SchoolViewModel(
     fun initializeWorkspace() {
         viewModelScope.launch {
             _isBusy.value = true
+            var resolvedOwnerId = currentUserId
             val result = withTimeoutOrNull(4_000L) {
                 repository.ensureWorkspaceInitialized()
             }
@@ -131,12 +138,37 @@ class SchoolViewModel(
             } else {
                 result.onSuccess { profile ->
                     _initializedProfile.value = profile
+                    resolvedOwnerId = profile.ownerId.ifBlank { currentUserId }
                     applyLoginPortalChoiceInternal(
                         authoritativeRole = StaffRole.safeValueOf(profile.role),
                         portal = initialPortal
                     )
                 }.onFailure { err ->
                     _statusMessage.value = "वर्कस्पेस सेटअप त्रुटि: ${err.localizedMessage ?: "अज्ञात त्रुटि"}"
+                }
+            }
+            val creds = initialCredentials
+            if (creds != null && creds.identifier.isNotBlank() && creds.password.isNotEmpty()) {
+                val verifyResult = withTimeoutOrNull(5_000L) {
+                    repository.verifyRegisteredUserCredentials(
+                        ownerId = resolvedOwnerId,
+                        identifier = creds.identifier,
+                        plainPassword = creds.password
+                    )
+                }
+                verifyResult?.onSuccess { regUser ->
+                    _activeRegisteredSession.value = regUser
+                    val regRole = regUser.staffRole
+                    if (!regRole.isAdminOrPrincipal) {
+                        _previewRoleOverride.value = regRole
+                    } else {
+                        _previewRoleOverride.value = null
+                    }
+                    _roleAccessNotice.value = null
+                    _statusMessage.value = "सत्यापित लॉगिन सफल: ${regUser.fullName} (${regUser.userId} • ${regRole.hindiLabel})"
+                }?.onFailure { err ->
+                    _roleAccessNotice.value = err.localizedMessage ?: "यूज़र ID / ईमेल या पासवर्ड सत्यापन विफल।"
+                    _statusMessage.value = err.localizedMessage ?: "यूज़र ID / ईमेल या पासवर्ड सत्यापन विफल।"
                 }
             }
             _workspaceReady.value = true
@@ -230,6 +262,16 @@ class SchoolViewModel(
             .map { ((it as? UiState.Success)?.data?.ownerId).orEmpty().ifBlank { currentUserId } }
             .flatMapLatest { ownerId ->
                 repository.observeSchoolStaffProfiles(currentUserId, ownerId)
+            }
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val registeredUsersState: StateFlow<List<RegisteredUser>> =
+        settingsState
+            .map { ((it as? UiState.Success)?.data?.ownerId).orEmpty().ifBlank { currentUserId } }
+            .flatMapLatest { ownerId ->
+                repository.observeRegisteredUsers(currentUserId, ownerId)
             }
             .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
@@ -1151,6 +1193,199 @@ class SchoolViewModel(
             }.onFailure { err ->
                 _statusMessage.value = "अपडेट विफल: ${err.localizedMessage ?: "त्रुटि"}"
             }
+        }
+    }
+
+    // --- SECURE USER & TEACHER REGISTRATION (UNIQUE USER ID + SALTED PBKDF2-SHA256 CREDENTIALS) ---
+
+    fun registerNewUser(
+        uniqueUserId: String,
+        fullName: String,
+        email: String,
+        mobileNumber: String,
+        role: StaffRole,
+        designation: String,
+        assignedClass: String,
+        assignedSection: String,
+        busRouteNo: String,
+        plainPassword: String,
+        onComplete: (Boolean, RegisteredUser?) -> Unit = { _, _ -> }
+    ) {
+        if (!isActualPrincipal.value) {
+            _statusMessage.value = "केवल प्राचार्य / एडमिन नए शिक्षक या यूज़र पंजीकृत कर सकते हैं।"
+            onComplete(false, null)
+            return
+        }
+        val settings = (settingsState.value as? UiState.Success)?.data
+            ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.userRegistrationRepository.registerUser(
+                ownerId = settings.ownerId.ifBlank { currentUserId },
+                uniqueUserIdRaw = uniqueUserId,
+                fullNameRaw = fullName,
+                emailRaw = email,
+                mobileRaw = mobileNumber,
+                role = role,
+                designationRaw = designation,
+                assignedClassRaw = assignedClass,
+                assignedSectionRaw = assignedSection,
+                busRouteNoRaw = busRouteNo,
+                plainPassword = plainPassword,
+                existingRoleByEmail = settings.roleByEmail
+            )
+            _isBusy.value = false
+            result.onSuccess { created ->
+                _statusMessage.value = "सुरक्षित पंजीकरण पूर्ण: ${created.fullName} (${created.userId})"
+                onComplete(true, created)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "पंजीकरण विफल रहा।"
+                onComplete(false, null)
+            }
+        }
+    }
+
+    fun updateRegisteredUserDetails(
+        existing: RegisteredUser,
+        fullName: String,
+        email: String,
+        mobileNumber: String,
+        role: StaffRole,
+        designation: String,
+        assignedClass: String,
+        assignedSection: String,
+        busRouteNo: String,
+        active: Boolean,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        if (!isActualPrincipal.value) {
+            _statusMessage.value = "केवल प्राचार्य / एडमिन यूज़र विवरण अपडेट कर सकते हैं।"
+            onComplete(false)
+            return
+        }
+        val settings = (settingsState.value as? UiState.Success)?.data
+            ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.userRegistrationRepository.updateRegisteredUserDetails(
+                existing = existing,
+                fullNameRaw = fullName,
+                emailRaw = email,
+                mobileRaw = mobileNumber,
+                role = role,
+                designationRaw = designation,
+                assignedClassRaw = assignedClass,
+                assignedSectionRaw = assignedSection,
+                busRouteNoRaw = busRouteNo,
+                active = active,
+                existingRoleByEmail = settings.roleByEmail
+            )
+            _isBusy.value = false
+            result.onSuccess {
+                _statusMessage.value = "'${existing.userId}' का विवरण अपडेट किया गया।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "अपडेट विफल रहा।"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun resetRegisteredUserPassword(
+        registeredUser: RegisteredUser,
+        newPlainPassword: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        if (!isActualPrincipal.value) {
+            _statusMessage.value = "केवल प्राचार्य / एडमिन पासवर्ड रीसेट कर सकते हैं।"
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.userRegistrationRepository.resetUserPassword(
+                registeredUser = registeredUser,
+                newPlainPassword = newPlainPassword
+            )
+            _isBusy.value = false
+            result.onSuccess {
+                _statusMessage.value = "'${registeredUser.userId}' का पासवर्ड सुरक्षित रूप से रीसेट किया गया।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "पासवर्ड रीसेट विफल रहा।"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun deleteRegisteredUser(registeredUser: RegisteredUser) {
+        if (!isActualPrincipal.value) {
+            _statusMessage.value = "केवल प्राचार्य / एडमिन यूज़र हटा सकते हैं।"
+            return
+        }
+        val settings = (settingsState.value as? UiState.Success)?.data
+            ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.userRegistrationRepository.deleteRegisteredUser(
+                registeredUser = registeredUser,
+                existingRoleByEmail = settings.roleByEmail
+            )
+            _isBusy.value = false
+            result.onSuccess {
+                if (_activeRegisteredSession.value?.userId == registeredUser.userId) {
+                    _activeRegisteredSession.value = null
+                }
+                _statusMessage.value = "'${registeredUser.userId}' पंजीकरण हटाया गया।"
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "यूज़र हटाने में त्रुटि।"
+            }
+        }
+    }
+
+    fun verifyAndSwitchRegisteredSession(
+        identifier: String,
+        plainPassword: String,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val settings = (settingsState.value as? UiState.Success)?.data
+        val ownerId = settings?.ownerId?.ifBlank { currentUserId } ?: currentUserId
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.verifyRegisteredUserCredentials(
+                ownerId = ownerId,
+                identifier = identifier,
+                plainPassword = plainPassword
+            )
+            _isBusy.value = false
+            result.onSuccess { regUser ->
+                val targetRole = regUser.staffRole
+                // Never allow a non-principal Firebase session to escalate into Principal/Admin
+                if (targetRole.isAdminOrPrincipal && !isActualPrincipal.value) {
+                    val denied = "प्रवेश प्रतिबंधित: एडमिन / प्राचार्य सत्र केवल अधिकृत Google खाते से सक्रिय होता है।"
+                    _statusMessage.value = denied
+                    onResult(false, denied)
+                } else {
+                    _activeRegisteredSession.value = regUser
+                    _previewRoleOverride.value = if (targetRole.isAdminOrPrincipal) null else targetRole
+                    _roleAccessNotice.value = null
+                    val msg = "सत्र सक्रिय: ${regUser.fullName} (${regUser.userId} • ${targetRole.hindiLabel})"
+                    _statusMessage.value = msg
+                    onResult(true, msg)
+                }
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "लॉगिन सत्यापन विफल।"
+                _statusMessage.value = msg
+                onResult(false, msg)
+            }
+        }
+    }
+
+    fun clearRegisteredSession() {
+        _activeRegisteredSession.value = null
+        if (isActualPrincipal.value) {
+            _previewRoleOverride.value = null
+            _statusMessage.value = "प्राचार्य / एडमिन मुख्य सत्र पुनः सक्रिय।"
         }
     }
 

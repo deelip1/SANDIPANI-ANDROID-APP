@@ -24,7 +24,9 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.RemoveDone
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Verified
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -129,11 +132,13 @@ fun AttendanceClassSummaryCard(
                     OutlinedButton(
                         onClick = onExportPdf,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("attendance_pdf_button")
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("attendance_pdf_button")
                     ) {
-                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("PDF")
+                        Text("प्रिंट / PDF")
                     }
                 }
             }
@@ -403,7 +408,8 @@ fun StudentAttendanceRow(
     status: AttendanceStatus,
     enabled: Boolean,
     onStatusSelected: (AttendanceStatus) -> Unit,
-    busBadge: StudentBusAttendanceBadge? = null
+    busBadge: StudentBusAttendanceBadge? = null,
+    onOpenProfile: (() -> Unit)? = null
 ) {
     val isPresent = status == AttendanceStatus.PRESENT
     val isLeave = status == AttendanceStatus.LEAVE
@@ -553,8 +559,22 @@ fun StudentAttendanceRow(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                if (onOpenProfile != null) {
+                    IconButton(
+                        onClick = onOpenProfile,
+                        modifier = Modifier.testTag("att_profile_${student.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Person,
+                            contentDescription = "${student.name} प्रोफ़ाइल देखें",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
                 // Optional Leave quick button (48dp accessible touch target)
                 LeaveToggleChip(
                     selected = isLeave,

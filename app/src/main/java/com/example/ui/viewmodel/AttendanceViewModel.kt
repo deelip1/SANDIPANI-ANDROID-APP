@@ -261,6 +261,7 @@ class AttendanceViewModel(
         section: String,
         entries: Map<String, AttendanceStatus>,
         permissions: EffectivePermissions,
+        markedByNameOverride: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -290,7 +291,8 @@ class AttendanceViewModel(
                 className = className,
                 section = section,
                 entries = entries.mapValues { it.value.name },
-                markedByRole = role
+                markedByRole = role,
+                markedByNameOverride = markedByNameOverride
             )
 
             _isSaving.value = false
@@ -320,6 +322,7 @@ class AttendanceViewModel(
         dateIso: String,
         status: AttendanceStatus,
         permissions: EffectivePermissions,
+        markedByNameOverride: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -341,7 +344,8 @@ class AttendanceViewModel(
                 student = student,
                 dateIso = dateIso,
                 status = status,
-                markedByRole = role
+                markedByRole = role,
+                markedByNameOverride = markedByNameOverride
             )
 
             _isSaving.value = false

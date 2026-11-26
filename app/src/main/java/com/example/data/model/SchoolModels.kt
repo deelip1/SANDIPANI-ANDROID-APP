@@ -269,6 +269,8 @@ data class SchoolSettings(
     val ownerId: String = "",
     val authorizedUids: List<String> = emptyList(),
     val roleByUid: Map<String, String> = emptyMap(),
+    val authorizedEmails: List<String> = emptyList(),
+    val roleByEmail: Map<String, String> = emptyMap(),
     val schoolName: String = SCHOOL_FULL_NAME_HI,
     val academicSession: String = "2026-27",
     val teacherCanAddStudent: Boolean = true,
@@ -367,6 +369,36 @@ data class StaffProfile(
             return "${rolePrefix(role)}-$code"
         }
     }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class RegisteredUser(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val ownerId: String = "",
+    val fullName: String = "",
+    val email: String = "",
+    val mobileNumber: String = "",
+    val role: String = StaffRole.TEACHER.name,
+    val designation: String = "",
+    val assignedClass: String = "",
+    val assignedSection: String = "",
+    val busRouteNo: String = "",
+    val passwordSalt: String = "",
+    val passwordHash: String = "",
+    val linkedAuthUid: String = "",
+    val active: Boolean = true,
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val staffRole: StaffRole
+        get() = StaffRole.safeValueOf(role)
+
+    val isLinkedToAuth: Boolean
+        get() = linkedAuthUid.isNotBlank()
 }
 
 @Keep

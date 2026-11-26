@@ -64,10 +64,12 @@ import com.example.R
 import com.example.data.model.SchoolSettings
 import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
+import com.example.ui.components.FontSizePreferenceCard
 import com.example.ui.components.PermissionLockedBanner
 import com.example.ui.components.SectionHeader
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.SandipaniSchoolTheme
+import com.example.util.AppFontSizeOption
 
 private val ASSIGNABLE_ROLES = listOf(
     StaffRole.TEACHER,
@@ -113,7 +115,15 @@ fun AdminPanelScreen(
     isTransportOnlyUser: Boolean = false,
     busRoutesCount: Int = 0,
     onOpenAdminBusRoutes: () -> Unit = {},
-    onOpenBusRouteMap: () -> Unit = {}
+    onOpenBusRouteMap: () -> Unit = {},
+    registeredUsersCount: Int = 0,
+    activeRegisteredUserId: String? = null,
+    activeRegisteredUserName: String? = null,
+    onOpenUserRegistration: () -> Unit = {},
+    onOpenCredentialSwitchDialog: () -> Unit = {},
+    onClearRegisteredSession: () -> Unit = {},
+    fontSizeOption: AppFontSizeOption = AppFontSizeOption.DEFAULT,
+    onSelectFontSize: (AppFontSizeOption) -> Unit = {}
 ) {
     val context = LocalContext.current
     var newMemberUid by remember { mutableStateOf("") }
@@ -137,6 +147,14 @@ fun AdminPanelScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Font Size Increase / Decrease Setting (available to all teachers, staff, and users)
+        item {
+            FontSizePreferenceCard(
+                currentOption = fontSizeOption,
+                onSelectOption = onSelectFontSize
+            )
+        }
+
         // Staff Identity Card
         item {
             Card(
@@ -235,8 +253,121 @@ fun AdminPanelScreen(
             }
         }
 
-        // Dedicated Admin Role & Firestore Document Access Console Launcher
+        // Active User ID / Email + Password Session Card & Switcher
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("credential_session_switch_card"),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (!activeRegisteredUserId.isNullOrBlank()) {
+                        Text(
+                            text = "सक्रिय यूज़र ID लॉगिन: ${activeRegisteredUserName.orEmpty()} ($activeRegisteredUserId)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Text(
+                            text = "यूज़र ID / ईमेल व पासवर्ड लॉगिन स्विच",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "किसी भी पंजीकृत शिक्षक, चालक या स्टाफ के यूनिक ID (जैसे TCH-1001) या ईमेल व पासवर्ड से सत्र स्विच करें",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenCredentialSwitchDialog,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_credential_switch_dialog_button")
+                        ) {
+                            Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("ID / ईमेल से स्विच करें")
+                        }
+                        if (!activeRegisteredUserId.isNullOrBlank() && isActualPrincipal) {
+                            Button(
+                                onClick = onClearRegisteredSession,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.testTag("return_to_admin_session_button")
+                            ) {
+                                Text("एडमिन सत्र")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Dedicated Secure Teacher & User Registration Card (Principal/Admin Only)
         if (isActualPrincipal && !isTransportOnlyUser) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_user_registration_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PersonAdd,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "शिक्षक व यूज़र सुरक्षित पंजीकरण (User Registration)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "$registeredUsersCount पंजीकृत खाते • प्रत्येक शिक्षक को यूनिक Teacher ID, ईमेल व एन्क्रिप्टेड पासवर्ड दें (बिना Firebase UID)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.86f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenUserRegistration,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_user_registration_button")
+                        ) {
+                            Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("शिक्षक / यूज़र पंजीकृत करें (Add Teacher ID & Password)")
+                        }
+                    }
+                }
+            }
+
             item {
                 val totalAuthorized = settings.authorizedUids.distinct().size.coerceAtLeast(1)
                 Card(

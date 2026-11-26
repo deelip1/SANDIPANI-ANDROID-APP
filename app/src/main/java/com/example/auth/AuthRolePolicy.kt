@@ -52,6 +52,16 @@ data class RoleAccessDecision(
     val accessDeniedReason: String?
 )
 
+/**
+ * Ephemeral in-memory credentials entered on the Login Screen (Unique User ID like TCH-1001 or Email + Password).
+ * Verified against salted PBKDF2-SHA256 hashes stored in Firestore `registered_users` once Firebase Auth session is active,
+ * and never logged or written to local disk.
+ */
+data class PendingPortalCredentials(
+    val identifier: String,
+    val password: String
+)
+
 object AuthRolePolicy {
 
     /**

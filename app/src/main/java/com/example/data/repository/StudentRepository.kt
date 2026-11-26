@@ -646,11 +646,14 @@ class FirestoreStudentRepository(
                 student.fatherName.lowercase(),
                 student.motherName.lowercase(),
                 student.mobileNumber.lowercase(),
+                student.alternateMobile.lowercase(),
+                student.email.lowercase(),
                 student.aadhaarNumber.lowercase(),
                 student.samagraId.lowercase(),
                 student.apaarId.lowercase(),
                 student.penNumber.lowercase(),
                 student.villageName.lowercase(),
+                student.address.lowercase(),
                 student.busRouteNo.lowercase()
             )
 

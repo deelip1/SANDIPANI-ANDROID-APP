@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
@@ -66,7 +67,8 @@ fun RoleSessionHeaderBar(
     modifier: Modifier = Modifier,
     activeRole: StaffRole = if (actingAsPrincipal) authoritativeRole else StaffRole.TEACHER,
     onOpenAiChat: (() -> Unit)? = null,
-    onOpenLocationTracker: (() -> Unit)? = null
+    onOpenLocationTracker: (() -> Unit)? = null,
+    onOpenFontSizeDialog: (() -> Unit)? = null
 ) {
     val isPreviewingLowerRole = isActualPrincipal && !actingAsPrincipal
     val badgeContainerColor = when {
@@ -215,6 +217,19 @@ fun RoleSessionHeaderBar(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                         }
+                    }
+                }
+
+                if (onOpenFontSizeDialog != null) {
+                    IconButton(
+                        onClick = onOpenFontSizeDialog,
+                        modifier = Modifier.testTag("topbar_font_size_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FormatSize,
+                            contentDescription = "फ़ॉन्ट साइज़ बदलें (Font Size)",
+                            tint = MaterialTheme.colorScheme.secondary
+                        )
                     }
                 }
 

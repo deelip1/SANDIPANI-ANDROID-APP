@@ -298,3 +298,119 @@ test("Driver, Conductor, or Bus In-Charge Teacher 2 can save transport_attendanc
   await assertFails(outsiderDb.collection("transport_attendance").doc(recordId).get());
   await assertFails(outsiderDb.collection("attendance_records").doc(attId).get());
 });
+
+test("Principal can register teachers in registered_users with unique Teacher ID + hashed password, email-verified teacher can read/link own record only, and role escalation/cross-user reads are denied", async () => {
+  const now = new Date(Date.now() - 5000);
+  const teacherEmail = "rajesh.sharma@school.edu";
+  const otherEmail = "other.teacher@school.edu";
+  const newTeacherUid = "new_teacher_uid_zero_uid_flow";
+  const otherTeacherUid = "other_teacher_uid_2";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("school_settings")
+      .doc(OWNER_UID)
+      .set({
+        ...validSchoolSettingsPayload(now),
+        authorizedEmails: [teacherEmail],
+        roleByEmail: { [teacherEmail]: "TEACHER" },
+      });
+  });
+
+  const regPayload = {
+    userId: "TCH-1001",
+    ownerId: OWNER_UID,
+    fullName: "Rajesh Sharma",
+    email: teacherEmail,
+    mobileNumber: "9826012345",
+    role: "TEACHER",
+    designation: "Maths Teacher",
+    assignedClass: "8",
+    assignedSection: "A",
+    busRouteNo: "Route-01",
+    passwordSalt: "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+    passwordHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    linkedAuthUid: "",
+    active: true,
+    createdByUid: OWNER_UID,
+    createdByName: "Principal",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Unauthenticated cannot read or create registered_users
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauthDb.collection("registered_users").doc("TCH-1001").set(regPayload));
+  await assertFails(unauthDb.collection("registered_users").get());
+
+  // Principal can create registered_users keyed by Unique Teacher ID (no Firebase Auth UID needed!)
+  const principalDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  await assertSucceeds(
+    principalDb.collection("registered_users").doc("TCH-1001").set(regPayload)
+  );
+
+  // Principal can update authorizedEmails and roleByEmail on school_settings
+  await assertSucceeds(
+    principalDb.collection("school_settings").doc(OWNER_UID).update({
+      authorizedEmails: [teacherEmail],
+      roleByEmail: { [teacherEmail]: "TEACHER" },
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+
+  // Email-verified teacher (NOT in authorizedUids yet!) can read their own registered_users record by email
+  const verifiedTeacherDb = testEnv
+    .authenticatedContext(newTeacherUid, {
+      email: teacherEmail,
+      email_verified: true,
+    })
+    .firestore();
+  await assertSucceeds(
+    verifiedTeacherDb
+      .collection("registered_users")
+      .where("email", "==", teacherEmail)
+      .get()
+  );
+
+  // Email-verified teacher can auto-link their own linkedAuthUid
+  await assertSucceeds(
+    verifiedTeacherDb.collection("registered_users").doc("TCH-1001").update({
+      linkedAuthUid: newTeacherUid,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Email-verified teacher CANNOT self-escalate role to ADMIN or PRINCIPAL
+  await assertFails(
+    verifiedTeacherDb.collection("registered_users").doc("TCH-1001").update({
+      role: "ADMIN",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Email-verified teacher can read school_settings via authorizedEmails without needing UID pre-added
+  await assertSucceeds(
+    verifiedTeacherDb
+      .collection("school_settings")
+      .where("authorizedEmails", "array-contains", teacherEmail)
+      .get()
+  );
+
+  // Another teacher CANNOT read Rajesh's passwordHash / registered_users document
+  const otherTeacherDb = testEnv
+    .authenticatedContext(otherTeacherUid, {
+      email: otherEmail,
+      email_verified: true,
+    })
+    .firestore();
+  await assertFails(otherTeacherDb.collection("registered_users").doc("TCH-1001").get());
+  await assertFails(
+    otherTeacherDb.collection("registered_users").doc("TCH-1002").set({
+      ...regPayload,
+      userId: "TCH-1002",
+      createdByUid: otherTeacherUid,
+    })
+  );
+});
+

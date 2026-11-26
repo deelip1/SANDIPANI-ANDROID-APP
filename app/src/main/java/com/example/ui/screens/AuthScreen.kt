@@ -23,16 +23,22 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DirectionsBus
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -40,7 +46,12 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -63,6 +74,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -70,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.auth.LoginPortalChoice
+import com.example.auth.PendingPortalCredentials
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.onGoogleSignInClicked
 import com.example.data.model.SCHOOL_FULL_NAME_EN
@@ -83,15 +98,24 @@ import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
 import com.example.ui.theme.SandipaniSchoolTheme
 
+enum class AuthLoginMode(val hindiLabel: String) {
+    GOOGLE_EMAIL("Google / ईमेल"),
+    USER_ID_PASSWORD("यूज़र ID / ईमेल व पासवर्ड")
+}
+
 @Composable
 fun AuthScreen(
-    onAuthSuccess: (LoginPortalChoice) -> Unit
+    onAuthSuccess: (LoginPortalChoice, PendingPortalCredentials?) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var selectedPortal by remember { mutableStateOf(LoginPortalChoice.ADMIN_PRINCIPAL) }
+    var loginMode by remember { mutableStateOf(AuthLoginMode.GOOGLE_EMAIL) }
+    var userIdentifier by remember { mutableStateOf("") }
+    var userPassword by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -99,7 +123,7 @@ fun AuthScreen(
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = { onAuthSuccess(selectedPortal) },
+            onAuthSuccess = { onAuthSuccess(selectedPortal, null) },
             onUnauthenticated = { /* Remain on sign-in screen */ },
             scope = scope
         )
@@ -111,10 +135,41 @@ fun AuthScreen(
             selectedPortal = portal
             errorMessage = null
         },
+        loginMode = loginMode,
+        onSelectLoginMode = { mode ->
+            loginMode = mode
+            errorMessage = null
+        },
+        userIdentifier = userIdentifier,
+        onUserIdentifierChange = {
+            userIdentifier = it
+            errorMessage = null
+        },
+        userPassword = userPassword,
+        onUserPasswordChange = {
+            userPassword = it
+            errorMessage = null
+        },
+        showPassword = showPassword,
+        onToggleShowPassword = { showPassword = !showPassword },
         isLoading = isLoading,
         errorMessage = errorMessage,
         onSignInClick = {
             errorMessage = null
+            val pendingCreds = if (loginMode == AuthLoginMode.USER_ID_PASSWORD) {
+                val trimmedId = userIdentifier.trim()
+                if (trimmedId.isBlank()) {
+                    errorMessage = "कृपया अपना यूनिक यूज़र ID (जैसे TCH-1001) या ईमेल दर्ज करें।"
+                    return@AuthScreenContent
+                }
+                if (userPassword.isEmpty()) {
+                    errorMessage = "कृपया एडमिन द्वारा दिया गया पासवर्ड दर्ज करें।"
+                    return@AuthScreenContent
+                }
+                PendingPortalCredentials(identifier = trimmedId, password = userPassword)
+            } else {
+                null
+            }
             isLoading = true
             val portalAtClick = selectedPortal
             onGoogleSignInClicked(
@@ -122,7 +177,7 @@ fun AuthScreen(
                 credentialManager = credentialManager,
                 onAuthSuccess = {
                     isLoading = false
-                    onAuthSuccess(portalAtClick)
+                    onAuthSuccess(portalAtClick, pendingCreds)
                 },
                 onAuthError = { msg ->
                     isLoading = false
@@ -144,7 +199,15 @@ fun AuthScreenContent(
     isLoading: Boolean,
     errorMessage: String?,
     onSignInClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    loginMode: AuthLoginMode = AuthLoginMode.GOOGLE_EMAIL,
+    onSelectLoginMode: (AuthLoginMode) -> Unit = {},
+    userIdentifier: String = "",
+    onUserIdentifierChange: (String) -> Unit = {},
+    userPassword: String = "",
+    onUserPasswordChange: (String) -> Unit = {},
+    showPassword: Boolean = false,
+    onToggleShowPassword: () -> Unit = {}
 ) {
     val accentCircleColor = SaffronGold.copy(alpha = 0.14f)
     val glowCircleColor = Color.White.copy(alpha = 0.08f)
@@ -326,6 +389,78 @@ fun AuthScreenContent(
                         )
                     }
 
+                    // Login Method Switcher: Google/Email vs Unique User ID / Email + Password
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("auth_login_mode_switcher")
+                    ) {
+                        AuthLoginMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                selected = loginMode == mode,
+                                onClick = { onSelectLoginMode(mode) },
+                                shape = SegmentedButtonDefaults.itemShape(
+                                    index = idx,
+                                    count = AuthLoginMode.entries.size
+                                ),
+                                icon = {
+                                    Icon(
+                                        imageVector = if (mode == AuthLoginMode.GOOGLE_EMAIL) Icons.Default.Email else Icons.Default.Key,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("auth_mode_${mode.name}")
+                            ) {
+                                Text(
+                                    text = mode.hindiLabel,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                    }
+
+                    if (loginMode == AuthLoginMode.USER_ID_PASSWORD) {
+                        OutlinedTextField(
+                            value = userIdentifier,
+                            onValueChange = onUserIdentifierChange,
+                            label = { Text("यूनिक यूज़र ID या ईमेल (User ID / Email)") },
+                            placeholder = { Text("TCH-1001 या teacher@gmail.com") },
+                            leadingIcon = { Icon(Icons.Default.Badge, contentDescription = null) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auth_user_id_or_email_input")
+                        )
+                        OutlinedTextField(
+                            value = userPassword,
+                            onValueChange = onUserPasswordChange,
+                            label = { Text("पासवर्ड (Password)") },
+                            leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                            trailingIcon = {
+                                IconButton(onClick = onToggleShowPassword) {
+                                    Icon(
+                                        imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = "पासवर्ड दिखाएँ / छिपाएँ"
+                                    )
+                                }
+                            },
+                            visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("auth_password_input")
+                        )
+                        Text(
+                            text = "सुरक्षित सत्यापन: Google सत्र जुड़ने के तुरंत बाद आपका यूनिक ID / ईमेल व पासवर्ड Firestore एन्क्रिप्टेड हैश से सत्यापित होगा।",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
                     if (!errorMessage.isNullOrBlank()) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
@@ -377,11 +512,15 @@ fun AuthScreenContent(
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = when (selectedPortal) {
-                                    LoginPortalChoice.ADMIN_PRINCIPAL -> "Sign in as Admin / Principal (Google)"
-                                    LoginPortalChoice.TEACHER -> "Sign in as Teacher / Staff (Google)"
-                                    LoginPortalChoice.STUDENT_PARENT -> "Sign in as Student / Parent (Google)"
-                                    LoginPortalChoice.TRANSPORT_CREW -> "Sign in as Driver / Conductor (Google)"
+                                text = if (loginMode == AuthLoginMode.USER_ID_PASSWORD) {
+                                    "सत्यापित कर लॉगिन करें (ID / Email + Password)"
+                                } else {
+                                    when (selectedPortal) {
+                                        LoginPortalChoice.ADMIN_PRINCIPAL -> "Sign in as Admin / Principal (Google Email)"
+                                        LoginPortalChoice.TEACHER -> "Sign in as Teacher / Staff (Google Email)"
+                                        LoginPortalChoice.STUDENT_PARENT -> "Sign in as Student / Parent (Google Email)"
+                                        LoginPortalChoice.TRANSPORT_CREW -> "Sign in as Driver / Conductor (Google Email)"
+                                    }
                                 },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold

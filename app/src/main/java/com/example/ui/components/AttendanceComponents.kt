@@ -295,15 +295,16 @@ fun BusCrossCheckBannerCard(
     summary: ClassBusCrossCheckSummary,
     canMark: Boolean,
     onSyncWithBus: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    remainingUnmarkedCount: Int = 0
 ) {
     val hasMismatch = summary.mismatchCount > 0
     val containerColor = if (hasMismatch) {
         AmberLeaveContainer.copy(alpha = 0.55f)
     } else {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        EmeraldPresentContainer.copy(alpha = 0.55f)
     }
-    val borderColor = if (hasMismatch) AmberLeave else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+    val borderColor = if (hasMismatch) AmberLeave else EmeraldPresent.copy(alpha = 0.55f)
 
     Card(
         modifier = modifier
@@ -322,20 +323,21 @@ fun BusCrossCheckBannerCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = if (hasMismatch) Icons.Default.WarningAmber else Icons.Default.DirectionsBus,
-                    contentDescription = "बस उपस्थिति क्रॉस-चेक",
-                    tint = if (hasMismatch) AmberLeave else MaterialTheme.colorScheme.primary,
+                    imageVector = if (hasMismatch) Icons.Default.WarningAmber else Icons.Default.Verified,
+                    contentDescription = "कंडक्टर / स्टाफ द्वारा पहले से दर्ज उपस्थिति",
+                    tint = if (hasMismatch) AmberLeave else EmeraldPresent,
                     modifier = Modifier.size(22.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "बस उपस्थिति पहले से दर्ज — क्रॉस-चेक करें (Already Marked)",
+                        text = "कंडक्टर / स्टाफ द्वारा पहले से दर्ज (दोबारा मार्क आवश्यक नहीं)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = if (hasMismatch) AmberLeave else MaterialTheme.colorScheme.primary
+                        color = if (hasMismatch) AmberLeave else OnEmeraldPresentContainer
                     )
                     Text(
-                        text = "बस में दर्ज: ${summary.totalBusMarkedInClass} छात्र • उपस्थित: ${summary.busPresentCount} • अनुपस्थित: ${summary.busAbsentCount}",
+                        text = "ऑटो-दर्ज: ${summary.totalBusMarkedInClass} छात्र (उपस्थित: ${summary.busPresentCount} • अनुपस्थित: ${summary.busAbsentCount})" +
+                            if (remainingUnmarkedCount > 0) " • शेष: $remainingUnmarkedCount" else " • सभी कवर",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
@@ -345,7 +347,7 @@ fun BusCrossCheckBannerCard(
 
             if (summary.markedByLabels.isNotEmpty()) {
                 Text(
-                    text = "दर्जकर्ता: ${summary.markedByLabels.joinToString(" • ")}",
+                    text = "दर्जकर्ता स्टाफ: ${summary.markedByLabels.joinToString(" • ")}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -353,7 +355,7 @@ fun BusCrossCheckBannerCard(
 
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = if (hasMismatch) CrimsonAbsentContainer.copy(alpha = 0.65f) else EmeraldPresentContainer.copy(alpha = 0.75f),
+                color = if (hasMismatch) CrimsonAbsentContainer.copy(alpha = 0.65f) else EmeraldPresentContainer.copy(alpha = 0.9f),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -362,16 +364,18 @@ fun BusCrossCheckBannerCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = if (hasMismatch) Icons.Default.WarningAmber else Icons.Default.Verified,
+                        imageVector = if (hasMismatch) Icons.Default.WarningAmber else Icons.Default.DirectionsBus,
                         contentDescription = null,
                         tint = if (hasMismatch) CrimsonAbsent else EmeraldPresent,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = if (hasMismatch) {
-                            "${summary.mismatchCount} विद्यार्थियों में बस व कक्षा उपस्थिति में अंतर है — कृपया क्रॉस-चेक करें।"
+                            "${summary.mismatchCount} विद्यार्थियों में बस/स्टाफ व कक्षा उपस्थिति में अंतर है — चाहें तो मिलान करें।"
+                        } else if (remainingUnmarkedCount == 0) {
+                            "इन छात्रों की उपस्थिति पहले से दर्ज है — कक्षा शिक्षक या प्राचार्य को दोबारा मार्क करने की आवश्यकता नहीं है।"
                         } else {
-                            "बस उपस्थिति और कक्षा रजिस्टर का मिलान सही है (Cross-Checked)।"
+                            "कंडक्टर/स्टाफ द्वारा दर्ज ${summary.totalBusMarkedInClass} छात्र स्वतः लागू हैं — केवल शेष $remainingUnmarkedCount छात्रों की उपस्थिति दर्ज करें।"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
@@ -391,7 +395,7 @@ fun BusCrossCheckBannerCard(
                 ) {
                     Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("बस डेटा के अनुसार उपस्थिति मिलान करें", style = MaterialTheme.typography.labelLarge)
+                    Text("कंडक्टर / स्टाफ डेटा के अनुसार मिलान करें", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

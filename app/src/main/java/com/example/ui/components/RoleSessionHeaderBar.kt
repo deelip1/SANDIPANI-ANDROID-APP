@@ -23,10 +23,13 @@ import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -68,7 +71,10 @@ fun RoleSessionHeaderBar(
     activeRole: StaffRole = if (actingAsPrincipal) authoritativeRole else StaffRole.TEACHER,
     onOpenAiChat: (() -> Unit)? = null,
     onOpenLocationTracker: (() -> Unit)? = null,
-    onOpenFontSizeDialog: (() -> Unit)? = null
+    onOpenFontSizeDialog: (() -> Unit)? = null,
+    activeAlertsCount: Int = 0,
+    hasEmergencyAlert: Boolean = false,
+    onOpenAnnouncements: (() -> Unit)? = null
 ) {
     val isPreviewingLowerRole = isActualPrincipal && !actingAsPrincipal
     val badgeContainerColor = when {
@@ -215,6 +221,38 @@ fun RoleSessionHeaderBar(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
+                }
+
+                if (onOpenAnnouncements != null) {
+                    IconButton(
+                        onClick = onOpenAnnouncements,
+                        modifier = Modifier.testTag("topbar_announcements_button")
+                    ) {
+                        BadgedBox(
+                            badge = {
+                                if (activeAlertsCount > 0) {
+                                    Badge(
+                                        containerColor = if (hasEmergencyAlert) {
+                                            MaterialTheme.colorScheme.error
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        }
+                                    ) {
+                                        Text(
+                                            text = if (activeAlertsCount > 9) "9+" else activeAlertsCount.toString(),
+                                            style = MaterialTheme.typography.labelSmall
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsActive,
+                                contentDescription = "विद्यालय सूचना एवं आपातकालीन अलर्ट",
+                                tint = if (hasEmergencyAlert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                             )
                         }
                     }

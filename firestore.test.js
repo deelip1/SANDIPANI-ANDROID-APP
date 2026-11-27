@@ -414,3 +414,746 @@ test("Principal can register teachers in registered_users with unique Teacher ID
   );
 });
 
+test("Principal can manage class_teacher_assignments, attendance_delegations, teacher_subject_mappings, and timetable_entries; authorized teachers can read only and outsiders are denied", async () => {
+  const now = new Date(Date.now() - 5000);
+  const authorizedUids = [
+    OWNER_UID,
+    TEACHER1_UID,
+    TEACHER2_UID,
+    CLASS_TEACHER_UID,
+    DRIVER_UID,
+    CONDUCTOR_UID,
+  ];
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("school_settings")
+      .doc(OWNER_UID)
+      .set(validSchoolSettingsPayload(now));
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const teacher1Db = testEnv.authenticatedContext(TEACHER1_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const assignmentPayload = {
+    ownerId: OWNER_UID,
+    authorizedUids,
+    className: "8",
+    section: "A",
+    teacherUserId: "TCH-4821",
+    teacherAuthUid: TEACHER1_UID,
+    teacherName: "Sunita Sharma",
+    teacherEmail: "sunita@school.edu",
+    teacherMobile: "9826033333",
+    active: true,
+    assignedByUid: OWNER_UID,
+    assignedByName: "Principal",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const delegationPayload = {
+    ownerId: OWNER_UID,
+    authorizedUids,
+    className: "8",
+    section: "A",
+    dateIso: "2026-11-26",
+    endDateIso: "2026-11-27",
+    absentTeacherUserId: "TCH-4821",
+    absentTeacherName: "Sunita Sharma",
+    substituteTeacherUserId: "TCH-5910",
+    substituteTeacherAuthUid: TEACHER2_UID,
+    substituteTeacherName: "Rajesh Joshi",
+    substituteTeacherEmail: "rajesh@school.edu",
+    reason: "Medical leave",
+    active: true,
+    grantedByUid: OWNER_UID,
+    grantedByName: "Principal",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const mappingPayload = {
+    ownerId: OWNER_UID,
+    authorizedUids,
+    teacherUserId: "TCH-4821",
+    teacherAuthUid: TEACHER1_UID,
+    teacherName: "Sunita Sharma",
+    teacherEmail: "sunita@school.edu",
+    subjectName: "गणित (Mathematics)",
+    className: "8",
+    section: "A",
+    periodsPerWeek: 6,
+    active: true,
+    createdByUid: OWNER_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  const timetablePayload = {
+    ownerId: OWNER_UID,
+    authorizedUids,
+    className: "8",
+    section: "A",
+    dayOfWeek: "MONDAY",
+    periodNumber: 1,
+    startTime: "08:00",
+    endTime: "08:40",
+    subjectName: "गणित (Mathematics)",
+    teacherUserId: "TCH-4821",
+    teacherAuthUid: TEACHER1_UID,
+    teacherName: "Sunita Sharma",
+    roomNo: "Room-108",
+    createdByUid: OWNER_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Principal can create all 4 collections
+  await assertSucceeds(
+    principalDb.collection("class_teacher_assignments").doc("asgn_8_A").set(assignmentPayload)
+  );
+  await assertSucceeds(
+    principalDb.collection("attendance_delegations").doc("del_8_A_2026").set(delegationPayload)
+  );
+  await assertSucceeds(
+    principalDb.collection("teacher_subject_mappings").doc("map_tch_math_8A").set(mappingPayload)
+  );
+  await assertSucceeds(
+    principalDb.collection("timetable_entries").doc("tt_8A_MON_1").set(timetablePayload)
+  );
+
+  // Principal can update & revoke delegation
+  await assertSucceeds(
+    principalDb.collection("attendance_delegations").doc("del_8_A_2026").update({
+      active: false,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Invalid timetable dayOfWeek rejected by rules
+  await assertFails(
+    principalDb.collection("timetable_entries").doc("tt_bad").set({
+      ...timetablePayload,
+      dayOfWeek: "SUNDAY",
+    })
+  );
+
+  // Authorized teacher can read/list all 4 collections
+  await assertSucceeds(
+    teacher1Db
+      .collection("class_teacher_assignments")
+      .where("authorizedUids", "array-contains", TEACHER1_UID)
+      .get()
+  );
+  await assertSucceeds(
+    teacher1Db
+      .collection("attendance_delegations")
+      .where("authorizedUids", "array-contains", TEACHER1_UID)
+      .get()
+  );
+  await assertSucceeds(
+    teacher1Db
+      .collection("teacher_subject_mappings")
+      .where("authorizedUids", "array-contains", TEACHER1_UID)
+      .get()
+  );
+  await assertSucceeds(
+    teacher1Db
+      .collection("timetable_entries")
+      .where("authorizedUids", "array-contains", TEACHER1_UID)
+      .get()
+  );
+
+  // Teacher CANNOT write/modify/delete any of the 4 Admin/Principal-only collections
+  await assertFails(
+    teacher1Db.collection("class_teacher_assignments").doc("asgn_9_A").set({
+      ...assignmentPayload,
+      className: "9",
+      assignedByUid: TEACHER1_UID,
+    })
+  );
+  await assertFails(
+    teacher1Db.collection("attendance_delegations").doc("del_hack").set({
+      ...delegationPayload,
+      grantedByUid: TEACHER1_UID,
+    })
+  );
+  await assertFails(
+    teacher1Db.collection("teacher_subject_mappings").doc("map_hack").set({
+      ...mappingPayload,
+      createdByUid: TEACHER1_UID,
+    })
+  );
+  await assertFails(
+    teacher1Db.collection("timetable_entries").doc("tt_hack").set({
+      ...timetablePayload,
+      createdByUid: TEACHER1_UID,
+    })
+  );
+  await assertFails(
+    teacher1Db.collection("timetable_entries").doc("tt_8A_MON_1").delete()
+  );
+
+  // Outsider & Unauthenticated users are completely denied
+  await assertFails(outsiderDb.collection("class_teacher_assignments").doc("asgn_8_A").get());
+  await assertFails(outsiderDb.collection("attendance_delegations").doc("del_8_A_2026").get());
+  await assertFails(outsiderDb.collection("teacher_subject_mappings").doc("map_tch_math_8A").get());
+  await assertFails(outsiderDb.collection("timetable_entries").doc("tt_8A_MON_1").get());
+  await assertFails(unauthDb.collection("timetable_entries").get());
+});
+
+test("Class Teacher can store valid class_whatsapp_groups invite link, Students/Parents can read it, and Principal-only school_announcements broadcasts work securely", async () => {
+  const now = new Date(Date.now() - 5000);
+  const parentUid = "parent_uid_1";
+  const authorizedUids = [
+    OWNER_UID,
+    TEACHER1_UID,
+    TEACHER2_UID,
+    CLASS_TEACHER_UID,
+    DRIVER_UID,
+    CONDUCTOR_UID,
+    parentUid,
+  ];
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx
+      .firestore()
+      .collection("school_settings")
+      .doc(OWNER_UID)
+      .set({
+        ...validSchoolSettingsPayload(now),
+        authorizedUids,
+        roleByUid: {
+          ...validSchoolSettingsPayload(now).roleByUid,
+          [parentUid]: "PARENT",
+        },
+      });
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER1_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(parentUid).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+
+  const groupPayload = {
+    ownerId: OWNER_UID,
+    authorizedUids,
+    className: "8",
+    section: "A",
+    groupName: "कक्षा 8-A आधिकारिक ग्रुप",
+    inviteUrl: "https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv",
+    description: "होमवर्क एवं विद्यालय सूचना हेतु",
+    classTeacherUserId: "TCH-4821",
+    classTeacherName: "Sunita Sharma",
+    active: true,
+    updatedByUid: TEACHER1_UID,
+    updatedByName: "Sunita Sharma",
+    updatedByRole: "TEACHER",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Class teacher can create valid WhatsApp invite link
+  await assertSucceeds(
+    teacherDb.collection("class_whatsapp_groups").doc("grp_8_A").set(groupPayload)
+  );
+
+  // Invalid phishing/non-WhatsApp URL is rejected by rules!
+  await assertFails(
+    teacherDb.collection("class_whatsapp_groups").doc("grp_bad").set({
+      ...groupPayload,
+      inviteUrl: "https://evil.example.com/phish",
+    })
+  );
+
+  // Parent / Student can read the official WhatsApp invite link for their dashboard
+  await assertSucceeds(
+    parentDb
+      .collection("class_whatsapp_groups")
+      .where("authorizedUids", "array-contains", parentUid)
+      .get()
+  );
+
+  // Parent CANNOT create or overwrite WhatsApp group links
+  await assertFails(
+    parentDb.collection("class_whatsapp_groups").doc("grp_8_A").update({
+      inviteUrl: "https://chat.whatsapp.com/FakeParentLink12345",
+      updatedByUid: parentUid,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  const alertPayload = {
+    ownerId: OWNER_UID,
+    authorizedUids,
+    title: "आपातकालीन सूचना — भारी वर्षा अवकाश",
+    message: "आज भारी वर्षा के कारण विद्यालय में अवकाश घोषित किया जाता है।",
+    priority: "EMERGENCY",
+    targetAudience: "ALL",
+    pinned: true,
+    active: true,
+    createdByUid: OWNER_UID,
+    createdByName: "Principal",
+    createdByRole: "PRINCIPAL",
+    createdAtMillis: Date.now(),
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Principal can broadcast urgent/emergency school-wide announcement
+  await assertSucceeds(
+    principalDb.collection("school_announcements").doc("alert_rain_1").set(alertPayload)
+  );
+
+  // Teacher & Parent can receive real-time broadcasts
+  await assertSucceeds(
+    teacherDb
+      .collection("school_announcements")
+      .where("authorizedUids", "array-contains", TEACHER1_UID)
+      .get()
+  );
+  await assertSucceeds(
+    parentDb
+      .collection("school_announcements")
+      .where("authorizedUids", "array-contains", parentUid)
+      .get()
+  );
+
+  // Teacher & Parent CANNOT forge or delete Principal emergency broadcasts
+  await assertFails(
+    teacherDb.collection("school_announcements").doc("alert_fake").set({
+      ...alertPayload,
+      createdByUid: TEACHER1_UID,
+    })
+  );
+  await assertFails(
+    parentDb.collection("school_announcements").doc("alert_rain_1").delete()
+  );
+
+  // Outsider is completely blocked from both collections
+  await assertFails(outsiderDb.collection("class_whatsapp_groups").doc("grp_8_A").get());
+  await assertFails(outsiderDb.collection("school_announcements").doc("alert_rain_1").get());
+});
+
+test("Teacher self-registration locks role=TEACHER & status=PENDING_APPROVAL, blocks school data until Principal approves, then grants shared central database access and maintains immutable audit logs", async () => {
+  const now = new Date(Date.now() - 5000);
+  const newTeacherUid = "new_teacher_self_reg_1";
+  const newTeacherEmail = "newteacher.shajapur@gmail.com";
+
+  // Seed existing Principal school_settings, school_directory, and an existing Student created earlier by Principal ONLY
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("school_settings").doc(OWNER_UID).set(validSchoolSettingsPayload(now));
+    await adminDb.collection("school_directory").doc("primary_school").set({
+      schoolId: "svpsv_shajapur_primary",
+      ownerId: OWNER_UID,
+      schoolName: "सरदार वल्लभभाई पटेल सांदीपनि विद्यालय शाजापुर",
+      schoolNameEn: "Sardar Vallabhbhai Patel Sandipani Vidyalaya, Shajapur",
+      academicSession: "2026-27",
+      updatedAt: now,
+    });
+    // Existing student with ONLY OWNER_UID in authorizedUids (proving shared DB access without modifying old student docs!)
+    await adminDb.collection("students").doc("existing_stu_1").set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID],
+      scholarNo: "SCH-101",
+      rollNo: "1",
+      name: "Aarav Sharma",
+      fatherName: "Rajesh Sharma",
+      motherName: "Meena Sharma",
+      dateOfBirth: "2014-05-10",
+      gender: "MALE",
+      category: "GEN",
+      bloodGroup: "O+",
+      className: "6",
+      section: "A",
+      busRouteNo: "",
+      transportMode: "SELF",
+      previousSchool: "",
+      mobileNumber: "9826012345",
+      alternateMobile: "",
+      email: "",
+      villageName: "Shajapur",
+      address: "AB Road Shajapur",
+      aadhaarNumber: "",
+      penNumber: "",
+      samagraId: "",
+      apaarId: "",
+      udiseStatus: "COMPLETED",
+      eduPortalStatus: "MAPPED",
+      photoBase64: "",
+      parentsPhotoBase64: "",
+      documentCount: 0,
+      updatedByUid: OWNER_UID,
+      updatedByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID, {
+    email: "jaiswaldilip8@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const newTeacherDb = testEnv.authenticatedContext(newTeacherUid, {
+    email: newTeacherEmail,
+    email_verified: true,
+  }).firestore();
+
+  // 1. New teacher can read school_directory/primary_school to join the SAME central school
+  await assertSucceeds(newTeacherDb.collection("school_directory").doc("primary_school").get());
+
+  // 2. New teacher CANNOT create a separate isolated school_settings or self-create PRINCIPAL staff_profile!
+  await assertFails(
+    newTeacherDb.collection("school_settings").doc(newTeacherUid).set({
+      ...validSchoolSettingsPayload(now),
+      ownerId: newTeacherUid,
+      authorizedUids: [newTeacherUid],
+    })
+  );
+  await assertFails(
+    newTeacherDb.collection("staff_profiles").doc(newTeacherUid).set({
+      userId: newTeacherUid,
+      ownerId: newTeacherUid,
+      displayName: "Rogue Teacher",
+      email: newTeacherEmail,
+      role: "PRINCIPAL",
+      designation: "Principal",
+      assignedClass: "",
+      assignedSection: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. New teacher CANNOT self-register with role=PRINCIPAL or status=APPROVED!
+  const validRegPayload = {
+    authUid: newTeacherUid,
+    ownerId: OWNER_UID,
+    schoolId: "svpsv_shajapur_primary",
+    fullName: "Kavita Verma",
+    email: newTeacherEmail,
+    mobileNumber: "9826099887",
+    passwordSalt: "0123456789abcdef0123456789abcdef",
+    passwordHash: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+    designation: "Assistant Teacher",
+    employeeId: "EMP-204",
+    requestedSubject: "Mathematics",
+    requestedClass: "6",
+    requestedSection: "A",
+    role: "TEACHER",
+    accountStatus: "PENDING_APPROVAL",
+    assignedClasses: [],
+    assignedSections: [],
+    assignedSubjects: [],
+    isClassTeacher: false,
+    classTeacherClass: "",
+    classTeacherSection: "",
+    responsibilities: "",
+    canMarkAttendance: false,
+    canAccessStudents: false,
+    rejectionReason: "",
+    approvedByUid: "",
+    approvedByName: "",
+    approvedAtMillis: 0,
+    registeredAtMillis: Date.now(),
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await assertFails(
+    newTeacherDb.collection("teacher_registrations").doc(newTeacherUid).set({
+      ...validRegPayload,
+      role: "PRINCIPAL",
+    })
+  );
+  await assertFails(
+    newTeacherDb.collection("teacher_registrations").doc(newTeacherUid).set({
+      ...validRegPayload,
+      accountStatus: "APPROVED",
+    })
+  );
+
+  // 4. Valid self-registration with role=TEACHER and status=PENDING_APPROVAL succeeds!
+  await assertSucceeds(
+    newTeacherDb.collection("teacher_registrations").doc(newTeacherUid).set(validRegPayload)
+  );
+
+  // 5. Pending teacher can emit NEW_TEACHER_REGISTRATION notification to Principal & audit log
+  await assertSucceeds(
+    newTeacherDb.collection("app_notifications").doc("notif_reg_1").set({
+      ownerId: OWNER_UID,
+      type: "NEW_TEACHER_REGISTRATION",
+      targetAudience: "ADMIN_PRINCIPAL",
+      targetUid: "",
+      title: "New Teacher Registration Pending Approval",
+      message: "Kavita Verma registered as Teacher",
+      applicantUid: newTeacherUid,
+      applicantName: "Kavita Verma",
+      applicantEmail: newTeacherEmail,
+      applicantMobile: "9826099887",
+      applicantDesignation: "Assistant Teacher",
+      applicantSubject: "Mathematics",
+      registrationStatus: "PENDING_APPROVAL",
+      actorUid: newTeacherUid,
+      actorName: "Kavita Verma",
+      readByUids: [],
+      isRead: false,
+      createdAtMillis: Date.now(),
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    newTeacherDb.collection("audit_logs").doc("audit_reg_1").set({
+      ownerId: OWNER_UID,
+      action: "TEACHER_REGISTERED",
+      actorUid: newTeacherUid,
+      actorName: "Kavita Verma",
+      actorRole: "TEACHER",
+      targetUid: newTeacherUid,
+      targetName: "Kavita Verma",
+      details: "Self-registered awaiting Principal approval",
+      timestampMillis: Date.now(),
+      createdAt: now,
+    })
+  );
+
+  // 6. PENDING teacher is COMPLETELY BLOCKED from reading existing students & cannot self-approve!
+  await assertFails(
+    newTeacherDb.collection("students").where("ownerId", "==", OWNER_UID).get()
+  );
+  await assertFails(
+    newTeacherDb.collection("teacher_registrations").doc(newTeacherUid).update({
+      accountStatus: "APPROVED",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    newTeacherDb.collection("audit_logs").doc("audit_reg_1").delete()
+  );
+
+  // 7. Principal reads pending registration & approves teacher in school_settings + teacher_registrations
+  await assertSucceeds(
+    principalDb.collection("teacher_registrations").where("ownerId", "==", OWNER_UID).get()
+  );
+  const currentSettings = validSchoolSettingsPayload(now);
+  await assertSucceeds(
+    principalDb.collection("school_settings").doc(OWNER_UID).update({
+      authorizedUids: [...currentSettings.authorizedUids, newTeacherUid],
+      roleByUid: { ...currentSettings.roleByUid, [newTeacherUid]: "TEACHER" },
+      authorizedEmails: [newTeacherEmail],
+      roleByEmail: { [newTeacherEmail]: "TEACHER" },
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    principalDb.collection("teacher_registrations").doc(newTeacherUid).update({
+      accountStatus: "APPROVED",
+      assignedClasses: ["6"],
+      assignedSections: ["A"],
+      assignedSubjects: ["Mathematics"],
+      canMarkAttendance: true,
+      canAccessStudents: true,
+      approvedByUid: OWNER_UID,
+      approvedByName: "Principal",
+      approvedAtMillis: Date.now(),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 8. APPROVED teacher IMMEDIATELY sees existing students in the SAME CENTRAL SCHOOL DATABASE without migrating old student docs!
+  const studentsSnap = await assertSucceeds(
+    newTeacherDb.collection("students").where("ownerId", "==", OWNER_UID).get()
+  );
+  if (studentsSnap.size !== 1) {
+    throw new Error(`Expected approved teacher to see 1 existing central student, got ${studentsSnap.size}`);
+  }
+
+  // 9. Approved teacher still CANNOT modify school_settings, approve other teachers, or delete audit_logs
+  await assertFails(
+    newTeacherDb.collection("school_settings").doc(OWNER_UID).update({
+      teacherCanDeleteStudent: true,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    principalDb.collection("audit_logs").doc("audit_reg_1").delete()
+  );
+});
+
+test("8. TeacherApprovalModule: Principal queries accountStatus == PENDING_APPROVAL, approves with class_ids & section_ids, and rejects pending teachers", async () => {
+  const now = new Date(Date.now() - 2000);
+  const pendingTeacherA = "pending_teacher_alpha";
+  const pendingTeacherB = "pending_teacher_beta";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("school_settings").doc(OWNER_UID).set(validSchoolSettingsPayload(now));
+    await adminDb.collection("staff_profiles").doc(OWNER_UID).set({
+      userId: OWNER_UID,
+      ownerId: OWNER_UID,
+      displayName: "Principal",
+      email: "jaiswaldilip8@gmail.com",
+      role: "PRINCIPAL",
+      designation: "Principal",
+      assignedClass: "",
+      assignedSection: "",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const baseReg = {
+      ownerId: OWNER_UID,
+      schoolId: "svpsv_shajapur_primary",
+      passwordSalt: "0123456789abcdef0123456789abcdef",
+      passwordHash: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      designation: "Assistant Teacher",
+      employeeId: "EMP-301",
+      requestedSubject: "Science",
+      requestedClass: "8",
+      requestedSection: "A",
+      role: "TEACHER",
+      accountStatus: "PENDING_APPROVAL",
+      assignedClasses: [],
+      assignedSections: [],
+      class_ids: [],
+      section_ids: [],
+      assignedSubjects: [],
+      isClassTeacher: false,
+      classTeacherClass: "",
+      classTeacherSection: "",
+      responsibilities: "",
+      canMarkAttendance: false,
+      canAccessStudents: false,
+      rejectionReason: "",
+      approvedByUid: "",
+      approvedByName: "",
+      approvedAtMillis: 0,
+      registeredAtMillis: Date.now(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    await adminDb.collection("teacher_registrations").doc(pendingTeacherA).set({
+      ...baseReg,
+      authUid: pendingTeacherA,
+      fullName: "Meera Joshi",
+      email: "meera.joshi@example.com",
+      mobileNumber: "9826011111",
+    });
+    await adminDb.collection("teacher_registrations").doc(pendingTeacherB).set({
+      ...baseReg,
+      authUid: pendingTeacherB,
+      fullName: "Rajendra Singh",
+      email: "rajendra.singh@example.com",
+      mobileNumber: "9826022222",
+    });
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID, {
+    email: "jaiswaldilip8@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const teacherADb = testEnv.authenticatedContext(pendingTeacherA, {
+    email: "meera.joshi@example.com",
+    email_verified: true,
+  }).firestore();
+
+  // 1. Principal queries Firestore specifically where accountStatus == 'PENDING_APPROVAL'
+  const pendingSnap = await assertSucceeds(
+    principalDb
+      .collection("teacher_registrations")
+      .where("ownerId", "==", OWNER_UID)
+      .where("accountStatus", "==", "PENDING_APPROVAL")
+      .get()
+  );
+  if (pendingSnap.size !== 2) {
+    throw new Error(`Expected 2 pending registrations, got ${pendingSnap.size}`);
+  }
+
+  // 2. Non-admin teacher CANNOT list other pending registrations or approve anyone
+  await assertFails(
+    teacherADb
+      .collection("teacher_registrations")
+      .where("ownerId", "==", OWNER_UID)
+      .where("accountStatus", "==", "PENDING_APPROVAL")
+      .get()
+  );
+
+  // 3. Principal approves Teacher A and maps explicit class_ids & section_ids lists
+  await assertSucceeds(
+    principalDb.collection("teacher_registrations").doc(pendingTeacherA).update({
+      accountStatus: "APPROVED",
+      assignedClasses: ["8", "9"],
+      assignedSections: ["A", "B"],
+      class_ids: ["CLASS_8", "CLASS_9"],
+      section_ids: ["SEC_A", "SEC_B"],
+      assignedSubjects: ["Science"],
+      isClassTeacher: true,
+      classTeacherClass: "8",
+      classTeacherSection: "A",
+      canMarkAttendance: true,
+      canAccessStudents: true,
+      approvedByUid: OWNER_UID,
+      approvedByName: "Principal",
+      approvedAtMillis: Date.now(),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertSucceeds(
+    principalDb.collection("staff_profiles").doc(pendingTeacherA).set({
+      userId: pendingTeacherA,
+      ownerId: OWNER_UID,
+      staffUniqueId: "TCH-3001",
+      displayName: "Meera Joshi",
+      email: "meera.joshi@example.com",
+      role: "TEACHER",
+      designation: "Assistant Teacher",
+      assignedClass: "8",
+      assignedSection: "A",
+      accountStatus: "APPROVED",
+      assignedClasses: ["8", "9"],
+      assignedSections: ["A", "B"],
+      class_ids: ["CLASS_8", "CLASS_9"],
+      section_ids: ["SEC_A", "SEC_B"],
+      assignedSubjects: ["Science"],
+      canMarkAttendance: true,
+      canAccessStudents: true,
+      createdAt: now,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 4. Principal rejects Teacher B with a rejection reason
+  await assertSucceeds(
+    principalDb.collection("teacher_registrations").doc(pendingTeacherB).update({
+      accountStatus: "REJECTED",
+      rejectionReason: "Staff record not verified in school register",
+      canMarkAttendance: false,
+      canAccessStudents: false,
+      approvedByUid: OWNER_UID,
+      approvedByName: "Principal",
+      approvedAtMillis: Date.now(),
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 5. Re-querying accountStatus == 'PENDING_APPROVAL' now returns 0 records
+  const afterSnap = await assertSucceeds(
+    principalDb
+      .collection("teacher_registrations")
+      .where("ownerId", "==", OWNER_UID)
+      .where("accountStatus", "==", "PENDING_APPROVAL")
+      .get()
+  );
+  if (afterSnap.size !== 0) {
+    throw new Error(`Expected 0 pending registrations after approval/rejection, got ${afterSnap.size}`);
+  }
+});
+
+
+
+

@@ -1,0 +1,207 @@
+package com.example.data.model
+
+import androidx.annotation.Keep
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.IgnoreExtraProperties
+
+/**
+ * Days of the working school week (Monday through Saturday) for timetable scheduling.
+ */
+enum class SchoolDayOfWeek(
+    val hindiLabel: String,
+    val shortHindi: String,
+    val shortEnglish: String,
+    val sortOrder: Int
+) {
+    MONDAY("सोमवार", "सोम", "Mon", 1),
+    TUESDAY("मंगलवार", "मंगल", "Tue", 2),
+    WEDNESDAY("बुधवार", "बुध", "Wed", 3),
+    THURSDAY("गुरुवार", "गुरु", "Thu", 4),
+    FRIDAY("शुक्रवार", "शुक्र", "Fri", 5),
+    SATURDAY("शनिवार", "शनि", "Sat", 6);
+
+    companion object {
+        fun safeValueOf(raw: String?): SchoolDayOfWeek =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: MONDAY
+    }
+}
+
+data class PeriodTiming(
+    val periodNumber: Int,
+    val startTime: String,
+    val endTime: String,
+    val label: String = "पीरियड $periodNumber"
+)
+
+val DEFAULT_PERIOD_TIMINGS: List<PeriodTiming> = listOf(
+    PeriodTiming(1, "08:00", "08:40"),
+    PeriodTiming(2, "08:40", "09:20"),
+    PeriodTiming(3, "09:20", "10:00"),
+    PeriodTiming(4, "10:00", "10:40"),
+    PeriodTiming(5, "11:05", "11:45"),
+    PeriodTiming(6, "11:45", "12:25"),
+    PeriodTiming(7, "12:25", "13:05"),
+    PeriodTiming(8, "13:05", "13:45")
+)
+
+val DEFAULT_SCHOOL_SUBJECTS: List<String> = listOf(
+    "हिंदी (Hindi)",
+    "अंग्रेज़ी (English)",
+    "गणित (Mathematics)",
+    "विज्ञान (Science)",
+    "सामाजिक विज्ञान (Social Science)",
+    "संस्कृत (Sanskrit)",
+    "कंप्यूटर (Computer)",
+    "पर्यावरण (EVS)",
+    "भौतिकी (Physics)",
+    "रसायन विज्ञान (Chemistry)",
+    "जीव विज्ञान (Biology)",
+    "अर्थशास्त्र (Economics)",
+    "वाणिज्य (Commerce)",
+    "कला / चित्रकला (Art)",
+    "खेल / योग (Sports & PT)"
+)
+
+/**
+ * Maps a specific Class & Section to its designated Class Teacher.
+ * Enforces that logged-in teachers only access and mark attendance for their assigned class(es).
+ */
+@Keep
+@IgnoreExtraProperties
+data class ClassTeacherAssignment(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val authorizedUids: List<String> = emptyList(),
+    val className: String = "",
+    val section: String = "A",
+    val teacherUserId: String = "",
+    val teacherAuthUid: String = "",
+    val teacherName: String = "",
+    val teacherEmail: String = "",
+    val teacherMobile: String = "",
+    val active: Boolean = true,
+    val assignedByUid: String = "",
+    val assignedByName: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    val classSectionKey: String get() = "${className.trim()}-${section.trim()}"
+}
+
+/**
+ * Temporary substitute attendance permission granted by Principal/Admin to another teacher
+ * when the designated Class Teacher is absent on a date or date range.
+ */
+@Keep
+@IgnoreExtraProperties
+data class AttendanceDelegation(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val authorizedUids: List<String> = emptyList(),
+    val className: String = "",
+    val section: String = "A",
+    val dateIso: String = "",
+    val endDateIso: String = "",
+    val absentTeacherUserId: String = "",
+    val absentTeacherName: String = "",
+    val substituteTeacherUserId: String = "",
+    val substituteTeacherAuthUid: String = "",
+    val substituteTeacherName: String = "",
+    val substituteTeacherEmail: String = "",
+    val reason: String = "",
+    val active: Boolean = true,
+    val grantedByUid: String = "",
+    val grantedByName: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    val classSectionKey: String get() = "${className.trim()}-${section.trim()}"
+
+    fun isActiveOnDate(targetDateIso: String): Boolean {
+        if (!active || dateIso.isBlank()) return false
+        val effectiveEnd = endDateIso.ifBlank { dateIso }
+        return targetDateIso >= dateIso && targetDateIso <= effectiveEnd
+    }
+}
+
+/**
+ * Maps a Teacher to a teaching Subject and Class-Section with weekly periods quota.
+ * Used by Admin/Principal to build conflict-free school timetables.
+ */
+@Keep
+@IgnoreExtraProperties
+data class TeacherSubjectMapping(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val authorizedUids: List<String> = emptyList(),
+    val teacherUserId: String = "",
+    val teacherAuthUid: String = "",
+    val teacherName: String = "",
+    val teacherEmail: String = "",
+    val subjectName: String = "",
+    val className: String = "",
+    val section: String = "A",
+    val periodsPerWeek: Int = 6,
+    val active: Boolean = true,
+    val createdByUid: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    val classSectionKey: String get() = "${className.trim()}-${section.trim()}"
+}
+
+/**
+ * Represents a single scheduled period slot in the weekly school timetable.
+ */
+@Keep
+@IgnoreExtraProperties
+data class TimetableEntry(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val authorizedUids: List<String> = emptyList(),
+    val className: String = "",
+    val section: String = "A",
+    val dayOfWeek: String = SchoolDayOfWeek.MONDAY.name,
+    val periodNumber: Int = 1,
+    val startTime: String = "08:00",
+    val endTime: String = "08:40",
+    val subjectName: String = "",
+    val teacherUserId: String = "",
+    val teacherAuthUid: String = "",
+    val teacherName: String = "",
+    val roomNo: String = "",
+    val createdByUid: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    val classSectionKey: String get() = "${className.trim()}-${section.trim()}"
+    val dayEnum: SchoolDayOfWeek get() = SchoolDayOfWeek.safeValueOf(dayOfWeek)
+}
+
+/**
+ * Official class-wise WhatsApp group invite link stored in Firestore by a Class Teacher or
+ * Principal/Admin and displayed on Student & Parent dashboards for one-tap group joining.
+ */
+@Keep
+@IgnoreExtraProperties
+data class ClassWhatsAppGroup(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val authorizedUids: List<String> = emptyList(),
+    val className: String = "",
+    val section: String = "A",
+    val groupTitle: String = "",
+    val inviteUrl: String = "",
+    val description: String = "",
+    val teacherUserId: String = "",
+    val teacherName: String = "",
+    val updatedByUid: String = "",
+    val updatedByName: String = "",
+    val active: Boolean = true,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    val classSectionKey: String get() = "${className.trim()}-${section.trim()}"
+}
+

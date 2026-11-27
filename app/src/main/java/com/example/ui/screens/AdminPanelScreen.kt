@@ -23,12 +23,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Cake
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DirectionsBus
+import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PersonPin
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.Button
@@ -73,17 +78,23 @@ import com.example.util.AppFontSizeOption
 
 private val ASSIGNABLE_ROLES = listOf(
     StaffRole.TEACHER,
+    StaffRole.VICE_PRINCIPAL,
+    StaffRole.ADMIN,
+    StaffRole.SUPER_ADMIN,
+    StaffRole.COMPUTER_OPERATOR,
+    StaffRole.REPORT_VIEWER,
     StaffRole.DRIVER,
     StaffRole.CONDUCTOR,
     StaffRole.STAFF,
     StaffRole.STUDENT,
-    StaffRole.PARENT,
-    StaffRole.ADMIN
+    StaffRole.PARENT
 )
 
 private val PREVIEW_ROLES = listOf(
     null to "प्राचार्य (Admin)",
     StaffRole.TEACHER to "शिक्षक (Teacher)",
+    StaffRole.COMPUTER_OPERATOR to "कंप्यूटर ऑपरेटर",
+    StaffRole.REPORT_VIEWER to "रिपोर्ट दर्शक",
     StaffRole.DRIVER to "चालक (Driver)",
     StaffRole.CONDUCTOR to "कंडक्टर (Conductor)",
     StaffRole.STAFF to "अन्य स्टाफ (Staff)",
@@ -123,7 +134,19 @@ fun AdminPanelScreen(
     onOpenCredentialSwitchDialog: () -> Unit = {},
     onClearRegisteredSession: () -> Unit = {},
     fontSizeOption: AppFontSizeOption = AppFontSizeOption.DEFAULT,
-    onSelectFontSize: (AppFontSizeOption) -> Unit = {}
+    onSelectFontSize: (AppFontSizeOption) -> Unit = {},
+    classAssignmentsCount: Int = 0,
+    activeDelegationsCount: Int = 0,
+    subjectMappingsCount: Int = 0,
+    timetableSlotsCount: Int = 0,
+    onOpenClassTeacherAndDelegation: () -> Unit = {},
+    onOpenTimetableAndSubjectMapping: () -> Unit = {},
+    activeAnnouncementsCount: Int = 0,
+    officialWhatsAppGroupsCount: Int = 0,
+    onOpenSchoolAnnouncements: () -> Unit = {},
+    pendingTeacherRegistrationsCount: Int = 0,
+    totalTeacherRegistrationsCount: Int = 0,
+    onOpenTeacherApproval: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var newMemberUid by remember { mutableStateOf("") }
@@ -314,8 +337,96 @@ fun AdminPanelScreen(
             }
         }
 
-        // Dedicated Secure Teacher & User Registration Card (Principal/Admin Only)
+        // Dedicated Teacher Registration & Approval Panel Card (Principal/Admin Only)
         if (isActualPrincipal && !isTransportOnlyUser) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_teacher_approval_panel_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (pendingTeacherRegistrationsCount > 0) {
+                            MaterialTheme.colorScheme.errorContainer
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer
+                        }
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.HowToReg,
+                                contentDescription = null,
+                                tint = if (pendingTeacherRegistrationsCount > 0) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "शिक्षक पंजीयन एवं अनुमोदन (Teacher Registration & Approval)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (pendingTeacherRegistrationsCount > 0) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    }
+                                )
+                                Text(
+                                    text = if (pendingTeacherRegistrationsCount > 0) {
+                                        "⚠️ $pendingTeacherRegistrationsCount लंबित आवेदन • कुल $totalTeacherRegistrationsCount पंजीयन • स्वीकृत/अस्वीकृत करें व कक्षा आवंटित करें"
+                                    } else {
+                                        "कुल $totalTeacherRegistrationsCount शिक्षक पंजीयन • लंबित/स्वीकृत/अस्वीकृत टैब, कक्षा आवंटन व ऑडिट लॉग"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = (if (pendingTeacherRegistrationsCount > 0) {
+                                        MaterialTheme.colorScheme.onErrorContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    }).copy(alpha = 0.88f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenTeacherApproval,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = if (pendingTeacherRegistrationsCount > 0) {
+                                ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                )
+                            } else {
+                                ButtonDefaults.buttonColors()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_teacher_approval_panel_button")
+                        ) {
+                            Icon(Icons.Default.HowToReg, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (pendingTeacherRegistrationsCount > 0) {
+                                    "लंबित शिक्षक अनुमोदन खोलें ($pendingTeacherRegistrationsCount Pending)"
+                                } else {
+                                    "शिक्षक पंजीयन एवं अनुमोदन खोलें"
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             item {
                 Card(
                     modifier = Modifier
@@ -368,6 +479,254 @@ fun AdminPanelScreen(
                 }
             }
 
+            // Class Teacher Assignment & Substitute Attendance Delegation Card (Principal/Admin Only)
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_class_teacher_delegation_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PersonPin,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "कक्षा शिक्षक आवंटन एवं वैकल्पिक अनुमति",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "$classAssignmentsCount कक्षा आवंटित • $activeDelegationsCount सक्रिय वैकल्पिक अनुमति (अनुपस्थित शिक्षक हेतु)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.86f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenClassTeacherAndDelegation,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_class_teacher_delegation_button")
+                        ) {
+                            Icon(Icons.Default.PersonPin, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("कक्षा शिक्षक / वैकल्पिक उपस्थिति प्रबंधित करें")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Timetable & Teacher-Subject-Class Mapping Card (Editable for Admin/Principal, Read-Only for Teachers)
+        if (!isTransportOnlyUser) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_timetable_mapping_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CalendarMonth,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "समय सारिणी एवं शिक्षक–विषय मैपिंग (Timetable)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                                Text(
+                                    text = if (isActualPrincipal && previewRoleOverride == null) {
+                                        "$subjectMappingsCount शिक्षक–विषय मैपिंग • $timetableSlotsCount पीरियड शेड्यूल • समय सारिणी बनाएं"
+                                    } else {
+                                        "अपनी साप्ताहिक कक्षा समय सारिणी और आवंटित विषय देखें ($timetableSlotsCount पीरियड)"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.86f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenTimetableAndSubjectMapping,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_timetable_mapping_button")
+                        ) {
+                            Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (isActualPrincipal && previewRoleOverride == null)
+                                    "समय सारिणी व विषय मैपिंग खोलें"
+                                else
+                                    "मेरी समय सारिणी देखें (My Timetable)"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Principal Real-Time Urgent Broadcasts & Emergency Alerts Card (All Users; Principal/Admin can Broadcast)
+        item {
+            val canBroadcast = isActualPrincipal && previewRoleOverride == null
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("open_school_announcements_card"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (canBroadcast) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                    else MaterialTheme.colorScheme.primaryContainer
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Campaign,
+                            contentDescription = null,
+                            tint = if (canBroadcast) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (canBroadcast) {
+                                    "आपातकालीन प्रसारण एवं सूचना केंद्र (Principal Broadcast)"
+                                } else {
+                                    "विद्यालय सूचनाएँ एवं आपातकालीन अलर्ट"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (canBroadcast) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = if (canBroadcast) {
+                                    "$activeAnnouncementsCount सक्रिय सूचनाएँ • सभी पंजीकृत डैशबोर्ड पर रियल-टाइम अलर्ट भेजें"
+                                } else {
+                                    "प्राचार्य द्वारा प्रसारित $activeAnnouncementsCount सक्रिय विद्यालय सूचनाएँ देखें"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = (if (canBroadcast) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer).copy(alpha = 0.86f)
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onOpenSchoolAnnouncements,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = if (canBroadcast) {
+                            ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            )
+                        } else {
+                            ButtonDefaults.buttonColors()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("open_school_announcements_button")
+                    ) {
+                        Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (canBroadcast) "तत्काल सूचना / आपातकालीन अलर्ट भेजें"
+                            else "सभी विद्यालय सूचनाएँ देखें"
+                        )
+                    }
+                }
+            }
+        }
+
+        // Official Class WhatsApp Group Invite Links Card
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("open_official_whatsapp_groups_card"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Forum,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "आधिकारिक कक्षा WhatsApp ग्रुप लिंक",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "$officialWhatsAppGroupsCount कक्षा ग्रुप लिंक Firestore में सहेजे गए • विद्यार्थी व अभिभावक सीधे जुड़ें",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.86f)
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onOpenClassWhatsAppGroups,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("open_official_whatsapp_groups_button")
+                    ) {
+                        Icon(Icons.Default.Forum, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("कक्षा WhatsApp ग्रुप लिंक खोलें")
+                    }
+                }
+            }
+        }
+
+        if (isActualPrincipal && !isTransportOnlyUser) {
             item {
                 val totalAuthorized = settings.authorizedUids.distinct().size.coerceAtLeast(1)
                 Card(

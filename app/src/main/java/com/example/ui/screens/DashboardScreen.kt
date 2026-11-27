@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.EditCalendar
+import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.WarningAmber
@@ -63,12 +64,15 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.AttendanceRecord
+import com.example.data.model.ClassWhatsAppGroupLink
 import com.example.data.model.EffectivePermissions
 import com.example.data.model.OverallAttendanceSummary
 import com.example.data.model.PrincipalDashboardAnalytics
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.SchoolSettings
 import com.example.data.model.Student
+import com.example.data.model.TeacherApprovalSummary
+import com.example.data.model.TeacherRegistration
 import com.example.data.repository.PrincipalAttendanceAggregator
 import com.example.ui.components.AttendanceDonutChart
 import com.example.ui.components.AttendanceTrendLineChartCard
@@ -77,6 +81,7 @@ import com.example.ui.components.ClassAttendanceBarChartCard
 import com.example.ui.components.ConsolidatedDayReportCard
 import com.example.ui.components.DateSelectorBar
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.OfficialClassWhatsAppDashboardCard
 import com.example.ui.components.PrincipalAttendanceCalendarCard
 import com.example.ui.components.RecentAttendanceStatsCard
 import com.example.ui.components.SectionHeader
@@ -127,7 +132,17 @@ fun DashboardScreen(
     students: List<Student> = emptyList(),
     attendanceRecords: List<AttendanceRecord> = emptyList(),
     onOpenStudentsTab: () -> Unit = {},
-    onOpenAttendanceTab: () -> Unit = {}
+    onOpenAttendanceTab: () -> Unit = {},
+    classWhatsAppGroups: List<ClassWhatsAppGroupLink> = emptyList(),
+    canManageWhatsAppGroups: Boolean = false,
+    preferredWhatsAppClass: String? = null,
+    preferredWhatsAppSection: String? = null,
+    onJoinWhatsAppGroup: (ClassWhatsAppGroupLink) -> Unit = {},
+    onCopyWhatsAppGroupLink: (ClassWhatsAppGroupLink) -> Unit = {},
+    onOpenWhatsAppGroupsModule: () -> Unit = {},
+    teacherApprovalSummary: TeacherApprovalSummary = TeacherApprovalSummary(),
+    pendingTeacherRegistrations: List<TeacherRegistration> = emptyList(),
+    onOpenTeacherApproval: () -> Unit = {}
 ) {
     val todayIso = remember { SchoolViewModel.todayIso() }
     val isToday = summary.dateIso == todayIso
@@ -165,6 +180,26 @@ fun DashboardScreen(
             )
         }
 
+        // 1.25 Principal/Admin Pending Teacher Registration Alert Banner & Summary Card
+        if (permissions.actingAsPrincipal) {
+            val livePendingCount = maxOf(teacherApprovalSummary.pendingApproval, pendingTeacherRegistrations.size)
+            if (livePendingCount > 0) {
+                item {
+                    PendingTeacherApprovalAlertBanner(
+                        pendingCount = livePendingCount,
+                        onOpenTeacherApproval = onOpenTeacherApproval
+                    )
+                }
+            }
+            item {
+                TeacherRegistrationSummaryCard(
+                    summary = teacherApprovalSummary.copy(pendingApproval = livePendingCount),
+                    pendingRegistrations = pendingTeacherRegistrations,
+                    onOpenTeacherApproval = onOpenTeacherApproval
+                )
+            }
+        }
+
         // 1.5 Student Counts Summary Cards Grid (Total, Gender Split, Today's Rate, Contact Readiness)
         item {
             StudentCountSummaryGrid(
@@ -172,6 +207,19 @@ fun DashboardScreen(
                 summary = summary,
                 onOpenStudentsTab = onOpenStudentsTab,
                 onOpenAttendanceTab = onOpenAttendanceTab
+            )
+        }
+
+        // 1.75 Official Class WhatsApp Groups Card (Students & Parents 1-tap Join, Teachers/Principal Manage)
+        item {
+            OfficialClassWhatsAppDashboardCard(
+                groups = classWhatsAppGroups,
+                canManageLinks = canManageWhatsAppGroups,
+                preferredClass = preferredWhatsAppClass,
+                preferredSection = preferredWhatsAppSection,
+                onJoinGroup = onJoinWhatsAppGroup,
+                onCopyGroupLink = onCopyWhatsAppGroupLink,
+                onOpenWhatsAppGroupsModule = onOpenWhatsAppGroupsModule
             )
         }
 
@@ -698,6 +746,255 @@ private fun KpiRowBadge(
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = accentColor
+            )
+        }
+    }
+}
+
+@Composable
+private fun PendingTeacherApprovalAlertBanner(
+    pendingCount: Int,
+    onOpenTeacherApproval: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenTeacherApproval)
+            .testTag("dashboard_pending_teacher_alert_banner"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.WarningAmber,
+                contentDescription = "लंबित शिक्षक पंजीयन",
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(28.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "⚠️ $pendingCount Teacher Registrations Pending Approval",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+                Text(
+                    text = "$pendingCount नए शिक्षक पंजीयन प्राचार्य/एडमिन अनुमोदन की प्रतीक्षा में हैं • समीक्षा के लिए टैप करें",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.88f)
+                )
+            }
+            FilledTonalButton(
+                onClick = onOpenTeacherApproval,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("dashboard_pending_teacher_review_button")
+            ) {
+                Text("समीक्षा करें", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeacherRegistrationSummaryCard(
+    summary: TeacherApprovalSummary,
+    pendingRegistrations: List<TeacherRegistration> = emptyList(),
+    onOpenTeacherApproval: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("dashboard_teacher_registration_summary_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.HowToReg,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "शिक्षक पंजीयन सारांश (Teacher Registration Summary)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "कुल पंजीयन व अनुमोदन स्थिति (RBAC Approval Overview)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TeacherSummaryStatPill(
+                    label = "कुल (Total)",
+                    count = summary.totalTeachers,
+                    container = MaterialTheme.colorScheme.primaryContainer,
+                    accent = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                TeacherSummaryStatPill(
+                    label = "लंबित (Pending)",
+                    count = summary.pendingApproval,
+                    container = SaffronContainer,
+                    accent = OnSaffronContainer,
+                    modifier = Modifier.weight(1f)
+                )
+                TeacherSummaryStatPill(
+                    label = "स्वीकृत (Approved)",
+                    count = summary.approvedActive,
+                    container = EmeraldPresentContainer,
+                    accent = EmeraldPresent,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TeacherSummaryStatPill(
+                    label = "अस्वीकृत (Rejected)",
+                    count = summary.rejected,
+                    container = CrimsonAbsentContainer,
+                    accent = CrimsonAbsent,
+                    modifier = Modifier.weight(1f)
+                )
+                TeacherSummaryStatPill(
+                    label = "निष्क्रिय (Inactive)",
+                    count = summary.inactive,
+                    container = MaterialTheme.colorScheme.surfaceVariant,
+                    accent = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (pendingRegistrations.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "लंबित आवेदक (Pending Queue Preview)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = OnSaffronContainer
+                    )
+                    pendingRegistrations.take(3).forEach { applicant ->
+                        Surface(
+                            onClick = onOpenTeacherApproval,
+                            shape = RoundedCornerShape(10.dp),
+                            color = SaffronContainer.copy(alpha = 0.45f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = applicant.fullName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${applicant.designation} • ${applicant.requestedSubject.ifBlank { applicant.email }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = "Approve / Map →",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Button(
+                onClick = onOpenTeacherApproval,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("dashboard_open_teacher_approval_button")
+            ) {
+                Icon(Icons.Default.HowToReg, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("शिक्षक पंजीयन एवं अनुमोदन पैनल खोलें (Teacher Approval)")
+            }
+        }
+    }
+}
+
+@Composable
+private fun TeacherSummaryStatPill(
+    label: String,
+    count: Int,
+    container: Color,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = container,
+        shape = RoundedCornerShape(12.dp),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = accent
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

@@ -12,12 +12,15 @@ import com.example.data.repository.AttendanceRepository
 import com.example.data.repository.FirestoreAttendanceRepository
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -60,25 +63,39 @@ class AttendanceViewModel(
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
+    private val _centralSchoolOwnerId = MutableStateFlow<String?>(null)
+
+    fun setCentralSchoolOwnerId(ownerId: String?) {
+        _centralSchoolOwnerId.value = ownerId?.trim()?.takeIf { it.isNotBlank() }
+    }
+
     /**
-     * Live real-time stream of all accessible student daily attendance records from Firestore.
-     * Unwraps Firestore errors cleanly into [UiState.Error] while preserving coroutine cancellation.
+     * Live real-time stream of all shared central school daily attendance records from Firestore.
+     * Emits an empty list until the user is verified as an approved school member.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     val attendanceRecordsState: StateFlow<UiState<List<AttendanceRecord>>> =
-        attendanceRepository.observeAttendanceRecords(currentUserId)
-            .map<List<AttendanceRecord>, UiState<List<AttendanceRecord>>> { UiState.Success(it) }
-            .catch { error ->
-                val firestoreError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (firestoreError == null && error is CancellationException) {
-                    throw error
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<List<AttendanceRecord>>>(UiState.Success(emptyList()))
+                } else {
+                    attendanceRepository.observeAttendanceForSchool(currentUserId, ownerId)
+                        .map<List<AttendanceRecord>, UiState<List<AttendanceRecord>>> { UiState.Success(it) }
+                        .catch { error ->
+                            val firestoreError = generateSequence(error) { it.cause }
+                                .filterIsInstance<FirebaseFirestoreException>()
+                                .firstOrNull()
+                            if (firestoreError == null && error is CancellationException) {
+                                throw error
+                            }
+                            Log.e(TAG, "Attendance stream error", firestoreError ?: error)
+                            val msg = firestoreError?.localizedMessage
+                                ?: error.localizedMessage
+                                ?: "उपस्थिति डेटा लोड करने में त्रुटि हुई।"
+                            emit(UiState.Error(msg))
+                        }
                 }
-                Log.e(TAG, "Attendance stream error", firestoreError ?: error)
-                val msg = firestoreError?.localizedMessage
-                    ?: error.localizedMessage
-                    ?: "उपस्थिति डेटा लोड करने में त्रुटि हुई।"
-                emit(UiState.Error(msg))
             }
             .stateIn(
                 scope = viewModelScope,

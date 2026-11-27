@@ -187,14 +187,18 @@ fun RoleAndDocumentAccessScreen(
             compareByDescending<ManagedSchoolUser> { it.isWorkspaceOwner }
                 .thenBy {
                     when (it.role) {
-                        StaffRole.PRINCIPAL -> 0
-                        StaffRole.ADMIN -> 1
-                        StaffRole.TEACHER -> 2
-                        StaffRole.DRIVER -> 3
-                        StaffRole.CONDUCTOR -> 4
-                        StaffRole.STAFF -> 5
-                        StaffRole.STUDENT -> 6
-                        StaffRole.PARENT -> 7
+                        StaffRole.SUPER_ADMIN -> 0
+                        StaffRole.PRINCIPAL -> 1
+                        StaffRole.ADMIN -> 2
+                        StaffRole.VICE_PRINCIPAL -> 3
+                        StaffRole.TEACHER -> 4
+                        StaffRole.COMPUTER_OPERATOR -> 5
+                        StaffRole.REPORT_VIEWER -> 6
+                        StaffRole.DRIVER -> 7
+                        StaffRole.CONDUCTOR -> 8
+                        StaffRole.STAFF -> 9
+                        StaffRole.STUDENT -> 10
+                        StaffRole.PARENT -> 11
                     }
                 }
                 .thenBy { it.displayName.lowercase() }
@@ -202,7 +206,7 @@ fun RoleAndDocumentAccessScreen(
     }
 
     val principalCount = remember(managedUsers) {
-        managedUsers.count { it.role == StaffRole.PRINCIPAL || it.role == StaffRole.ADMIN }
+        managedUsers.count { it.role.isAdminOrPrincipal }
     }
     val teacherCount = remember(managedUsers) {
         managedUsers.count { it.role == StaffRole.TEACHER }
@@ -724,8 +728,11 @@ private fun ManagedUserRoleCard(
     onRevoke: () -> Unit
 ) {
     val (badgeBg, badgeFg) = when (user.role) {
-        StaffRole.PRINCIPAL, StaffRole.ADMIN -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
+        StaffRole.SUPER_ADMIN, StaffRole.PRINCIPAL, StaffRole.ADMIN, StaffRole.VICE_PRINCIPAL ->
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
         StaffRole.TEACHER -> EmeraldPresentContainer to EmeraldPresent
+        StaffRole.COMPUTER_OPERATOR, StaffRole.REPORT_VIEWER ->
+            MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary
         StaffRole.DRIVER, StaffRole.CONDUCTOR -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.tertiary
         StaffRole.STAFF -> SaffronContainer to SaffronGold
         StaffRole.STUDENT, StaffRole.PARENT -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary

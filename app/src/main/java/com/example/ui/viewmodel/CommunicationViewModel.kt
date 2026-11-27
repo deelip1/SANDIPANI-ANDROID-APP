@@ -1,0 +1,256 @@
+package com.example.ui.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.model.AnnouncementAudience
+import com.example.data.model.AnnouncementPriority
+import com.example.data.model.ClassWhatsAppGroupLink
+import com.example.data.model.SchoolAnnouncement
+import com.example.data.repository.CommunicationRepository
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+/**
+ * ViewModel managing real-time Official Class WhatsApp Group invite links
+ * and Principal Urgent School-Wide Broadcasts / Emergency Alerts.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class CommunicationViewModel(
+    private val repository: CommunicationRepository,
+    private val currentUserId: String
+) : ViewModel() {
+
+    private val _workspaceOwnerId = MutableStateFlow("")
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _dismissedBannerIds = MutableStateFlow<Set<String>>(emptySet())
+    val dismissedBannerIds: StateFlow<Set<String>> = _dismissedBannerIds.asStateFlow()
+
+    val classWhatsAppGroups: StateFlow<List<ClassWhatsAppGroupLink>> =
+        _workspaceOwnerId.flatMapLatest { ownerId ->
+            if (ownerId.isBlank()) flowOf(emptyList())
+            else repository.observeClassWhatsAppGroups(ownerId, currentUserId)
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    val schoolAnnouncements: StateFlow<List<SchoolAnnouncement>> =
+        _workspaceOwnerId.flatMapLatest { ownerId ->
+            if (ownerId.isBlank()) flowOf(emptyList())
+            else repository.observeSchoolAnnouncements(ownerId, currentUserId)
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyList()
+        )
+
+    fun bindWorkspaceOwner(ownerId: String) {
+        val clean = ownerId.trim()
+        if (clean.isNotBlank() && _workspaceOwnerId.value != clean) {
+            _workspaceOwnerId.value = clean
+        }
+    }
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
+
+    fun dismissBanner(announcementId: String) {
+        if (announcementId.isBlank()) return
+        _dismissedBannerIds.value = _dismissedBannerIds.value + announcementId
+    }
+
+    fun saveClassWhatsAppGroup(
+        ownerId: String,
+        authorizedUids: List<String>,
+        canEditTargetClass: Boolean,
+        className: String,
+        section: String,
+        groupName: String,
+        inviteUrl: String,
+        description: String,
+        classTeacherUserId: String,
+        classTeacherName: String,
+        active: Boolean,
+        updatedByName: String,
+        updatedByRole: String,
+        existingGroup: ClassWhatsAppGroupLink? = null,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        if (!canEditTargetClass) {
+            _statusMessage.value = "केवल आवंटित कक्षा शिक्षक या प्राचार्य इस कक्षा का WhatsApp लिंक सहेज सकते हैं।"
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.upsertClassWhatsAppGroup(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                className = className,
+                section = section,
+                groupName = groupName,
+                inviteUrl = inviteUrl,
+                description = description,
+                classTeacherUserId = classTeacherUserId,
+                classTeacherName = classTeacherName,
+                active = active,
+                updatedByUid = currentUserId,
+                updatedByName = updatedByName,
+                updatedByRole = updatedByRole,
+                existingCreatedAt = existingGroup?.createdAt
+            )
+            _isBusy.value = false
+            result.onSuccess { saved ->
+                _statusMessage.value = "${saved.displayClassLabel} का आधिकारिक WhatsApp ग्रुप लिंक Firestore में सहेजा गया।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "WhatsApp ग्रुप लिंक सहेजने में त्रुटि हुई।"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun deleteClassWhatsAppGroup(
+        canEditTargetClass: Boolean,
+        group: ClassWhatsAppGroupLink,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        if (!canEditTargetClass) {
+            _statusMessage.value = "इस कक्षा का WhatsApp लिंक हटाने की अनुमति नहीं है।"
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.deleteClassWhatsAppGroup(group.id)
+            _isBusy.value = false
+            result.onSuccess {
+                _statusMessage.value = "${group.displayClassLabel} का WhatsApp ग्रुप लिंक हटाया गया।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "लिंक हटाने में त्रुटि हुई।"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun broadcastAnnouncement(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        title: String,
+        message: String,
+        priority: AnnouncementPriority,
+        audience: AnnouncementAudience,
+        pinned: Boolean,
+        senderName: String,
+        senderRole: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        if (!isPrincipalOrAdmin) {
+            _statusMessage.value = "केवल प्राचार्य / एडमिन विद्यालय-व्यापी तत्काल प्रसारण भेज सकते हैं।"
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.broadcastAnnouncement(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                title = title,
+                message = message,
+                priority = priority.name,
+                targetAudience = audience.name,
+                pinned = pinned,
+                createdByUid = currentUserId,
+                createdByName = senderName,
+                createdByRole = senderRole
+            )
+            _isBusy.value = false
+            result.onSuccess {
+                _statusMessage.value = "🚨 रियल-टाइम प्रसारण सभी पंजीकृत डैशबोर्ड पर भेज दिया गया!"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "प्रसारण भेजने में त्रुटि हुई।"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun toggleAnnouncementActive(
+        isPrincipalOrAdmin: Boolean,
+        announcement: SchoolAnnouncement,
+        active: Boolean
+    ) {
+        if (!isPrincipalOrAdmin) {
+            _statusMessage.value = "केवल प्राचार्य / एडमिन सूचना की स्थिति बदल सकते हैं।"
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.updateAnnouncementFlags(announcement, active = active)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = if (active) "सूचना पुनः सक्रिय की गई।" else "सूचना को समाप्त (Archive) किया गया।"
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "अपडेट विफल रहा।"
+            }
+        }
+    }
+
+    fun toggleAnnouncementPinned(
+        isPrincipalOrAdmin: Boolean,
+        announcement: SchoolAnnouncement,
+        pinned: Boolean
+    ) {
+        if (!isPrincipalOrAdmin) {
+            _statusMessage.value = "केवल प्राचार्य / एडमिन सूचना को पिन कर सकते हैं।"
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.updateAnnouncementFlags(announcement, pinned = pinned)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = if (pinned) "सूचना शीर्ष पर पिन की गई।" else "सूचना अनपिन की गई।"
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "अपडेट विफल रहा।"
+            }
+        }
+    }
+
+    fun deleteAnnouncement(
+        isPrincipalOrAdmin: Boolean,
+        announcement: SchoolAnnouncement
+    ) {
+        if (!isPrincipalOrAdmin) {
+            _statusMessage.value = "केवल प्राचार्य / एडमिन सूचना हटा सकते हैं।"
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.deleteAnnouncement(announcement.id)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "प्रसारण सूचना हटाई गई।"
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "सूचना हटाने में त्रुटि हुई।"
+            }
+        }
+    }
+}

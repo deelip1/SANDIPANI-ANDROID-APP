@@ -1,0 +1,303 @@
+package com.example.util
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.example.MainActivity
+import com.example.R
+import com.example.data.model.AnnouncementAudience
+import com.example.data.model.AnnouncementPriority
+import com.example.data.model.ClassWhatsAppGroupLink
+import com.example.data.model.SchoolAnnouncement
+import com.example.data.model.StaffRole
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Pure business logic & Android notification helper for:
+ * 1) Official Class WhatsApp Group invite link validation, doc ID generation, and teacher scoping.
+ * 2) Real-time Principal Urgent Announcements / Emergency Alerts filtering, sorting, and system notifications.
+ */
+object CommunicationBroadcastHelper {
+
+    private const val URGENT_ALERT_CHANNEL_ID = "school_urgent_broadcasts_v1"
+    private const val URGENT_ALERT_CHANNEL_NAME = "विद्यालय आपातकालीन अलर्ट एवं सूचनाएँ"
+    private val WHATSAPP_INVITE_REGEX = Regex("^https://chat\\.whatsapp\\.com/[A-Za-z0-9._~:/?#\\[\\]@!$&'()*+,;=-]+$")
+
+    /**
+     * Normalizes user-entered invite URL (trims whitespace, promotes http://chat.whatsapp.com to https://).
+     */
+    fun normalizeWhatsAppInviteUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return ""
+        return when {
+            trimmed.startsWith("chat.whatsapp.com/", ignoreCase = true) -> "https://$trimmed"
+            trimmed.startsWith("http://chat.whatsapp.com/", ignoreCase = true) ->
+                "https://" + trimmed.removePrefix("http://").removePrefix("HTTP://")
+            else -> trimmed
+        }
+    }
+
+    /**
+     * Strictly validates that a non-empty invite URL is an official `https://chat.whatsapp.com/...` invite link.
+     * Matches our Firestore security rule (`^https://chat\\.whatsapp\\.com/.+`).
+     */
+    fun isValidWhatsAppInviteUrl(url: String): Boolean {
+        val normalized = normalizeWhatsAppInviteUrl(url)
+        if (normalized.isBlank()) return false
+        if (normalized.length > 300) return false
+        return WHATSAPP_INVITE_REGEX.matches(normalized)
+    }
+
+    /**
+     * Deterministic Firestore document ID for a class-section's official WhatsApp group link.
+     */
+    fun buildWhatsAppGroupDocId(ownerId: String, className: String, section: String): String {
+        val cleanOwner = ownerId.trim().take(24).replace(Regex("[^A-Za-z0-9_-]"), "")
+        val cleanClass = className.trim().uppercase(Locale.ROOT).replace(Regex("[^A-Za-z0-9]"), "")
+        val cleanSection = section.trim().ifBlank { "A" }.uppercase(Locale.ROOT).replace(Regex("[^A-Za-z0-9]"), "")
+        return "wa_${cleanOwner}_${cleanClass}_${cleanSection}"
+    }
+
+    /**
+     * Checks whether a user with [effectiveRole] and [teacherScope] can create/edit/delete
+     * the official WhatsApp group link for `(className, section)`.
+     */
+    fun canEditClassWhatsAppGroup(
+        effectiveRole: StaffRole,
+        teacherScope: TeacherClassAccessScope,
+        className: String,
+        section: String
+    ): Boolean {
+        if (effectiveRole.isAdminOrPrincipal) return true
+        if (effectiveRole != StaffRole.TEACHER) return false
+        if (!teacherScope.isRestrictedToAssignedClasses) return true
+        return teacherScope.canAccessClass(className, section)
+    }
+
+    /**
+     * Orders class WhatsApp groups so the user's own assigned class (or matching student class)
+     * appears first, followed by class/section alphabetical order.
+     */
+    fun prioritizeWhatsAppGroupsForUser(
+        groups: List<ClassWhatsAppGroupLink>,
+        preferredClass: String?,
+        preferredSection: String?,
+        onlyActiveWithValidLink: Boolean = false
+    ): List<ClassWhatsAppGroupLink> {
+        val prefCls = preferredClass?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        val prefSec = preferredSection?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        val filtered = if (onlyActiveWithValidLink) {
+            groups.filter { it.active && it.hasValidInviteLink }
+        } else {
+            groups
+        }
+        return filtered.sortedWith(
+            compareBy<ClassWhatsAppGroupLink>(
+                { group ->
+                    val clsMatch = prefCls.isNotBlank() && group.className.trim().equals(prefCls, ignoreCase = true)
+                    val secMatch = prefSec.isBlank() || group.section.trim().equals(prefSec, ignoreCase = true)
+                    if (clsMatch && secMatch) 0 else if (clsMatch) 1 else 2
+                },
+                { it.className.toIntOrNull() ?: 999 },
+                { it.className.lowercase(Locale.ROOT) },
+                { it.section.lowercase(Locale.ROOT) }
+            )
+        )
+    }
+
+    /**
+     * Filters active announcements relevant to [role] and sorts them so Pinned and Emergency alerts
+     * always appear first, followed by newest timestamp.
+     */
+    fun filterAndSortAnnouncementsForRole(
+        announcements: List<SchoolAnnouncement>,
+        role: StaffRole,
+        includeInactiveForAdmin: Boolean = false
+    ): List<SchoolAnnouncement> {
+        val isAdmin = role.isAdminOrPrincipal
+        return announcements
+            .filter { ann ->
+                val activeOk = ann.active || (includeInactiveForAdmin && isAdmin)
+                val audienceOk = isAdmin || ann.audienceEnum.matchesRole(role)
+                activeOk && audienceOk
+            }
+            .sortedWith(
+                compareBy<SchoolAnnouncement>(
+                    { !it.active },
+                    { !it.pinned },
+                    { it.priorityEnum.sortWeight },
+                    { -it.createdAtMillis }
+                )
+            )
+    }
+
+    /**
+     * Identifies newly arrived active announcements (for triggering instant heads-up notifications
+     * and in-app emergency alert banners when the Principal broadcasts in real time).
+     */
+    fun findNewlyArrivedAlerts(
+        previousIds: Set<String>,
+        currentAnnouncements: List<SchoolAnnouncement>,
+        currentUserUid: String
+    ): List<SchoolAnnouncement> {
+        if (previousIds.isEmpty()) return emptyList()
+        return currentAnnouncements.filter { ann ->
+            ann.active &&
+                ann.id.isNotBlank() &&
+                ann.id !in previousIds &&
+                ann.createdByUid != currentUserUid
+        }
+    }
+
+    /**
+     * Formats broadcast timestamp into concise Indian date/time display.
+     */
+    fun formatBroadcastTime(millis: Long): String {
+        if (millis <= 0L) return "अभी"
+        return try {
+            val fmt = SimpleDateFormat("dd MMM, hh:mm a", Locale("hi", "IN"))
+            fmt.format(Date(millis))
+        } catch (_: Exception) {
+            SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(millis))
+        }
+    }
+
+    /**
+     * Posts a high-priority local Android notification when a real-time Emergency/Urgent
+     * school broadcast arrives from Firestore, respecting Android 13+ POST_NOTIFICATIONS.
+     */
+    fun postUrgentAlertNotificationIfPermitted(
+        context: Context,
+        announcement: SchoolAnnouncement
+    ): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
+        }
+
+        ensureNotificationChannel(context)
+
+        val launchIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            context,
+            announcement.id.hashCode(),
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val prefix = when (announcement.priorityEnum) {
+            AnnouncementPriority.EMERGENCY -> "🚨 आपातकालीन अलर्ट: "
+            AnnouncementPriority.URGENT -> "📢 अत्यावश्यक सूचना: "
+            AnnouncementPriority.INFO -> "📌 विद्यालय सूचना: "
+        }
+
+        val notifPriority = when (announcement.priorityEnum) {
+            AnnouncementPriority.EMERGENCY -> NotificationCompat.PRIORITY_MAX
+            AnnouncementPriority.URGENT -> NotificationCompat.PRIORITY_HIGH
+            AnnouncementPriority.INFO -> NotificationCompat.PRIORITY_DEFAULT
+        }
+
+        val notification = NotificationCompat.Builder(context, URGENT_ALERT_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(prefix + announcement.title)
+            .setContentText(announcement.message)
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .bigText("${announcement.message}\n— ${announcement.createdByName.ifBlank { "प्राचार्य" }}")
+            )
+            .setPriority(notifPriority)
+            .setCategory(
+                if (announcement.priorityEnum == AnnouncementPriority.EMERGENCY) {
+                    NotificationCompat.CATEGORY_ALARM
+                } else {
+                    NotificationCompat.CATEGORY_MESSAGE
+                }
+            )
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        return try {
+            val notifId = 8000 + (announcement.id.hashCode() and 0x0FFF)
+            NotificationManagerCompat.from(context).notify(notifId, notification)
+            true
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
+    private fun ensureNotificationChannel(context: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            if (mgr.getNotificationChannel(URGENT_ALERT_CHANNEL_ID) == null) {
+                val channel = NotificationChannel(
+                    URGENT_ALERT_CHANNEL_ID,
+                    URGENT_ALERT_CHANNEL_NAME,
+                    NotificationManager.IMPORTANCE_HIGH
+                ).apply {
+                    description = "प्राचार्य द्वारा प्रसारित आपातकालीन अलर्ट और विद्यालय-व्यापी तत्काल सूचनाएँ"
+                    enableVibration(true)
+                    enableLights(true)
+                }
+                mgr.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    /**
+     * Built-in quick templates for Principal urgent broadcasts.
+     */
+    data class BroadcastQuickTemplate(
+        val label: String,
+        val title: String,
+        val message: String,
+        val priority: AnnouncementPriority,
+        val audience: AnnouncementAudience
+    )
+
+    val PRINCIPAL_QUICK_TEMPLATES: List<BroadcastQuickTemplate> = listOf(
+        BroadcastQuickTemplate(
+            label = "आपातकालीन अवकाश",
+            title = "आपातकालीन विद्यालय अवकाश सूचना",
+            message = "अत्यधिक वर्षा / प्रशासनिक आदेश के कारण आज विद्यालय में अवकाश घोषित किया जाता है। सभी विद्यार्थी एवं अभिभावक सुरक्षित घर पर रहें।",
+            priority = AnnouncementPriority.EMERGENCY,
+            audience = AnnouncementAudience.ALL
+        ),
+        BroadcastQuickTemplate(
+            label = "बस देरी अलर्ट",
+            title = "विद्यालय बस संचालन समय में परिवर्तन",
+            message = "ट्रैफ़िक / मौसम के कारण विद्यालय की बसें आज निर्धारित समय से लगभग 20 मिनट देरी से चलेंगी। कृपया बस स्टॉप पर धैर्य बनाए रखें।",
+            priority = AnnouncementPriority.URGENT,
+            audience = AnnouncementAudience.ALL
+        ),
+        BroadcastQuickTemplate(
+            label = "आपातकालीन स्टाफ बैठक",
+            title = "आवश्यक शिक्षक एवं स्टाफ बैठक (आज 1:30 बजे)",
+            message = "सभी कक्षा शिक्षकों एवं स्टाफ सदस्यों को सूचित किया जाता है कि आज दोपहर 1:30 बजे प्राचार्य कक्ष में आवश्यक बैठक आयोजित है। उपस्थिति अनिवार्य है।",
+            priority = AnnouncementPriority.URGENT,
+            audience = AnnouncementAudience.TEACHERS
+        ),
+        BroadcastQuickTemplate(
+            label = "अभिभावक बैठक (PTM)",
+            title = "अभिभावक–शिक्षक बैठक (PTM) सूचना",
+            message = "इस शनिवार प्रातः 9:30 से 12:30 बजे तक विद्यालय में अभिभावक–शिक्षक बैठक (PTM) आयोजित की गई है। सभी अभिभावकों से उपस्थिति का अनुरोध है।",
+            priority = AnnouncementPriority.INFO,
+            audience = AnnouncementAudience.STUDENTS_PARENTS
+        )
+    )
+}

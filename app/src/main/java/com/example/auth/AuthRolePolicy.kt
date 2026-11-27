@@ -111,9 +111,12 @@ object AuthRolePolicy {
                         previewRoleOverride = StaffRole.TEACHER,
                         accessDeniedReason = null
                     )
-                    authoritativeRole == StaffRole.TEACHER -> RoleAccessDecision(
+                    authoritativeRole == StaffRole.TEACHER ||
+                        authoritativeRole == StaffRole.COMPUTER_OPERATOR ||
+                        authoritativeRole == StaffRole.REPORT_VIEWER ||
+                        authoritativeRole == StaffRole.STAFF -> RoleAccessDecision(
                         authoritativeRole = authoritativeRole,
-                        effectiveRole = StaffRole.TEACHER,
+                        effectiveRole = authoritativeRole,
                         effectiveAsAdminPrincipal = false,
                         startInTeacherPreview = false,
                         previewRoleOverride = null,
@@ -125,7 +128,7 @@ object AuthRolePolicy {
                         effectiveAsAdminPrincipal = false,
                         startInTeacherPreview = false,
                         previewRoleOverride = null,
-                        accessDeniedReason = "प्रवेश प्रतिबंधित: आपका खाता '${authoritativeRole.hindiLabel}' भूमिका में है। शिक्षक पोर्टल केवल अधिकृत शिक्षकों के लिए है।"
+                        accessDeniedReason = "प्रवेश प्रतिबंधित: आपका खाता '${authoritativeRole.hindiLabel}' भूमिका में है। शिक्षक पोर्टल केवल अधिकृत शिक्षकों व स्टाफ के लिए है।"
                     )
                 }
             }

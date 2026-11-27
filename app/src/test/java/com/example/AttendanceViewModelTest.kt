@@ -68,6 +68,16 @@ class AttendanceViewModelTest {
                     .sortedWith(FirestoreAttendanceRepository.ATTENDANCE_COMPARATOR)
             }
 
+        override fun observeAttendanceForSchool(
+            userId: String,
+            schoolOwnerId: String
+        ): Flow<List<AttendanceRecord>> =
+            store.map { list ->
+                val targetOwner = schoolOwnerId.ifBlank { userId }
+                list.filter { it.ownerId == targetOwner || userId in it.authorizedUids }
+                    .sortedWith(FirestoreAttendanceRepository.ATTENDANCE_COMPARATOR)
+            }
+
         override fun observeAttendanceByDate(
             userId: String,
             dateIso: String
@@ -90,6 +100,17 @@ class AttendanceViewModelTest {
         override suspend fun getAttendanceRecords(userId: String): Result<List<AttendanceRecord>> {
             val filtered = store.value
                 .filter { userId in it.authorizedUids || it.ownerId == userId }
+                .sortedWith(FirestoreAttendanceRepository.ATTENDANCE_COMPARATOR)
+            return Result.success(filtered)
+        }
+
+        override suspend fun getAttendanceForSchool(
+            userId: String,
+            schoolOwnerId: String
+        ): Result<List<AttendanceRecord>> {
+            val targetOwner = schoolOwnerId.ifBlank { userId }
+            val filtered = store.value
+                .filter { it.ownerId == targetOwner || userId in it.authorizedUids }
                 .sortedWith(FirestoreAttendanceRepository.ATTENDANCE_COMPARATOR)
             return Result.success(filtered)
         }
@@ -265,6 +286,7 @@ class AttendanceViewModelTest {
         runTest(testDispatcher) {
             val fakeRepo = FakeAttendanceRepository()
             val vm = AttendanceViewModel(fakeRepo, currentUserId = "teacher_1")
+            vm.setCentralSchoolOwnerId("owner_1")
 
             // Collect state flows so WhileSubscribed stays active
             val job1 = backgroundScope.launch { vm.attendanceRecordsState.collect {} }

@@ -66,56 +66,89 @@ import com.example.auth.LoginPortalChoice
 import com.example.auth.PendingPortalCredentials
 import com.example.auth.configureAppCheck
 import com.example.auth.signOutUser
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import com.example.data.model.AccountStatus
+import com.example.data.model.AnnouncementPriority
 import com.example.data.model.BusRoute
 import com.example.data.model.SCHOOL_FULL_NAME_HI
+import com.example.data.model.SchoolAnnouncement
 import com.example.data.model.SchoolSettings
 import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
+import com.example.data.model.TeacherApprovalAssignment
+import com.example.data.model.TeacherClassIdMapper
 import com.example.data.model.TransportAttendanceRecord
+import com.example.data.model.WorkspaceAccessState
+import com.example.data.repository.AcademicManagementRepository
+import com.example.data.repository.CommunicationRepository
 import com.example.data.repository.FirestoreAttendanceRepository
 import com.example.data.repository.SchoolRepository
+import com.example.data.repository.TeacherApprovalRepository
 import com.example.ui.components.AttendancePrintExportDialog
 import com.example.ui.components.BirthdayCelebrationCard
 import com.example.ui.components.ClassWhatsAppGroupDialog
 import com.example.ui.components.FontSizeQuickDialog
 import com.example.ui.components.RoleSessionHeaderBar
 import com.example.ui.components.SignOutConfirmationDialog
+import com.example.ui.components.UrgentSchoolAlertsBanner
+import com.example.ui.screens.AccountStatusGateScreen
 import com.example.ui.screens.AddStudentScreen
 import com.example.ui.screens.AdminBusRoutesScreen
 import com.example.ui.screens.AdminPanelScreen
+import com.example.ui.screens.ApprovalCredentialsEmailDialog
 import com.example.ui.screens.AttendanceScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BatchImportScreen
 import com.example.ui.screens.BusRouteMapScreen
+import com.example.ui.screens.ClassTeacherAndDelegationScreen
+import com.example.ui.screens.ClassWhatsAppGroupsScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ExportFormat
 import com.example.ui.screens.LocationTrackerScreen
+import com.example.ui.screens.NotificationsCenterScreen
 import com.example.ui.screens.RecordStudentAttendanceScreen
 import com.example.ui.screens.ReportsExportScreen
 import com.example.ui.screens.RoleAndDocumentAccessScreen
 import com.example.ui.screens.SchoolAiChatScreen
+import com.example.ui.screens.SchoolAnnouncementsScreen
 import com.example.ui.screens.StudentDetailScreen
 import com.example.ui.screens.StudentFormScreen
 import com.example.ui.screens.StudentsListScreen
+import com.example.ui.screens.TeacherApprovalModule
+import com.example.ui.screens.TeacherDashboardScreen
+import com.example.ui.screens.TeacherSelfRegistrationScreen
+import com.example.ui.screens.TimetableAndSubjectMappingScreen
 import com.example.ui.screens.TransportManagementScreen
 import com.example.ui.screens.UserCredentialLoginDialog
 import com.example.ui.screens.UserRegistrationScreen
 import com.example.ui.theme.SandipaniSchoolTheme
+import com.example.ui.viewmodel.AcademicManagementViewModel
 import com.example.ui.viewmodel.AttendanceViewModel
+import com.example.ui.viewmodel.CommunicationViewModel
 import com.example.ui.viewmodel.SchoolAiChatViewModel
 import com.example.ui.viewmodel.SchoolViewModel
+import com.example.ui.viewmodel.TeacherApprovalViewModel
 import com.example.ui.viewmodel.UiState
 import com.example.util.AppFontSizeOption
 import com.example.util.AttendancePrintManager
 import com.example.util.AttendancePrintScope
 import com.example.util.BirthdayHelper
+import com.example.util.ClassAccessAndTimetableHelper
 import com.example.util.CommunicationAndLocationHelper
+import com.example.util.CommunicationBroadcastHelper
 import com.example.util.ExportManager
 import com.example.util.ExportedArtifact
 import com.example.util.FontScalePreferenceStore
 import com.example.util.PrintableAttendanceReportData
 import com.example.util.PrintableOutputAction
+import com.example.util.TeacherIdentitySnapshot
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -169,6 +202,12 @@ private sealed interface SubScreen {
     data object AdminBusRoutes : SubScreen
     data object BusRouteMap : SubScreen
     data object UserRegistration : SubScreen
+    data object ClassTeacherAndDelegation : SubScreen
+    data object TimetableAndSubjectMapping : SubScreen
+    data object ClassWhatsAppGroups : SubScreen
+    data object SchoolAnnouncements : SubScreen
+    data object TeacherApprovalManagement : SubScreen
+    data object NotificationsCenter : SubScreen
     data class StudentDetail(val studentId: String) : SubScreen
     data class StudentForm(val editingStudentId: String?) : SubScreen
 }
@@ -265,8 +304,51 @@ private fun AuthenticatedSchoolApp(
         }
     )
 
-    val aiChatViewModel: SchoolAiChatViewModel = viewModel(key = "ai_chat_$currentUserId")
+    val academicViewModel: AcademicManagementViewModel = viewModel(
+        key = "academic_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                AcademicManagementViewModel(AcademicManagementRepository(db), currentUserId)
+            }
+        }
+    )
 
+    val communicationViewModel: CommunicationViewModel = viewModel(
+        key = "communication_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val databaseId = app.getString(R.string.firestore_database_id)
+                val db = FirebaseFirestore.getInstance(databaseId)
+                CommunicationViewModel(CommunicationRepository(db), currentUserId)
+            }
+        }
+    )
+
+    val teacherApprovalViewModel: TeacherApprovalViewModel = viewModel(
+        key = "teacher_approval_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                TeacherApprovalViewModel(TeacherApprovalRepository(app), currentUserId)
+            }
+        }
+    )
+
+    val aiChatViewModel: SchoolAiChatViewModel = viewModel(key = "ai_chat_$currentUserId")
+    val clipboardManager = LocalClipboardManager.current
+
+    val workspaceAccessState by viewModel.workspaceAccessState.collectAsStateWithLifecycle()
+    val centralSchoolOwnerId by viewModel.centralSchoolOwnerId.collectAsStateWithLifecycle()
     val workspaceReady by viewModel.workspaceReady.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingsState.collectAsStateWithLifecycle()
     val staffProfileState by viewModel.staffProfileState.collectAsStateWithLifecycle()
@@ -302,9 +384,59 @@ private fun AuthenticatedSchoolApp(
     val transportAttendanceState by viewModel.transportAttendanceState.collectAsStateWithLifecycle()
     val busLiveLocationsState by viewModel.busLiveLocationsState.collectAsStateWithLifecycle()
     val filteredStudents by viewModel.filteredStudents.collectAsStateWithLifecycle()
+    val classTeacherAssignments by academicViewModel.classTeacherAssignments.collectAsStateWithLifecycle()
+    val attendanceDelegations by academicViewModel.attendanceDelegations.collectAsStateWithLifecycle()
+    val teacherSubjectMappings by academicViewModel.teacherSubjectMappings.collectAsStateWithLifecycle()
+    val timetableEntries by academicViewModel.timetableEntries.collectAsStateWithLifecycle()
+    val academicIsBusy by academicViewModel.isBusy.collectAsStateWithLifecycle()
+    val academicStatusMessage by academicViewModel.statusMessage.collectAsStateWithLifecycle()
+    val officialWhatsAppGroups by communicationViewModel.classWhatsAppGroups.collectAsStateWithLifecycle()
+    val schoolAnnouncements by communicationViewModel.schoolAnnouncements.collectAsStateWithLifecycle()
+    val dismissedAlertBannerIds by communicationViewModel.dismissedBannerIds.collectAsStateWithLifecycle()
+    val commIsBusy by communicationViewModel.isBusy.collectAsStateWithLifecycle()
+    val commStatusMessage by communicationViewModel.statusMessage.collectAsStateWithLifecycle()
+    val ownRegistration by teacherApprovalViewModel.ownRegistration.collectAsStateWithLifecycle()
+    val allRegistrations by teacherApprovalViewModel.allRegistrations.collectAsStateWithLifecycle()
+    val pendingRegistrationsState by teacherApprovalViewModel.pendingRegistrationsState.collectAsStateWithLifecycle()
+    val pendingRegistrations by teacherApprovalViewModel.pendingRegistrations.collectAsStateWithLifecycle()
+    val approvedRegistrations by teacherApprovalViewModel.approvedRegistrations.collectAsStateWithLifecycle()
+    val rejectedRegistrations by teacherApprovalViewModel.rejectedRegistrations.collectAsStateWithLifecycle()
+    val approvalSummary by teacherApprovalViewModel.approvalSummary.collectAsStateWithLifecycle()
+    val allRelevantNotifications by teacherApprovalViewModel.allRelevantNotifications.collectAsStateWithLifecycle()
+    val unreadApprovalNotificationsCount by teacherApprovalViewModel.unreadNotificationCount.collectAsStateWithLifecycle()
+    val auditLogs by teacherApprovalViewModel.auditLogs.collectAsStateWithLifecycle()
+    val approvalIsBusy by teacherApprovalViewModel.isBusy.collectAsStateWithLifecycle()
+    val approvalStatusMessage by teacherApprovalViewModel.statusMessage.collectAsStateWithLifecycle()
+    val approvalErrorMessage by teacherApprovalViewModel.errorMessage.collectAsStateWithLifecycle()
+    val pendingCredentialsDispatch by teacherApprovalViewModel.pendingCredentialsDispatch.collectAsStateWithLifecycle()
 
     val settings = (settingsState as? UiState.Success)?.data
-        ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+        ?: SchoolSettings(ownerId = centralSchoolOwnerId.orEmpty())
+    LaunchedEffect(centralSchoolOwnerId, isActualPrincipal) {
+        val approvedOwner = centralSchoolOwnerId.orEmpty()
+        attendanceViewModel.setCentralSchoolOwnerId(centralSchoolOwnerId)
+        teacherApprovalViewModel.bindSession(centralSchoolOwnerId, isActualPrincipal)
+        if (approvedOwner.isNotBlank()) {
+            academicViewModel.bindWorkspaceOwner(approvedOwner)
+            communicationViewModel.bindWorkspaceOwner(approvedOwner)
+        }
+    }
+    LaunchedEffect(ownRegistration?.accountStatus, isActualPrincipal) {
+        val regStatus = ownRegistration?.statusEnum
+        if (regStatus != null && workspaceAccessState !is WorkspaceAccessState.Loading) {
+            val needsRefresh = when (workspaceAccessState) {
+                is WorkspaceAccessState.NeedsSelfRegistration -> true
+                is WorkspaceAccessState.PendingApproval -> regStatus != AccountStatus.PENDING_APPROVAL
+                is WorkspaceAccessState.Rejected -> regStatus != AccountStatus.REJECTED
+                is WorkspaceAccessState.Inactive -> regStatus != AccountStatus.INACTIVE
+                is WorkspaceAccessState.Approved -> !isActualPrincipal && regStatus != AccountStatus.APPROVED
+                WorkspaceAccessState.Loading -> false
+            }
+            if (needsRefresh) {
+                viewModel.refreshWorkspaceAccess()
+            }
+        }
+    }
     val staffProfile = (staffProfileState as? UiState.Success)?.data
     val students = (studentsState as? UiState.Success)?.data.orEmpty()
     val attendanceRecords = (attendanceState as? UiState.Success)?.data.orEmpty()
@@ -312,6 +444,78 @@ private fun AuthenticatedSchoolApp(
     val busLiveLocations = (busLiveLocationsState as? UiState.Success)?.data.orEmpty()
     val allDocuments = accessibleDocuments
     val locationCheckIns = (locationCheckInsState as? UiState.Success)?.data.orEmpty()
+
+    val currentTeacherIdentity = remember(activeRegisteredSession, staffProfile, ownRegistration, currentUserId) {
+        val authEmail = Firebase.auth.currentUser?.email.orEmpty()
+        TeacherIdentitySnapshot(
+            uniqueUserId = activeRegisteredSession?.userId?.takeIf { it.isNotBlank() }
+                ?: staffProfile?.resolvedUniqueId.orEmpty(),
+            authUid = activeRegisteredSession?.linkedAuthUid?.takeIf { it.isNotBlank() }
+                ?: if (activeRegisteredSession == null) currentUserId else "",
+            email = activeRegisteredSession?.email?.takeIf { it.isNotBlank() }
+                ?: staffProfile?.email?.takeIf { it.isNotBlank() }
+                ?: authEmail,
+            fallbackAssignedClass = activeRegisteredSession?.assignedClass?.takeIf { it.isNotBlank() }
+                ?: staffProfile?.assignedClass?.takeIf { it.isNotBlank() }
+                ?: ownRegistration?.classTeacherClass.orEmpty(),
+            fallbackAssignedSection = activeRegisteredSession?.assignedSection?.takeIf { it.isNotBlank() }
+                ?: staffProfile?.assignedSection?.takeIf { it.isNotBlank() }
+                ?: ownRegistration?.classTeacherSection.orEmpty(),
+            approvedAssignedClasses = staffProfile?.assignedClasses.orEmpty()
+                .ifEmpty { TeacherClassIdMapper.fromClassIds(staffProfile?.classIds.orEmpty()) }
+                .ifEmpty { ownRegistration?.assignedClasses.orEmpty() }
+                .ifEmpty { TeacherClassIdMapper.fromClassIds(ownRegistration?.classIds.orEmpty()) },
+            approvedAssignedSections = staffProfile?.assignedSections.orEmpty()
+                .ifEmpty { TeacherClassIdMapper.fromSectionIds(staffProfile?.sectionIds.orEmpty()) }
+                .ifEmpty { ownRegistration?.assignedSections.orEmpty() }
+                .ifEmpty { TeacherClassIdMapper.fromSectionIds(ownRegistration?.sectionIds.orEmpty()) }
+        )
+    }
+
+    val teacherAccessScope = remember(
+        effectiveRole,
+        currentTeacherIdentity,
+        selectedDateIso,
+        classTeacherAssignments,
+        attendanceDelegations
+    ) {
+        ClassAccessAndTimetableHelper.resolveTeacherClassAccess(
+            effectiveRole = effectiveRole,
+            identity = currentTeacherIdentity,
+            dateIso = selectedDateIso,
+            assignments = classTeacherAssignments,
+            delegations = attendanceDelegations
+        )
+    }
+
+    val scopedStudents = remember(students, teacherAccessScope) {
+        teacherAccessScope.filterAccessibleStudents(students)
+    }
+    val scopedFilteredStudents = remember(filteredStudents, teacherAccessScope) {
+        teacherAccessScope.filterAccessibleStudents(filteredStudents)
+    }
+    val scopedAttendanceRecords = remember(attendanceRecords, teacherAccessScope) {
+        teacherAccessScope.filterAccessibleAttendance(attendanceRecords)
+    }
+    val scopedOverallSummary = remember(
+        teacherAccessScope,
+        overallSummary,
+        selectedDateIso,
+        scopedStudents,
+        scopedAttendanceRecords,
+        transportAttendanceRecords
+    ) {
+        if (!teacherAccessScope.isRestrictedToAssignedClasses) {
+            overallSummary
+        } else {
+            ClassAccessAndTimetableHelper.buildMergedOverallAttendanceSummary(
+                dateIso = selectedDateIso,
+                students = scopedStudents,
+                classRecordsForDate = scopedAttendanceRecords.filter { it.dateIso == selectedDateIso },
+                transportRecordsForDate = transportAttendanceRecords.filter { it.dateIso == selectedDateIso }
+            )
+        }
+    }
     val combinedStaffDirectory = remember(schoolStaffProfiles, registeredUsers) {
         val existingUniqueIds = schoolStaffProfiles.map { it.resolvedUniqueId.uppercase() }.toSet()
         val syntheticRegistered = registeredUsers
@@ -338,7 +542,7 @@ private fun AuthenticatedSchoolApp(
         mutableStateOf(
             when (requestedPortal) {
                 LoginPortalChoice.ADMIN_PRINCIPAL -> MainTab.DASHBOARD
-                LoginPortalChoice.TEACHER -> MainTab.ATTENDANCE
+                LoginPortalChoice.TEACHER -> MainTab.DASHBOARD
                 LoginPortalChoice.STUDENT_PARENT -> MainTab.ATTENDANCE
                 LoginPortalChoice.TRANSPORT_CREW -> MainTab.TRANSPORT
             }
@@ -353,13 +557,34 @@ private fun AuthenticatedSchoolApp(
     var whatsAppGroupDialogState by remember { mutableStateOf<WhatsAppGroupDialogState?>(null) }
     var attendancePrintDialogRequest by remember { mutableStateOf<AttendancePrintDialogRequest?>(null) }
     var requestedNotificationPerm by remember { mutableStateOf(false) }
+    var seenAnnouncementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var announcementsBaselineReady by remember { mutableStateOf(false) }
+    var incomingEmergencyAlert by remember { mutableStateOf<SchoolAnnouncement?>(null) }
+    var pendingNotificationAlert by remember { mutableStateOf<SchoolAnnouncement?>(null) }
 
-    // Android 13+ POST_NOTIFICATIONS runtime request for Today's Birthdays alerts
+    val roleScopedAnnouncements = remember(schoolAnnouncements, effectiveRole) {
+        CommunicationBroadcastHelper.filterAndSortAnnouncementsForRole(
+            announcements = schoolAnnouncements,
+            role = effectiveRole,
+            includeInactiveForAdmin = false
+        )
+    }
+    val activeEmergencyAlertExists = remember(roleScopedAnnouncements) {
+        roleScopedAnnouncements.any { it.active && it.priorityEnum == AnnouncementPriority.EMERGENCY }
+    }
+
+    // Android 13+ POST_NOTIFICATIONS runtime request for Birthdays & Real-Time School Urgent Broadcasts
     val notificationPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted && todaysBirthdays.isNotEmpty()) {
-            BirthdayHelper.postBirthdayNotificationIfPermitted(context, todaysBirthdays)
+        if (granted) {
+            if (todaysBirthdays.isNotEmpty()) {
+                BirthdayHelper.postBirthdayNotificationIfPermitted(context, todaysBirthdays)
+            }
+            pendingNotificationAlert?.let { alert ->
+                CommunicationBroadcastHelper.postUrgentAlertNotificationIfPermitted(context, alert)
+                pendingNotificationAlert = null
+            }
         }
     }
 
@@ -378,6 +603,47 @@ private fun AuthenticatedSchoolApp(
                 }
             } else {
                 BirthdayHelper.postBirthdayNotificationIfPermitted(context, todaysBirthdays)
+            }
+        }
+    }
+
+    // Real-time Firestore listener notification dispatcher for newly broadcast Principal alerts
+    LaunchedEffect(roleScopedAnnouncements) {
+        val currentIds = roleScopedAnnouncements.map { it.id }.filter { it.isNotBlank() }.toSet()
+        if (!announcementsBaselineReady) {
+            seenAnnouncementIds = currentIds
+            announcementsBaselineReady = true
+            return@LaunchedEffect
+        }
+        val newlyArrived = CommunicationBroadcastHelper.findNewlyArrivedAlerts(
+            previousIds = seenAnnouncementIds,
+            currentAnnouncements = roleScopedAnnouncements,
+            currentUserUid = currentUserId
+        )
+        seenAnnouncementIds = seenAnnouncementIds + currentIds
+        if (newlyArrived.isNotEmpty()) {
+            val topNew = newlyArrived.first()
+            if (topNew.priorityEnum == AnnouncementPriority.EMERGENCY) {
+                incomingEmergencyAlert = topNew
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val hasPerm = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasPerm) {
+                    newlyArrived.forEach {
+                        CommunicationBroadcastHelper.postUrgentAlertNotificationIfPermitted(context, it)
+                    }
+                } else if (!requestedNotificationPerm) {
+                    requestedNotificationPerm = true
+                    pendingNotificationAlert = topNew
+                    notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            } else {
+                newlyArrived.forEach {
+                    CommunicationBroadcastHelper.postUrgentAlertNotificationIfPermitted(context, it)
+                }
             }
         }
     }
@@ -401,6 +667,17 @@ private fun AuthenticatedSchoolApp(
                 MainTab.ATTENDANCE,
                 MainTab.STUDENTS,
                 MainTab.TRANSPORT,
+                MainTab.REPORTS,
+                MainTab.ADMIN
+            )
+            effectiveRole == StaffRole.REPORT_VIEWER -> listOf(
+                MainTab.REPORTS,
+                MainTab.ADMIN
+            )
+            effectiveRole == StaffRole.COMPUTER_OPERATOR -> listOf(
+                MainTab.DASHBOARD,
+                MainTab.STUDENTS,
+                MainTab.ATTENDANCE,
                 MainTab.REPORTS,
                 MainTab.ADMIN
             )
@@ -441,6 +718,30 @@ private fun AuthenticatedSchoolApp(
         attendanceStatusMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
             attendanceViewModel.clearStatusMessage()
+        }
+    }
+    LaunchedEffect(academicStatusMessage) {
+        academicStatusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            academicViewModel.clearStatusMessage()
+        }
+    }
+    LaunchedEffect(commStatusMessage) {
+        commStatusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            communicationViewModel.clearStatusMessage()
+        }
+    }
+    LaunchedEffect(approvalStatusMessage) {
+        approvalStatusMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            teacherApprovalViewModel.clearMessages()
+        }
+    }
+    LaunchedEffect(approvalErrorMessage) {
+        approvalErrorMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            teacherApprovalViewModel.clearMessages()
         }
     }
 
@@ -686,33 +987,139 @@ private fun AuthenticatedSchoolApp(
         }
     }
 
-    if (!workspaceReady) {
-        Surface(
-            modifier = Modifier.fillMaxSize(),
-            color = MaterialTheme.colorScheme.background
-        ) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                CircularProgressIndicator()
-                Text(
-                    text = SCHOOL_FULL_NAME_HI,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = "विद्यालय डेटाबेस लोड हो रहा है...",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-        return
+    val authUser = Firebase.auth.currentUser
+    val performSignOut: () -> Unit = {
+        signOutUser(
+            credentialManager = credentialManager,
+            scope = scope,
+            onSignOutComplete = onSignedOut
+        )
     }
 
-    val authUser = Firebase.auth.currentUser
+    // STRICT SERVER-BACKED ACCESS GATE:
+    // Newly registered, pending, rejected, or inactive teachers can NEVER see the Principal Dashboard,
+    // student lists, attendance records, or any confidential school data until approved by Principal/Admin.
+    when (val access = workspaceAccessState) {
+        WorkspaceAccessState.Loading -> {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    CircularProgressIndicator()
+                    Text(
+                        text = SCHOOL_FULL_NAME_HI,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "विद्यालय डेटाबेस एवं खाता स्थिति की जाँच हो रही है...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            return
+        }
+
+        is WorkspaceAccessState.NeedsSelfRegistration -> {
+            TeacherSelfRegistrationScreen(
+                centralSchoolOwnerId = access.centralSchoolOwnerId,
+                schoolName = access.schoolName,
+                schoolNameEn = access.schoolNameEn,
+                signedInEmail = authUser?.email.orEmpty(),
+                signedInDisplayName = authUser?.displayName.orEmpty(),
+                isBusy = approvalIsBusy || isBusy,
+                errorMessage = approvalErrorMessage,
+                onSubmitRegistration = { fullName, email, mobile, password, designation, employeeId, subject, reqClass, reqSection ->
+                    teacherApprovalViewModel.submitSelfRegistration(
+                        centralOwnerId = access.centralSchoolOwnerId,
+                        fullName = fullName,
+                        email = email,
+                        mobileNumber = mobile,
+                        password = password,
+                        designation = designation,
+                        employeeId = employeeId,
+                        requestedSubject = subject,
+                        requestedClass = reqClass,
+                        requestedSection = reqSection,
+                        onSubmitted = { viewModel.refreshWorkspaceAccess() }
+                    )
+                },
+                onRefreshStatus = { viewModel.refreshWorkspaceAccess() },
+                onSignOut = performSignOut
+            )
+            return
+        }
+
+        is WorkspaceAccessState.PendingApproval -> {
+            AccountStatusGateScreen(
+                status = AccountStatus.PENDING_APPROVAL,
+                registration = ownRegistration ?: access.registration,
+                schoolName = access.schoolName,
+                isBusy = isBusy,
+                onRefreshStatus = { viewModel.refreshWorkspaceAccess() },
+                onSignOut = performSignOut
+            )
+            return
+        }
+
+        is WorkspaceAccessState.Rejected -> {
+            AccountStatusGateScreen(
+                status = AccountStatus.REJECTED,
+                registration = ownRegistration ?: access.registration,
+                schoolName = access.schoolName,
+                isBusy = isBusy,
+                onRefreshStatus = { viewModel.refreshWorkspaceAccess() },
+                onSignOut = performSignOut
+            )
+            return
+        }
+
+        is WorkspaceAccessState.Inactive -> {
+            AccountStatusGateScreen(
+                status = AccountStatus.INACTIVE,
+                registration = ownRegistration ?: access.registration,
+                schoolName = access.schoolName,
+                isBusy = isBusy,
+                onRefreshStatus = { viewModel.refreshWorkspaceAccess() },
+                onSignOut = performSignOut
+            )
+            return
+        }
+
+        is WorkspaceAccessState.Approved -> {
+            if (!workspaceReady) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        CircularProgressIndicator()
+                        Text(
+                            text = SCHOOL_FULL_NAME_HI,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "विद्यालय डेटाबेस लोड हो रहा है...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                return
+            }
+        }
+    }
     val sessionDisplayName = activeRegisteredSession?.let { "${it.fullName} (${it.userId})" }
         ?: staffProfile?.displayName?.takeIf { it.isNotBlank() }
         ?: authUser?.displayName?.takeIf { it.isNotBlank() }
@@ -847,6 +1254,409 @@ private fun AuthenticatedSchoolApp(
             return
         }
 
+        SubScreen.ClassTeacherAndDelegation -> {
+            ClassTeacherAndDelegationScreen(
+                classes = settings.effectiveClasses,
+                sections = settings.effectiveSections,
+                staffDirectory = combinedStaffDirectory,
+                assignments = classTeacherAssignments,
+                delegations = attendanceDelegations,
+                todayDateIso = selectedDateIso,
+                isPrincipalOrAdmin = permissions.actingAsPrincipal,
+                isBusy = isBusy || academicIsBusy,
+                snackbarHostState = snackbarHostState,
+                onBack = { subScreen = SubScreen.None },
+                onAssignClassTeacher = { cls, sec, teacher, onDone ->
+                    academicViewModel.assignClassTeacher(
+                        ownerId = settings.ownerId,
+                        authorizedUids = settings.authorizedUids,
+                        isPrincipalOrAdmin = permissions.actingAsPrincipal,
+                        className = cls,
+                        section = sec,
+                        teacherUserId = teacher.resolvedUniqueId,
+                        teacherAuthUid = teacher.userId,
+                        teacherName = teacher.displayName,
+                        teacherEmail = teacher.email,
+                        teacherMobile = teacher.mobileNumber,
+                        onComplete = onDone
+                    )
+                },
+                onRemoveAssignment = { asgn ->
+                    academicViewModel.removeClassTeacherAssignment(permissions.actingAsPrincipal, asgn)
+                },
+                onGrantDelegation = { cls, sec, start, end, absId, absName, sub, reason, onDone ->
+                    academicViewModel.grantSubstituteDelegation(
+                        ownerId = settings.ownerId,
+                        authorizedUids = settings.authorizedUids,
+                        isPrincipalOrAdmin = permissions.actingAsPrincipal,
+                        className = cls,
+                        section = sec,
+                        dateIso = start,
+                        endDateIso = end,
+                        absentTeacherUserId = absId,
+                        absentTeacherName = absName,
+                        substituteTeacherUserId = sub.resolvedUniqueId,
+                        substituteTeacherAuthUid = sub.userId,
+                        substituteTeacherName = sub.displayName,
+                        substituteTeacherEmail = sub.email,
+                        reason = reason,
+                        onComplete = onDone
+                    )
+                },
+                onToggleDelegationActive = { del, active ->
+                    academicViewModel.toggleDelegationActive(permissions.actingAsPrincipal, del, active)
+                },
+                onDeleteDelegation = { del ->
+                    academicViewModel.deleteDelegation(permissions.actingAsPrincipal, del)
+                }
+            )
+            return
+        }
+
+        SubScreen.TimetableAndSubjectMapping -> {
+            TimetableAndSubjectMappingScreen(
+                classes = settings.effectiveClasses,
+                sections = settings.effectiveSections,
+                staffDirectory = combinedStaffDirectory,
+                mappings = teacherSubjectMappings,
+                timetableEntries = timetableEntries,
+                currentTeacherUniqueId = currentTeacherIdentity.uniqueUserId,
+                isPrincipalOrAdmin = permissions.actingAsPrincipal,
+                isBusy = isBusy || academicIsBusy,
+                snackbarHostState = snackbarHostState,
+                onBack = { subScreen = SubScreen.None },
+                onSaveMapping = { teacher, subj, cls, sec, periods, onDone ->
+                    academicViewModel.saveTeacherSubjectMapping(
+                        ownerId = settings.ownerId,
+                        authorizedUids = settings.authorizedUids,
+                        isPrincipalOrAdmin = permissions.actingAsPrincipal,
+                        teacherUserId = teacher.resolvedUniqueId,
+                        teacherAuthUid = teacher.userId,
+                        teacherName = teacher.displayName,
+                        teacherEmail = teacher.email,
+                        subjectName = subj,
+                        className = cls,
+                        section = sec,
+                        periodsPerWeek = periods,
+                        onComplete = onDone
+                    )
+                },
+                onDeleteMapping = { mapping ->
+                    academicViewModel.deleteTeacherSubjectMapping(permissions.actingAsPrincipal, mapping)
+                },
+                onSaveTimetableSlot = { cls, sec, day, period, start, end, subj, tId, tUid, tName, room, onDone ->
+                    academicViewModel.saveTimetableSlot(
+                        ownerId = settings.ownerId,
+                        authorizedUids = settings.authorizedUids,
+                        isPrincipalOrAdmin = permissions.actingAsPrincipal,
+                        className = cls,
+                        section = sec,
+                        dayOfWeek = day,
+                        periodNumber = period,
+                        startTime = start,
+                        endTime = end,
+                        subjectName = subj,
+                        teacherUserId = tId,
+                        teacherAuthUid = tUid,
+                        teacherName = tName,
+                        roomNo = room,
+                        onComplete = onDone
+                    )
+                },
+                onDeleteTimetableSlot = { entry ->
+                    academicViewModel.deleteTimetableSlot(permissions.actingAsPrincipal, entry)
+                }
+            )
+            return
+        }
+
+        SubScreen.ClassWhatsAppGroups -> {
+            val preferredClass = teacherAccessScope.primaryAssignedClasses.firstOrNull()?.normalizedClass
+                ?: activeRegisteredSession?.assignedClass?.takeIf { it.isNotBlank() }
+                ?: staffProfile?.assignedClass?.takeIf { it.isNotBlank() }
+                ?: scopedStudents.firstOrNull()?.className
+            val preferredSection = teacherAccessScope.primaryAssignedClasses.firstOrNull()?.normalizedSection
+                ?: activeRegisteredSession?.assignedSection?.takeIf { it.isNotBlank() }
+                ?: staffProfile?.assignedSection?.takeIf { it.isNotBlank() }
+                ?: scopedStudents.firstOrNull()?.section
+            ClassWhatsAppGroupsScreen(
+                classes = settings.effectiveClasses,
+                sections = settings.effectiveSections,
+                groups = officialWhatsAppGroups,
+                effectiveRole = effectiveRole,
+                teacherAccessScope = teacherAccessScope,
+                currentUserDisplayName = sessionDisplayName,
+                currentTeacherUserId = currentTeacherIdentity.uniqueUserId,
+                preferredClass = preferredClass,
+                preferredSection = preferredSection,
+                isBusy = isBusy || commIsBusy,
+                snackbarHostState = snackbarHostState,
+                onBack = { subScreen = SubScreen.None },
+                onSaveGroupLink = { cls, sec, gName, url, desc, active, existing, onDone ->
+                    val canEdit = CommunicationBroadcastHelper.canEditClassWhatsAppGroup(
+                        effectiveRole = effectiveRole,
+                        teacherScope = teacherAccessScope,
+                        className = cls,
+                        section = sec
+                    )
+                    communicationViewModel.saveClassWhatsAppGroup(
+                        ownerId = settings.ownerId,
+                        authorizedUids = settings.authorizedUids,
+                        canEditTargetClass = canEdit,
+                        className = cls,
+                        section = sec,
+                        groupName = gName,
+                        inviteUrl = url,
+                        description = desc,
+                        classTeacherUserId = currentTeacherIdentity.uniqueUserId,
+                        classTeacherName = sessionDisplayName,
+                        active = active,
+                        updatedByName = sessionDisplayName,
+                        updatedByRole = if (permissions.actingAsPrincipal) "PRINCIPAL" else "TEACHER",
+                        existingGroup = existing,
+                        onComplete = onDone
+                    )
+                },
+                onDeleteGroupLink = { group ->
+                    val canEdit = CommunicationBroadcastHelper.canEditClassWhatsAppGroup(
+                        effectiveRole = effectiveRole,
+                        teacherScope = teacherAccessScope,
+                        className = group.className,
+                        section = group.section
+                    )
+                    communicationViewModel.deleteClassWhatsAppGroup(canEdit, group)
+                },
+                onOpenGroupLink = { link ->
+                    CommunicationAndLocationHelper.openWhatsAppGroupLink(context, link)
+                        .onFailure { viewModel.showMessage(it.localizedMessage ?: "मान्य WhatsApp ग्रुप लिंक उपलब्ध नहीं है।") }
+                },
+                onShareGroupInvite = { group ->
+                    val inviteMsg = "📢 ${settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI }}\n" +
+                        "${group.displayClassLabel} — ${group.groupName}\n" +
+                        "आधिकारिक WhatsApp ग्रुप से जुड़ने का लिंक:\n${group.inviteUrl}"
+                    CommunicationAndLocationHelper.shareTextToWhatsAppGroup(context, inviteMsg)
+                        .onFailure { viewModel.showMessage("WhatsApp शेयर विफल।") }
+                },
+                onShowMessage = { viewModel.showMessage(it) }
+            )
+            return
+        }
+
+        SubScreen.SchoolAnnouncements -> {
+            SchoolAnnouncementsScreen(
+                schoolName = settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                announcements = schoolAnnouncements,
+                effectiveRole = effectiveRole,
+                isPrincipalOrAdmin = permissions.actingAsPrincipal,
+                isBusy = isBusy || commIsBusy,
+                snackbarHostState = snackbarHostState,
+                onBack = { subScreen = SubScreen.None },
+                onBroadcastAnnouncement = { title, msg, prio, aud, pinned, onDone ->
+                    communicationViewModel.broadcastAnnouncement(
+                        ownerId = settings.ownerId,
+                        authorizedUids = settings.authorizedUids,
+                        isPrincipalOrAdmin = permissions.actingAsPrincipal,
+                        title = title,
+                        message = msg,
+                        priority = prio,
+                        audience = aud,
+                        pinned = pinned,
+                        senderName = sessionDisplayName,
+                        senderRole = if (currentStaffRole.isAdminOrPrincipal) currentStaffRole.name else "PRINCIPAL",
+                        onComplete = onDone
+                    )
+                },
+                onToggleActive = { ann, active ->
+                    communicationViewModel.toggleAnnouncementActive(permissions.actingAsPrincipal, ann, active)
+                },
+                onTogglePinned = { ann, pinned ->
+                    communicationViewModel.toggleAnnouncementPinned(permissions.actingAsPrincipal, ann, pinned)
+                },
+                onDeleteAnnouncement = { ann ->
+                    communicationViewModel.deleteAnnouncement(permissions.actingAsPrincipal, ann)
+                },
+                onShareToWhatsApp = { text ->
+                    CommunicationAndLocationHelper.shareTextToWhatsAppGroup(context, text)
+                        .onFailure { viewModel.showMessage("WhatsApp शेयर विफल।") }
+                }
+            )
+            return
+        }
+
+        SubScreen.TeacherApprovalManagement -> {
+            TeacherApprovalModule(
+                pendingRegistrationsState = pendingRegistrationsState,
+                pendingRegistrations = pendingRegistrations,
+                approvedRegistrations = approvedRegistrations,
+                rejectedRegistrations = rejectedRegistrations,
+                summary = approvalSummary,
+                availableClasses = settings.effectiveClasses,
+                availableSections = settings.effectiveSections,
+                adminNotificationEmails = settings.adminNotificationEmails,
+                auditLogs = auditLogs,
+                isBusy = approvalIsBusy || isBusy,
+                statusMessage = approvalStatusMessage,
+                errorMessage = approvalErrorMessage,
+                onRetryPendingQuery = { teacherApprovalViewModel.retryPendingQuery() },
+                onApproveWithAssignment = { reg, assignment ->
+                    teacherApprovalViewModel.approveRegistration(
+                        registration = reg,
+                        assignment = assignment,
+                        approverName = sessionDisplayName,
+                        approverRole = currentStaffRole,
+                        onDone = { dispatch ->
+                            if (dispatch.isNewlyIssuedCredentials && dispatch.recipientEmail.isNotBlank()) {
+                                CommunicationAndLocationHelper.openApprovalCredentialsEmail(context, dispatch)
+                                    .onFailure { err ->
+                                        viewModel.showMessage(
+                                            err.localizedMessage ?: "ईमेल ऐप नहीं खुला — नीचे दिए गए बटन से भेजें या कॉपी करें।"
+                                        )
+                                    }
+                            }
+                        }
+                    )
+                },
+                onRejectWithReason = { reg, reason ->
+                    teacherApprovalViewModel.rejectRegistration(
+                        registration = reg,
+                        reason = reason,
+                        reviewerName = sessionDisplayName,
+                        reviewerRole = currentStaffRole
+                    )
+                },
+                onToggleActive = { reg, active ->
+                    teacherApprovalViewModel.toggleTeacherActive(
+                        registration = reg,
+                        active = active,
+                        actorName = sessionDisplayName,
+                        actorRole = currentStaffRole
+                    )
+                },
+                onDeleteRegistration = { reg ->
+                    teacherApprovalViewModel.deleteRegistration(
+                        registration = reg,
+                        actorName = sessionDisplayName,
+                        actorRole = currentStaffRole
+                    )
+                },
+                onSaveNotificationEmails = { rawEmails ->
+                    teacherApprovalViewModel.updateAdminNotificationEmails(
+                        ownerId = settings.ownerId,
+                        rawEmailsText = rawEmails,
+                        actorName = sessionDisplayName,
+                        actorRole = currentStaffRole
+                    )
+                },
+                onBack = { subScreen = SubScreen.None }
+            )
+            pendingCredentialsDispatch?.let { dispatch ->
+                ApprovalCredentialsEmailDialog(
+                    dispatch = dispatch,
+                    onSendEmail = {
+                        CommunicationAndLocationHelper.openApprovalCredentialsEmail(context, dispatch)
+                            .onFailure { err ->
+                                viewModel.showMessage(err.localizedMessage ?: "ईमेल ऐप उपलब्ध नहीं है।")
+                            }
+                    },
+                    onCopyCredentials = {
+                        val copyText = CommunicationAndLocationHelper.buildApprovalCredentialsEmailBody(dispatch)
+                        clipboardManager.setText(AnnotatedString(copyText))
+                        viewModel.showMessage("User ID (${dispatch.userId}) व अस्थायी पासवर्ड कॉपी किया गया।")
+                    },
+                    onShareWhatsApp = if (dispatch.recipientMobile.isNotBlank()) {
+                        {
+                            val msg = CommunicationAndLocationHelper.buildApprovalCredentialsEmailBody(dispatch)
+                            CommunicationAndLocationHelper.openWhatsAppChat(context, dispatch.recipientMobile, msg)
+                                .onFailure { viewModel.showMessage("WhatsApp उपलब्ध नहीं है।") }
+                        }
+                    } else null,
+                    onDismiss = { teacherApprovalViewModel.clearPendingCredentialsDispatch() }
+                )
+            }
+            return
+        }
+
+        SubScreen.NotificationsCenter -> {
+            NotificationsCenterScreen(
+                notifications = allRelevantNotifications,
+                registrations = allRegistrations,
+                currentUserUid = currentUserId,
+                isAdminOrPrincipal = permissions.actingAsPrincipal,
+                adminNotificationEmails = settings.adminNotificationEmails,
+                onMarkRead = { notif -> teacherApprovalViewModel.markNotificationRead(notif) },
+                onMarkAllRead = { teacherApprovalViewModel.markAllNotificationsRead() },
+                onOpenTeacherApproval = { subScreen = SubScreen.TeacherApprovalManagement },
+                onQuickApproveRegistration = { reg ->
+                    teacherApprovalViewModel.approveRegistration(
+                        registration = reg,
+                        assignment = TeacherApprovalAssignment(
+                            role = StaffRole.TEACHER,
+                            assignedClasses = listOfNotNull(reg.requestedClass.takeIf { it.isNotBlank() }),
+                            assignedSections = listOfNotNull(reg.requestedSection.takeIf { it.isNotBlank() }),
+                            assignedSubjects = listOfNotNull(reg.requestedSubject.takeIf { it.isNotBlank() }),
+                            isClassTeacher = false,
+                            canMarkAttendance = true,
+                            canAccessStudents = true
+                        ),
+                        approverName = sessionDisplayName,
+                        approverRole = currentStaffRole,
+                        onDone = { dispatch ->
+                            if (dispatch.isNewlyIssuedCredentials && dispatch.recipientEmail.isNotBlank()) {
+                                CommunicationAndLocationHelper.openApprovalCredentialsEmail(context, dispatch)
+                                    .onFailure { err ->
+                                        viewModel.showMessage(
+                                            err.localizedMessage ?: "ईमेल ऐप नहीं खुला — संवाद बॉक्स से भेजें या कॉपी करें।"
+                                        )
+                                    }
+                            }
+                        }
+                    )
+                },
+                onQuickRejectRegistration = { reg ->
+                    teacherApprovalViewModel.rejectRegistration(
+                        registration = reg,
+                        reason = "प्राचार्य/एडमिन द्वारा सूचना केंद्र से अस्वीकृत (Rejected via Notifications)",
+                        reviewerName = sessionDisplayName,
+                        reviewerRole = currentStaffRole
+                    )
+                },
+                onQuickDeleteRegistration = { reg ->
+                    teacherApprovalViewModel.deleteRegistration(
+                        registration = reg,
+                        actorName = sessionDisplayName,
+                        actorRole = currentStaffRole
+                    )
+                },
+                onOpenAnnouncements = { subScreen = SubScreen.SchoolAnnouncements },
+                onBack = { subScreen = SubScreen.None }
+            )
+            pendingCredentialsDispatch?.let { dispatch ->
+                ApprovalCredentialsEmailDialog(
+                    dispatch = dispatch,
+                    onSendEmail = {
+                        CommunicationAndLocationHelper.openApprovalCredentialsEmail(context, dispatch)
+                            .onFailure { err ->
+                                viewModel.showMessage(err.localizedMessage ?: "ईमेल ऐप उपलब्ध नहीं है।")
+                            }
+                    },
+                    onCopyCredentials = {
+                        val copyText = CommunicationAndLocationHelper.buildApprovalCredentialsEmailBody(dispatch)
+                        clipboardManager.setText(AnnotatedString(copyText))
+                        viewModel.showMessage("User ID (${dispatch.userId}) व अस्थायी पासवर्ड कॉपी किया गया।")
+                    },
+                    onShareWhatsApp = if (dispatch.recipientMobile.isNotBlank()) {
+                        {
+                            val msg = CommunicationAndLocationHelper.buildApprovalCredentialsEmailBody(dispatch)
+                            CommunicationAndLocationHelper.openWhatsAppChat(context, dispatch.recipientMobile, msg)
+                                .onFailure { viewModel.showMessage("WhatsApp उपलब्ध नहीं है।") }
+                        }
+                    } else null,
+                    onDismiss = { teacherApprovalViewModel.clearPendingCredentialsDispatch() }
+                )
+            }
+            return
+        }
+
         SubScreen.AddStudent -> {
             AddStudentScreen(
                 existingStudents = students,
@@ -890,8 +1700,8 @@ private fun AuthenticatedSchoolApp(
 
         SubScreen.RecordSingleAttendance -> {
             RecordStudentAttendanceScreen(
-                students = students,
-                attendanceRecords = attendanceRecords,
+                students = scopedStudents,
+                attendanceRecords = scopedAttendanceRecords,
                 initialDateIso = selectedDateIso,
                 permissions = permissions,
                 isBusy = isBusy || attendanceIsSaving,
@@ -1060,6 +1870,59 @@ private fun AuthenticatedSchoolApp(
         )
     }
 
+    incomingEmergencyAlert?.let { alert ->
+        AlertDialog(
+            onDismissRequest = { incomingEmergencyAlert = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.WarningAmber,
+                    contentDescription = "आपातकालीन अलर्ट",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = {
+                Text(
+                    text = "🚨 ${alert.title}",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.error
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = alert.message,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "— ${alert.createdByName.ifBlank { "प्राचार्य" }} (${CommunicationBroadcastHelper.formatBroadcastTime(alert.createdAtMillis)})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        incomingEmergencyAlert = null
+                        subScreen = SubScreen.SchoolAnnouncements
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("emergency_popup_view_all_button")
+                ) {
+                    Text("सूचना केंद्र खोलें")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { incomingEmergencyAlert = null },
+                    modifier = Modifier.testTag("emergency_popup_acknowledge_button")
+                ) {
+                    Text("समझ लिया")
+                }
+            }
+        )
+    }
+
     attendancePrintDialogRequest?.let { req ->
         AttendancePrintExportDialog(
             schoolName = settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
@@ -1067,8 +1930,8 @@ private fun AuthenticatedSchoolApp(
             initialClass = req.className,
             initialSection = req.section,
             initialScope = req.scope,
-            students = students,
-            attendanceRecords = attendanceRecords,
+            students = scopedStudents,
+            attendanceRecords = scopedAttendanceRecords,
             onDismiss = { attendancePrintDialogRequest = null },
             onExecuteAction = { report, action ->
                 handlePrintableAttendanceAction(report, action)
@@ -1100,7 +1963,10 @@ private fun AuthenticatedSchoolApp(
                     onRequestSignOut = { showSignOutDialog = true },
                     onOpenAiChat = { subScreen = SubScreen.AiChat },
                     onOpenLocationTracker = { subScreen = SubScreen.LocationTracker },
-                    onOpenFontSizeDialog = { showFontSizeDialog = true }
+                    onOpenFontSizeDialog = { showFontSizeDialog = true },
+                    activeAlertsCount = unreadApprovalNotificationsCount + roleScopedAnnouncements.size,
+                    hasEmergencyAlert = activeEmergencyAlertExists || (isActualPrincipal && approvalSummary.pendingApproval > 0),
+                    onOpenAnnouncements = { subScreen = SubScreen.NotificationsCenter }
                 )
             },
             bottomBar = {
@@ -1169,6 +2035,20 @@ private fun AuthenticatedSchoolApp(
                 Column(modifier = Modifier.weight(1f).fillMaxSize()) {
                     val effectiveTab = if (currentTab in visibleTabs) currentTab else visibleTabs.first()
 
+                    // Real-time Principal Urgent Announcements / Emergency Alerts Banner (visible on ALL user dashboards)
+                    if (roleScopedAnnouncements.isNotEmpty() && (effectiveTab == MainTab.DASHBOARD || effectiveTab == visibleTabs.first())) {
+                        UrgentSchoolAlertsBanner(
+                            announcements = roleScopedAnnouncements,
+                            dismissedIds = dismissedAlertBannerIds,
+                            isPrincipalOrAdmin = permissions.actingAsPrincipal,
+                            onOpenAllAnnouncements = { subScreen = SubScreen.SchoolAnnouncements },
+                            onDismissBanner = { id -> communicationViewModel.dismissBanner(id) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+
                     // Birthday Notifications Banner (hidden for transport-only Driver/Conductor)
                     if (!permissions.isTransportOnlyUser && birthdayCelebrants.isNotEmpty() && (effectiveTab == MainTab.DASHBOARD || effectiveTab == visibleTabs.first())) {
                         BirthdayCelebrationCard(
@@ -1190,62 +2070,146 @@ private fun AuthenticatedSchoolApp(
 
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         when (effectiveTab) {
-                            MainTab.DASHBOARD -> DashboardScreen(
-                                schoolName = settings.schoolName,
-                                summary = overallSummary,
-                                analytics = principalAnalytics,
-                                permissions = permissions,
-                                isActualPrincipal = isActualPrincipal,
-                                previewTeacherMode = previewTeacherMode,
-                                onSelectDate = { viewModel.setSelectedDate(it) },
-                                onPrevDay = { viewModel.shiftSelectedDate(-1) },
-                                onNextDay = { viewModel.shiftSelectedDate(1) },
-                                onTodayClick = { viewModel.setTodayDate() },
-                                onToggleTeacherPreview = { viewModel.toggleTeacherPreview(it) },
-                                onOpenClassAttendance = { cls, sec ->
-                                    targetAttendanceClass = cls
-                                    targetAttendanceSection = sec
-                                    currentTab = MainTab.ATTENDANCE
-                                },
-                                onExportAttendancePdf = { handleAttendancePdfExport(false) },
-                                onAddFirstStudent = { subScreen = SubScreen.AddStudent },
-                                students = students,
-                                attendanceRecords = attendanceRecords,
-                                onOpenStudentsTab = {
-                                    if (MainTab.STUDENTS in visibleTabs) currentTab = MainTab.STUDENTS
-                                },
-                                onOpenAttendanceTab = {
-                                    if (MainTab.ATTENDANCE in visibleTabs) currentTab = MainTab.ATTENDANCE
+                            MainTab.DASHBOARD -> {
+                                if (effectiveRole == StaffRole.TEACHER && !permissions.actingAsPrincipal) {
+                                    // Dedicated Bilingual Teacher Dashboard — NEVER shows Principal Dashboard
+                                    val teacherSubjects = remember(teacherSubjectMappings, currentTeacherIdentity) {
+                                        teacherSubjectMappings.filter { mapping ->
+                                            mapping.active && (
+                                                (currentTeacherIdentity.uniqueUserId.isNotBlank() &&
+                                                    mapping.teacherUserId.equals(currentTeacherIdentity.uniqueUserId, ignoreCase = true)) ||
+                                                    (currentTeacherIdentity.authUid.isNotBlank() &&
+                                                        mapping.teacherAuthUid == currentTeacherIdentity.authUid) ||
+                                                    (currentTeacherIdentity.email.isNotBlank() &&
+                                                        mapping.teacherEmail.equals(currentTeacherIdentity.email, ignoreCase = true))
+                                            )
+                                        }
+                                    }
+                                    val todayScopedRecords = remember(scopedAttendanceRecords, selectedDateIso) {
+                                        scopedAttendanceRecords.filter { it.dateIso == selectedDateIso }
+                                    }
+                                    TeacherDashboardScreen(
+                                        schoolName = settings.schoolName,
+                                        academicSession = settings.academicSession,
+                                        teacherProfile = staffProfile,
+                                        ownRegistration = ownRegistration,
+                                        teacherAccessScope = teacherAccessScope,
+                                        accessibleStudents = scopedStudents,
+                                        todayAttendanceRecords = todayScopedRecords,
+                                        subjectMappings = teacherSubjects,
+                                        announcements = roleScopedAnnouncements,
+                                        notifications = allRelevantNotifications,
+                                        unreadNotificationCount = unreadApprovalNotificationsCount,
+                                        onOpenProfile = { currentTab = MainTab.ADMIN },
+                                        onOpenStudentsList = {
+                                            viewModel.clearStudentFilters()
+                                            currentTab = MainTab.STUDENTS
+                                        },
+                                        onOpenStudentSearch = {
+                                            currentTab = MainTab.STUDENTS
+                                        },
+                                        onOpenDailyAttendance = { currentTab = MainTab.ATTENDANCE },
+                                        onOpenReports = { currentTab = MainTab.REPORTS },
+                                        onOpenTimetable = { subScreen = SubScreen.TimetableAndSubjectMapping },
+                                        onOpenAnnouncements = { subScreen = SubScreen.SchoolAnnouncements },
+                                        onOpenNotifications = { subScreen = SubScreen.NotificationsCenter },
+                                        onOpenWhatsAppGroups = { subScreen = SubScreen.ClassWhatsAppGroups },
+                                        onChangePassword = { currPw, newPw, onDone ->
+                                            teacherApprovalViewModel.changeOwnPassword(currPw, newPw, onDone)
+                                        },
+                                        onSignOut = { showSignOutDialog = true }
+                                    )
+                                } else {
+                                    DashboardScreen(
+                                        schoolName = settings.schoolName,
+                                        summary = scopedOverallSummary,
+                                        analytics = principalAnalytics,
+                                        permissions = permissions,
+                                        isActualPrincipal = isActualPrincipal,
+                                        previewTeacherMode = previewTeacherMode,
+                                        onSelectDate = { viewModel.setSelectedDate(it) },
+                                        onPrevDay = { viewModel.shiftSelectedDate(-1) },
+                                        onNextDay = { viewModel.shiftSelectedDate(1) },
+                                        onTodayClick = { viewModel.setTodayDate() },
+                                        onToggleTeacherPreview = { viewModel.toggleTeacherPreview(it) },
+                                        onOpenClassAttendance = { cls, sec ->
+                                            targetAttendanceClass = cls
+                                            targetAttendanceSection = sec
+                                            currentTab = MainTab.ATTENDANCE
+                                        },
+                                        onExportAttendancePdf = { handleAttendancePdfExport(false) },
+                                        onAddFirstStudent = { subScreen = SubScreen.AddStudent },
+                                        students = scopedStudents,
+                                        attendanceRecords = scopedAttendanceRecords,
+                                        onOpenStudentsTab = {
+                                            if (MainTab.STUDENTS in visibleTabs) currentTab = MainTab.STUDENTS
+                                        },
+                                        onOpenAttendanceTab = {
+                                            if (MainTab.ATTENDANCE in visibleTabs) currentTab = MainTab.ATTENDANCE
+                                        },
+                                        classWhatsAppGroups = officialWhatsAppGroups,
+                                        canManageWhatsAppGroups = permissions.actingAsPrincipal || effectiveRole == StaffRole.TEACHER,
+                                        preferredWhatsAppClass = teacherAccessScope.primaryAssignedClasses.firstOrNull()?.normalizedClass
+                                            ?: activeRegisteredSession?.assignedClass?.takeIf { it.isNotBlank() }
+                                            ?: staffProfile?.assignedClass?.takeIf { it.isNotBlank() }
+                                            ?: scopedStudents.firstOrNull()?.className,
+                                        preferredWhatsAppSection = teacherAccessScope.primaryAssignedClasses.firstOrNull()?.normalizedSection
+                                            ?: activeRegisteredSession?.assignedSection?.takeIf { it.isNotBlank() }
+                                            ?: staffProfile?.assignedSection?.takeIf { it.isNotBlank() }
+                                            ?: scopedStudents.firstOrNull()?.section,
+                                        onJoinWhatsAppGroup = { group ->
+                                            CommunicationAndLocationHelper.openWhatsAppGroupLink(context, group.inviteUrl)
+                                                .onFailure { viewModel.showMessage(it.localizedMessage ?: "मान्य WhatsApp ग्रुप लिंक उपलब्ध नहीं है।") }
+                                        },
+                                        onCopyWhatsAppGroupLink = { group ->
+                                            clipboardManager.setText(AnnotatedString(group.inviteUrl))
+                                            viewModel.showMessage("${group.displayClassLabel} का WhatsApp लिंक कॉपी किया गया।")
+                                        },
+                                        onOpenWhatsAppGroupsModule = {
+                                            subScreen = SubScreen.ClassWhatsAppGroups
+                                        },
+                                        teacherApprovalSummary = approvalSummary,
+                                        pendingTeacherRegistrations = pendingRegistrations,
+                                        onOpenTeacherApproval = {
+                                            subScreen = SubScreen.TeacherApprovalManagement
+                                        }
+                                    )
                                 }
-                            )
+                            }
 
                             MainTab.ATTENDANCE -> {
-                                val teacherAssignedClass = activeRegisteredSession?.assignedClass?.takeIf { it.isNotBlank() }
+                                val teacherAssignedClass = teacherAccessScope.primaryAssignedClasses.firstOrNull()?.normalizedClass
+                                    ?: activeRegisteredSession?.assignedClass?.takeIf { it.isNotBlank() }
                                     ?: staffProfile?.assignedClass?.takeIf { it.isNotBlank() }
-                                val teacherAssignedSection = activeRegisteredSession?.assignedSection?.takeIf { it.isNotBlank() }
+                                val teacherAssignedSection = teacherAccessScope.primaryAssignedClasses.firstOrNull()?.normalizedSection
+                                    ?: activeRegisteredSession?.assignedSection?.takeIf { it.isNotBlank() }
                                     ?: staffProfile?.assignedSection?.takeIf { it.isNotBlank() }
                                 AttendanceScreen(
                                     dateIso = selectedDateIso,
                                     initialClass = targetAttendanceClass,
                                     initialSection = targetAttendanceSection,
-                                    students = students,
-                                    attendanceRecords = attendanceRecords,
+                                    students = scopedStudents,
+                                    attendanceRecords = scopedAttendanceRecords,
                                     permissions = permissions,
                                     isBusy = isBusy || attendanceIsSaving,
                                     onPrevDay = { viewModel.shiftSelectedDate(-1) },
                                     onNextDay = { viewModel.shiftSelectedDate(1) },
                                     onTodayClick = { viewModel.setTodayDate() },
                                     onSaveAttendance = { cls, sec, entries ->
-                                        attendanceViewModel.saveAttendance(
-                                            ownerId = settings.ownerId,
-                                            authorizedUids = settings.authorizedUids,
-                                            dateIso = selectedDateIso,
-                                            className = cls,
-                                            section = sec,
-                                            entries = entries,
-                                            permissions = permissions,
-                                            markedByNameOverride = sessionDisplayName
-                                        )
+                                        if (!teacherAccessScope.canAccessClass(cls, sec)) {
+                                            viewModel.showMessage("सुरक्षा प्रतिबंध: आप केवल अपनी आवंटित या प्राचार्य द्वारा अनुमति प्राप्त कक्षा की उपस्थिति दर्ज कर सकते हैं।")
+                                        } else {
+                                            attendanceViewModel.saveAttendance(
+                                                ownerId = settings.ownerId,
+                                                authorizedUids = settings.authorizedUids,
+                                                dateIso = selectedDateIso,
+                                                className = cls,
+                                                section = sec,
+                                                entries = entries,
+                                                permissions = permissions,
+                                                markedByNameOverride = sessionDisplayName
+                                            )
+                                        }
                                     },
                                     onExportPdf = { handleAttendancePdfExport(false) },
                                     onOpenSingleAttendanceForm = { subScreen = SubScreen.RecordSingleAttendance },
@@ -1269,13 +2233,14 @@ private fun AuthenticatedSchoolApp(
                                     },
                                     onOpenStudentProfile = { stu ->
                                         subScreen = SubScreen.StudentDetail(stu.id)
-                                    }
+                                    },
+                                    teacherAccessScope = teacherAccessScope
                                 )
                             }
 
                             MainTab.STUDENTS -> StudentsListScreen(
-                                allStudents = students,
-                                filteredStudents = filteredStudents,
+                                allStudents = scopedStudents,
+                                filteredStudents = scopedFilteredStudents,
                                 searchQuery = studentSearchQuery,
                                 selectedClass = selectedStudentClassFilter,
                                 selectedSection = selectedStudentSectionFilter,
@@ -1347,8 +2312,8 @@ private fun AuthenticatedSchoolApp(
                             )
 
                             MainTab.REPORTS -> ReportsExportScreen(
-                                students = students,
-                                attendanceSummary = overallSummary,
+                                students = scopedStudents,
+                                attendanceSummary = scopedOverallSummary,
                                 missingInfoReport = missingInfoReport,
                                 isScanningMissingInfo = isScanningMissingInfo,
                                 permissions = permissions,
@@ -1361,7 +2326,7 @@ private fun AuthenticatedSchoolApp(
                                 onOpenPrintableAttendanceExport = {
                                     attendancePrintDialogRequest = AttendancePrintDialogRequest(
                                         dateIso = selectedDateIso,
-                                        className = students.firstOrNull()?.className,
+                                        className = scopedStudents.firstOrNull()?.className,
                                         section = null,
                                         scope = AttendancePrintScope.SPECIFIC_DATE_ALL_CLASSES
                                     )
@@ -1396,11 +2361,7 @@ private fun AuthenticatedSchoolApp(
                                     viewModel.updateOwnStaffProfile(name, desig, dob, mob)
                                 },
                                 onOpenClassWhatsAppGroups = {
-                                    whatsAppGroupDialogState = WhatsAppGroupDialogState(
-                                        initialClass = students.firstOrNull()?.className ?: "8",
-                                        initialSection = students.firstOrNull()?.section ?: "A",
-                                        defaultMessage = "📢 विद्यालय सूचना — ${settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI }}\n"
-                                    )
+                                    subScreen = SubScreen.ClassWhatsAppGroups
                                 },
                                 onOpenRoleDocumentConsole = {
                                     subScreen = SubScreen.RoleAndDocumentAccess
@@ -1426,7 +2387,27 @@ private fun AuthenticatedSchoolApp(
                                     viewModel.clearRegisteredSession()
                                 },
                                 fontSizeOption = fontSizeOption,
-                                onSelectFontSize = onSelectFontSize
+                                onSelectFontSize = onSelectFontSize,
+                                classAssignmentsCount = classTeacherAssignments.count { it.active },
+                                activeDelegationsCount = attendanceDelegations.count { it.isActiveOnDate(selectedDateIso) },
+                                subjectMappingsCount = teacherSubjectMappings.count { it.active },
+                                timetableSlotsCount = timetableEntries.size,
+                                onOpenClassTeacherAndDelegation = {
+                                    subScreen = SubScreen.ClassTeacherAndDelegation
+                                },
+                                onOpenTimetableAndSubjectMapping = {
+                                    subScreen = SubScreen.TimetableAndSubjectMapping
+                                },
+                                activeAnnouncementsCount = roleScopedAnnouncements.size,
+                                officialWhatsAppGroupsCount = officialWhatsAppGroups.count { it.active },
+                                onOpenSchoolAnnouncements = {
+                                    subScreen = SubScreen.SchoolAnnouncements
+                                },
+                                pendingTeacherRegistrationsCount = approvalSummary.pendingApproval,
+                                totalTeacherRegistrationsCount = approvalSummary.totalTeachers,
+                                onOpenTeacherApproval = {
+                                    subScreen = SubScreen.TeacherApprovalManagement
+                                }
                             )
                         }
                     }

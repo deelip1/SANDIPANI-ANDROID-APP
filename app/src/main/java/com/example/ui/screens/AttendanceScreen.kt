@@ -64,11 +64,18 @@ import com.example.ui.components.DateSelectorBar
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PermissionLockedBanner
 import com.example.ui.components.StudentAttendanceRow
+import com.example.ui.theme.AmberLeave
+import com.example.ui.theme.AmberLeaveContainer
+import com.example.ui.theme.EmeraldPresent
+import com.example.ui.theme.EmeraldPresentContainer
+import com.example.ui.theme.OnEmeraldPresentContainer
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
 import com.example.ui.viewmodel.SchoolViewModel
 import com.example.util.AttendanceFilterMode
 import com.example.util.AttendanceMarkingHelper
+import com.example.util.ClassAccessAndTimetableHelper
+import com.example.util.TeacherClassAccessScope
 
 /**
  * Daily attendance marking screen for teachers and the principal.
@@ -100,16 +107,30 @@ fun AttendanceScreen(
     onAddStudentClick: (() -> Unit)? = null,
     onOpenPrintableAttendanceExport: ((className: String, section: String) -> Unit)? = null,
     onOpenStudentProfile: ((Student) -> Unit)? = null,
+    teacherAccessScope: TeacherClassAccessScope = TeacherClassAccessScope.UNRESTRICTED,
     modifier: Modifier = Modifier
 ) {
-    val availableClasses = remember(students) {
-        AttendanceMarkingHelper.availableClasses(students)
+    val scopedStudents = remember(students, teacherAccessScope) {
+        teacherAccessScope.filterAccessibleStudents(students)
+    }
+
+    val availableClasses = remember(scopedStudents, teacherAccessScope) {
+        if (teacherAccessScope.isRestrictedToAssignedClasses) {
+            teacherAccessScope.allowedClasses
+                .map { it.normalizedClass }
+                .distinct()
+                .sortedWith(compareBy({ it.toIntOrNull() ?: 99 }, { it }))
+        } else {
+            AttendanceMarkingHelper.availableClasses(scopedStudents)
+        }
     }
 
     var userPickedClassManually by remember { mutableStateOf(false) }
 
     var selectedClass by remember(initialClass, defaultAssignedClass, availableClasses) {
-        val preferred = initialClass?.takeIf { it.isNotBlank() }
+        val preferred = initialClass?.takeIf { cls ->
+            cls.isNotBlank() && (!teacherAccessScope.isRestrictedToAssignedClasses || availableClasses.any { it.equals(cls, ignoreCase = true) })
+        }
             ?: defaultAssignedClass?.takeIf { def ->
                 def.isNotBlank() && availableClasses.any { it.equals(def, ignoreCase = true) }
             }
@@ -118,10 +139,22 @@ fun AttendanceScreen(
         mutableStateOf(preferred)
     }
 
-    var selectedSection by remember(initialSection, defaultAssignedSection) {
-        val preferredSec = initialSection?.takeIf { it.isNotBlank() }
-            ?: defaultAssignedSection?.takeIf { it.isNotBlank() }
-            ?: AttendanceMarkingHelper.resolveBestSectionForClass(selectedClass, "A", students)
+    var selectedSection by remember(initialSection, defaultAssignedSection, selectedClass, teacherAccessScope) {
+        val allowedSecsForClass = if (teacherAccessScope.isRestrictedToAssignedClasses) {
+            teacherAccessScope.allowedClasses
+                .filter { it.normalizedClass.equals(selectedClass, ignoreCase = true) }
+                .map { it.normalizedSection }
+                .distinct()
+        } else emptyList()
+
+        val preferredSec = initialSection?.takeIf { sec ->
+            sec.isNotBlank() && (allowedSecsForClass.isEmpty() || allowedSecsForClass.any { it.equals(sec, ignoreCase = true) })
+        }
+            ?: defaultAssignedSection?.takeIf { sec ->
+                sec.isNotBlank() && (allowedSecsForClass.isEmpty() || allowedSecsForClass.any { it.equals(sec, ignoreCase = true) })
+            }
+            ?: allowedSecsForClass.firstOrNull()
+            ?: AttendanceMarkingHelper.resolveBestSectionForClass(selectedClass, "A", scopedStudents)
         mutableStateOf(preferredSec)
     }
 
@@ -153,24 +186,37 @@ fun AttendanceScreen(
         }
     }
 
-    val recordsForDate = remember(attendanceRecords, dateIso) {
-        attendanceRecords.filter { it.dateIso == dateIso }
+    val recordsForDate = remember(attendanceRecords, dateIso, teacherAccessScope) {
+        teacherAccessScope.filterAccessibleAttendance(attendanceRecords.filter { it.dateIso == dateIso })
     }
 
-    val classChips = remember(students, recordsForDate) {
-        AttendanceMarkingHelper.buildClassChipInfos(students, recordsForDate)
+    val classChips = remember(scopedStudents, recordsForDate, teacherAccessScope) {
+        val baseChips = AttendanceMarkingHelper.buildClassChipInfos(scopedStudents, recordsForDate)
+        if (!teacherAccessScope.isRestrictedToAssignedClasses) baseChips
+        else {
+            val allowedClassNames = teacherAccessScope.allowedClasses.map { it.normalizedClass.lowercase() }.toSet()
+            baseChips.filter { it.className.lowercase() in allowedClassNames }
+        }
     }
 
-    val sectionChips = remember(selectedClass, students, recordsForDate) {
-        AttendanceMarkingHelper.buildSectionChipInfos(selectedClass, students, recordsForDate)
+    val sectionChips = remember(selectedClass, scopedStudents, recordsForDate, teacherAccessScope) {
+        val baseChips = AttendanceMarkingHelper.buildSectionChipInfos(selectedClass, scopedStudents, recordsForDate)
+        if (!teacherAccessScope.isRestrictedToAssignedClasses) baseChips
+        else {
+            val allowedSecs = teacherAccessScope.allowedClasses
+                .filter { it.normalizedClass.equals(selectedClass, ignoreCase = true) }
+                .map { it.normalizedSection.lowercase() }
+                .toSet()
+            baseChips.filter { it.section.lowercase() in allowedSecs }
+        }
     }
 
-    val dailyProgress = remember(students, recordsForDate) {
-        AttendanceMarkingHelper.computeDailyProgress(students, recordsForDate)
+    val dailyProgress = remember(scopedStudents, recordsForDate) {
+        AttendanceMarkingHelper.computeDailyProgress(scopedStudents, recordsForDate)
     }
 
-    val classStudents = remember(students, selectedClass, selectedSection) {
-        students.filter {
+    val classStudents = remember(scopedStudents, selectedClass, selectedSection) {
+        scopedStudents.filter {
             it.className.equals(selectedClass, ignoreCase = true) &&
                 it.section.equals(selectedSection, ignoreCase = true)
         }
@@ -222,14 +268,32 @@ fun AttendanceScreen(
     val leaveCount by remember { derivedStateOf { statusMap.values.count { it == AttendanceStatus.LEAVE } } }
     val totalCount = classStudents.size
 
-    val hasUnsavedChanges by remember(existingRecord, classStudents) {
+    val preMarkedBreakdown by remember(classStudents, existingRecord, busCrossCheck) {
+        derivedStateOf {
+            ClassAccessAndTimetableHelper.computePreMarkedStaffBreakdown(
+                classStudents = classStudents,
+                existingClassRecord = existingRecord,
+                busBadges = busCrossCheck.studentBadges
+            )
+        }
+    }
+
+    val hasUnsavedChanges by remember(existingRecord, classStudents, preMarkedBreakdown, busCrossCheck) {
         derivedStateOf {
             if (classStudents.isEmpty()) false
-            else if (existingRecord == null) true
-            else classStudents.any { stu ->
-                val saved = existingRecord.entries[stu.id]?.let { AttendanceStatus.safeValueOf(it) }
-                val current = statusMap[stu.id] ?: AttendanceStatus.PRESENT
-                saved != current
+            else if (existingRecord == null) {
+                if (preMarkedBreakdown.allCoveredWithoutManualReEntry) {
+                    // Already completely marked by Conductor/Staff — only mark dirty if teacher overrode a student
+                    busCrossCheck.mismatchCount > 0
+                } else {
+                    true
+                }
+            } else {
+                classStudents.any { stu ->
+                    val saved = existingRecord.entries[stu.id]?.let { AttendanceStatus.safeValueOf(it) }
+                    val current = statusMap[stu.id] ?: AttendanceStatus.PRESENT
+                    saved != current
+                }
             }
         }
     }
@@ -274,6 +338,36 @@ fun AttendanceScreen(
         statusFilter = AttendanceFilterMode.ALL
     }
 
+    val activeDelegation = remember(teacherAccessScope, selectedClass, selectedSection) {
+        teacherAccessScope.delegationFor(selectedClass, selectedSection)
+    }
+
+    if (teacherAccessScope.isRestrictedToAssignedClasses && !teacherAccessScope.hasAnyAccess) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            DateSelectorBar(
+                dateIso = dateIso,
+                isToday = isToday,
+                onPrevDay = onPrevDay,
+                onNextDay = onNextDay,
+                onTodayClick = onTodayClick
+            )
+            PermissionLockedBanner(
+                "आपकी लॉगिन आईडी पर अभी कोई कक्षा आवंटित नहीं है। प्राचार्य / एडमिन द्वारा कक्षा शिक्षक आवंटन या वैकल्पिक अनुमति (Substitute Access) मिलने पर ही उपस्थिति दर्ज की जा सकेगी।"
+            )
+            EmptyStateCard(
+                icon = Icons.Default.Groups,
+                title = "कोई कक्षा आवंटित नहीं (No Assigned Class)",
+                description = "कृपया प्राचार्य से अपनी कक्षा-सेक्शन आवंटित करवाएं अथवा अनुपस्थित कक्षा शिक्षक के स्थान पर वैकल्पिक अनुमति प्राप्त करें।"
+            )
+        }
+        return
+    }
+
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWideLayout = maxWidth >= 840.dp
 
@@ -298,6 +392,18 @@ fun AttendanceScreen(
                                 onNextDay = onNextDay,
                                 onTodayClick = onTodayClick
                             )
+                        }
+
+                        if (teacherAccessScope.isRestrictedToAssignedClasses) {
+                            item {
+                                TeacherScopeAccessBanner(
+                                    scope = teacherAccessScope,
+                                    selectedClass = selectedClass,
+                                    selectedSection = selectedSection,
+                                    activeDelegationReason = activeDelegation?.reason,
+                                    absentTeacherName = activeDelegation?.absentTeacherName
+                                )
+                            }
                         }
 
                         if (!canMark) {
@@ -333,10 +439,18 @@ fun AttendanceScreen(
                                 absentCount = absentCount,
                                 leaveCount = leaveCount,
                                 onMarkAllPresent = {
-                                    classStudents.forEach { statusMap[it.id] = AttendanceStatus.PRESENT }
+                                    classStudents.forEach { stu ->
+                                        if (existingRecord != null || stu.id !in busCrossCheck.studentBadges) {
+                                            statusMap[stu.id] = AttendanceStatus.PRESENT
+                                        }
+                                    }
                                 },
                                 onMarkAllAbsent = {
-                                    classStudents.forEach { statusMap[it.id] = AttendanceStatus.ABSENT }
+                                    classStudents.forEach { stu ->
+                                        if (existingRecord != null || stu.id !in busCrossCheck.studentBadges) {
+                                            statusMap[stu.id] = AttendanceStatus.ABSENT
+                                        }
+                                    }
                                 },
                                 onExportPdf = {
                                     onOpenPrintableAttendanceExport?.invoke(selectedClass, selectedSection)
@@ -350,6 +464,7 @@ fun AttendanceScreen(
                                 BusCrossCheckBannerCard(
                                     summary = busCrossCheck,
                                     canMark = canMark,
+                                    remainingUnmarkedCount = preMarkedBreakdown.remainingUnmarkedCount,
                                     onSyncWithBus = {
                                         busCrossCheck.studentBadges.forEach { (studentId, badge) ->
                                             statusMap[studentId] = badge.suggestedClassStatus
@@ -379,6 +494,8 @@ fun AttendanceScreen(
                             presentCount = presentCount,
                             absentCount = absentCount,
                             leaveCount = leaveCount,
+                            preMarkedByStaffCount = preMarkedBreakdown.preMarkedByStaffCount,
+                            remainingUnmarkedCount = preMarkedBreakdown.remainingUnmarkedCount,
                             hasUnsavedChanges = hasUnsavedChanges,
                             isExistingRecord = existingRecord != null,
                             isBusy = isBusy,
@@ -438,6 +555,18 @@ fun AttendanceScreen(
                         )
                     }
 
+                    if (teacherAccessScope.isRestrictedToAssignedClasses) {
+                        item {
+                            TeacherScopeAccessBanner(
+                                scope = teacherAccessScope,
+                                selectedClass = selectedClass,
+                                selectedSection = selectedSection,
+                                activeDelegationReason = activeDelegation?.reason,
+                                absentTeacherName = activeDelegation?.absentTeacherName
+                            )
+                        }
+                    }
+
                     if (showQuickActions) {
                         item {
                             AttendanceQuickActionsRow(
@@ -484,10 +613,18 @@ fun AttendanceScreen(
                             absentCount = absentCount,
                             leaveCount = leaveCount,
                             onMarkAllPresent = {
-                                classStudents.forEach { statusMap[it.id] = AttendanceStatus.PRESENT }
+                                classStudents.forEach { stu ->
+                                    if (existingRecord != null || stu.id !in busCrossCheck.studentBadges) {
+                                        statusMap[stu.id] = AttendanceStatus.PRESENT
+                                    }
+                                }
                             },
                             onMarkAllAbsent = {
-                                classStudents.forEach { statusMap[it.id] = AttendanceStatus.ABSENT }
+                                classStudents.forEach { stu ->
+                                    if (existingRecord != null || stu.id !in busCrossCheck.studentBadges) {
+                                        statusMap[stu.id] = AttendanceStatus.ABSENT
+                                    }
+                                }
                             },
                             onExportPdf = {
                                 onOpenPrintableAttendanceExport?.invoke(selectedClass, selectedSection)
@@ -501,6 +638,7 @@ fun AttendanceScreen(
                             BusCrossCheckBannerCard(
                                 summary = busCrossCheck,
                                 canMark = canMark,
+                                remainingUnmarkedCount = preMarkedBreakdown.remainingUnmarkedCount,
                                 onSyncWithBus = {
                                     busCrossCheck.studentBadges.forEach { (studentId, badge) ->
                                         statusMap[studentId] = badge.suggestedClassStatus
@@ -540,6 +678,8 @@ fun AttendanceScreen(
                         presentCount = presentCount,
                         absentCount = absentCount,
                         leaveCount = leaveCount,
+                        preMarkedByStaffCount = preMarkedBreakdown.preMarkedByStaffCount,
+                        remainingUnmarkedCount = preMarkedBreakdown.remainingUnmarkedCount,
                         hasUnsavedChanges = hasUnsavedChanges,
                         isExistingRecord = existingRecord != null,
                         isBusy = isBusy,
@@ -747,16 +887,65 @@ private fun AttendanceQuickActionsRow(
 }
 
 @Composable
+private fun TeacherScopeAccessBanner(
+    scope: TeacherClassAccessScope,
+    selectedClass: String,
+    selectedSection: String,
+    activeDelegationReason: String?,
+    absentTeacherName: String?
+) {
+    val isDelegated = scope.isDelegatedClass(selectedClass, selectedSection)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = if (isDelegated) AmberLeaveContainer.copy(alpha = 0.7f) else EmeraldPresentContainer.copy(alpha = 0.65f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("teacher_scope_access_banner")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = if (isDelegated) {
+                    "वैकल्पिक उपस्थिति अनुमति (Substitute Access): कक्षा $selectedClass-$selectedSection"
+                } else {
+                    "आवंटित कक्षा शिक्षक एक्सेस: ${scope.allowedClasses.joinToString(", ") { "कक्षा ${it.displayKey}" }}"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = if (isDelegated) AmberLeave else OnEmeraldPresentContainer
+            )
+            Text(
+                text = if (isDelegated) {
+                    buildString {
+                        if (!absentTeacherName.isNullOrBlank()) append("अनुपस्थित कक्षा शिक्षक: $absentTeacherName • ")
+                        append(activeDelegationReason?.ifBlank { "प्राचार्य द्वारा अस्थायी अनुमति" } ?: "प्राचार्य द्वारा अस्थायी अनुमति")
+                    }
+                } else {
+                    "सुरक्षा नियम: शिक्षक केवल अपनी आवंटित अथवा प्राचार्य द्वारा प्रदत्त वैकल्पिक कक्षा की उपस्थिति दर्ज कर सकते हैं।"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
 private fun AttendanceSubmitFooter(
     totalCount: Int,
     presentCount: Int,
     absentCount: Int,
     leaveCount: Int,
+    preMarkedByStaffCount: Int,
+    remainingUnmarkedCount: Int,
     hasUnsavedChanges: Boolean,
     isExistingRecord: Boolean,
     isBusy: Boolean,
     onSave: () -> Unit
 ) {
+    val allPreMarkedByStaff = !isExistingRecord && preMarkedByStaffCount > 0 && remainingUnmarkedCount == 0
     Surface(
         tonalElevation = 6.dp,
         shadowElevation = 8.dp,
@@ -774,18 +963,41 @@ private fun AttendanceSubmitFooter(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "कुल $totalCount • P: $presentCount • A: $absentCount • L: $leaveCount",
+                    text = buildString {
+                        append("कुल $totalCount • P: $presentCount • A: $absentCount • L: $leaveCount")
+                        if (preMarkedByStaffCount > 0) {
+                            append(" • स्टाफ-दर्ज: $preMarkedByStaffCount")
+                        }
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
                 )
-                if (hasUnsavedChanges) {
+                if (allPreMarkedByStaff && !hasUnsavedChanges) {
+                    Surface(
+                        color = EmeraldPresentContainer,
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "✓ पहले से दर्ज",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = OnEmeraldPresentContainer,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                        )
+                    }
+                } else if (hasUnsavedChanges) {
                     Surface(
                         color = SaffronContainer,
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = "सबमिट बाकी",
+                            text = if (preMarkedByStaffCount > 0 && remainingUnmarkedCount > 0) {
+                                "$remainingUnmarkedCount शेष"
+                            } else {
+                                "सबमिट बाकी"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = SaffronGold,
                             fontWeight = FontWeight.Bold,
@@ -816,10 +1028,12 @@ private fun AttendanceSubmitFooter(
                     Icon(Icons.Default.CloudUpload, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (isExistingRecord)
-                            "उपस्थिति अपडेट करें (Update Attendance)"
-                        else
-                            "उपस्थिति सबमिट करें (Submit Attendance)",
+                        text = when {
+                            isExistingRecord -> "उपस्थिति अपडेट करें (Update Attendance)"
+                            allPreMarkedByStaff && !hasUnsavedChanges -> "स्टाफ-दर्ज उपस्थिति पुष्टि / सिंक करें"
+                            preMarkedByStaffCount > 0 && remainingUnmarkedCount > 0 -> "शेष $remainingUnmarkedCount छात्र सेव करें (Submit)"
+                            else -> "उपस्थिति सबमिट करें (Submit Attendance)"
+                        },
                         style = MaterialTheme.typography.labelLarge
                     )
                 }

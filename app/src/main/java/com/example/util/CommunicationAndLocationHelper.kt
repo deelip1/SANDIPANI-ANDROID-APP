@@ -8,6 +8,7 @@ import android.net.Uri
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
+import com.example.data.model.ApprovalCredentialsDispatch
 import com.example.data.model.BusBoardingStatus
 import com.example.data.model.BusRoute
 import com.example.data.model.BusTripType
@@ -170,6 +171,105 @@ object CommunicationAndLocationHelper {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
+        }
+    }
+
+    /**
+     * Sanitizes header text (email/subject) against CR/LF header injection.
+     */
+    private fun sanitizeEmailHeader(raw: String, maxLen: Int): String =
+        raw.replace("\r", " ").replace("\n", " ").trim().take(maxLen)
+
+    fun buildApprovalCredentialsEmailSubject(dispatch: ApprovalCredentialsDispatch): String {
+        val schoolShort = sanitizeEmailHeader(dispatch.schoolNameEn.ifBlank { SCHOOL_MAP_LABEL }, 90)
+        return sanitizeEmailHeader("Account Approved - Login User ID & Password | $schoolShort", 160)
+    }
+
+    fun buildApprovalCredentialsEmailBody(dispatch: ApprovalCredentialsDispatch): String {
+        val cleanName = dispatch.recipientName.trim().ifBlank { "Teacher" }
+        val classesText = if (dispatch.assignedClasses.isNotEmpty()) {
+            dispatch.assignedClasses.joinToString(", ")
+        } else {
+            "Assigned by Principal"
+        }
+        val sectionsText = if (dispatch.assignedSections.isNotEmpty()) {
+            dispatch.assignedSections.joinToString(", ")
+        } else {
+            "A"
+        }
+        val classIdsText = dispatch.classIds.joinToString(", ").ifBlank { "—" }
+        val sectionIdsText = dispatch.sectionIds.joinToString(", ").ifBlank { "—" }
+
+        return buildString {
+            appendLine("नमस्ते $cleanName जी / Dear $cleanName,")
+            appendLine()
+            appendLine("${dispatch.schoolName} (${dispatch.schoolNameEn}) में आपका शिक्षक पंजीयन प्राचार्य/एडमिन द्वारा स्वीकृत (APPROVED) कर दिया गया है।")
+            appendLine("Your teacher account has been approved by the Principal/Administrator.")
+            appendLine()
+            appendLine("=== लॉगिन विवरण (Login Credentials) ===")
+            appendLine("User ID (यूज़र आईडी): ${dispatch.userId}")
+            if (dispatch.recipientEmail.isNotBlank()) {
+                appendLine("Registered Email: ${dispatch.recipientEmail.trim()}")
+            }
+            if (dispatch.temporaryPassword.isNotBlank()) {
+                appendLine("Temporary Password (अस्थायी पासवर्ड): ${dispatch.temporaryPassword}")
+            }
+            appendLine("Role (भूमिका): ${dispatch.roleLabel}")
+            appendLine("Assigned Classes: $classesText (class_ids: $classIdsText)")
+            appendLine("Assigned Sections: $sectionsText (section_ids: $sectionIdsText)")
+            appendLine()
+            appendLine("सुरक्षा निर्देश (Security Note):")
+            appendLine("1. कृपया ऐप में इस User ID एवं अस्थायी पासवर्ड से लॉगिन करें।")
+            appendLine("2. पहले लॉगिन के बाद 'My Profile -> Change Password' से अपना पासवर्ड तुरंत बदल लें।")
+            appendLine("3. यह विवरण किसी अन्य व्यक्ति के साथ साझा न करें।")
+            appendLine()
+            appendLine("सादर / Regards,")
+            appendLine("प्राचार्य कार्यालय / Principal's Office")
+            appendLine(dispatch.schoolName)
+        }.trim()
+    }
+
+    /**
+     * Launches the device's email client pre-addressed to the approved teacher with their
+     * User ID and temporary password using ACTION_SENDTO (`mailto:`) with a safe chooser fallback.
+     */
+    fun openApprovalCredentialsEmail(
+        context: Context,
+        dispatch: ApprovalCredentialsDispatch
+    ): Result<Unit> {
+        val cleanEmail = sanitizeEmailHeader(dispatch.recipientEmail, 150)
+        if (!cleanEmail.contains("@") || !cleanEmail.contains(".")) {
+            return Result.failure(
+                IllegalArgumentException("शिक्षक का मान्य ईमेल पता उपलब्ध नहीं है। (Valid recipient email not available.)")
+            )
+        }
+        val subject = buildApprovalCredentialsEmailSubject(dispatch)
+        val body = buildApprovalCredentialsEmailBody(dispatch)
+
+        return runCatching {
+            val mailtoUri = Uri.parse(
+                "mailto:${Uri.encode(cleanEmail)}?subject=${Uri.encode(subject)}&body=${Uri.encode(body)}"
+            )
+            val mailtoIntent = Intent(Intent.ACTION_SENDTO, mailtoUri).apply {
+                putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanEmail))
+                putExtra(Intent.EXTRA_SUBJECT, subject)
+                putExtra(Intent.EXTRA_TEXT, body)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (mailtoIntent.resolveActivity(context.packageManager) != null) {
+                context.startActivity(mailtoIntent)
+            } else {
+                val fallbackSend = Intent(Intent.ACTION_SEND).apply {
+                    type = "message/rfc822"
+                    putExtra(Intent.EXTRA_EMAIL, arrayOf(cleanEmail))
+                    putExtra(Intent.EXTRA_SUBJECT, subject)
+                    putExtra(Intent.EXTRA_TEXT, body)
+                }
+                val chooser = Intent.createChooser(fallbackSend, "ईमेल ऐप चुनें (Send Credentials Email)").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(chooser)
+            }
         }
     }
 

@@ -40,6 +40,12 @@ interface StudentRepository {
     /** Streams all student records accessible to [userId] in real time, sorted by class, section, roll number, and name. */
     fun observeStudents(userId: String): Flow<List<Student>>
 
+    /**
+     * Streams ALL students belonging to the shared central school ([schoolOwnerId]) in real time.
+     * Protected server-side by `isApprovedSchoolMember(resource.data.ownerId)` in Firestore Rules.
+     */
+    fun observeStudentsForSchool(userId: String, schoolOwnerId: String): Flow<List<Student>>
+
     /** Streams student records for a specific [className] (and optional [section]) in real time. */
     fun observeStudentsByClass(
         userId: String,
@@ -64,6 +70,9 @@ interface StudentRepository {
 
     /** One-shot retrieval of all student records accessible to [userId]. */
     suspend fun getStudents(userId: String): Result<List<Student>>
+
+    /** One-shot retrieval of all student records in the shared central school ([schoolOwnerId]). */
+    suspend fun getStudentsForSchool(userId: String, schoolOwnerId: String): Result<List<Student>>
 
     /** One-shot search of student records in Firestore by [query], [className], and [section]. */
     suspend fun searchStudents(
@@ -266,6 +275,27 @@ class FirestoreStudentRepository(
         )
     }
 
+    override fun observeStudentsForSchool(userId: String, schoolOwnerId: String): Flow<List<Student>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
+        emitAll(
+            db.collection(COLLECTION_STUDENTS)
+                .whereEqualTo("ownerId", targetOwner)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        Student::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(STUDENT_COMPARATOR)
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_STUDENTS, uid)
+                    throw error
+                }
+        )
+    }
+
     override fun observeStudentsByClass(
         userId: String,
         className: String,
@@ -320,6 +350,28 @@ class FirestoreStudentRepository(
             require(uid == userId) { "Session mismatch" }
             val snapshot = db.collection(COLLECTION_STUDENTS)
                 .whereArrayContains("authorizedUids", uid)
+                .get()
+                .await()
+            val students = snapshot.toObjects(
+                Student::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).sortedWith(STUDENT_COMPARATOR)
+            Result.success(students)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, COLLECTION_STUDENTS)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun getStudentsForSchool(userId: String, schoolOwnerId: String): Result<List<Student>> {
+        return try {
+            val uid = requireUserId()
+            require(uid == userId) { "Session mismatch" }
+            val targetOwner = schoolOwnerId.trim().ifBlank { uid }
+            val snapshot = db.collection(COLLECTION_STUDENTS)
+                .whereEqualTo("ownerId", targetOwner)
                 .get()
                 .await()
             val students = snapshot.toObjects(
@@ -557,9 +609,13 @@ class FirestoreStudentRepository(
             if (overrideRole == null) return authoritativeRole
             val rank: (StaffRole) -> Int = {
                 when (it) {
-                    StaffRole.PRINCIPAL -> 6
-                    StaffRole.ADMIN -> 5
+                    StaffRole.SUPER_ADMIN -> 8
+                    StaffRole.PRINCIPAL -> 7
+                    StaffRole.ADMIN -> 6
+                    StaffRole.VICE_PRINCIPAL -> 5
                     StaffRole.TEACHER -> 4
+                    StaffRole.COMPUTER_OPERATOR -> 4
+                    StaffRole.REPORT_VIEWER -> 3
                     StaffRole.STAFF -> 3
                     StaffRole.DRIVER -> 2
                     StaffRole.CONDUCTOR -> 2

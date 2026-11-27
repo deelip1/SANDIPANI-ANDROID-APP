@@ -354,6 +354,246 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "ownerId", "fullName", "email", "role", "passwordSalt", "passwordHash", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "ClassTeacherAssignment": {
+      "title": "ClassTeacherAssignment",
+      "description": "Maps a specific Class and Section to its assigned Class Teacher (by Unique Teacher ID, UID, and email) so teachers only access and mark attendance for their assigned class.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "authorizedUids": { "type": "array", "items": { "type": "string" } },
+        "className": { "type": "string" },
+        "section": { "type": "string" },
+        "teacherUserId": { "type": "string" },
+        "teacherAuthUid": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "teacherEmail": { "type": "string" },
+        "teacherMobile": { "type": "string" },
+        "active": { "type": "boolean" },
+        "assignedByUid": { "type": "string" },
+        "assignedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "authorizedUids", "className", "section", "teacherUserId", "teacherName", "active", "assignedByUid", "createdAt", "updatedAt"]
+    },
+    "AttendanceDelegation": {
+      "title": "AttendanceDelegation",
+      "description": "Temporary substitute attendance access granted by Principal/Admin to another teacher when a Class Teacher is absent for a date or date range.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "authorizedUids": { "type": "array", "items": { "type": "string" } },
+        "className": { "type": "string" },
+        "section": { "type": "string" },
+        "dateIso": { "type": "string" },
+        "endDateIso": { "type": "string" },
+        "absentTeacherUserId": { "type": "string" },
+        "absentTeacherName": { "type": "string" },
+        "substituteTeacherUserId": { "type": "string" },
+        "substituteTeacherAuthUid": { "type": "string" },
+        "substituteTeacherName": { "type": "string" },
+        "substituteTeacherEmail": { "type": "string" },
+        "reason": { "type": "string" },
+        "active": { "type": "boolean" },
+        "grantedByUid": { "type": "string" },
+        "grantedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "authorizedUids", "className", "section", "dateIso", "endDateIso", "substituteTeacherUserId", "substituteTeacherName", "active", "grantedByUid", "createdAt", "updatedAt"]
+    },
+    "TeacherSubjectMapping": {
+      "title": "TeacherSubjectMapping",
+      "description": "Maps a teacher to a subject and class-section with weekly periods allocation for timetable preparation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "authorizedUids": { "type": "array", "items": { "type": "string" } },
+        "teacherUserId": { "type": "string" },
+        "teacherAuthUid": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "teacherEmail": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "className": { "type": "string" },
+        "section": { "type": "string" },
+        "periodsPerWeek": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "authorizedUids", "teacherUserId", "teacherName", "subjectName", "className", "section", "periodsPerWeek", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "TimetableEntry": {
+      "title": "TimetableEntry",
+      "description": "Period-wise weekly school timetable slot assigning a subject and mapped teacher to a class-section on a day and period number.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "authorizedUids": { "type": "array", "items": { "type": "string" } },
+        "className": { "type": "string" },
+        "section": { "type": "string" },
+        "dayOfWeek": { "type": "string", "enum": ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"] },
+        "periodNumber": { "type": "integer" },
+        "startTime": { "type": "string" },
+        "endTime": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "teacherUserId": { "type": "string" },
+        "teacherAuthUid": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "roomNo": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "authorizedUids", "className", "section", "dayOfWeek", "periodNumber", "subjectName", "teacherUserId", "teacherName", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "ClassWhatsAppGroupLink": {
+      "title": "ClassWhatsAppGroupLink",
+      "description": "Official class WhatsApp group invite link stored by Class Teachers or Principal/Admin so students and parents can join directly from their dashboard.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "authorizedUids": { "type": "array", "items": { "type": "string" } },
+        "className": { "type": "string" },
+        "section": { "type": "string" },
+        "groupName": { "type": "string" },
+        "inviteUrl": { "type": "string" },
+        "description": { "type": "string" },
+        "classTeacherUserId": { "type": "string" },
+        "classTeacherName": { "type": "string" },
+        "active": { "type": "boolean" },
+        "updatedByUid": { "type": "string" },
+        "updatedByName": { "type": "string" },
+        "updatedByRole": { "type": "string", "enum": ["PRINCIPAL", "ADMIN", "TEACHER"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "authorizedUids", "className", "section", "groupName", "inviteUrl", "active", "updatedByUid", "updatedByRole", "createdAt", "updatedAt"]
+    },
+    "SchoolAnnouncement": {
+      "title": "SchoolAnnouncement",
+      "description": "Real-time urgent school-wide announcement or emergency broadcast alert issued by Principal/Admin to all registered user dashboards.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "authorizedUids": { "type": "array", "items": { "type": "string" } },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "priority": { "type": "string", "enum": ["EMERGENCY", "URGENT", "INFO"] },
+        "targetAudience": { "type": "string", "enum": ["ALL", "TEACHERS", "STUDENTS_PARENTS", "TRANSPORT"] },
+        "pinned": { "type": "boolean" },
+        "active": { "type": "boolean" },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdByRole": { "type": "string", "enum": ["PRINCIPAL", "ADMIN"] },
+        "createdAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "authorizedUids", "title", "message", "priority", "targetAudience", "pinned", "active", "createdByUid", "createdByRole", "createdAtMillis", "createdAt", "updatedAt"]
+    },
+    "SchoolDirectory": {
+      "title": "SchoolDirectory",
+      "description": "Single central school registry pointer ensuring all approved teachers and admins connect to the same central school database.",
+      "type": "object",
+      "properties": {
+        "schoolId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "schoolName": { "type": "string" },
+        "schoolNameEn": { "type": "string" },
+        "academicSession": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["schoolId", "ownerId", "schoolName", "schoolNameEn", "academicSession", "updatedAt"]
+    },
+    "TeacherRegistration": {
+      "title": "TeacherRegistration",
+      "description": "Self-registered teacher application defaulting to role=TEACHER and accountStatus=PENDING_APPROVAL until Principal/Admin approval.",
+      "type": "object",
+      "properties": {
+        "authUid": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "schoolId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "email": { "type": "string" },
+        "mobileNumber": { "type": "string" },
+        "passwordSalt": { "type": "string" },
+        "passwordHash": { "type": "string" },
+        "designation": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "requestedSubject": { "type": "string" },
+        "requestedClass": { "type": "string" },
+        "requestedSection": { "type": "string" },
+        "role": { "type": "string" },
+        "accountStatus": { "type": "string", "enum": ["PENDING_APPROVAL", "APPROVED", "REJECTED", "INACTIVE"] },
+        "assignedClasses": { "type": "array", "items": { "type": "string" } },
+        "assignedSections": { "type": "array", "items": { "type": "string" } },
+        "class_ids": { "type": "array", "items": { "type": "string" }, "description": "Canonical class_id list mapped during Principal approval (e.g., CLASS_8, CLASS_9)." },
+        "section_ids": { "type": "array", "items": { "type": "string" }, "description": "Canonical section_id list mapped during Principal approval (e.g., SEC_A, SEC_B)." },
+        "assignedSubjects": { "type": "array", "items": { "type": "string" } },
+        "isClassTeacher": { "type": "boolean" },
+        "classTeacherClass": { "type": "string" },
+        "classTeacherSection": { "type": "string" },
+        "responsibilities": { "type": "string" },
+        "canMarkAttendance": { "type": "boolean" },
+        "canAccessStudents": { "type": "boolean" },
+        "rejectionReason": { "type": "string" },
+        "approvedByUid": { "type": "string" },
+        "approvedByName": { "type": "string" },
+        "approvedAtMillis": { "type": "integer" },
+        "registeredAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["authUid", "ownerId", "schoolId", "fullName", "email", "mobileNumber", "passwordSalt", "passwordHash", "designation", "role", "accountStatus", "registeredAtMillis", "createdAt", "updatedAt"]
+    },
+    "AppNotification": {
+      "title": "AppNotification",
+      "description": "Persistent database-backed notification for Principal/Admin new-registration alerts and Teacher approval/rejection alerts.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "type": { "type": "string", "enum": ["NEW_TEACHER_REGISTRATION", "TEACHER_APPROVED", "TEACHER_REJECTED", "ROLE_CHANGED", "ACCOUNT_STATUS_CHANGED"] },
+        "targetAudience": { "type": "string", "enum": ["ADMIN_PRINCIPAL", "USER"] },
+        "targetUid": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "applicantUid": { "type": "string" },
+        "applicantName": { "type": "string" },
+        "applicantEmail": { "type": "string" },
+        "applicantMobile": { "type": "string" },
+        "applicantDesignation": { "type": "string" },
+        "applicantSubject": { "type": "string" },
+        "registrationStatus": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "readByUids": { "type": "array", "items": { "type": "string" } },
+        "isRead": { "type": "boolean" },
+        "createdAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "type", "targetAudience", "title", "message", "actorUid", "isRead", "createdAtMillis", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable security audit log for teacher registration, approval, rejection, deactivation, role changes, and permission updates.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "action": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "targetName": { "type": "string" },
+        "details": { "type": "string" },
+        "timestampMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "action", "actorUid", "actorRole", "timestampMillis", "createdAt"]
     }
   },
   "firestore": {
@@ -392,6 +632,46 @@
     "/registered_users/{regId}": {
       "schema": { "$ref": "#/entities/RegisteredUser" },
       "description": "Admin-registered teachers and school users keyed by Unique User ID (e.g., TCH-1001) with PBKDF2-SHA256 password hash and email login."
+    },
+    "/class_teacher_assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/ClassTeacherAssignment" },
+      "description": "Principal-managed Class Teacher assignments per Class & Section for strict class-scoped teacher attendance and student access."
+    },
+    "/attendance_delegations/{delegationId}": {
+      "schema": { "$ref": "#/entities/AttendanceDelegation" },
+      "description": "Principal-granted temporary substitute attendance access when a Class Teacher is absent."
+    },
+    "/teacher_subject_mappings/{mappingId}": {
+      "schema": { "$ref": "#/entities/TeacherSubjectMapping" },
+      "description": "Admin-managed Teacher-to-Subject-to-Class mappings used for preparing school timetables."
+    },
+    "/timetable_entries/{slotId}": {
+      "schema": { "$ref": "#/entities/TimetableEntry" },
+      "description": "Weekly period-wise school timetable entries with teacher conflict validation."
+    },
+    "/class_whatsapp_groups/{groupId}": {
+      "schema": { "$ref": "#/entities/ClassWhatsAppGroupLink" },
+      "description": "Official class WhatsApp group invite links maintained by Class Teachers and accessible to Students & Parents on their dashboard."
+    },
+    "/school_announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/SchoolAnnouncement" },
+      "description": "Real-time school-wide urgent announcements and emergency broadcast alerts published by the Principal to all user dashboards."
+    },
+    "/school_directory/{docId}": {
+      "schema": { "$ref": "#/entities/SchoolDirectory" },
+      "description": "Single central school registry pointer connecting all approved teachers and staff to the existing shared school database."
+    },
+    "/teacher_registrations/{authUid}": {
+      "schema": { "$ref": "#/entities/TeacherRegistration" },
+      "description": "Public teacher self-registration requests locked to role=TEACHER and status=PENDING_APPROVAL until approved by Principal/Admin."
+    },
+    "/app_notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/AppNotification" },
+      "description": "Database-backed notifications for Principal/Admin registration alerts and Teacher approval/rejection notifications."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable audit log tracking registration, approval, rejection, role changes, and sensitive actions."
     }
   }
 }

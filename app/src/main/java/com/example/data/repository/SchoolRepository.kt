@@ -4,25 +4,31 @@ import android.content.Context
 import com.example.R
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
+import com.example.data.model.AccountStatus
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceStatus
 import com.example.data.model.BOOTSTRAP_PRINCIPAL_EMAIL
 import com.example.data.model.BusLiveLocation
 import com.example.data.model.BusRoute
 import com.example.data.model.BusTripType
+import com.example.data.model.DEFAULT_SCHOOL_ID
 import com.example.data.model.LocationCheckIn
 import com.example.data.model.MissingInfoScanReport
 import com.example.data.model.RegisteredUser
 import com.example.data.model.SCHOOL_CLASSES
+import com.example.data.model.SCHOOL_FULL_NAME_EN
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.SCHOOL_SECTIONS
+import com.example.data.model.SchoolDirectory
 import com.example.data.model.SchoolSettings
 import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
 import com.example.data.model.StudentDocument
+import com.example.data.model.TeacherRegistration
 import com.example.data.model.TransportAttendanceRecord
 import com.example.data.model.TransportMode
+import com.example.data.model.WorkspaceAccessState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -80,139 +86,432 @@ class SchoolRepository(
     private fun sanitizeId(raw: String): String =
         raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
 
-    // --- INITIALIZATION ---
+    // --- CENTRAL WORKSPACE ACCESS & RBAC RESOLUTION (ZERO AUTO-PRINCIPAL ESCALATION) ---
 
-    suspend fun ensureWorkspaceInitialized(): Result<StaffProfile> {
+    suspend fun resolveWorkspaceAccessState(): Result<WorkspaceAccessState> {
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        val profilePath = "staff_profiles/$uid"
+        val email = currentUserEmail().trim().lowercase()
+        val isBootstrap = isBootstrapPrincipal()
+
         return try {
-            val profileDoc = db.collection("staff_profiles").document(uid).get().await()
-            if (profileDoc.exists()) {
-                val existing = profileDoc.toObject(
-                    StaffProfile::class.java,
+            // 1) Read the central shared school directory pointer
+            val directorySnap = runCatching {
+                db.collection(TeacherApprovalRepository.COLLECTION_SCHOOL_DIRECTORY)
+                    .document(TeacherApprovalRepository.PRIMARY_SCHOOL_DOC_ID)
+                    .get()
+                    .await()
+            }.getOrNull()
+            val directory = if (directorySnap != null && directorySnap.exists()) {
+                directorySnap.toObject(
+                    SchoolDirectory::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 )
-                if (existing != null) {
-                    // Ensure school_settings exists if user is owner
-                    if (existing.ownerId == uid) {
-                        ensureSettingsDocExists(uid)
-                    }
-                    // Silently backfill human-readable Unique Staff ID if missing on legacy profile
-                    if (existing.staffUniqueId.isBlank()) {
-                        val generatedId = StaffProfile.generateUniqueId(
-                            StaffRole.safeValueOf(existing.role),
-                            existing.userId.ifBlank { uid }
+            } else null
+
+            // 2) CASE A: Bootstrap Principal (preserves 100% of existing school data & publishes directory)
+            if (isBootstrap) {
+                val existingOwnSettings = runCatching {
+                    db.collection("school_settings").document(uid).get().await()
+                }.getOrNull()?.takeIf { it.exists() }
+                val centralOwnerId = when {
+                    existingOwnSettings != null -> uid
+                    directory != null && directory.ownerId.isNotBlank() -> directory.ownerId
+                    else -> uid
+                }
+                ensureSettingsDocExists(centralOwnerId)
+                val settingsObj = runCatching {
+                    db.collection("school_settings").document(centralOwnerId).get().await()
+                        .toObject(SchoolSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull()
+                publishPrimarySchoolDirectoryIfNeeded(
+                    ownerId = centralOwnerId,
+                    schoolName = settingsObj?.schoolName?.ifBlank { SCHOOL_FULL_NAME_HI } ?: SCHOOL_FULL_NAME_HI,
+                    academicSession = settingsObj?.academicSession?.ifBlank { "2026-27" } ?: "2026-27",
+                    schoolId = settingsObj?.schoolId?.ifBlank { DEFAULT_SCHOOL_ID } ?: DEFAULT_SCHOOL_ID
+                )
+                val profile = ensureApprovedStaffProfile(
+                    uid = uid,
+                    ownerId = centralOwnerId,
+                    role = StaffRole.PRINCIPAL,
+                    displayName = currentUserName(),
+                    email = email,
+                    designation = "प्राचार्य (Principal)"
+                )
+                return Result.success(
+                    WorkspaceAccessState.Approved(
+                        centralOwnerId = centralOwnerId,
+                        role = StaffRole.PRINCIPAL,
+                        profile = profile
+                    )
+                )
+            }
+
+            val schoolNameLabel = directory?.schoolName?.ifBlank { SCHOOL_FULL_NAME_HI } ?: SCHOOL_FULL_NAME_HI
+            val schoolNameEnLabel = directory?.schoolNameEn?.ifBlank { SCHOOL_FULL_NAME_EN } ?: SCHOOL_FULL_NAME_EN
+            val academicSessionLabel = directory?.academicSession?.ifBlank { "2026-27" } ?: "2026-27"
+
+            // 3) CASE B: Check teacher_registrations/{uid} FIRST — authoritative approval gate!
+            val regSnap = runCatching {
+                db.collection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS)
+                    .document(uid)
+                    .get()
+                    .await()
+            }.getOrNull()
+            val registration = if (regSnap != null && regSnap.exists()) {
+                regSnap.toObject(
+                    TeacherRegistration::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            } else null
+
+            if (registration != null) {
+                when (registration.statusEnum) {
+                    AccountStatus.PENDING_APPROVAL -> {
+                        return Result.success(
+                            WorkspaceAccessState.PendingApproval(
+                                registration = registration,
+                                schoolName = schoolNameLabel
+                            )
                         )
-                        runCatching {
-                            db.collection("staff_profiles").document(uid).update(
-                                mapOf(
-                                    "staffUniqueId" to generatedId,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            ).await()
-                        }
-                        return Result.success(existing.copy(staffUniqueId = generatedId))
                     }
-                    return Result.success(existing)
+                    AccountStatus.REJECTED -> {
+                        return Result.success(
+                            WorkspaceAccessState.Rejected(
+                                registration = registration,
+                                schoolName = schoolNameLabel
+                            )
+                        )
+                    }
+                    AccountStatus.INACTIVE -> {
+                        return Result.success(
+                            WorkspaceAccessState.Inactive(
+                                registration = registration,
+                                schoolName = schoolNameLabel
+                            )
+                        )
+                    }
+                    AccountStatus.APPROVED -> {
+                        val centralOwnerId = registration.ownerId.ifBlank { directory?.ownerId.orEmpty() }
+                        val approvedRole = registration.staffRole
+                        val profile = ensureApprovedStaffProfile(
+                            uid = uid,
+                            ownerId = centralOwnerId,
+                            role = approvedRole,
+                            displayName = registration.fullName.ifBlank { currentUserName() },
+                            email = registration.email.ifBlank { email },
+                            designation = registration.designation.ifBlank { approvedRole.hindiLabel },
+                            mobileNumber = registration.mobileNumber,
+                            employeeId = registration.employeeId,
+                            assignedClass = registration.classTeacherClass.ifBlank { registration.assignedClasses.firstOrNull().orEmpty() },
+                            assignedSection = registration.classTeacherSection.ifBlank { registration.assignedSections.firstOrNull().orEmpty() },
+                            assignedClasses = registration.assignedClasses,
+                            assignedSections = registration.assignedSections,
+                            assignedSubjects = registration.assignedSubjects,
+                            responsibilities = registration.responsibilities,
+                            canMarkAttendance = registration.canMarkAttendance,
+                            canAccessStudents = registration.canAccessStudents
+                        )
+                        return Result.success(
+                            WorkspaceAccessState.Approved(
+                                centralOwnerId = centralOwnerId,
+                                role = approvedRole,
+                                profile = profile
+                            )
+                        )
+                    }
                 }
             }
 
-            // Check if Admin pre-registered this user by Email in `registered_users` (Zero-UID onboarding)
-            val matchedRegisteredUser = if (!isBootstrapPrincipal()) {
-                userRegistrationRepository.findRegisteredUserByVerifiedEmail(currentUserEmail())
-                    ?.takeIf { it.active }
-            } else null
-
-            // Check if a Principal already authorized this UID in their school_settings
-            val matchingSettings = db.collection("school_settings")
-                .whereArrayContains("authorizedUids", uid)
-                .get()
-                .await()
-                .toObjects(SchoolSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                .firstOrNull { it.ownerId != uid }
-
-            val role: StaffRole
-            val ownerId: String
-            val designation: String
-            val generatedStaffUniqueId: String
-            val resolvedName: String
-            val resolvedMobile: String
-            val resolvedClass: String
-            val resolvedSection: String
-
-            if (matchedRegisteredUser != null && !isBootstrapPrincipal()) {
-                role = matchedRegisteredUser.staffRole
-                ownerId = matchedRegisteredUser.ownerId
-                designation = matchedRegisteredUser.designation.ifBlank { role.hindiLabel }
-                generatedStaffUniqueId = matchedRegisteredUser.userId
-                resolvedName = matchedRegisteredUser.fullName.ifBlank { currentUserName() }
-                resolvedMobile = matchedRegisteredUser.mobileNumber
-                resolvedClass = matchedRegisteredUser.assignedClass
-                resolvedSection = matchedRegisteredUser.assignedSection
+            // 4) CASE C: Check Admin pre-registered user in `registered_users` (Zero-UID onboarding)
+            val matchedRegisteredUser = userRegistrationRepository
+                .findRegisteredUserByVerifiedEmail(email)
+            if (matchedRegisteredUser != null) {
+                if (!matchedRegisteredUser.active) {
+                    return Result.success(
+                        WorkspaceAccessState.Inactive(
+                            registration = null,
+                            schoolName = schoolNameLabel
+                        )
+                    )
+                }
                 userRegistrationRepository.linkAuthUidIfNeeded(matchedRegisteredUser, uid)
-            } else if (matchingSettings != null && !isBootstrapPrincipal()) {
-                val assigned = StaffRole.safeValueOf(matchingSettings.roleByUid[uid])
-                role = if (assigned == StaffRole.PRINCIPAL) StaffRole.TEACHER else assigned
-                ownerId = matchingSettings.ownerId
-                designation = role.hindiLabel
-                generatedStaffUniqueId = StaffProfile.generateUniqueId(role, uid)
-                resolvedName = currentUserName()
-                resolvedMobile = ""
-                resolvedClass = ""
-                resolvedSection = ""
-            } else {
-                role = StaffRole.PRINCIPAL
-                ownerId = uid
-                designation = "प्राचार्य / एडमिन (Principal)"
-                generatedStaffUniqueId = StaffProfile.generateUniqueId(role, uid)
-                resolvedName = currentUserName()
-                resolvedMobile = ""
-                resolvedClass = ""
-                resolvedSection = ""
-                ensureSettingsDocExists(uid)
+                val targetOwner = directory?.ownerId?.ifBlank { matchedRegisteredUser.ownerId }
+                    ?: matchedRegisteredUser.ownerId
+                val profile = ensureApprovedStaffProfile(
+                    uid = uid,
+                    ownerId = targetOwner,
+                    role = matchedRegisteredUser.staffRole,
+                    displayName = matchedRegisteredUser.fullName.ifBlank { currentUserName() },
+                    email = email,
+                    designation = matchedRegisteredUser.designation.ifBlank { matchedRegisteredUser.staffRole.hindiLabel },
+                    staffUniqueIdOverride = matchedRegisteredUser.userId,
+                    mobileNumber = matchedRegisteredUser.mobileNumber,
+                    assignedClass = matchedRegisteredUser.assignedClass,
+                    assignedSection = matchedRegisteredUser.assignedSection
+                )
+                return Result.success(
+                    WorkspaceAccessState.Approved(
+                        centralOwnerId = targetOwner,
+                        role = matchedRegisteredUser.staffRole,
+                        profile = profile
+                    )
+                )
             }
 
-            val profileMap = buildMap<String, Any> {
-                put("userId", uid)
-                put("ownerId", ownerId)
-                put("staffUniqueId", generatedStaffUniqueId)
-                put("displayName", resolvedName)
-                put("email", currentUserEmail())
-                put("role", role.name)
-                put("designation", designation)
-                put("assignedClass", resolvedClass)
-                put("assignedSection", resolvedSection)
-                if (resolvedMobile.isNotBlank()) put("mobileNumber", resolvedMobile)
-                put("createdAt", FieldValue.serverTimestamp())
-                put("updatedAt", FieldValue.serverTimestamp())
+            // 5) CASE D: Check existing central school_settings authorization (UID or verified email)
+            val centralOwnerId = directory?.ownerId.orEmpty()
+            val centralSettings = if (centralOwnerId.isNotBlank()) {
+                runCatching {
+                    db.collection("school_settings").document(centralOwnerId).get().await()
+                        .toObject(SchoolSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull()
+            } else {
+                // Legacy discovery if directory not yet created: find any school_settings authorizing this user
+                val byUid = runCatching {
+                    db.collection("school_settings")
+                        .whereArrayContains("authorizedUids", uid)
+                        .get().await()
+                        .toObjects(SchoolSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.getOrNull().orEmpty()
+                val byEmail = if (email.isNotBlank()) {
+                    runCatching {
+                        db.collection("school_settings")
+                            .whereArrayContains("authorizedEmails", email)
+                            .get().await()
+                            .toObjects(SchoolSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull().orEmpty()
+                } else emptyList()
+                (byUid + byEmail).firstOrNull { it.ownerId != uid }
+                    ?: byUid.firstOrNull { it.ownerId == uid }
             }
-            db.collection("staff_profiles").document(uid).set(profileMap).await()
-            val saved = db.collection("staff_profiles").document(uid).get().await()
-                .toObject(StaffProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                ?: StaffProfile(
-                    id = uid,
-                    userId = uid,
-                    ownerId = ownerId,
-                    staffUniqueId = generatedStaffUniqueId,
-                    displayName = resolvedName,
-                    email = currentUserEmail(),
-                    role = role.name,
-                    designation = designation,
-                    assignedClass = resolvedClass,
-                    assignedSection = resolvedSection,
-                    mobileNumber = resolvedMobile
+
+            if (centralSettings != null) {
+                val isOwner = centralSettings.ownerId == uid
+                val isUidAuthorized = uid in centralSettings.authorizedUids
+                val isEmailAuthorized = email.isNotBlank() &&
+                    centralSettings.authorizedEmails.any { it.equals(email, ignoreCase = true) }
+
+                if (isOwner || isUidAuthorized || isEmailAuthorized) {
+                    val existingProfile = runCatching {
+                        db.collection("staff_profiles").document(uid).get().await()
+                            .toObject(StaffProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull()
+
+                    // Respect INACTIVE / REJECTED status on existing staff profile
+                    if (existingProfile != null && existingProfile.ownerId == centralSettings.ownerId) {
+                        when (existingProfile.resolvedAccountStatus) {
+                            AccountStatus.INACTIVE -> return Result.success(
+                                WorkspaceAccessState.Inactive(null, schoolNameLabel)
+                            )
+                            AccountStatus.REJECTED -> return Result.success(
+                                WorkspaceAccessState.Inactive(null, schoolNameLabel)
+                            )
+                            else -> Unit
+                        }
+                    }
+
+                    val resolvedRole = when {
+                        isOwner -> StaffRole.PRINCIPAL
+                        !centralSettings.roleByUid[uid].isNullOrBlank() ->
+                            StaffRole.safeValueOf(centralSettings.roleByUid[uid])
+                        email.isNotBlank() && !centralSettings.roleByEmail[email].isNullOrBlank() ->
+                            StaffRole.safeValueOf(centralSettings.roleByEmail[email])
+                        existingProfile != null && existingProfile.ownerId == centralSettings.ownerId ->
+                            StaffRole.safeValueOf(existingProfile.role)
+                        else -> StaffRole.TEACHER
+                    }
+
+                    // If owner of an existing school_settings and directory wasn't published yet, publish it
+                    if (isOwner && directory == null) {
+                        publishPrimarySchoolDirectoryIfNeeded(
+                            ownerId = uid,
+                            schoolName = centralSettings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                            academicSession = centralSettings.academicSession.ifBlank { "2026-27" },
+                            schoolId = centralSettings.schoolId.ifBlank { DEFAULT_SCHOOL_ID }
+                        )
+                    }
+
+                    val profile = ensureApprovedStaffProfile(
+                        uid = uid,
+                        ownerId = centralSettings.ownerId,
+                        role = resolvedRole,
+                        displayName = existingProfile?.displayName?.ifBlank { currentUserName() } ?: currentUserName(),
+                        email = email,
+                        designation = existingProfile?.designation?.ifBlank { resolvedRole.hindiLabel } ?: resolvedRole.hindiLabel,
+                        existingProfile = existingProfile?.takeIf { it.ownerId == centralSettings.ownerId }
+                    )
+                    return Result.success(
+                        WorkspaceAccessState.Approved(
+                            centralOwnerId = centralSettings.ownerId,
+                            role = resolvedRole,
+                            profile = profile
+                        )
+                    )
+                }
+            }
+
+            // 6) CASE E: Unrecognized new user -> NEVER make Principal & NEVER create a separate school!
+            // Route strictly to Teacher Self-Registration (default role=TEACHER, status=PENDING_APPROVAL).
+            Result.success(
+                WorkspaceAccessState.NeedsSelfRegistration(
+                    centralSchoolOwnerId = centralOwnerId,
+                    schoolName = schoolNameLabel,
+                    schoolNameEn = schoolNameEnLabel,
+                    academicSession = academicSessionLabel
                 )
-            Result.success(saved)
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, profilePath)
+            handleFirestoreError(e, OperationType.GET, "staff_profiles/$uid")
             Result.failure(e)
         }
+    }
+
+    /**
+     * Backward-compatible wrapper retained for legacy callers; strictly delegates to
+     * [resolveWorkspaceAccessState] and NEVER auto-creates a Principal profile.
+     */
+    suspend fun ensureWorkspaceInitialized(): Result<StaffProfile> {
+        return resolveWorkspaceAccessState().mapCatching { state ->
+            when (state) {
+                is WorkspaceAccessState.Approved -> state.profile
+                else -> throw IllegalStateException("खाता अनुमोदन लंबित है। (Account approval required.)")
+            }
+        }
+    }
+
+    private suspend fun publishPrimarySchoolDirectoryIfNeeded(
+        ownerId: String,
+        schoolName: String,
+        academicSession: String,
+        schoolId: String
+    ) {
+        val docRef = db.collection(TeacherApprovalRepository.COLLECTION_SCHOOL_DIRECTORY)
+            .document(TeacherApprovalRepository.PRIMARY_SCHOOL_DOC_ID)
+        val existing = runCatching { docRef.get().await() }.getOrNull()
+        if (existing != null && existing.exists()) {
+            val existingOwner = existing.getString("ownerId").orEmpty()
+            if (existingOwner.isNotBlank() && existingOwner != ownerId) {
+                return // Preserve existing central school pointer!
+            }
+        }
+        val payload = mapOf(
+            "schoolId" to schoolId.ifBlank { DEFAULT_SCHOOL_ID }.take(80),
+            "ownerId" to ownerId,
+            "schoolName" to schoolName.ifBlank { SCHOOL_FULL_NAME_HI }.take(180),
+            "schoolNameEn" to SCHOOL_FULL_NAME_EN.take(180),
+            "academicSession" to academicSession.ifBlank { "2026-27" }.take(30),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        runCatching { docRef.set(payload).await() }
+    }
+
+    private suspend fun ensureApprovedStaffProfile(
+        uid: String,
+        ownerId: String,
+        role: StaffRole,
+        displayName: String,
+        email: String,
+        designation: String,
+        staffUniqueIdOverride: String = "",
+        mobileNumber: String = "",
+        employeeId: String = "",
+        assignedClass: String = "",
+        assignedSection: String = "",
+        assignedClasses: List<String> = emptyList(),
+        assignedSections: List<String> = emptyList(),
+        assignedSubjects: List<String> = emptyList(),
+        responsibilities: String = "",
+        canMarkAttendance: Boolean = true,
+        canAccessStudents: Boolean = true,
+        existingProfile: StaffProfile? = null
+    ): StaffProfile {
+        val docRef = db.collection("staff_profiles").document(uid)
+        val loaded = existingProfile ?: runCatching {
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                snap.toObject(StaffProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            } else null
+        }.getOrNull()
+
+        val uniqueId = staffUniqueIdOverride.ifBlank {
+            loaded?.staffUniqueId?.ifBlank { StaffProfile.generateUniqueId(role, uid) }
+                ?: StaffProfile.generateUniqueId(role, uid)
+        }
+
+        if (loaded != null && loaded.ownerId == ownerId) {
+            if (loaded.staffUniqueId.isBlank()) {
+                runCatching {
+                    docRef.update(
+                        mapOf(
+                            "staffUniqueId" to uniqueId,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            return loaded.copy(
+                staffUniqueId = uniqueId,
+                role = role.name,
+                assignedClasses = loaded.assignedClasses.ifEmpty { assignedClasses },
+                assignedSections = loaded.assignedSections.ifEmpty { assignedSections },
+                assignedSubjects = loaded.assignedSubjects.ifEmpty { assignedSubjects },
+                responsibilities = loaded.responsibilities.ifBlank { responsibilities },
+                employeeId = loaded.employeeId.ifBlank { employeeId },
+                canMarkAttendance = loaded.canMarkAttendance && canMarkAttendance,
+                canAccessStudents = loaded.canAccessStudents && canAccessStudents
+            )
+        }
+
+        val profileMap = buildMap<String, Any> {
+            put("userId", uid)
+            put("ownerId", ownerId)
+            put("staffUniqueId", uniqueId)
+            put("displayName", displayName.trim().ifBlank { "Staff" }.take(100))
+            put("email", email.trim().lowercase().take(150))
+            put("role", role.name)
+            put("designation", designation.trim().ifBlank { role.hindiLabel }.take(80))
+            put("assignedClass", assignedClass.trim().take(20))
+            put("assignedSection", assignedSection.trim().take(10))
+            put("mobileNumber", mobileNumber.trim().take(20))
+            put("accountStatus", AccountStatus.APPROVED.name)
+            put("employeeId", employeeId.trim().take(40))
+            put("assignedClasses", assignedClasses)
+            put("assignedSections", assignedSections)
+            put("assignedSubjects", assignedSubjects)
+            put("responsibilities", responsibilities.trim().take(250))
+            put("canMarkAttendance", canMarkAttendance)
+            put("canAccessStudents", canAccessStudents)
+            put("createdAt", FieldValue.serverTimestamp())
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
+        runCatching { docRef.set(profileMap).await() }
+        return StaffProfile(
+            id = uid,
+            userId = uid,
+            ownerId = ownerId,
+            staffUniqueId = uniqueId,
+            displayName = displayName.trim().ifBlank { "Staff" },
+            email = email.trim().lowercase(),
+            role = role.name,
+            designation = designation.trim().ifBlank { role.hindiLabel },
+            assignedClass = assignedClass.trim(),
+            assignedSection = assignedSection.trim(),
+            mobileNumber = mobileNumber.trim(),
+            accountStatus = AccountStatus.APPROVED.name,
+            employeeId = employeeId.trim(),
+            assignedClasses = assignedClasses,
+            assignedSections = assignedSections,
+            assignedSubjects = assignedSubjects,
+            responsibilities = responsibilities.trim(),
+            canMarkAttendance = canMarkAttendance,
+            canAccessStudents = canAccessStudents
+        )
     }
 
     private suspend fun ensureSettingsDocExists(ownerId: String) {
@@ -224,6 +523,8 @@ class SchoolRepository(
                 "authorizedUids" to listOf(ownerId),
                 "schoolName" to SCHOOL_FULL_NAME_HI,
                 "academicSession" to "2026-27",
+                "schoolId" to DEFAULT_SCHOOL_ID,
+                "adminNotificationEmails" to emptyList<String>(),
                 "teacherCanAddStudent" to true,
                 "teacherCanDeleteStudent" to false,
                 "teacherCanEditBasicInfo" to true,
@@ -361,13 +662,42 @@ class SchoolRepository(
         )
     }
 
-    fun observeLocationCheckIns(userId: String): Flow<List<LocationCheckIn>> = flow {
+    fun observeSchoolSettingsForOwner(userId: String, schoolOwnerId: String): Flow<SchoolSettings?> = flow {
         val uid = requireUserId()
         require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim()
+        if (targetOwner.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "school_settings/$targetOwner"
+        emitAll(
+            db.collection("school_settings")
+                .document(targetOwner)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(
+                            SchoolSettings::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.GET, path, uid)
+                    emit(null)
+                }
+        )
+    }
+
+    fun observeLocationCheckIns(userId: String, schoolOwnerId: String = ""): Flow<List<LocationCheckIn>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
         val path = "location_checkins"
         emitAll(
             db.collection(path)
-                .whereArrayContains("authorizedUids", uid)
+                .whereEqualTo("ownerId", targetOwner)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -377,18 +707,19 @@ class SchoolRepository(
                 }
                 .catch { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, path, uid)
-                    throw error
+                    emit(emptyList())
                 }
         )
     }
 
-    fun observeBusRoutes(userId: String): Flow<List<BusRoute>> = flow {
+    fun observeBusRoutes(userId: String, schoolOwnerId: String = ""): Flow<List<BusRoute>> = flow {
         val uid = requireUserId()
         require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
         val path = "bus_routes"
         emitAll(
             db.collection(path)
-                .whereArrayContains("authorizedUids", uid)
+                .whereEqualTo("ownerId", targetOwner)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -398,18 +729,19 @@ class SchoolRepository(
                 }
                 .catch { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, path, uid)
-                    throw error
+                    emit(emptyList())
                 }
         )
     }
 
-    fun observeTransportAttendance(userId: String): Flow<List<TransportAttendanceRecord>> = flow {
+    fun observeTransportAttendance(userId: String, schoolOwnerId: String = ""): Flow<List<TransportAttendanceRecord>> = flow {
         val uid = requireUserId()
         require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
         val path = "transport_attendance"
         emitAll(
             db.collection(path)
-                .whereArrayContains("authorizedUids", uid)
+                .whereEqualTo("ownerId", targetOwner)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -419,18 +751,19 @@ class SchoolRepository(
                 }
                 .catch { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, path, uid)
-                    throw error
+                    emit(emptyList())
                 }
         )
     }
 
-    fun observeBusLiveLocations(userId: String): Flow<List<BusLiveLocation>> = flow {
+    fun observeBusLiveLocations(userId: String, schoolOwnerId: String = ""): Flow<List<BusLiveLocation>> = flow {
         val uid = requireUserId()
         require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
         val path = "bus_live_locations"
         emitAll(
             db.collection(path)
-                .whereArrayContains("authorizedUids", uid)
+                .whereEqualTo("ownerId", targetOwner)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -440,7 +773,7 @@ class SchoolRepository(
                 }
                 .catch { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, path, uid)
-                    throw error
+                    emit(emptyList())
                 }
         )
     }
@@ -635,13 +968,20 @@ class SchoolRepository(
     ): Result<AttendanceRecord?> =
         attendanceRepository.getAttendanceForClassAndDate(ownerId, dateIso, className, section)
 
-    fun observeDocuments(userId: String): Flow<List<StudentDocument>> = flow {
+    fun observeStudentsForSchool(userId: String, schoolOwnerId: String): Flow<List<Student>> =
+        studentRepository.observeStudentsForSchool(userId, schoolOwnerId)
+
+    fun observeAttendanceForSchool(userId: String, schoolOwnerId: String): Flow<List<AttendanceRecord>> =
+        attendanceRepository.observeAttendanceForSchool(userId, schoolOwnerId)
+
+    fun observeDocuments(userId: String, schoolOwnerId: String = ""): Flow<List<StudentDocument>> = flow {
         val uid = requireUserId()
         require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
         val path = "student_documents"
         emitAll(
             db.collection(path)
-                .whereArrayContains("authorizedUids", uid)
+                .whereEqualTo("ownerId", targetOwner)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -651,7 +991,7 @@ class SchoolRepository(
                 }
                 .catch { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, path, uid)
-                    throw error
+                    emit(emptyList())
                 }
         )
     }

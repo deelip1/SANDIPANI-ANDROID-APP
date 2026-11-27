@@ -26,6 +26,7 @@ import com.example.data.model.StaffRole
 import com.example.data.model.Student
 import com.example.data.model.StudentDocument
 import com.example.data.model.TransportAttendanceRecord
+import com.example.data.model.WorkspaceAccessState
 import com.example.data.repository.FirestoreStudentRepository
 import com.example.data.repository.PrincipalAttendanceAggregator
 import com.example.data.repository.SchoolRepository
@@ -43,6 +44,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -96,6 +98,17 @@ class SchoolViewModel(
 
     private val _initializedProfile = MutableStateFlow<StaffProfile?>(null)
 
+    private val _workspaceAccessState = MutableStateFlow<WorkspaceAccessState>(WorkspaceAccessState.Loading)
+    val workspaceAccessState: StateFlow<WorkspaceAccessState> = _workspaceAccessState.asStateFlow()
+
+    /**
+     * Authoritative central school ownerId — ONLY populated once [workspaceAccessState] resolves
+     * to [WorkspaceAccessState.Approved]. Pending/Rejected/Unregistered users get `null`, ensuring
+     * ZERO school data streams are ever attached for unapproved users.
+     */
+    private val _centralSchoolOwnerId = MutableStateFlow<String?>(null)
+    val centralSchoolOwnerId: StateFlow<String?> = _centralSchoolOwnerId.asStateFlow()
+
     private val _roleAccessNotice = MutableStateFlow<String?>(null)
     val roleAccessNotice: StateFlow<String?> = _roleAccessNotice.asStateFlow()
 
@@ -126,49 +139,70 @@ class SchoolViewModel(
         initializeWorkspace()
     }
 
+    fun refreshWorkspaceAccess() {
+        initializeWorkspace()
+    }
+
     fun initializeWorkspace() {
         viewModelScope.launch {
             _isBusy.value = true
-            var resolvedOwnerId = currentUserId
-            val result = withTimeoutOrNull(4_000L) {
-                repository.ensureWorkspaceInitialized()
+            val result = withTimeoutOrNull(8_000L) {
+                repository.resolveWorkspaceAccessState()
             }
             if (result == null) {
-                Log.w(TAG, "Workspace init timed out; proceeding with live Firestore listeners")
+                Log.w(TAG, "Workspace access resolution timed out")
+                _statusMessage.value = "नेटवर्क धीमा है — कृपया पुनः प्रयास करें। (Network slow, please retry.)"
             } else {
-                result.onSuccess { profile ->
-                    _initializedProfile.value = profile
-                    resolvedOwnerId = profile.ownerId.ifBlank { currentUserId }
-                    applyLoginPortalChoiceInternal(
-                        authoritativeRole = StaffRole.safeValueOf(profile.role),
-                        portal = initialPortal
-                    )
+                result.onSuccess { accessState ->
+                    _workspaceAccessState.value = accessState
+                    when (accessState) {
+                        is WorkspaceAccessState.Approved -> {
+                            _centralSchoolOwnerId.value = accessState.centralOwnerId
+                            _initializedProfile.value = accessState.profile
+                            applyLoginPortalChoiceInternal(
+                                authoritativeRole = accessState.role,
+                                portal = initialPortal
+                            )
+                            // Optional secondary ID+password verification for pre-registered users
+                            val creds = initialCredentials
+                            if (creds != null && creds.identifier.isNotBlank() && creds.password.isNotEmpty()) {
+                                val verifyResult = withTimeoutOrNull(5_000L) {
+                                    repository.verifyRegisteredUserCredentials(
+                                        ownerId = accessState.centralOwnerId,
+                                        identifier = creds.identifier,
+                                        plainPassword = creds.password
+                                    )
+                                }
+                                verifyResult?.onSuccess { regUser ->
+                                    _activeRegisteredSession.value = regUser
+                                    val regRole = regUser.staffRole
+                                    if (!regRole.isAdminOrPrincipal) {
+                                        _previewRoleOverride.value = regRole
+                                    } else {
+                                        _previewRoleOverride.value = null
+                                    }
+                                    _roleAccessNotice.value = null
+                                    _statusMessage.value = "सत्यापित लॉगिन सफल: ${regUser.fullName} (${regUser.userId} • ${regRole.hindiLabel})"
+                                }?.onFailure { err ->
+                                    _roleAccessNotice.value = err.localizedMessage ?: "यूज़र ID / ईमेल या पासवर्ड सत्यापन विफल।"
+                                    _statusMessage.value = err.localizedMessage ?: "यूज़र ID / ईमेल या पासवर्ड सत्यापन विफल।"
+                                }
+                            }
+                        }
+
+                        is WorkspaceAccessState.NeedsSelfRegistration,
+                        is WorkspaceAccessState.PendingApproval,
+                        is WorkspaceAccessState.Rejected,
+                        is WorkspaceAccessState.Inactive,
+                        WorkspaceAccessState.Loading -> {
+                            // Strictly clear central school access so ZERO school data is loaded
+                            _centralSchoolOwnerId.value = null
+                            _initializedProfile.value = null
+                            _previewRoleOverride.value = null
+                        }
+                    }
                 }.onFailure { err ->
                     _statusMessage.value = "वर्कस्पेस सेटअप त्रुटि: ${err.localizedMessage ?: "अज्ञात त्रुटि"}"
-                }
-            }
-            val creds = initialCredentials
-            if (creds != null && creds.identifier.isNotBlank() && creds.password.isNotEmpty()) {
-                val verifyResult = withTimeoutOrNull(5_000L) {
-                    repository.verifyRegisteredUserCredentials(
-                        ownerId = resolvedOwnerId,
-                        identifier = creds.identifier,
-                        plainPassword = creds.password
-                    )
-                }
-                verifyResult?.onSuccess { regUser ->
-                    _activeRegisteredSession.value = regUser
-                    val regRole = regUser.staffRole
-                    if (!regRole.isAdminOrPrincipal) {
-                        _previewRoleOverride.value = regRole
-                    } else {
-                        _previewRoleOverride.value = null
-                    }
-                    _roleAccessNotice.value = null
-                    _statusMessage.value = "सत्यापित लॉगिन सफल: ${regUser.fullName} (${regUser.userId} • ${regRole.hindiLabel})"
-                }?.onFailure { err ->
-                    _roleAccessNotice.value = err.localizedMessage ?: "यूज़र ID / ईमेल या पासवर्ड सत्यापन विफल।"
-                    _statusMessage.value = err.localizedMessage ?: "यूज़र ID / ईमेल या पासवर्ड सत्यापन विफल।"
                 }
             }
             _workspaceReady.value = true
@@ -200,78 +234,155 @@ class SchoolViewModel(
         _roleAccessNotice.value = null
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val staffProfileState: StateFlow<UiState<StaffProfile?>> =
-        repository.observeStaffProfile(currentUserId)
-            .map<StaffProfile?, UiState<StaffProfile?>> { UiState.Success(it) }
-            .catch { emit(handleStreamError("staffProfile", it)) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
-
-    val settingsState: StateFlow<UiState<SchoolSettings>> =
-        repository.observeSchoolSettings(currentUserId)
-            .map<SchoolSettings?, UiState<SchoolSettings>> {
-                UiState.Success(it ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId)))
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<StaffProfile?>>(UiState.Success(null))
+                } else {
+                    repository.observeStaffProfile(currentUserId)
+                        .map<StaffProfile?, UiState<StaffProfile?>> { UiState.Success(it) }
+                        .catch { emit(handleStreamError("staffProfile", it)) }
+                }
             }
-            .catch { emit(handleStreamError("settings", it)) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val settingsState: StateFlow<UiState<SchoolSettings>> =
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<SchoolSettings>>(UiState.Loading)
+                } else {
+                    repository.observeSchoolSettingsForOwner(currentUserId, ownerId)
+                        .map<SchoolSettings?, UiState<SchoolSettings>> { loaded ->
+                            if (loaded != null) {
+                                UiState.Success(loaded)
+                            } else {
+                                // Safe read-only placeholder preserving central ownerId (NEVER currentUserId!)
+                                UiState.Success(SchoolSettings(ownerId = ownerId))
+                            }
+                        }
+                        .catch { emit(handleStreamError("settings", it)) }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val studentsState: StateFlow<UiState<List<Student>>> =
-        repository.observeStudents(currentUserId)
-            .map<List<Student>, UiState<List<Student>>> { UiState.Success(it) }
-            .catch { emit(handleStreamError("students", it)) }
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<List<Student>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeStudentsForSchool(currentUserId, ownerId)
+                        .map<List<Student>, UiState<List<Student>>> { UiState.Success(it) }
+                        .catch { emit(handleStreamError("students", it)) }
+                }
+            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val attendanceState: StateFlow<UiState<List<AttendanceRecord>>> =
-        repository.observeAttendanceRecords(currentUserId)
-            .map<List<AttendanceRecord>, UiState<List<AttendanceRecord>>> { UiState.Success(it) }
-            .catch { emit(handleStreamError("attendance", it)) }
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<List<AttendanceRecord>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeAttendanceForSchool(currentUserId, ownerId)
+                        .map<List<AttendanceRecord>, UiState<List<AttendanceRecord>>> { UiState.Success(it) }
+                        .catch { emit(handleStreamError("attendance", it)) }
+                }
+            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val documentsState: StateFlow<UiState<List<StudentDocument>>> =
-        repository.observeDocuments(currentUserId)
-            .map<List<StudentDocument>, UiState<List<StudentDocument>>> { UiState.Success(it) }
-            .catch { emit(handleStreamError("documents", it)) }
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<List<StudentDocument>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeDocuments(currentUserId, ownerId)
+                        .map<List<StudentDocument>, UiState<List<StudentDocument>>> { UiState.Success(it) }
+                        .catch { emit(handleStreamError("documents", it)) }
+                }
+            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val locationCheckInsState: StateFlow<UiState<List<LocationCheckIn>>> =
-        repository.observeLocationCheckIns(currentUserId)
-            .map<List<LocationCheckIn>, UiState<List<LocationCheckIn>>> { UiState.Success(it) }
-            .catch { emit(handleStreamError("location_checkins", it)) }
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<List<LocationCheckIn>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeLocationCheckIns(currentUserId, ownerId)
+                        .map<List<LocationCheckIn>, UiState<List<LocationCheckIn>>> { UiState.Success(it) }
+                        .catch { emit(handleStreamError("location_checkins", it)) }
+                }
+            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val busRoutesState: StateFlow<UiState<List<BusRoute>>> =
-        repository.observeBusRoutes(currentUserId)
-            .map<List<BusRoute>, UiState<List<BusRoute>>> { UiState.Success(it) }
-            .catch { emit(handleStreamError("bus_routes", it)) }
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<List<BusRoute>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeBusRoutes(currentUserId, ownerId)
+                        .map<List<BusRoute>, UiState<List<BusRoute>>> { UiState.Success(it) }
+                        .catch { emit(handleStreamError("bus_routes", it)) }
+                }
+            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val transportAttendanceState: StateFlow<UiState<List<TransportAttendanceRecord>>> =
-        repository.observeTransportAttendance(currentUserId)
-            .map<List<TransportAttendanceRecord>, UiState<List<TransportAttendanceRecord>>> { UiState.Success(it) }
-            .catch { emit(handleStreamError("transport_attendance", it)) }
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<List<TransportAttendanceRecord>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeTransportAttendance(currentUserId, ownerId)
+                        .map<List<TransportAttendanceRecord>, UiState<List<TransportAttendanceRecord>>> { UiState.Success(it) }
+                        .catch { emit(handleStreamError("transport_attendance", it)) }
+                }
+            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     val busLiveLocationsState: StateFlow<UiState<List<BusLiveLocation>>> =
-        repository.observeBusLiveLocations(currentUserId)
-            .map<List<BusLiveLocation>, UiState<List<BusLiveLocation>>> { UiState.Success(it) }
-            .catch { emit(handleStreamError("bus_live_locations", it)) }
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<List<BusLiveLocation>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeBusLiveLocations(currentUserId, ownerId)
+                        .map<List<BusLiveLocation>, UiState<List<BusLiveLocation>>> { UiState.Success(it) }
+                        .catch { emit(handleStreamError("bus_live_locations", it)) }
+                }
+            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val schoolStaffState: StateFlow<List<StaffProfile>> =
-        settingsState
-            .map { ((it as? UiState.Success)?.data?.ownerId).orEmpty().ifBlank { currentUserId } }
+        _centralSchoolOwnerId
             .flatMapLatest { ownerId ->
-                repository.observeSchoolStaffProfiles(currentUserId, ownerId)
+                if (ownerId.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeSchoolStaffProfiles(currentUserId, ownerId)
             }
             .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val registeredUsersState: StateFlow<List<RegisteredUser>> =
-        settingsState
-            .map { ((it as? UiState.Success)?.data?.ownerId).orEmpty().ifBlank { currentUserId } }
+        _centralSchoolOwnerId
             .flatMapLatest { ownerId ->
-                repository.observeRegisteredUsers(currentUserId, ownerId)
+                if (ownerId.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeRegisteredUsers(currentUserId, ownerId)
             }
             .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
@@ -291,18 +402,20 @@ class SchoolViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val currentStaffRole: StateFlow<StaffRole> = combine(
+        workspaceAccessState,
         staffProfileState,
-        _initializedProfile,
         settingsState
-    ) { profState, initProf, setState ->
-        val profile = (profState as? UiState.Success)?.data ?: initProf
+    ) { access, profState, setState ->
+        if (access !is WorkspaceAccessState.Approved) {
+            return@combine StaffRole.TEACHER
+        }
+        val profile = (profState as? UiState.Success)?.data ?: access.profile
         val settings = (setState as? UiState.Success)?.data
         val mappedRole = settings?.roleByUid?.get(currentUserId)?.let { StaffRole.safeValueOf(it) }
         when {
-            settings?.ownerId == currentUserId -> StaffRole.PRINCIPAL
+            access.centralOwnerId == currentUserId -> StaffRole.PRINCIPAL
             mappedRole != null -> mappedRole
-            profile != null -> StaffRole.safeValueOf(profile.role)
-            else -> StaffRole.TEACHER
+            else -> StaffRole.safeValueOf(profile.role)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), StaffRole.TEACHER)
 
@@ -314,21 +427,18 @@ class SchoolViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), StaffRole.TEACHER)
 
     val isActualPrincipal: StateFlow<Boolean> = combine(
-        currentStaffRole,
-        _initializedProfile,
-        settingsState
-    ) { role, initProf, setState ->
-        val settings = (setState as? UiState.Success)?.data
-        role.isAdminOrPrincipal ||
-            initProf?.ownerId == currentUserId ||
-            settings?.ownerId == currentUserId
+        workspaceAccessState,
+        currentStaffRole
+    ) { access, role ->
+        access is WorkspaceAccessState.Approved &&
+            (role.isAdminOrPrincipal || access.centralOwnerId == currentUserId)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), false)
 
     val effectivePermissions: StateFlow<EffectivePermissions> =
-        combine(settingsState, effectiveRole) { setState, role ->
-            val settings = (setState as? UiState.Success)?.data
-                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
-            EffectivePermissions.from(settings, role)
+        combine(settingsState, effectiveRole, staffProfileState, _initializedProfile) { setState, role, profState, initProf ->
+            val settings = (setState as? UiState.Success)?.data ?: SchoolSettings()
+            val profile = (profState as? UiState.Success)?.data ?: initProf
+            EffectivePermissions.from(settings, role, profile)
         }.stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
@@ -366,11 +476,23 @@ class SchoolViewModel(
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val overallAttendanceSummary: StateFlow<OverallAttendanceSummary> =
-        combine(studentsState, attendanceState, _selectedDateIso) { stuState, attState, dateIso ->
+        combine(
+            studentsState,
+            attendanceState,
+            transportAttendanceState,
+            _selectedDateIso
+        ) { stuState, attState, transState, dateIso ->
             val students = (stuState as? UiState.Success)?.data.orEmpty()
             val records = (attState as? UiState.Success)?.data.orEmpty()
                 .filter { it.dateIso == dateIso }
-            computeAttendanceSummary(dateIso, students, records)
+            val transRecords = (transState as? UiState.Success)?.data.orEmpty()
+                .filter { it.dateIso == dateIso }
+            com.example.util.ClassAccessAndTimetableHelper.buildMergedOverallAttendanceSummary(
+                dateIso = dateIso,
+                students = students,
+                classRecordsForDate = records,
+                transportRecordsForDate = transRecords
+            )
         }.stateIn(
             viewModelScope,
             SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),

@@ -47,6 +47,11 @@ interface AttendanceRepository {
     fun observeAttendanceRecords(userId: String): Flow<List<AttendanceRecord>>
 
     /**
+     * Streams ALL daily attendance records belonging to the shared central school ([schoolOwnerId]).
+     */
+    fun observeAttendanceForSchool(userId: String, schoolOwnerId: String): Flow<List<AttendanceRecord>>
+
+    /**
      * Streams daily attendance records for a specific ISO date (`yyyy-MM-dd`) in real time.
      */
     fun observeAttendanceByDate(userId: String, dateIso: String): Flow<List<AttendanceRecord>>
@@ -65,6 +70,11 @@ interface AttendanceRepository {
      * One-shot retrieval of all daily attendance records accessible to [userId].
      */
     suspend fun getAttendanceRecords(userId: String): Result<List<AttendanceRecord>>
+
+    /**
+     * One-shot retrieval of all daily attendance records in the shared central school ([schoolOwnerId]).
+     */
+    suspend fun getAttendanceForSchool(userId: String, schoolOwnerId: String): Result<List<AttendanceRecord>>
 
     /**
      * One-shot retrieval of all attendance records for a specific [dateIso] (`yyyy-MM-dd`).
@@ -187,6 +197,30 @@ class FirestoreAttendanceRepository(
         )
     }
 
+    override fun observeAttendanceForSchool(
+        userId: String,
+        schoolOwnerId: String
+    ): Flow<List<AttendanceRecord>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
+        emitAll(
+            db.collection(COLLECTION_ATTENDANCE_RECORDS)
+                .whereEqualTo("ownerId", targetOwner)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        AttendanceRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(ATTENDANCE_COMPARATOR)
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_ATTENDANCE_RECORDS, uid)
+                    throw error
+                }
+        )
+    }
+
     override fun observeAttendanceByDate(
         userId: String,
         dateIso: String
@@ -221,6 +255,31 @@ class FirestoreAttendanceRepository(
             require(uid == userId) { "Session mismatch" }
             val snapshot = db.collection(COLLECTION_ATTENDANCE_RECORDS)
                 .whereArrayContains("authorizedUids", uid)
+                .get()
+                .await()
+            val records = snapshot.toObjects(
+                AttendanceRecord::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).sortedWith(ATTENDANCE_COMPARATOR)
+            Result.success(records)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, COLLECTION_ATTENDANCE_RECORDS)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun getAttendanceForSchool(
+        userId: String,
+        schoolOwnerId: String
+    ): Result<List<AttendanceRecord>> {
+        return try {
+            val uid = requireUserId()
+            require(uid == userId) { "Session mismatch" }
+            val targetOwner = schoolOwnerId.trim().ifBlank { uid }
+            val snapshot = db.collection(COLLECTION_ATTENDANCE_RECORDS)
+                .whereEqualTo("ownerId", targetOwner)
                 .get()
                 .await()
             val records = snapshot.toObjects(
@@ -510,8 +569,12 @@ class FirestoreAttendanceRepository(
          * (`['PRINCIPAL', 'ADMIN', 'TEACHER']`).
          */
         internal fun normalizeMarkerRole(role: StaffRole): StaffRole = when (role) {
-            StaffRole.PRINCIPAL -> StaffRole.PRINCIPAL
-            StaffRole.ADMIN -> StaffRole.ADMIN
+            StaffRole.SUPER_ADMIN,
+            StaffRole.ADMIN,
+            StaffRole.PRINCIPAL,
+            StaffRole.VICE_PRINCIPAL,
+            StaffRole.TEACHER,
+            StaffRole.COMPUTER_OPERATOR -> role
             else -> StaffRole.TEACHER
         }
 

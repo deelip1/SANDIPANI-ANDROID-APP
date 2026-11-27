@@ -169,9 +169,13 @@ object PasswordSecurityHelper {
     }
 
     fun rolePrefix(role: StaffRole): String = when (role) {
+        StaffRole.SUPER_ADMIN -> "SUP"
         StaffRole.PRINCIPAL -> "PRN"
+        StaffRole.VICE_PRINCIPAL -> "VPN"
         StaffRole.ADMIN -> "ADM"
         StaffRole.TEACHER -> "TCH"
+        StaffRole.COMPUTER_OPERATOR -> "COP"
+        StaffRole.REPORT_VIEWER -> "RPV"
         StaffRole.DRIVER -> "DRV"
         StaffRole.CONDUCTOR -> "CND"
         StaffRole.STAFF -> "STF"

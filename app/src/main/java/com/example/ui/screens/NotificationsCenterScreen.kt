@@ -1,0 +1,400 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.data.model.AccountStatus
+import com.example.data.model.AppNotification
+import com.example.data.model.AppNotificationType
+import com.example.data.model.TeacherRegistration
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun NotificationsCenterScreen(
+    notifications: List<AppNotification>,
+    registrations: List<TeacherRegistration>,
+    currentUserUid: String,
+    isAdminOrPrincipal: Boolean,
+    adminNotificationEmails: List<String>,
+    onMarkRead: (AppNotification) -> Unit,
+    onMarkAllRead: () -> Unit,
+    onOpenTeacherApproval: () -> Unit,
+    onQuickApproveRegistration: (TeacherRegistration) -> Unit,
+    onQuickRejectRegistration: (TeacherRegistration) -> Unit,
+    onQuickDeleteRegistration: (TeacherRegistration) -> Unit,
+    onOpenAnnouncements: () -> Unit,
+    onBack: () -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val context = LocalContext.current
+    val dateFmt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
+    val regByUid = registrations.associateBy { it.resolvedUid }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(
+                            text = "सूचना केंद्र (Notifications)",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${notifications.count { !it.isReadBy(currentUserUid) }} अपठित (Unread)",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("notifications_back_button")) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "वापस जाएं")
+                    }
+                },
+                actions = {
+                    if (notifications.any { !it.isReadBy(currentUserUid) }) {
+                        TextButton(
+                            onClick = onMarkAllRead,
+                            modifier = Modifier.testTag("notifications_mark_all_read")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DoneAll,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "सभी पढ़े",
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    titleContentColor = MaterialTheme.colorScheme.onPrimary,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onPrimary
+                )
+            )
+        }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    FilledTonalButton(
+                        onClick = onOpenAnnouncements,
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("स्कूल सूचनाएं / अलर्ट", maxLines = 1)
+                    }
+                    if (isAdminOrPrincipal) {
+                        Button(
+                            onClick = onOpenTeacherApproval,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("शिक्षक अनुमोदन पैनल", maxLines = 1)
+                        }
+                    }
+                }
+            }
+
+            if (notifications.isEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(32.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsNone,
+                                contentDescription = null,
+                                modifier = Modifier.size(48.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "कोई नया नोटिफिकेशन नहीं है (No Notifications Yet)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "नए शिक्षक पंजीयन, स्वीकृति और खाता अपडेट यहाँ स्वतः दिखाई देंगे।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(notifications, key = { it.id }) { notif ->
+                    val isUnread = !notif.isReadBy(currentUserUid)
+                    val matchedReg = regByUid[notif.relatedRegistrationUid]
+                    val statusEnum = AccountStatus.safeValueOf(notif.approvalStatus)
+                    val badgeColor = when (statusEnum) {
+                        AccountStatus.PENDING_APPROVAL -> Color(0xFFD97706)
+                        AccountStatus.APPROVED -> Color(0xFF15803D)
+                        AccountStatus.REJECTED -> MaterialTheme.colorScheme.error
+                        AccountStatus.INACTIVE -> Color(0xFF64748B)
+                    }
+
+                    Card(
+                        onClick = { onMarkRead(notif) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isUnread) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            }
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("notification_card_${notif.id}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.NotificationsActive,
+                                        contentDescription = null,
+                                        tint = if (isUnread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = notif.title.ifBlank { notif.typeEnum.englishLabel },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = badgeColor.copy(alpha = 0.14f)
+                                ) {
+                                    Text(
+                                        text = statusEnum.englishLabel.uppercase(),
+                                        color = badgeColor,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+
+                            if (notif.applicantName.isNotBlank()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("Name: ${notif.applicantName}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                    if (notif.applicantEmail.isNotBlank()) {
+                                        Text("Email: ${notif.applicantEmail}", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    if (notif.applicantMobile.isNotBlank()) {
+                                        Text("Mobile: ${notif.applicantMobile}", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    if (notif.applicantDesignation.isNotBlank()) {
+                                        Text("Designation: ${notif.applicantDesignation}", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                    if (notif.requestedSubject.isNotBlank()) {
+                                        Text("Subject: ${notif.requestedSubject}", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+
+                            if (notif.message.isNotBlank()) {
+                                Text(
+                                    text = notif.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            val timeLabel = if (notif.createdAtMillis > 0L) {
+                                dateFmt.format(Date(notif.createdAtMillis))
+                            } else "Just now"
+                            Text(
+                                text = "दिनांक व समय: $timeLabel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            // Quick Admin/Principal actions right inside the registration notification card
+                            if (isAdminOrPrincipal && notif.typeEnum == AppNotificationType.NEW_TEACHER_REGISTRATION) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onMarkRead(notif)
+                                            onOpenTeacherApproval()
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("VIEW PROFILE", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    if (matchedReg != null && matchedReg.statusEnum == AccountStatus.PENDING_APPROVAL) {
+                                        Button(
+                                            onClick = {
+                                                onMarkRead(notif)
+                                                onQuickApproveRegistration(matchedReg)
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15803D)),
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("APPROVE", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                onMarkRead(notif)
+                                                onQuickRejectRegistration(matchedReg)
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("REJECT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                    if (matchedReg != null) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                onMarkRead(notif)
+                                                onQuickDeleteRegistration(matchedReg)
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("DELETE", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                    if (adminNotificationEmails.isNotEmpty()) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val intent = Intent(Intent.ACTION_SENDTO).apply {
+                                                    data = Uri.parse("mailto:${adminNotificationEmails.joinToString(",")}")
+                                                    putExtra(Intent.EXTRA_SUBJECT, "New Teacher Registration Pending Approval: ${notif.applicantName}")
+                                                    putExtra(
+                                                        Intent.EXTRA_TEXT,
+                                                        "New Teacher Registration Pending Approval\n\n" +
+                                                            "Name: ${notif.applicantName}\n" +
+                                                            "Email: ${notif.applicantEmail}\n" +
+                                                            "Mobile: ${notif.applicantMobile}\n" +
+                                                            "Designation: ${notif.applicantDesignation}\n" +
+                                                            "Subject: ${notif.requestedSubject}\n" +
+                                                            "Date: $timeLabel\n" +
+                                                            "Status: ${statusEnum.englishLabel}"
+                                                    )
+                                                }
+                                                runCatching { context.startActivity(intent) }
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("EMAIL", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+}

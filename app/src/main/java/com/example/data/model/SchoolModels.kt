@@ -4,11 +4,13 @@ import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
 
 const val SCHOOL_FULL_NAME_HI = "सरदार वल्लभभाई पटेल सांदीपनि विद्यालय शाजापुर"
 const val SCHOOL_FULL_NAME_EN = "Sardar Vallabhbhai Patel Sandipani Vidyalaya, Shajapur"
 const val BOOTSTRAP_PRINCIPAL_EMAIL = "jaiswaldilip8@gmail.com"
+const val DEFAULT_SCHOOL_ID = "svpsv_shajapur_primary"
 
 val SCHOOL_CLASSES = listOf(
     "Nursery", "KG-1", "KG-2",
@@ -19,10 +21,28 @@ val SCHOOL_SECTIONS = listOf("A", "B", "C", "D")
 
 val BLOOD_GROUPS = listOf("", "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-")
 
+enum class AccountStatus(val hindiLabel: String, val englishLabel: String) {
+    PENDING_APPROVAL("अनुमोदन लंबित", "Pending Approval"),
+    APPROVED("स्वीकृत / सक्रिय", "Approved"),
+    REJECTED("अस्वीकृत", "Rejected"),
+    INACTIVE("निष्क्रिय", "Inactive");
+
+    companion object {
+        fun safeValueOf(raw: String?): AccountStatus {
+            val normalized = raw?.trim()?.uppercase() ?: return PENDING_APPROVAL
+            return entries.firstOrNull { it.name == normalized } ?: PENDING_APPROVAL
+        }
+    }
+}
+
 enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
-    PRINCIPAL("प्राचार्य (Principal)", "Principal"),
+    SUPER_ADMIN("सुपर एडमिन (Super Admin)", "Super Admin"),
     ADMIN("एडमिन (Admin)", "Admin"),
+    PRINCIPAL("प्राचार्य (Principal)", "Principal"),
+    VICE_PRINCIPAL("उप-प्राचार्य (Vice Principal)", "Vice Principal"),
     TEACHER("शिक्षक (Teacher)", "Teacher"),
+    COMPUTER_OPERATOR("कंप्यूटर ऑपरेटर (Computer Operator)", "Computer Operator"),
+    REPORT_VIEWER("रिपोर्ट दर्शक (Report Viewer)", "Report Viewer"),
     STAFF("अन्य स्टाफ (Staff)", "Staff"),
     DRIVER("बस चालक (Driver)", "Driver"),
     CONDUCTOR("बस कंडक्टर (Conductor)", "Conductor"),
@@ -30,13 +50,13 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
     PARENT("अभिभावक (Parent)", "Parent");
 
     val canEditOrDeleteStudents: Boolean
-        get() = this == PRINCIPAL || this == ADMIN
+        get() = isAdminOrPrincipal
 
     val isAdminOrPrincipal: Boolean
-        get() = this == PRINCIPAL || this == ADMIN
+        get() = this == SUPER_ADMIN || this == ADMIN || this == PRINCIPAL || this == VICE_PRINCIPAL
 
     val isTeacherOrHigher: Boolean
-        get() = this == PRINCIPAL || this == ADMIN || this == TEACHER
+        get() = isAdminOrPrincipal || this == TEACHER || this == COMPUTER_OPERATOR
 
     val isTransportCrew: Boolean
         get() = this == DRIVER || this == CONDUCTOR
@@ -49,6 +69,16 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
             val normalized = raw?.trim()?.uppercase() ?: return TEACHER
             return entries.firstOrNull { it.name == normalized } ?: TEACHER
         }
+
+        val ASSIGNABLE_SCHOOL_ROLES: List<StaffRole> = listOf(
+            TEACHER,
+            COMPUTER_OPERATOR,
+            REPORT_VIEWER,
+            VICE_PRINCIPAL,
+            ADMIN,
+            PRINCIPAL,
+            SUPER_ADMIN
+        )
     }
 }
 
@@ -273,6 +303,8 @@ data class SchoolSettings(
     val roleByEmail: Map<String, String> = emptyMap(),
     val schoolName: String = SCHOOL_FULL_NAME_HI,
     val academicSession: String = "2026-27",
+    val schoolId: String = DEFAULT_SCHOOL_ID,
+    val adminNotificationEmails: List<String> = emptyList(),
     val teacherCanAddStudent: Boolean = true,
     val teacherCanDeleteStudent: Boolean = false,
     val teacherCanEditBasicInfo: Boolean = true,
@@ -334,6 +366,16 @@ data class StaffProfile(
     val dateOfBirth: String = "",
     val mobileNumber: String = "",
     val photoBase64: String = "",
+    val accountStatus: String = AccountStatus.APPROVED.name,
+    val employeeId: String = "",
+    val assignedClasses: List<String> = emptyList(),
+    val assignedSections: List<String> = emptyList(),
+    @get:PropertyName("class_ids") @PropertyName("class_ids") val classIds: List<String> = emptyList(),
+    @get:PropertyName("section_ids") @PropertyName("section_ids") val sectionIds: List<String> = emptyList(),
+    val assignedSubjects: List<String> = emptyList(),
+    val responsibilities: String = "",
+    val canMarkAttendance: Boolean = true,
+    val canAccessStudents: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -342,11 +384,18 @@ data class StaffProfile(
             generateUniqueId(StaffRole.safeValueOf(role), userId.ifBlank { id })
         }
 
+    val resolvedAccountStatus: AccountStatus
+        get() = AccountStatus.safeValueOf(accountStatus.ifBlank { AccountStatus.APPROVED.name })
+
     companion object {
         fun rolePrefix(role: StaffRole): String = when (role) {
+            StaffRole.SUPER_ADMIN -> "SUP"
             StaffRole.PRINCIPAL -> "PRN"
+            StaffRole.VICE_PRINCIPAL -> "VPN"
             StaffRole.ADMIN -> "ADM"
             StaffRole.TEACHER -> "TCH"
+            StaffRole.COMPUTER_OPERATOR -> "COP"
+            StaffRole.REPORT_VIEWER -> "RPV"
             StaffRole.DRIVER -> "DRV"
             StaffRole.CONDUCTOR -> "CND"
             StaffRole.STAFF -> "STF"
@@ -775,9 +824,16 @@ data class EffectivePermissions(
         actingAsPrincipal || docTypeName !in restrictedDocTypes
 
     companion object {
-        fun from(settings: SchoolSettings, role: StaffRole): EffectivePermissions {
+        fun from(
+            settings: SchoolSettings,
+            role: StaffRole,
+            staffProfile: StaffProfile? = null
+        ): EffectivePermissions {
             return when (role) {
-                StaffRole.PRINCIPAL, StaffRole.ADMIN -> EffectivePermissions(
+                StaffRole.SUPER_ADMIN,
+                StaffRole.ADMIN,
+                StaffRole.PRINCIPAL,
+                StaffRole.VICE_PRINCIPAL -> EffectivePermissions(
                     activeRole = role,
                     actingAsPrincipal = true,
                     canAddStudent = true,
@@ -805,31 +861,92 @@ data class EffectivePermissions(
                     isTransportOnlyUser = false
                 )
 
-                StaffRole.TEACHER -> EffectivePermissions(
-                    activeRole = StaffRole.TEACHER,
+                StaffRole.TEACHER -> {
+                    val teacherAttendanceEnabled = settings.teacherCanMarkAttendance &&
+                        (staffProfile?.canMarkAttendance ?: true)
+                    val teacherStudentsEnabled = staffProfile?.canAccessStudents ?: true
+                    EffectivePermissions(
+                        activeRole = StaffRole.TEACHER,
+                        actingAsPrincipal = false,
+                        canAddStudent = teacherStudentsEnabled && settings.teacherCanAddStudent,
+                        canDeleteStudent = teacherStudentsEnabled && settings.teacherCanDeleteStudent,
+                        canEditBasicInfo = teacherStudentsEnabled && settings.teacherCanEditBasicInfo,
+                        canEditContactAddress = teacherStudentsEnabled && settings.teacherCanEditContactAddress,
+                        canEditGovernmentIds = teacherStudentsEnabled && settings.teacherCanEditGovernmentIds,
+                        canEditAcademicTransport = teacherStudentsEnabled && settings.teacherCanEditAcademicTransport,
+                        canUploadPhotoDocs = teacherStudentsEnabled && settings.teacherCanUploadDocuments && settings.teacherCanUploadPhotoDocs,
+                        canMarkAttendance = teacherAttendanceEnabled,
+                        canExportReports = teacherStudentsEnabled && settings.teacherCanExportReports,
+                        canManagePermissions = false,
+                        canSendWhatsApp = settings.teacherCanSendWhatsApp,
+                        canTrackLocation = settings.teacherCanTrackLocation,
+                        canShareOwnLocation = settings.teacherCanTrackLocation,
+                        canViewAttendance = true,
+                        canUseAiAssistant = true,
+                        canViewDocuments = teacherStudentsEnabled && settings.teacherCanViewDocuments,
+                        canUploadDocuments = teacherStudentsEnabled && settings.teacherCanUploadDocuments,
+                        canDeleteDocuments = teacherStudentsEnabled && settings.teacherCanDeleteDocuments,
+                        restrictedDocTypes = settings.restrictedDocTypesForTeachers.toSet(),
+                        canManageBusRoutes = false,
+                        canMarkTransportAttendance = true,
+                        canAssignStudentRoutes = teacherStudentsEnabled,
+                        isTransportOnlyUser = false
+                    )
+                }
+
+                StaffRole.COMPUTER_OPERATOR -> EffectivePermissions(
+                    activeRole = StaffRole.COMPUTER_OPERATOR,
                     actingAsPrincipal = false,
-                    canAddStudent = settings.teacherCanAddStudent,
-                    canDeleteStudent = settings.teacherCanDeleteStudent,
-                    canEditBasicInfo = settings.teacherCanEditBasicInfo,
-                    canEditContactAddress = settings.teacherCanEditContactAddress,
-                    canEditGovernmentIds = settings.teacherCanEditGovernmentIds,
-                    canEditAcademicTransport = settings.teacherCanEditAcademicTransport,
-                    canUploadPhotoDocs = settings.teacherCanUploadDocuments && settings.teacherCanUploadPhotoDocs,
+                    canAddStudent = true,
+                    canDeleteStudent = false,
+                    canEditBasicInfo = true,
+                    canEditContactAddress = true,
+                    canEditGovernmentIds = true,
+                    canEditAcademicTransport = true,
+                    canUploadPhotoDocs = true,
                     canMarkAttendance = settings.teacherCanMarkAttendance,
-                    canExportReports = settings.teacherCanExportReports,
+                    canExportReports = true,
                     canManagePermissions = false,
-                    canSendWhatsApp = settings.teacherCanSendWhatsApp,
-                    canTrackLocation = settings.teacherCanTrackLocation,
-                    canShareOwnLocation = settings.teacherCanTrackLocation,
+                    canSendWhatsApp = false,
+                    canTrackLocation = false,
+                    canShareOwnLocation = false,
                     canViewAttendance = true,
                     canUseAiAssistant = true,
-                    canViewDocuments = settings.teacherCanViewDocuments,
-                    canUploadDocuments = settings.teacherCanUploadDocuments,
-                    canDeleteDocuments = settings.teacherCanDeleteDocuments,
-                    restrictedDocTypes = settings.restrictedDocTypesForTeachers.toSet(),
+                    canViewDocuments = true,
+                    canUploadDocuments = true,
+                    canDeleteDocuments = false,
+                    restrictedDocTypes = emptySet(),
                     canManageBusRoutes = false,
-                    canMarkTransportAttendance = true,
+                    canMarkTransportAttendance = false,
                     canAssignStudentRoutes = true,
+                    isTransportOnlyUser = false
+                )
+
+                StaffRole.REPORT_VIEWER -> EffectivePermissions(
+                    activeRole = StaffRole.REPORT_VIEWER,
+                    actingAsPrincipal = false,
+                    canAddStudent = false,
+                    canDeleteStudent = false,
+                    canEditBasicInfo = false,
+                    canEditContactAddress = false,
+                    canEditGovernmentIds = false,
+                    canEditAcademicTransport = false,
+                    canUploadPhotoDocs = false,
+                    canMarkAttendance = false,
+                    canExportReports = true,
+                    canManagePermissions = false,
+                    canSendWhatsApp = false,
+                    canTrackLocation = false,
+                    canShareOwnLocation = false,
+                    canViewAttendance = true,
+                    canUseAiAssistant = false,
+                    canViewDocuments = true,
+                    canUploadDocuments = false,
+                    canDeleteDocuments = false,
+                    restrictedDocTypes = emptySet(),
+                    canManageBusRoutes = false,
+                    canMarkTransportAttendance = false,
+                    canAssignStudentRoutes = false,
                     isTransportOnlyUser = false
                 )
 

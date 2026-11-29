@@ -60,16 +60,54 @@ enum class StudentImportField(
         get() = "$hindiLabel ($englishLabel)"
 }
 
+data class ParsedSpreadsheetSheet(
+    val sheetName: String,
+    val inferredClass: String?,
+    val inferredSection: String?,
+    val headers: List<String>,
+    val dataRows: List<List<String>>,
+    val autoMapping: Map<Int, StudentImportField>
+)
+
+enum class ImportCompletenessFilter(val label: String) {
+    ALL("सभी रिकॉर्ड"),
+    HAS_MOBILE("मोबाइल सहित"),
+    MISSING_INFO("अपूर्ण आईडी/मोबाइल")
+}
+
+enum class ImportBusFilter(val label: String) {
+    ALL("सभी"),
+    BUS_ONLY("बस छात्र"),
+    NON_BUS("बिना बस")
+}
+
+data class StudentImportFilterCriteria(
+    val selectedClass: String? = null,
+    val selectedSection: String? = null,
+    val selectedGender: StudentGender? = null,
+    val busFilter: ImportBusFilter = ImportBusFilter.ALL,
+    val completenessFilter: ImportCompletenessFilter = ImportCompletenessFilter.ALL,
+    val hideDuplicates: Boolean = true,
+    val searchQuery: String = ""
+)
+
+data class IndexedImportStudent(
+    val index: Int,
+    val student: Student,
+    val isDuplicate: Boolean
+)
+
 /**
  * Intermediate parsed spreadsheet rows + auto-detected column-to-field mapping so the teacher
- * can review and customize mappings before batch importing into Firestore.
+ * can review, filter class-wise, and customize mappings before batch importing into Firestore.
  */
 data class RawSpreadsheetData(
     val fileName: String,
     val isExcel: Boolean,
     val headers: List<String>,
     val dataRows: List<List<String>>,
-    val autoMapping: Map<Int, StudentImportField>
+    val autoMapping: Map<Int, StudentImportField>,
+    val sheets: List<ParsedSpreadsheetSheet> = emptyList()
 )
 
 data class ImportParseResult(
@@ -97,29 +135,259 @@ object StudentImportHelper {
         isExcel: Boolean,
         inputStream: InputStream
     ): Result<RawSpreadsheetData> = runCatching {
-        val rawRows = if (isExcel) parseXlsxRows(inputStream) else parseCsvRows(inputStream)
+        if (isExcel) {
+            val parsedSheets = parseAllXlsxSheets(inputStream)
+            if (parsedSheets.isEmpty()) {
+                error("Excel (.xlsx) फ़ाइल में कोई मान्य विद्यार्थी डेटा नहीं मिला।")
+            }
+            val primary = parsedSheets.first()
+            return@runCatching RawSpreadsheetData(
+                fileName = fileName,
+                isExcel = true,
+                headers = primary.headers,
+                dataRows = primary.dataRows,
+                autoMapping = primary.autoMapping,
+                sheets = parsedSheets
+            )
+        }
+
+        val rawRows = parseCsvRows(inputStream)
         if (rawRows.isEmpty()) {
             error("चुनी गई फ़ाइल खाली है।")
         }
 
+        val (inferredClass, inferredSection) = inferClassAndSectionFromLabel(fileName.substringBeforeLast('.'))
+        val singleSheet = buildParsedSheet(
+            sheetName = fileName.substringBeforeLast('.').ifBlank { "Sheet1" },
+            rawRows = rawRows,
+            inferredClass = inferredClass,
+            inferredSection = inferredSection
+        ) ?: error("फ़ाइल में हेडर के नीचे कोई विद्यार्थी डेटा पंक्ति नहीं मिली।")
+
+        RawSpreadsheetData(
+            fileName = fileName,
+            isExcel = false,
+            headers = singleSheet.headers,
+            dataRows = singleSheet.dataRows,
+            autoMapping = singleSheet.autoMapping,
+            sheets = listOf(singleSheet)
+        )
+    }
+
+    private fun buildParsedSheet(
+        sheetName: String,
+        rawRows: List<List<String>>,
+        inferredClass: String?,
+        inferredSection: String?
+    ): ParsedSpreadsheetSheet? {
+        if (rawRows.isEmpty()) return null
         val maxCols = rawRows.maxOfOrNull { it.size } ?: 0
         val rawHeaderRow = rawRows.first()
         val headers = (0 until maxCols).map { idx ->
             rawHeaderRow.getOrNull(idx)?.trim()?.takeIf { it.isNotEmpty() } ?: "Column ${idx + 1}"
         }
         val dataRows = rawRows.drop(1).filter { row -> row.any { it.isNotBlank() } }
-        if (dataRows.isEmpty()) {
-            error("फ़ाइल में हेडर के नीचे कोई विद्यार्थी डेटा पंक्ति नहीं मिली।")
-        }
-
-        val autoMapping = autoMapHeaders(headers)
-        RawSpreadsheetData(
-            fileName = fileName,
-            isExcel = isExcel,
+        if (dataRows.isEmpty()) return null
+        return ParsedSpreadsheetSheet(
+            sheetName = sheetName,
+            inferredClass = inferredClass,
+            inferredSection = inferredSection,
             headers = headers,
             dataRows = dataRows,
-            autoMapping = autoMapping
+            autoMapping = autoMapHeaders(headers)
         )
+    }
+
+    /**
+     * Infers (className, section) from an Excel sheet tab name or filename such as:
+     * "Class 8-A", "कक्षा 10", "7B", "Nursery", "KG-1", "12 C".
+     */
+    fun inferClassAndSectionFromLabel(label: String): Pair<String?, String?> {
+        val cleaned = label.trim()
+        if (cleaned.isBlank()) return null to null
+
+        val lower = cleaned.lowercase()
+        val specialClass = when {
+            lower.contains("nursery") || lower.contains("नर्सरी") -> "Nursery"
+            lower.contains("kg-1") || lower.contains("kg1") || lower.contains("lkg") -> "KG-1"
+            lower.contains("kg-2") || lower.contains("kg2") || lower.contains("ukg") -> "KG-2"
+            else -> null
+        }
+        if (specialClass != null) {
+            val secMatch = Regex("(?:^|[\\s_-])([A-D])$", RegexOption.IGNORE_CASE).find(cleaned)
+            val sec = secMatch?.groupValues?.getOrNull(1)?.uppercase()?.takeIf { it in SCHOOL_SECTIONS }
+            return specialClass to sec
+        }
+
+        // Match class number 1..12 with optional section letter A..D (e.g., "Class 8-A", "8B", "कक्षा 10 B")
+        val regex = Regex("(?:class|कक्षा|std|grade)?[\\s_-]*(1[0-2]|[1-9])(?:[\\s_-]*([A-D]))?(?:\\b|$)", RegexOption.IGNORE_CASE)
+        val match = regex.find(cleaned) ?: return null to null
+        val cls = match.groupValues.getOrNull(1)?.takeIf { it in SCHOOL_CLASSES }
+        val sec = match.groupValues.getOrNull(2)?.uppercase()?.takeIf { it in SCHOOL_SECTIONS }
+        return cls to sec
+    }
+
+    /**
+     * Builds students from either a single selected sheet (`selectedSheetIndex >= 0`)
+     * or merges ALL sheets in a multi-sheet class-wise workbook (`selectedSheetIndex < 0`),
+     * automatically applying each sheet's inferred class/section when rows omit Class/Section.
+     */
+    fun buildStudentsAcrossSheets(
+        raw: RawSpreadsheetData,
+        selectedSheetIndex: Int,
+        activeColumnMapping: Map<Int, StudentImportField>,
+        defaultClassName: String = "1",
+        defaultSection: String = "A"
+    ): ImportParseResult {
+        if (raw.sheets.isEmpty()) {
+            return buildStudentsWithMapping(
+                fileName = raw.fileName,
+                dataRows = raw.dataRows,
+                columnMapping = activeColumnMapping,
+                defaultClassName = defaultClassName,
+                defaultSection = defaultSection
+            )
+        }
+        if (selectedSheetIndex in raw.sheets.indices) {
+            val sheet = raw.sheets[selectedSheetIndex]
+            return buildStudentsWithMapping(
+                fileName = "${raw.fileName} (${sheet.sheetName})",
+                dataRows = sheet.dataRows,
+                columnMapping = activeColumnMapping,
+                defaultClassName = sheet.inferredClass ?: defaultClassName,
+                defaultSection = sheet.inferredSection ?: defaultSection
+            )
+        }
+
+        // Merge all sheets class-wise
+        val combinedStudents = mutableListOf<Student>()
+        val combinedWarnings = mutableListOf<String>()
+        var totalSkipped = 0
+        raw.sheets.forEachIndexed { idx, sheet ->
+            val mappingForSheet = if (idx == 0 && activeColumnMapping.isNotEmpty()) {
+                activeColumnMapping
+            } else {
+                sheet.autoMapping.ifEmpty { activeColumnMapping }
+            }
+            val res = buildStudentsWithMapping(
+                fileName = sheet.sheetName,
+                dataRows = sheet.dataRows,
+                columnMapping = mappingForSheet,
+                defaultClassName = sheet.inferredClass ?: defaultClassName,
+                defaultSection = sheet.inferredSection ?: defaultSection
+            )
+            combinedStudents.addAll(res.validStudents)
+            totalSkipped += res.skippedRowsCount
+            res.warnings.forEach { w ->
+                if (combinedWarnings.size < 10) {
+                    combinedWarnings.add("[${sheet.sheetName}] $w")
+                }
+            }
+        }
+        return ImportParseResult(
+            fileName = raw.fileName,
+            validStudents = combinedStudents,
+            skippedRowsCount = totalSkipped,
+            warnings = combinedWarnings
+        )
+    }
+
+    /**
+     * Detects indices of parsed students that already exist in Firestore [existingStudents]
+     * by matching Scholar No (when non-blank) or normalized (name + fatherName + className).
+     */
+    fun findDuplicateIndices(
+        imported: List<Student>,
+        existingStudents: List<Student>
+    ): Set<Int> {
+        if (imported.isEmpty() || existingStudents.isEmpty()) return emptySet()
+        val existingScholars = existingStudents
+            .map { it.scholarNo.trim().lowercase() }
+            .filter { it.isNotBlank() }
+            .toSet()
+        val existingNameKeys = existingStudents.map { stu ->
+            "${stu.name.trim().lowercase()}|${stu.fatherName.trim().lowercase()}|${stu.className.trim().lowercase()}"
+        }.toSet()
+
+        val duplicates = mutableSetOf<Int>()
+        imported.forEachIndexed { idx, stu ->
+            val scholarKey = stu.scholarNo.trim().lowercase()
+            val nameKey = "${stu.name.trim().lowercase()}|${stu.fatherName.trim().lowercase()}|${stu.className.trim().lowercase()}"
+            if ((scholarKey.isNotBlank() && scholarKey in existingScholars) || nameKey in existingNameKeys) {
+                duplicates.add(idx)
+            }
+        }
+        return duplicates
+    }
+
+    /**
+     * Returns class-wise counts sorted in canonical school class order.
+     */
+    fun computeClassCounts(students: List<Student>): List<Pair<String, Int>> {
+        val grouped = students.groupingBy { it.className.trim().ifBlank { "1" } }.eachCount()
+        return grouped.entries
+            .sortedWith(
+                compareBy(
+                    { SCHOOL_CLASSES.indexOf(it.key).let { idx -> if (idx == -1) 999 else idx } },
+                    { it.key.toIntOrNull() ?: 999 },
+                    { it.key }
+                )
+            )
+            .map { it.key to it.value }
+    }
+
+    /**
+     * Filters parsed students class-wise and by section, gender, bus route, completeness, duplicates & search query.
+     */
+    fun filterImportStudents(
+        students: List<Student>,
+        existingStudents: List<Student>,
+        criteria: StudentImportFilterCriteria
+    ): List<IndexedImportStudent> {
+        val duplicateSet = findDuplicateIndices(students, existingStudents)
+        val q = criteria.searchQuery.trim().lowercase()
+
+        return students.mapIndexedNotNull { idx, stu ->
+            val isDup = idx in duplicateSet
+            if (criteria.hideDuplicates && isDup) return@mapIndexedNotNull null
+            if (!criteria.selectedClass.isNullOrBlank() && !stu.className.equals(criteria.selectedClass, ignoreCase = true)) {
+                return@mapIndexedNotNull null
+            }
+            if (!criteria.selectedSection.isNullOrBlank() && !stu.section.equals(criteria.selectedSection, ignoreCase = true)) {
+                return@mapIndexedNotNull null
+            }
+            if (criteria.selectedGender != null && !stu.gender.equals(criteria.selectedGender.name, ignoreCase = true)) {
+                return@mapIndexedNotNull null
+            }
+            when (criteria.busFilter) {
+                ImportBusFilter.ALL -> Unit
+                ImportBusFilter.BUS_ONLY -> if (stu.busRouteNo.isBlank()) return@mapIndexedNotNull null
+                ImportBusFilter.NON_BUS -> if (stu.busRouteNo.isNotBlank()) return@mapIndexedNotNull null
+            }
+            when (criteria.completenessFilter) {
+                ImportCompletenessFilter.ALL -> Unit
+                ImportCompletenessFilter.HAS_MOBILE -> if (stu.mobileNumber.isBlank()) return@mapIndexedNotNull null
+                ImportCompletenessFilter.MISSING_INFO -> {
+                    val missingSomething = stu.mobileNumber.isBlank() || stu.aadhaarNumber.isBlank() || stu.samagraId.isBlank()
+                    if (!missingSomething) return@mapIndexedNotNull null
+                }
+            }
+            if (q.isNotBlank()) {
+                val hay = listOf(
+                    stu.name,
+                    stu.fatherName,
+                    stu.motherName,
+                    stu.rollNo,
+                    stu.scholarNo,
+                    stu.mobileNumber,
+                    stu.villageName,
+                    stu.busRouteNo,
+                    stu.className
+                ).joinToString(" ").lowercase()
+                if (!hay.contains(q)) return@mapIndexedNotNull null
+            }
+            IndexedImportStudent(index = idx, student = stu, isDuplicate = isDup)
+        }
     }
 
     /**
@@ -350,10 +618,11 @@ object StudentImportHelper {
         return result
     }
 
-    private fun parseXlsxRows(input: InputStream): List<List<String>> {
+    private fun parseAllXlsxSheets(input: InputStream): List<ParsedSpreadsheetSheet> {
         var sharedStringsXml: String? = null
-        var sheet1Xml: String? = null
-        var fallbackSheetXml: String? = null
+        var workbookXml: String? = null
+        var workbookRelsXml: String? = null
+        val worksheetXmlByPath = linkedMapOf<String, String>()
 
         ZipInputStream(input).use { zis ->
             var entry = zis.nextEntry
@@ -363,11 +632,14 @@ object StudentImportHelper {
                     name.equals("xl/sharedStrings.xml", ignoreCase = true) -> {
                         sharedStringsXml = zis.readBytes().toString(Charsets.UTF_8)
                     }
-                    name.equals("xl/worksheets/sheet1.xml", ignoreCase = true) -> {
-                        sheet1Xml = zis.readBytes().toString(Charsets.UTF_8)
+                    name.equals("xl/workbook.xml", ignoreCase = true) -> {
+                        workbookXml = zis.readBytes().toString(Charsets.UTF_8)
                     }
-                    fallbackSheetXml == null && name.startsWith("xl/worksheets/sheet", ignoreCase = true) && name.endsWith(".xml", ignoreCase = true) -> {
-                        fallbackSheetXml = zis.readBytes().toString(Charsets.UTF_8)
+                    name.equals("xl/_rels/workbook.xml.rels", ignoreCase = true) -> {
+                        workbookRelsXml = zis.readBytes().toString(Charsets.UTF_8)
+                    }
+                    name.startsWith("xl/worksheets/sheet", ignoreCase = true) && name.endsWith(".xml", ignoreCase = true) -> {
+                        worksheetXmlByPath[name.lowercase()] = zis.readBytes().toString(Charsets.UTF_8)
                     }
                 }
                 zis.closeEntry()
@@ -375,10 +647,65 @@ object StudentImportHelper {
             }
         }
 
-        val sheetXml = sheet1Xml ?: fallbackSheetXml
-            ?: error("Excel (.xlsx) फ़ाइल में शीट डेटा नहीं मिला। कृपया .xlsx या .csv फ़ाइल चुनें।")
+        if (worksheetXmlByPath.isEmpty()) {
+            error("Excel (.xlsx) फ़ाइल में शीट डेटा नहीं मिला। कृपया .xlsx या .csv फ़ाइल चुनें।")
+        }
+
         val sharedStrings = sharedStringsXml?.let { parseSharedStrings(it) }.orEmpty()
-        return parseSheetXml(sheetXml, sharedStrings)
+
+        // Resolve sheet display names and paths in workbook order when workbook.xml is present
+        val orderedSheets = mutableListOf<Pair<String, String>>()
+        val relIdToTarget = mutableMapOf<String, String>()
+        if (workbookRelsXml != null) {
+            runCatching {
+                val relDoc = parseXmlDocument(workbookRelsXml!!)
+                val relNodes = relDoc.getElementsByTagName("Relationship")
+                for (i in 0 until relNodes.length) {
+                    val el = relNodes.item(i) as? Element ?: continue
+                    val id = el.getAttribute("Id")
+                    val target = el.getAttribute("Target").removePrefix("/")
+                    val fullPath = if (target.startsWith("xl/", ignoreCase = true)) target.lowercase() else "xl/${target.lowercase()}"
+                    if (id.isNotBlank()) relIdToTarget[id] = fullPath
+                }
+            }
+        }
+        if (workbookXml != null) {
+            runCatching {
+                val wbDoc = parseXmlDocument(workbookXml!!)
+                val sheetNodes = wbDoc.getElementsByTagName("sheet")
+                for (i in 0 until sheetNodes.length) {
+                    val el = sheetNodes.item(i) as? Element ?: continue
+                    val sheetTitle = el.getAttribute("name").ifBlank { "Sheet${i + 1}" }
+                    val rId = el.getAttribute("r:id").ifBlank { el.getAttribute("id") }
+                    val targetPath = relIdToTarget[rId]
+                        ?: "xl/worksheets/sheet${i + 1}.xml"
+                    val xml = worksheetXmlByPath[targetPath]
+                    if (xml != null) {
+                        orderedSheets.add(sheetTitle to xml)
+                    }
+                }
+            }
+        }
+        if (orderedSheets.isEmpty()) {
+            worksheetXmlByPath.entries
+                .sortedBy { it.key }
+                .forEachIndexed { idx, (_, xml) ->
+                    orderedSheets.add("Sheet${idx + 1}" to xml)
+                }
+        }
+
+        val result = mutableListOf<ParsedSpreadsheetSheet>()
+        orderedSheets.forEach { (sheetTitle, sheetXml) ->
+            val rows = parseSheetXml(sheetXml, sharedStrings)
+            val (inferredClass, inferredSection) = inferClassAndSectionFromLabel(sheetTitle)
+            buildParsedSheet(
+                sheetName = sheetTitle,
+                rawRows = rows,
+                inferredClass = inferredClass,
+                inferredSection = inferredSection
+            )?.let { result.add(it) }
+        }
+        return result
     }
 
     private fun parseXmlDocument(xml: String): org.w3c.dom.Document {

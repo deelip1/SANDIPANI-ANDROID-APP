@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.EffectivePermissions
 import com.example.data.model.SchoolSettings
 import com.example.data.model.Student
+import com.example.ui.components.ClassWiseImportFilterCard
 import com.example.ui.components.ColumnMappingSectionCard
 import com.example.ui.components.DefaultFallbackClassCard
 import com.example.ui.components.ImportFileUploadCard
@@ -61,6 +62,7 @@ import com.example.ui.components.PermissionLockedBanner
 import com.example.ui.theme.SandipaniSchoolTheme
 import com.example.util.RawSpreadsheetData
 import com.example.util.StudentImportField
+import com.example.util.StudentImportFilterCriteria
 import com.example.util.StudentImportHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -76,7 +78,8 @@ fun BatchImportScreen(
     onConfirmImport: (List<Student>) -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
-    initialSpreadsheet: RawSpreadsheetData? = null
+    initialSpreadsheet: RawSpreadsheetData? = null,
+    existingStudents: List<Student> = emptyList()
 ) {
     BackHandler(onBack = onBack)
 
@@ -84,24 +87,61 @@ fun BatchImportScreen(
     val scope = rememberCoroutineScope()
 
     var rawSpreadsheet by remember { mutableStateOf(initialSpreadsheet) }
+    var selectedSheetIndex by remember { mutableStateOf(-1) }
     var columnMapping by remember {
         mutableStateOf(initialSpreadsheet?.autoMapping ?: emptyMap())
     }
     var defaultClassName by remember { mutableStateOf("1") }
     var defaultSection by remember { mutableStateOf("A") }
     var isParsingFile by remember { mutableStateOf(false) }
+    var filterCriteria by remember { mutableStateOf(StudentImportFilterCriteria()) }
+    var excludedIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
 
-    val parseResult by remember(rawSpreadsheet, columnMapping, defaultClassName, defaultSection) {
+    val activeSheetData = remember(rawSpreadsheet, selectedSheetIndex) {
+        val raw = rawSpreadsheet ?: return@remember null
+        if (selectedSheetIndex in raw.sheets.indices) {
+            val s = raw.sheets[selectedSheetIndex]
+            raw.copy(headers = s.headers, dataRows = s.dataRows, autoMapping = s.autoMapping)
+        } else {
+            raw
+        }
+    }
+
+    val parseResult by remember(rawSpreadsheet, selectedSheetIndex, columnMapping, defaultClassName, defaultSection) {
         derivedStateOf {
             rawSpreadsheet?.let { raw ->
-                StudentImportHelper.buildStudentsWithMapping(
-                    fileName = raw.fileName,
-                    dataRows = raw.dataRows,
-                    columnMapping = columnMapping,
+                StudentImportHelper.buildStudentsAcrossSheets(
+                    raw = raw,
+                    selectedSheetIndex = selectedSheetIndex,
+                    activeColumnMapping = columnMapping,
                     defaultClassName = defaultClassName,
                     defaultSection = defaultSection
                 )
             }
+        }
+    }
+
+    val allValidStudents = parseResult?.validStudents.orEmpty()
+    val classCounts by remember(allValidStudents) {
+        derivedStateOf { StudentImportHelper.computeClassCounts(allValidStudents) }
+    }
+    val duplicateIndices by remember(allValidStudents, existingStudents) {
+        derivedStateOf { StudentImportHelper.findDuplicateIndices(allValidStudents, existingStudents) }
+    }
+    val filteredStudents by remember(allValidStudents, existingStudents, filterCriteria) {
+        derivedStateOf {
+            StudentImportHelper.filterImportStudents(
+                students = allValidStudents,
+                existingStudents = existingStudents,
+                criteria = filterCriteria
+            )
+        }
+    }
+    val selectedStudentsToImport by remember(filteredStudents, excludedIndices) {
+        derivedStateOf {
+            filteredStudents
+                .filter { it.index !in excludedIndices }
+                .map { it.student }
         }
     }
 
@@ -117,8 +157,13 @@ fun BatchImportScreen(
                 isParsingFile = false
                 result.onSuccess { data ->
                     rawSpreadsheet = data
+                    selectedSheetIndex = if (data.sheets.size > 1) -1 else 0
                     columnMapping = data.autoMapping
-                    onShowMessage("${data.dataRows.size} पंक्तियाँ लोड हुईं। कृपया कॉलम मैपिंग जाँचें।")
+                    filterCriteria = StudentImportFilterCriteria()
+                    excludedIndices = emptySet()
+                    val totalRows = if (data.sheets.isNotEmpty()) data.sheets.sumOf { it.dataRows.size } else data.dataRows.size
+                    val sheetsNote = if (data.sheets.size > 1) " (${data.sheets.size} शीट कक्षा-वार लोड)" else ""
+                    onShowMessage("$totalRows पंक्तियाँ लोड हुईं$sheetsNote। कृपया कक्षा-वार फ़िल्टर व कॉलम मैपिंग जाँचें।")
                 }.onFailure { err ->
                     onShowMessage(err.localizedMessage ?: "फ़ाइल पढ़ने में त्रुटि हुई।")
                 }
@@ -149,7 +194,8 @@ fun BatchImportScreen(
         }
     }
 
-    val validCount = parseResult?.validStudents?.size ?: 0
+    val validCount = allValidStudents.size
+    val selectedImportCount = selectedStudentsToImport.size
     val skippedCount = parseResult?.skippedRowsCount ?: 0
 
     Scaffold(
@@ -161,12 +207,12 @@ fun BatchImportScreen(
                 title = {
                     Column {
                         Text(
-                            text = "बैच इम्पोर्ट (CSV / Excel)",
+                            text = "कक्षा-वार बैच इम्पोर्ट (CSV / Excel)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "विद्यार्थी डेटा कॉलम मैपिंग एवं Firestore अपलोड",
+                            text = "फ़ाइल अपलोड करें, कक्षा-वार फ़िल्टर करें एवं Firestore में जोड़ें",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -204,25 +250,24 @@ fun BatchImportScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "$validCount मान्य विद्यार्थी • $skippedCount छोड़े गए",
+                                text = "चयनित: $selectedImportCount / $validCount मान्य • $skippedCount छोड़े गए",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "${columnMapping.size} फ़ील्ड मैप",
+                                text = "${classCounts.size} कक्षाएं",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
                         Button(
                             onClick = {
-                                val list = parseResult?.validStudents.orEmpty()
-                                if (list.isNotEmpty()) {
-                                    onConfirmImport(list)
+                                if (selectedStudentsToImport.isNotEmpty()) {
+                                    onConfirmImport(selectedStudentsToImport)
                                 }
                             },
-                            enabled = permissions.canAddStudent && !isBusy && !isParsingFile && validCount > 0,
+                            enabled = permissions.canAddStudent && !isBusy && !isParsingFile && selectedImportCount > 0,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -241,7 +286,7 @@ fun BatchImportScreen(
                                 Icon(Icons.Default.CloudUpload, contentDescription = null)
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "Firestore में इम्पोर्ट करें ($validCount विद्यार्थी)",
+                                    text = "चयनित $selectedImportCount विद्यार्थी डेटाबेस में जोड़ें",
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -295,7 +340,46 @@ fun BatchImportScreen(
                     ImportGuideCard()
                 }
             } else {
-                val loaded = rawSpreadsheet!!
+                val loaded = activeSheetData ?: rawSpreadsheet!!
+                item {
+                    ClassWiseImportFilterCard(
+                        sheets = rawSpreadsheet!!.sheets,
+                        selectedSheetIndex = selectedSheetIndex,
+                        onSelectSheetIndex = { newIdx ->
+                            selectedSheetIndex = newIdx
+                            val sheet = rawSpreadsheet?.sheets?.getOrNull(newIdx)
+                            if (sheet != null) {
+                                columnMapping = sheet.autoMapping
+                            } else {
+                                columnMapping = rawSpreadsheet?.autoMapping ?: emptyMap()
+                            }
+                            excludedIndices = emptySet()
+                        },
+                        classCounts = classCounts,
+                        totalParsedCount = allValidStudents.size,
+                        duplicateCount = duplicateIndices.size,
+                        filteredStudents = filteredStudents,
+                        excludedIndices = excludedIndices,
+                        criteria = filterCriteria,
+                        onUpdateCriteria = { filterCriteria = it },
+                        onToggleRowSelection = { rowIdx ->
+                            excludedIndices = if (rowIdx in excludedIndices) {
+                                excludedIndices - rowIdx
+                            } else {
+                                excludedIndices + rowIdx
+                            }
+                        },
+                        onSelectAllFiltered = {
+                            val filteredIdxSet = filteredStudents.map { it.index }.toSet()
+                            excludedIndices = excludedIndices - filteredIdxSet
+                        },
+                        onDeselectAllFiltered = {
+                            val filteredIdxSet = filteredStudents.map { it.index }.toSet()
+                            excludedIndices = excludedIndices + filteredIdxSet
+                        }
+                    )
+                }
+
                 item {
                     ColumnMappingSectionCard(
                         rawSpreadsheet = loaded,

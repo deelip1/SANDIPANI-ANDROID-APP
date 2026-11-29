@@ -176,6 +176,7 @@ object PasswordSecurityHelper {
         StaffRole.TEACHER -> "TCH"
         StaffRole.COMPUTER_OPERATOR -> "COP"
         StaffRole.REPORT_VIEWER -> "RPV"
+        StaffRole.BUS_INCHARGE -> "BUS"
         StaffRole.DRIVER -> "DRV"
         StaffRole.CONDUCTOR -> "CND"
         StaffRole.STAFF -> "STF"

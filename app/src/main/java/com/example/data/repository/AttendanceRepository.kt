@@ -388,6 +388,14 @@ class FirestoreAttendanceRepository(
             val existing = docRef.get().await()
 
             if (existing.exists()) {
+                val existingLock = com.example.data.model.AttendanceLockStatus.safeValueOf(
+                    existing.getString("lockStatus")
+                )
+                if (existingLock.isLockedForNonAdmin && !markedByRole.isAdminOrPrincipal) {
+                    return Result.failure(
+                        SecurityException("यह उपस्थिति लॉक हो चुकी है। केवल प्राचार्य/एडमिन ही संशोधन कर सकते हैं।")
+                    )
+                }
                 docRef.update(
                     buildUpdatePayload(
                         counts = counts,

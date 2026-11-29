@@ -291,11 +291,19 @@ object CommunicationAndLocationHelper {
                 BusBoardingStatus.BOARDED -> "स्कूल बस में सुरक्षित चढ़ गए हैं (Boarded Bus)"
                 BusBoardingStatus.ARRIVED_DROPPED -> "विद्यालय सुरक्षित पहुँच गए हैं (Arrived at School)"
                 BusBoardingStatus.ABSENT -> "आज सुबह बस में अनुपस्थित रहे (Absent from Bus)"
+                BusBoardingStatus.LATE -> "आज सुबह बस में विलंब से उपस्थित हुए (Late Boarding)"
+                BusBoardingStatus.PARENT_PICKUP -> "अभिभावक द्वारा विद्यालय पहुँचाए गए (Dropped by Parent)"
+                BusBoardingStatus.LEFT_INDEPENDENTLY -> "स्वयं विद्यालय पहुँचे (Arrived Independently)"
+                BusBoardingStatus.NOT_ASSIGNED_TO_BUS -> "इस बस रूट हेतु आवंटित नहीं (Not Assigned to Bus)"
             }
             BusTripType.AFTERNOON_DROP -> when (status) {
                 BusBoardingStatus.BOARDED -> "विद्यालय से घर हेतु बस में रवाना हो गए हैं (Departed from School)"
                 BusBoardingStatus.ARRIVED_DROPPED -> "निर्धारित स्टॉप पर सुरक्षित पहुँच गए हैं (Dropped Safely)"
                 BusBoardingStatus.ABSENT -> "आज दोपहर बस प्रस्थान में अनुपस्थित रहे (Absent from Return Bus)"
+                BusBoardingStatus.LATE -> "दोपहर प्रस्थान में विलंब दर्ज (Late Departure)"
+                BusBoardingStatus.PARENT_PICKUP -> "अभिभावक द्वारा विद्यालय से ले जाया गया (Picked Up by Parent)"
+                BusBoardingStatus.LEFT_INDEPENDENTLY -> "स्वयं विद्यालय से प्रस्थान किया (Left Independently)"
+                BusBoardingStatus.NOT_ASSIGNED_TO_BUS -> "इस बस रूट हेतु आवंटित नहीं (Not Assigned to Bus)"
             }
         }
         return buildString {

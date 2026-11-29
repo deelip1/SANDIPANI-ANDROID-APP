@@ -74,8 +74,15 @@ import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.SCHOOL_FULL_NAME_EN
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.SCHOOL_SECTIONS
+import com.example.data.model.StaffRole
 
-@OptIn(ExperimentalMaterial3Api::class)
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.RadioButton
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun TeacherSelfRegistrationScreen(
     centralSchoolOwnerId: String,
@@ -92,9 +99,18 @@ fun TeacherSelfRegistrationScreen(
         password: String,
         designation: String,
         employeeId: String,
+        requestedRole: StaffRole,
         requestedSubject: String,
         requestedClass: String,
-        requestedSection: String
+        requestedSection: String,
+        requestedClasses: List<String>,
+        requestedSections: List<String>,
+        requestedSubjects: List<String>,
+        requestedAcademicSession: String,
+        requestedIsClassTeacher: Boolean,
+        requestedClassTeacherClass: String,
+        requestedClassTeacherSection: String,
+        onResult: (Boolean, String?) -> Unit
     ) -> Unit,
     onRefreshStatus: () -> Unit,
     onSignOut: () -> Unit
@@ -105,13 +121,18 @@ fun TeacherSelfRegistrationScreen(
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
+    var requestedRole by remember { mutableStateOf(StaffRole.TEACHER) }
     var designation by remember { mutableStateOf("Teacher") }
     var employeeId by remember { mutableStateOf("") }
     var requestedSubject by remember { mutableStateOf("") }
-    var requestedClass by remember { mutableStateOf("") }
-    var requestedSection by remember { mutableStateOf("") }
-    var classDropdownOpen by remember { mutableStateOf(false) }
-    var sectionDropdownOpen by remember { mutableStateOf(false) }
+    var academicSession by remember { mutableStateOf("2026-27") }
+    var selectedClasses by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedSections by remember { mutableStateOf<Set<String>>(setOf("A")) }
+    var isClassTeacher by remember { mutableStateOf(false) }
+    var classTeacherClass by remember { mutableStateOf("") }
+    var classTeacherSection by remember { mutableStateOf("A") }
+    var ctClassDropdownOpen by remember { mutableStateOf(false) }
+    var ctSectionDropdownOpen by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
     var submittedSuccessfully by remember { mutableStateOf(false) }
 
@@ -223,7 +244,7 @@ fun TeacherSelfRegistrationScreen(
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = "डिफ़ॉल्ट भूमिका: शिक्षक (TEACHER) • प्राचार्य/एडमिन अनुमोदन अनिवार्य",
+                                        text = "भूमिका-आधारित पंजीयन • प्राचार्य/एडमिन अनुमोदन एवं अंतिम भूमिका सत्यापन अनिवार्य",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color.White,
                                         fontWeight = FontWeight.SemiBold
@@ -415,11 +436,62 @@ fun TeacherSelfRegistrationScreen(
                                     .testTag("reg_confirm_password_input")
                             )
 
+                            // Role-Based Registration Selector (non-privileged roles only; Admin/Principal verifies final role)
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "अपनी भूमिका चुनें (Select Requested Role) *",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "प्राचार्य/एडमिन अनुमोदन के समय आपकी भूमिका सत्यापित या संशोधित कर सकते हैं। (Admin/Principal verifies final role on approval.)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        StaffRole.SELF_REGISTERABLE_ROLES.forEach { roleOption ->
+                                            val isSelected = requestedRole == roleOption
+                                            FilterChip(
+                                                selected = isSelected,
+                                                onClick = {
+                                                    requestedRole = roleOption
+                                                    if (designation.isBlank() || StaffRole.SELF_REGISTERABLE_ROLES.any {
+                                                            it.englishLabel.equals(designation, ignoreCase = true)
+                                                        }
+                                                    ) {
+                                                        designation = roleOption.englishLabel
+                                                    }
+                                                },
+                                                label = {
+                                                    Text(
+                                                        text = "${roleOption.hindiLabel} (${roleOption.englishLabel})",
+                                                        style = MaterialTheme.typography.labelSmall
+                                                    )
+                                                },
+                                                modifier = Modifier.testTag("reg_role_chip_${roleOption.name}")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             OutlinedTextField(
                                 value = designation,
                                 onValueChange = { designation = it; localError = null },
                                 label = { Text("पदनाम (Designation) *") },
-                                placeholder = { Text("उदा. उच्च माध्यमिक शिक्षक / Assistant Teacher") },
+                                placeholder = { Text("उदा. उच्च माध्यमिक शिक्षक / Bus Conductor") },
                                 leadingIcon = { Icon(Icons.Default.Work, contentDescription = null) },
                                 singleLine = true,
                                 modifier = Modifier
@@ -440,9 +512,9 @@ fun TeacherSelfRegistrationScreen(
 
                             OutlinedTextField(
                                 value = requestedSubject,
-                                onValueChange = { requestedSubject = it.take(80) },
-                                label = { Text("विषय (Subject — वैकल्पिक / Optional)") },
-                                placeholder = { Text("उदा. गणित, विज्ञान, हिंदी, अंग्रेजी") },
+                                onValueChange = { requestedSubject = it.take(120) },
+                                label = { Text("विषय (Subject(s) — कॉमा से अलग करें)") },
+                                placeholder = { Text("उदा. English, Mathematics, Science") },
                                 leadingIcon = { Icon(Icons.Default.Book, contentDescription = null) },
                                 singleLine = true,
                                 modifier = Modifier
@@ -450,72 +522,200 @@ fun TeacherSelfRegistrationScreen(
                                     .testTag("reg_subject_input")
                             )
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            OutlinedTextField(
+                                value = academicSession,
+                                onValueChange = { academicSession = it.take(20) },
+                                label = { Text("शैक्षणिक सत्र (Academic Session)") },
+                                placeholder = { Text("2026-27") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("reg_academic_session_input")
+                            )
+
+                            // Multi-select Classes (checkboxes / chips)
+                            Text(
+                                text = "पढ़ाई जाने वाली कक्षाएँ चुनें (Select Multiple Classes):",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                ExposedDropdownMenuBox(
-                                    expanded = classDropdownOpen,
-                                    onExpandedChange = { classDropdownOpen = it },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    OutlinedTextField(
-                                        value = requestedClass.ifBlank { "वैकल्पिक" },
-                                        onValueChange = {},
-                                        readOnly = true,
-                                        label = { Text("कक्षा (Class)") },
-                                        leadingIcon = { Icon(Icons.Default.Class, contentDescription = null) },
-                                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(classDropdownOpen) },
-                                        modifier = Modifier
-                                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                                            .fillMaxWidth()
-                                    )
-                                    ExposedDropdownMenu(
-                                        expanded = classDropdownOpen,
-                                        onDismissRequest = { classDropdownOpen = false }
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text("कोई नहीं (None)") },
-                                            onClick = { requestedClass = ""; classDropdownOpen = false }
-                                        )
-                                        SCHOOL_CLASSES.forEach { cls ->
-                                            DropdownMenuItem(
-                                                text = { Text("कक्षा $cls") },
-                                                onClick = { requestedClass = cls; classDropdownOpen = false }
+                                SCHOOL_CLASSES.forEach { cls ->
+                                    val checked = cls in selectedClasses
+                                    FilterChip(
+                                        selected = checked,
+                                        onClick = {
+                                            selectedClasses = if (checked) selectedClasses - cls else selectedClasses + cls
+                                        },
+                                        label = { Text("Class $cls") },
+                                        leadingIcon = {
+                                            Checkbox(
+                                                checked = checked,
+                                                onCheckedChange = null,
+                                                modifier = Modifier.size(18.dp)
                                             )
+                                        },
+                                        modifier = Modifier.testTag("reg_class_chip_$cls")
+                                    )
+                                }
+                            }
+
+                            // Multi-select Sections (checkboxes / chips)
+                            Text(
+                                text = "सेक्शन चुनें (Select Multiple Sections):",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                SCHOOL_SECTIONS.forEach { sec ->
+                                    val checked = sec in selectedSections
+                                    FilterChip(
+                                        selected = checked,
+                                        onClick = {
+                                            selectedSections = if (checked) selectedSections - sec else selectedSections + sec
+                                        },
+                                        label = { Text("Section $sec") },
+                                        leadingIcon = {
+                                            Checkbox(
+                                                checked = checked,
+                                                onCheckedChange = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("reg_section_chip_$sec")
+                                    )
+                                }
+                            }
+
+                            // Class Teacher Identification (Yes / No)
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "क्या आप कक्षा शिक्षक (Class Teacher) हैं? (Are you a Class Teacher?)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            RadioButton(
+                                                selected = isClassTeacher,
+                                                onClick = { isClassTeacher = true },
+                                                modifier = Modifier.testTag("reg_is_class_teacher_yes")
+                                            )
+                                            Text("हाँ (Yes)")
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            RadioButton(
+                                                selected = !isClassTeacher,
+                                                onClick = { isClassTeacher = false },
+                                                modifier = Modifier.testTag("reg_is_class_teacher_no")
+                                            )
+                                            Text("नहीं (No — Subject Teacher)")
                                         }
                                     }
-                                }
 
-                                ExposedDropdownMenuBox(
-                                    expanded = sectionDropdownOpen,
-                                    onExpandedChange = { sectionDropdownOpen = it },
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    OutlinedTextField(
-                                        value = requestedSection.ifBlank { "वैकल्पिक" },
-                                        onValueChange = {},
-                                        readOnly = true,
-                                        label = { Text("सेक्शन (Section)") },
-                                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(sectionDropdownOpen) },
-                                        modifier = Modifier
-                                            .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-                                            .fillMaxWidth()
-                                    )
-                                    ExposedDropdownMenu(
-                                        expanded = sectionDropdownOpen,
-                                        onDismissRequest = { sectionDropdownOpen = false }
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text("कोई नहीं (None)") },
-                                            onClick = { requestedSection = ""; sectionDropdownOpen = false }
+                                    if (isClassTeacher) {
+                                        Text(
+                                            text = "कृपया अपनी सटीक कक्षा शिक्षक कक्षा और सेक्शन चुनें (प्राचार्य अनुमोदन उपरांत सक्रिय):",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary
                                         )
-                                        SCHOOL_SECTIONS.forEach { sec ->
-                                            DropdownMenuItem(
-                                                text = { Text("सेक्शन $sec") },
-                                                onClick = { requestedSection = sec; sectionDropdownOpen = false }
-                                            )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            ExposedDropdownMenuBox(
+                                                expanded = ctClassDropdownOpen,
+                                                onExpandedChange = { ctClassDropdownOpen = it },
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = classTeacherClass.ifBlank { "कक्षा चुनें *" },
+                                                    onValueChange = {},
+                                                    readOnly = true,
+                                                    label = { Text("Class Teacher कक्षा *") },
+                                                    leadingIcon = { Icon(Icons.Default.Class, contentDescription = null) },
+                                                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(ctClassDropdownOpen) },
+                                                    modifier = Modifier
+                                                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                                        .fillMaxWidth()
+                                                        .testTag("reg_ct_class_dropdown")
+                                                )
+                                                ExposedDropdownMenu(
+                                                    expanded = ctClassDropdownOpen,
+                                                    onDismissRequest = { ctClassDropdownOpen = false }
+                                                ) {
+                                                    SCHOOL_CLASSES.forEach { cls ->
+                                                        DropdownMenuItem(
+                                                            text = { Text("कक्षा $cls") },
+                                                            onClick = {
+                                                                classTeacherClass = cls
+                                                                selectedClasses = selectedClasses + cls
+                                                                ctClassDropdownOpen = false
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            ExposedDropdownMenuBox(
+                                                expanded = ctSectionDropdownOpen,
+                                                onExpandedChange = { ctSectionDropdownOpen = it },
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = classTeacherSection.ifBlank { "सेक्शन *" },
+                                                    onValueChange = {},
+                                                    readOnly = true,
+                                                    label = { Text("Class Teacher सेक्शन *") },
+                                                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(ctSectionDropdownOpen) },
+                                                    modifier = Modifier
+                                                        .menuAnchor(MenuAnchorType.PrimaryNotEditable)
+                                                        .fillMaxWidth()
+                                                        .testTag("reg_ct_section_dropdown")
+                                                )
+                                                ExposedDropdownMenu(
+                                                    expanded = ctSectionDropdownOpen,
+                                                    onDismissRequest = { ctSectionDropdownOpen = false }
+                                                ) {
+                                                    SCHOOL_SECTIONS.forEach { sec ->
+                                                        DropdownMenuItem(
+                                                            text = { Text("सेक्शन $sec") },
+                                                            onClick = {
+                                                                classTeacherSection = sec
+                                                                selectedSections = selectedSections + sec
+                                                                ctSectionDropdownOpen = false
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
+                                    } else {
+                                        Text(
+                                            text = "नोट: विषय शिक्षक (Subject Teacher) को डिफ़ॉल्ट रूप से केवल देखने की अनुमति (View-Only) मिलती है।",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     }
                                 }
                             }
@@ -550,8 +750,16 @@ fun TeacherSelfRegistrationScreen(
                                             localError = "दोनों पासवर्ड मेल नहीं खा रहे हैं। (Passwords do not match.)"
                                         designation.trim().isBlank() ->
                                             localError = "कृपया पदनाम दर्ज करें। (Designation is required.)"
+                                        isClassTeacher && (classTeacherClass.isBlank() || classTeacherSection.isBlank()) ->
+                                            localError = "कक्षा शिक्षक के लिए कृपया सटीक कक्षा और सेक्शन चुनें। (Select Class Teacher Class & Section.)"
                                         else -> {
                                             localError = null
+                                            val reqClassesList = selectedClasses.toList()
+                                            val reqSectionsList = selectedSections.toList()
+                                            val reqSubjectsList = requestedSubject
+                                                .split(",")
+                                                .map { it.trim() }
+                                                .filter { it.isNotBlank() }
                                             onSubmitRegistration(
                                                 fullName.trim(),
                                                 email.trim(),
@@ -559,11 +767,26 @@ fun TeacherSelfRegistrationScreen(
                                                 password,
                                                 designation.trim(),
                                                 employeeId.trim(),
+                                                requestedRole,
                                                 requestedSubject.trim(),
-                                                requestedClass.trim(),
-                                                requestedSection.trim()
-                                            )
-                                            submittedSuccessfully = true
+                                                (if (isClassTeacher) classTeacherClass else reqClassesList.firstOrNull().orEmpty()),
+                                                (if (isClassTeacher) classTeacherSection else reqSectionsList.firstOrNull().orEmpty()),
+                                                reqClassesList,
+                                                reqSectionsList,
+                                                reqSubjectsList,
+                                                academicSession.trim().ifBlank { "2026-27" },
+                                                isClassTeacher,
+                                                if (isClassTeacher) classTeacherClass else "",
+                                                if (isClassTeacher) classTeacherSection else ""
+                                            ) { ok, err ->
+                                                if (ok) {
+                                                    localError = null
+                                                    submittedSuccessfully = true
+                                                } else {
+                                                    submittedSuccessfully = false
+                                                    localError = err ?: "पंजीयन डेटाबेस में सेव नहीं हो सका। कृपया पुनः प्रयास करें।"
+                                                }
+                                            }
                                         }
                                     }
                                 },

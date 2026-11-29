@@ -22,6 +22,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
@@ -32,10 +34,14 @@ import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HowToReg
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonPin
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Slideshow
+import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -65,7 +71,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
+import com.example.data.model.AppReleaseInfo
 import com.example.data.model.SchoolSettings
 import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
@@ -83,6 +91,7 @@ private val ASSIGNABLE_ROLES = listOf(
     StaffRole.SUPER_ADMIN,
     StaffRole.COMPUTER_OPERATOR,
     StaffRole.REPORT_VIEWER,
+    StaffRole.BUS_INCHARGE,
     StaffRole.DRIVER,
     StaffRole.CONDUCTOR,
     StaffRole.STAFF,
@@ -95,6 +104,7 @@ private val PREVIEW_ROLES = listOf(
     StaffRole.TEACHER to "शिक्षक (Teacher)",
     StaffRole.COMPUTER_OPERATOR to "कंप्यूटर ऑपरेटर",
     StaffRole.REPORT_VIEWER to "रिपोर्ट दर्शक",
+    StaffRole.BUS_INCHARGE to "बस प्रभारी (Bus In-Charge)",
     StaffRole.DRIVER to "चालक (Driver)",
     StaffRole.CONDUCTOR to "कंडक्टर (Conductor)",
     StaffRole.STAFF to "अन्य स्टाफ (Staff)",
@@ -146,7 +156,18 @@ fun AdminPanelScreen(
     onOpenSchoolAnnouncements: () -> Unit = {},
     pendingTeacherRegistrationsCount: Int = 0,
     totalTeacherRegistrationsCount: Int = 0,
-    onOpenTeacherApproval: () -> Unit = {}
+    onOpenTeacherApproval: () -> Unit = {},
+    teacherGrantsCount: Int = 0,
+    onOpenTeacherPermissions: () -> Unit = {},
+    modificationAuditsCount: Int = 0,
+    onOpenPrincipalAttendanceControl: () -> Unit = {},
+    deliveryLogsCount: Int = 0,
+    failedDeliveryLogsCount: Int = 0,
+    onOpenNotificationDeliveryCenter: () -> Unit = {},
+    onOpenStudentIdCards: () -> Unit = {},
+    latestAppRelease: AppReleaseInfo? = null,
+    onOpenAppReleaseManager: () -> Unit = {},
+    onOpenAppPresentation: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var newMemberUid by remember { mutableStateOf("") }
@@ -427,6 +448,276 @@ fun AdminPanelScreen(
                 }
             }
 
+            // Student ID Card Generator Card (Logo + Photo + Brief Details + Scannable Barcode)
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_student_id_card_generator_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Badge,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "विद्यार्थी पहचान पत्र स्टूडियो (Student ID Cards)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "विद्यालय लोगो, छात्र फोटो, संक्षिप्त विवरण और स्कैन-योग्य Code-128B बारकोड के साथ सिंगल या बैच PDF कार्ड बनाएं",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.86f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenStudentIdCards,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_open_student_id_cards_button")
+                        ) {
+                            Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("विद्यार्थी ID कार्ड जनरेटर खोलें")
+                        }
+                    }
+                }
+            }
+
+            // App Version Update Notification & One-Tap Update Broadcast Manager
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_app_update_manager_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SystemUpdate,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "ऐप वर्ज़न अपडेट नोटिफिकेशन (1-Tap Auto Update)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                                val publishedText = if (latestAppRelease != null) {
+                                    "प्रकाशित वर्ज़न: v${latestAppRelease.latestVersionName} (Build ${latestAppRelease.latestVersionCode}) • वर्तमान डिवाइस: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})"
+                                } else {
+                                    "वर्तमान वर्ज़न: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE}) • नया वर्ज़न जारी होने पर सभी पुराने ऐप में स्वतः अपडेट नोटिफिकेशन भेजें"
+                                }
+                                Text(
+                                    text = publishedText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenAppReleaseManager,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_open_app_update_manager_button")
+                        ) {
+                            Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("नया वर्ज़न अपडेट नोटिफिकेशन जारी करें")
+                        }
+                    }
+                }
+            }
+
+            // Granular Per-Class Teacher Permissions Card (Principal/Admin Only)
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_teacher_permissions_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AdminPanelSettings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "शिक्षक विशेष अनुमतियाँ (Per-Class Teacher Permissions)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "$teacherGrantsCount कस्टम अनुमति प्रोफ़ाइल • विषय शिक्षकों को किसी एक कक्षा हेतु उपस्थिति या मोबाइल एडिट अनुमति दें",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.86f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenTeacherPermissions,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_teacher_permissions_button")
+                        ) {
+                            Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("शिक्षक कक्षा-वार अनुमतियाँ प्रबंधित करें")
+                        }
+                    }
+                }
+            }
+
+            // Principal Attendance & Bus Oversight Control Center (Arrival/Departure, Unlock, Audit Trail)
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_principal_attendance_control_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "प्रिंसिपल उपस्थिति व बस नियंत्रण (Arrival/Departure & Audit)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                                Text(
+                                    text = "$modificationAuditsCount ऑडिट संशोधन • बस आगमन/प्रस्थान रिपोर्ट, लॉक्ड रिकॉर्ड एडिट व कक्षा शिक्षक पुष्टि",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.86f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenPrincipalAttendanceControl,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_principal_attendance_control_button")
+                        ) {
+                            Icon(Icons.Default.DirectionsBus, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("उपस्थिति एवं बस नियंत्रण केंद्र खोलें")
+                        }
+                    }
+                }
+            }
+
+            // SMS / WhatsApp Parent Notification Delivery Logs & Template Center
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_notification_delivery_center_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Sms,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "SMS / WhatsApp डिलीवरी लॉग व टेम्पलेट सेंटर",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "कुल $deliveryLogsCount लॉग" +
+                                        (if (failedDeliveryLogsCount > 0) " • ⚠️ $failedDeliveryLogsCount असफल/लंबित (Retry उपलब्ध)" else " • द्विभाषी टेम्पलेट व रीट्राई प्रबंधन"),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onOpenNotificationDeliveryCenter,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_notification_delivery_center_button")
+                        ) {
+                            Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("अभिभावक SMS/WhatsApp लॉग व टेम्पलेट खोलें")
+                        }
+                    }
+                }
+            }
+
             item {
                 Card(
                     modifier = Modifier
@@ -597,16 +888,19 @@ fun AdminPanelScreen(
             }
         }
 
-        // Principal Real-Time Urgent Broadcasts & Emergency Alerts Card (All Users; Principal/Admin can Broadcast)
+        // Notices & Announcements Center Card (Principals, Admins & Teachers can Post; All Users can View)
         item {
-            val canBroadcast = isActualPrincipal && previewRoleOverride == null
+            val activeStaffRole = previewRoleOverride ?: StaffRole.safeValueOf(staffProfile?.role)
+            val canBroadcast = (isActualPrincipal && previewRoleOverride == null) ||
+                activeStaffRole == StaffRole.TEACHER ||
+                activeStaffRole.isAdminOrPrincipal
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("open_school_announcements_card"),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (canBroadcast) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                    containerColor = if (canBroadcast) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
                     else MaterialTheme.colorScheme.primaryContainer
                 )
             ) {
@@ -626,20 +920,16 @@ fun AdminPanelScreen(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (canBroadcast) {
-                                    "आपातकालीन प्रसारण एवं सूचना केंद्र (Principal Broadcast)"
-                                } else {
-                                    "विद्यालय सूचनाएँ एवं आपातकालीन अलर्ट"
-                                },
+                                text = "नोटिस एवं सूचना पट्ट (Notices & Announcements)",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = if (canBroadcast) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
                                 text = if (canBroadcast) {
-                                    "$activeAnnouncementsCount सक्रिय सूचनाएँ • सभी पंजीकृत डैशबोर्ड पर रियल-टाइम अलर्ट भेजें"
+                                    "$activeAnnouncementsCount सक्रिय सूचनाएँ • प्राचार्य व शिक्षक सभी होम स्क्रीन पर नोटिस पोस्ट करें"
                                 } else {
-                                    "प्राचार्य द्वारा प्रसारित $activeAnnouncementsCount सक्रिय विद्यालय सूचनाएँ देखें"
+                                    "प्राचार्य एवं शिक्षकों द्वारा पोस्ट की गई $activeAnnouncementsCount सक्रिय सूचनाएँ देखें"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = (if (canBroadcast) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer).copy(alpha = 0.86f)
@@ -665,9 +955,62 @@ fun AdminPanelScreen(
                         Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            if (canBroadcast) "तत्काल सूचना / आपातकालीन अलर्ट भेजें"
+                            if (canBroadcast) "नोटिस / सूचना पोस्ट करें (Post Notice)"
                             else "सभी विद्यालय सूचनाएँ देखें"
                         )
+                    }
+                }
+            }
+        }
+
+        // Official Application PowerPoint Presentation (.pptx) & PDF Slide Deck Card
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("open_app_presentation_card"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Slideshow,
+                            contentDescription = "ऐप प्रस्तुति PPT",
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ऐप प्रस्तुति डेक (PowerPoint .pptx Presentation)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            Text(
+                                text = "शिक्षा अधिकारियों (DEO/BEO), प्राचार्यों व शिक्षकों को ऐप की सुविधाएँ, उपयोग विधि व लाभ प्रस्तुत करने हेतु 12-स्लाइड PPTX",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = onOpenAppPresentation,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("admin_open_app_presentation_button")
+                    ) {
+                        Icon(Icons.Default.Slideshow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("PPT प्रीव्यू / .pptx डाउनलोड एवं शेयर करें")
                     }
                 }
             }

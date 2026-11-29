@@ -5,6 +5,7 @@ import com.example.R
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AccountStatus
+import com.example.data.model.AppReleaseInfo
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceStatus
 import com.example.data.model.BOOTSTRAP_PRINCIPAL_EMAIL
@@ -48,12 +49,16 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
+import com.example.auth.FirebaseAuthRoleService
+import com.example.auth.RoleAssignmentSpec
+
 class SchoolRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
     val studentRepository: StudentRepository = FirestoreStudentRepository(db, auth),
     val attendanceRepository: AttendanceRepository = FirestoreAttendanceRepository(db, auth),
-    val userRegistrationRepository: UserRegistrationRepository = UserRegistrationRepository(db, auth)
+    val userRegistrationRepository: UserRegistrationRepository = UserRegistrationRepository(db, auth),
+    val authRoleService: FirebaseAuthRoleService = FirebaseAuthRoleService(db, auth)
 ) {
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -196,7 +201,40 @@ class SchoolRepository(
                     }
                     AccountStatus.APPROVED -> {
                         val centralOwnerId = registration.ownerId.ifBlank { directory?.ownerId.orEmpty() }
-                        val approvedRole = registration.staffRole
+                        // Verify user was NOT deleted/revoked from central school_settings after earlier approval!
+                        val centralSettingsForCheck = if (centralOwnerId.isNotBlank()) {
+                            runCatching {
+                                db.collection("school_settings").document(centralOwnerId).get().await()
+                                    .toObject(SchoolSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            }.getOrNull()
+                        } else null
+
+                        val regEmailLower = registration.email.trim().lowercase().ifBlank { email }
+                        val stillAuthorized = if (centralSettingsForCheck == null) {
+                            true
+                        } else {
+                            centralSettingsForCheck.ownerId == uid ||
+                                uid in centralSettingsForCheck.authorizedUids ||
+                                (regEmailLower.isNotBlank() && centralSettingsForCheck.authorizedEmails.any {
+                                    it.equals(regEmailLower, ignoreCase = true)
+                                })
+                        }
+
+                        if (!stillAuthorized) {
+                            // User's access was deleted/revoked from school_settings — let them cleanly re-register!
+                            return Result.success(
+                                WorkspaceAccessState.NeedsSelfRegistration(
+                                    centralSchoolOwnerId = centralOwnerId,
+                                    schoolName = schoolNameLabel,
+                                    schoolNameEn = schoolNameEnLabel,
+                                    academicSession = academicSessionLabel
+                                )
+                            )
+                        }
+
+                        val approvedRole = centralSettingsForCheck?.roleByUid?.get(uid)
+                            ?.let { StaffRole.safeValueOf(it) }
+                            ?: registration.staffRole
                         val profile = ensureApprovedStaffProfile(
                             uid = uid,
                             ownerId = centralOwnerId,
@@ -455,6 +493,14 @@ class SchoolRepository(
                     ).await()
                 }
             }
+            runCatching {
+                authRoleService.ensureOwnUserRoleRecord(
+                    ownerId = ownerId,
+                    resolvedRole = role,
+                    displayName = loaded.displayName.ifBlank { displayName },
+                    email = loaded.email.ifBlank { email }
+                )
+            }
             return loaded.copy(
                 staffUniqueId = uniqueId,
                 role = role.name,
@@ -491,6 +537,14 @@ class SchoolRepository(
             put("updatedAt", FieldValue.serverTimestamp())
         }
         runCatching { docRef.set(profileMap).await() }
+        runCatching {
+            authRoleService.ensureOwnUserRoleRecord(
+                ownerId = ownerId,
+                resolvedRole = role,
+                displayName = displayName,
+                email = email
+            )
+        }
         return StaffProfile(
             id = uid,
             userId = uid,
@@ -742,6 +796,42 @@ class SchoolRepository(
         emitAll(
             db.collection(path)
                 .whereEqualTo("ownerId", targetOwner)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        TransportAttendanceRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    emit(emptyList())
+                }
+        )
+    }
+
+    /**
+     * Route-scoped transport attendance stream for Bus In-Charge, Driver, and Conductor roles,
+     * aligned with backend Firestore Security Rules that enforce assignment-scoped reads.
+     */
+    fun observeTransportAttendanceForRoutes(
+        userId: String,
+        schoolOwnerId: String,
+        assignedRouteIds: List<String>
+    ): Flow<List<TransportAttendanceRecord>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
+        val cleanIds = assignedRouteIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(10)
+        if (cleanIds.isEmpty()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "transport_attendance"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("ownerId", targetOwner)
+                .whereIn("routeId", cleanIds)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -1293,6 +1383,43 @@ class SchoolRepository(
                         )
                     ).await()
                 }
+                val profileEmail = profileSnap.getString("email").orEmpty().trim().lowercase()
+                authRoleService.assignUserRoleAndAssignments(
+                    ownerId = ownerId,
+                    targetUid = memberUid,
+                    targetEmail = profileEmail,
+                    targetDisplayName = profileSnap.getString("displayName").orEmpty(),
+                    spec = RoleAssignmentSpec(
+                        role = newRole,
+                        accountStatus = AccountStatus.APPROVED,
+                        canMarkClassAttendance = newRole.isAdminOrPrincipal || newRole == StaffRole.TEACHER,
+                        canMarkBusAttendance = newRole.isAdminOrPrincipal || newRole.isTransportCrew
+                    )
+                )
+                // Also keep teacher_registrations/{memberUid} in sync so role changes reflect everywhere
+                val regRef = db.collection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS)
+                    .document(memberUid)
+                if (regRef.get().await().exists()) {
+                    regRef.update(
+                        mapOf(
+                            "role" to newRole.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+                // Sync linked registered_users docs if any
+                val linkedRegUsers = db.collection("registered_users")
+                    .whereEqualTo("ownerId", ownerId)
+                    .whereEqualTo("linkedAuthUid", memberUid)
+                    .get().await()
+                linkedRegUsers.documents.forEach { doc ->
+                    doc.reference.update(
+                        mapOf(
+                            "role" to newRole.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1359,6 +1486,18 @@ class SchoolRepository(
                         )
                     ).await()
                 }
+                authRoleService.assignUserRoleAndAssignments(
+                    ownerId = ownerId,
+                    targetUid = teacherUid,
+                    targetEmail = profileSnap.getString("email").orEmpty(),
+                    targetDisplayName = profileSnap.getString("displayName").orEmpty(),
+                    spec = RoleAssignmentSpec(
+                        role = assignedRole,
+                        accountStatus = AccountStatus.APPROVED,
+                        canMarkClassAttendance = assignedRole.isAdminOrPrincipal || assignedRole == StaffRole.TEACHER,
+                        canMarkBusAttendance = assignedRole.isAdminOrPrincipal || assignedRole.isTransportCrew
+                    )
+                )
             }
 
             // Propagate teacher access to existing school students, docs, and attendance
@@ -1460,14 +1599,91 @@ class SchoolRepository(
         return try {
             requireUserId()
             require(teacherUid != ownerId) { "प्रिंसिपल का स्वयं का एक्सेस हटाया नहीं जा सकता।" }
+            val profileSnap = runCatching {
+                db.collection("staff_profiles").document(teacherUid).get().await()
+            }.getOrNull()
+            val regSnap = runCatching {
+                db.collection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS)
+                    .document(teacherUid).get().await()
+            }.getOrNull()
+            val targetEmail = (profileSnap?.getString("email")
+                ?: regSnap?.getString("email")
+                ?: "").trim().lowercase()
+
+            val settingsSnap = runCatching {
+                db.collection("school_settings").document(ownerId).get().await()
+            }.getOrNull()
+            val currentSettings = settingsSnap?.toObject(SchoolSettings::class.java)
+
             val updates = mutableMapOf<String, Any>(
                 "authorizedUids" to FieldValue.arrayRemove(teacherUid),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (existingRoleMap.containsKey(teacherUid)) {
-                updates["roleByUid"] = existingRoleMap.filterKeys { it != teacherUid }
+            val effectiveRoleByUid = existingRoleMap.ifEmpty { currentSettings?.roleByUid.orEmpty() }
+            if (effectiveRoleByUid.containsKey(teacherUid)) {
+                updates["roleByUid"] = effectiveRoleByUid.filterKeys { it != teacherUid }
+            }
+            if (targetEmail.isNotBlank()) {
+                updates["authorizedEmails"] = FieldValue.arrayRemove(targetEmail)
+                val existingRoleByEmail = currentSettings?.roleByEmail.orEmpty()
+                if (existingRoleByEmail.keys.any { it.equals(targetEmail, ignoreCase = true) }) {
+                    updates["roleByEmail"] = existingRoleByEmail.filterKeys {
+                        !it.equals(targetEmail, ignoreCase = true)
+                    }
+                }
             }
             db.collection("school_settings").document(ownerId).update(updates).await()
+
+            // Clean up teacher_registrations, staff_profiles, /users, and registered_users so
+            // a revoked/deleted user can cleanly re-register and appear in Pending Approval.
+            runCatching {
+                if (regSnap?.exists() == true) {
+                    regSnap.reference.delete().await()
+                }
+            }
+            runCatching {
+                if (profileSnap?.exists() == true) {
+                    profileSnap.reference.update(
+                        mapOf(
+                            "accountStatus" to AccountStatus.INACTIVE.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            runCatching {
+                val userDocRef = db.collection("users").document(teacherUid)
+                if (userDocRef.get().await().exists()) {
+                    userDocRef.update(
+                        mapOf(
+                            "accountStatus" to AccountStatus.INACTIVE.name,
+                            "canMarkClassAttendance" to false,
+                            "canMarkBusAttendance" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            runCatching {
+                val linkedByUid = db.collection("registered_users")
+                    .whereEqualTo("ownerId", ownerId)
+                    .whereEqualTo("linkedAuthUid", teacherUid)
+                    .get().await().documents
+                val linkedByEmail = if (targetEmail.isNotBlank()) {
+                    db.collection("registered_users")
+                        .whereEqualTo("ownerId", ownerId)
+                        .whereEqualTo("email", targetEmail)
+                        .get().await().documents
+                } else emptyList()
+                (linkedByUid + linkedByEmail).distinctBy { it.id }.forEach { doc ->
+                    doc.reference.update(
+                        mapOf(
+                            "active" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
 
             val uid = requireUserId()
             val batch = db.batch()
@@ -1645,7 +1861,49 @@ class SchoolRepository(
                     )
                 ).await()
             }
-            Result.success(docRef.id)
+            val savedRouteId = docRef.id
+            val cleanRouteNo = route.routeNo.trim().take(40)
+            if (route.driverUid.isNotBlank()) {
+                authRoleService.syncBusRouteAssignmentForMember(
+                    ownerId = ownerId,
+                    memberUid = route.driverUid,
+                    routeId = savedRouteId,
+                    routeNo = cleanRouteNo,
+                    fallbackRole = StaffRole.DRIVER,
+                    memberName = route.driverName
+                )
+            }
+            if (route.conductorUid.isNotBlank()) {
+                authRoleService.syncBusRouteAssignmentForMember(
+                    ownerId = ownerId,
+                    memberUid = route.conductorUid,
+                    routeId = savedRouteId,
+                    routeNo = cleanRouteNo,
+                    fallbackRole = StaffRole.CONDUCTOR,
+                    memberName = route.conductorName
+                )
+            }
+            if (route.inchargeTeacherUid.isNotBlank()) {
+                authRoleService.syncBusRouteAssignmentForMember(
+                    ownerId = ownerId,
+                    memberUid = route.inchargeTeacherUid,
+                    routeId = savedRouteId,
+                    routeNo = cleanRouteNo,
+                    fallbackRole = StaffRole.BUS_INCHARGE,
+                    memberName = route.inchargeTeacherName
+                )
+            }
+            if (route.inchargeTeacher2Uid.isNotBlank()) {
+                authRoleService.syncBusRouteAssignmentForMember(
+                    ownerId = ownerId,
+                    memberUid = route.inchargeTeacher2Uid,
+                    routeId = savedRouteId,
+                    routeNo = cleanRouteNo,
+                    fallbackRole = StaffRole.BUS_INCHARGE,
+                    memberName = route.inchargeTeacher2Name
+                )
+            }
+            Result.success(savedRouteId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1919,7 +2177,111 @@ class SchoolRepository(
         }
     }
 
+    // --- APP VERSION UPDATE NOTIFICATION (PLAY-POLICY COMPLIANT ONE-TAP UPDATE) ---
+
+    fun observeLatestAppRelease(): Flow<AppReleaseInfo?> {
+        return db.collection(COLLECTION_APP_RELEASES)
+            .document(DOC_CURRENT_APP_RELEASE)
+            .snapshots()
+            .map { snap ->
+                if (!snap.exists()) null
+                else snap.toObject(AppReleaseInfo::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { emit(null) }
+    }
+
+    suspend fun publishAppRelease(
+        ownerId: String,
+        latestVersionCode: Int,
+        latestVersionName: String,
+        minSupportedVersionCode: Int,
+        releaseTitle: String,
+        releaseNotes: String,
+        updateUrl: String,
+        forceUpdate: Boolean,
+        publisherName: String
+    ): Result<AppReleaseInfo> {
+        val docRef = db.collection(COLLECTION_APP_RELEASES).document(DOC_CURRENT_APP_RELEASE)
+        return try {
+            val uid = requireUserId()
+            require(latestVersionCode >= 1) { "Version Code 1 या अधिक होना चाहिए।" }
+            val cleanVersionName = latestVersionName.trim().take(40)
+            require(cleanVersionName.isNotBlank()) { "Version Name आवश्यक है (उदा. 1.2)।" }
+            val cleanUrl = updateUrl.trim().take(500)
+            require(AppReleaseInfo.isValidSafeUpdateUrl(cleanUrl)) {
+                "अपडेट लिंक केवल सत्यापित https:// या Google Play (market://) URL होना चाहिए।"
+            }
+            val cleanMinCode = minSupportedVersionCode.coerceIn(1, latestVersionCode)
+            val cleanTitle = releaseTitle.trim().ifBlank { "नया ऐप अपडेट उपलब्ध (v$cleanVersionName)" }.take(120)
+            val cleanNotes = releaseNotes.trim().take(1200)
+            val cleanPublisher = publisherName.trim().ifBlank { currentUserName() }.take(100)
+            val nowMillis = System.currentTimeMillis()
+
+            val existing = docRef.get().await()
+            if (existing.exists()) {
+                docRef.update(
+                    mapOf(
+                        "ownerId" to ownerId,
+                        "latestVersionCode" to latestVersionCode,
+                        "latestVersionName" to cleanVersionName,
+                        "minSupportedVersionCode" to cleanMinCode,
+                        "releaseTitle" to cleanTitle,
+                        "releaseNotes" to cleanNotes,
+                        "updateUrl" to cleanUrl,
+                        "forceUpdate" to forceUpdate,
+                        "publishedByUid" to uid,
+                        "publishedByName" to cleanPublisher,
+                        "publishedAtMillis" to nowMillis,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "ownerId" to ownerId,
+                        "latestVersionCode" to latestVersionCode,
+                        "latestVersionName" to cleanVersionName,
+                        "minSupportedVersionCode" to cleanMinCode,
+                        "releaseTitle" to cleanTitle,
+                        "releaseNotes" to cleanNotes,
+                        "updateUrl" to cleanUrl,
+                        "forceUpdate" to forceUpdate,
+                        "publishedByUid" to uid,
+                        "publishedByName" to cleanPublisher,
+                        "publishedAtMillis" to nowMillis,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(
+                AppReleaseInfo(
+                    id = DOC_CURRENT_APP_RELEASE,
+                    ownerId = ownerId,
+                    latestVersionCode = latestVersionCode,
+                    latestVersionName = cleanVersionName,
+                    minSupportedVersionCode = cleanMinCode,
+                    releaseTitle = cleanTitle,
+                    releaseNotes = cleanNotes,
+                    updateUrl = cleanUrl,
+                    forceUpdate = forceUpdate,
+                    publishedByUid = uid,
+                    publishedByName = cleanPublisher,
+                    publishedAtMillis = nowMillis
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
     companion object {
+        const val COLLECTION_APP_RELEASES = "app_releases"
+        const val DOC_CURRENT_APP_RELEASE = "current"
+
         fun mergeSingleStudentEntry(
             existingEntries: Map<String, String>,
             studentId: String,

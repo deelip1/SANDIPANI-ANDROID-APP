@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.ReportProblem
+import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.TableRows
 import androidx.compose.material3.Button
@@ -76,6 +77,8 @@ fun ReportsExportScreen(
     onExportStudents: (format: ExportFormat, title: String, slug: String, list: List<Student>, saveToDevice: Boolean) -> Unit,
     onEditStudent: (Student) -> Unit,
     onOpenPrintableAttendanceExport: () -> Unit = {},
+    onOpenMonthlyAttendancePdfExport: () -> Unit = {},
+    onOpenAppPresentation: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var activeTab by remember { mutableStateOf(ReportsSectionTab.MISSING_INFO) }
@@ -146,6 +149,8 @@ fun ReportsExportScreen(
                     permissions = permissions,
                     onExportAttendancePdf = onExportAttendancePdf,
                     onOpenPrintableAttendanceExport = onOpenPrintableAttendanceExport,
+                    onOpenMonthlyAttendancePdfExport = onOpenMonthlyAttendancePdfExport,
+                    onOpenAppPresentation = onOpenAppPresentation,
                     onExportStudents = onExportStudents,
                     modifier = Modifier.weight(1f)
                 )
@@ -161,6 +166,8 @@ private fun ExportCenterContent(
     permissions: EffectivePermissions,
     onExportAttendancePdf: (saveToDevice: Boolean) -> Unit,
     onOpenPrintableAttendanceExport: () -> Unit,
+    onOpenMonthlyAttendancePdfExport: () -> Unit,
+    onOpenAppPresentation: () -> Unit,
     onExportStudents: (format: ExportFormat, title: String, slug: String, list: List<Student>, saveToDevice: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -172,6 +179,71 @@ private fun ExportCenterContent(
         if (!permissions.canExportReports) {
             item {
                 PermissionLockedBanner("प्रिंसिपल द्वारा शिक्षकों के लिए रिपोर्ट डाउनलोड/एक्सपोर्ट बंद किया गया है।")
+            }
+        }
+
+        // 0. Monthly Attendance Register PDF Export (Full Month 1-31 Calendar Matrix)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SectionHeader(
+                        title = "मासिक उपस्थिति रजिस्टर PDF (Monthly Attendance PDF)",
+                        subtitle = "किसी भी माह एवं कक्षा/सेक्शन का 1–31 तारीख वार छात्र उपस्थिति रजिस्टर PDF में डाउनलोड या शेयर करें"
+                    )
+                    Button(
+                        onClick = onOpenMonthlyAttendancePdfExport,
+                        enabled = permissions.canExportReports && students.isNotEmpty(),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("open_monthly_attendance_pdf_studio_btn")
+                    ) {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("मासिक PDF चुनें (डाउनलोड / शेयर करें)")
+                    }
+                }
+            }
+        }
+
+        // 0.5 Official App Presentation Deck (PowerPoint .pptx & PDF Slides for DEO/BEO, Principals & Teachers)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SectionHeader(
+                        title = "ऐप प्रस्तुति PPT (PowerPoint Presentation)",
+                        subtitle = "शिक्षा अधिकारी (DEO/BEO), प्राचार्य व शिक्षकों के समक्ष ऐप की सभी सुविधाएँ, उपयोग विधि एवं लाभ प्रस्तुत करने हेतु 12-स्लाइड PPTX डेक"
+                    )
+                    Button(
+                        onClick = onOpenAppPresentation,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("reports_open_app_presentation_btn")
+                    ) {
+                        Icon(Icons.Default.Slideshow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("PPT स्लाइड डेक देखें / .pptx डाउनलोड करें")
+                    }
+                }
             }
         }
 

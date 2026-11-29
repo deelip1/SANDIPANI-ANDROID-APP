@@ -187,8 +187,9 @@ fun UrgentSchoolAlertsBanner(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        val authorRole = CommunicationBroadcastHelper.formatAuthorRoleBadge(topAlert.createdByRole)
                         Text(
-                            text = "— ${topAlert.createdByName.ifBlank { "प्राचार्य" }} (${topAlert.audienceEnum.hindiLabel})",
+                            text = "— ${topAlert.createdByName.ifBlank { authorRole }} ($authorRole)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -207,14 +208,222 @@ fun UrgentSchoolAlertsBanner(
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = when {
-                                    visibleAlerts.size > 1 -> "सभी (${visibleAlerts.size}) देखें"
-                                    isPrincipalOrAdmin -> "प्रसारण केंद्र"
-                                    else -> "विवरण देखें"
+                                    visibleAlerts.size > 1 -> "सभी (${visibleAlerts.size}) नोटिस"
+                                    isPrincipalOrAdmin -> "नोटिस केंद्र"
+                                    else -> "सूचना पट्ट"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Dedicated live "Notices & Announcements" card displayed on ALL users' home screens
+ * (Principal, Admin, Teacher, Student, Parent, Staff, Bus Crew).
+ * Shows latest active notices from Principals & Teachers with 1-tap Post Notice for authorized authors.
+ */
+@Composable
+fun SchoolNoticeBoardHomeCard(
+    announcements: List<SchoolAnnouncement>,
+    canPostNotices: Boolean,
+    onOpenAnnouncements: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeNotices = announcements.filter { it.active }
+    val previewNotices = activeNotices.take(3)
+
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("home_notices_announcements_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Campaign,
+                        contentDescription = "नोटिस एवं सूचना पट्ट",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "नोटिस एवं सूचना पट्ट (Notices & Announcements)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (activeNotices.isNotEmpty()) {
+                            "${activeNotices.size} सक्रिय सूचनाएँ • प्राचार्य एवं शिक्षकों के लाइव अपडेट"
+                        } else {
+                            "प्राचार्य एवं शिक्षकों द्वारा पोस्ट किए गए विद्यालय अपडेट यहाँ दिखते हैं"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (previewNotices.isEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (canPostNotices) {
+                            "अभी कोई सक्रिय नोटिस नहीं है। नीचे बटन से नया नोटिस पोस्ट करें — यह तुरंत सभी उपयोगकर्ताओं के होम स्क्रीन पर दिखेगा।"
+                        } else {
+                            "अभी कोई नया नोटिस प्रकाशित नहीं हुआ है। नया अपडेट आते ही यहाँ दिखेगा।"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    previewNotices.forEachIndexed { idx, notice ->
+                        val accent = when (notice.priorityEnum) {
+                            AnnouncementPriority.EMERGENCY -> CrimsonAbsent
+                            AnnouncementPriority.URGENT -> AmberLeave
+                            AnnouncementPriority.INFO -> MaterialTheme.colorScheme.primary
+                        }
+                        val roleBadge = CommunicationBroadcastHelper.formatAuthorRoleBadge(notice.createdByRole)
+                        Surface(
+                            onClick = onOpenAnnouncements,
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(11.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = accent
+                                    ) {
+                                        Text(
+                                            text = notice.priorityEnum.hindiLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (notice.pinned) {
+                                        Icon(
+                                            imageVector = Icons.Default.PushPin,
+                                            contentDescription = "पिन किया गया नोटिस",
+                                            tint = accent,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    Text(
+                                        text = CommunicationBroadcastHelper.formatBroadcastTime(notice.createdAtMillis),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = notice.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = notice.message,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "— ${notice.createdByName.ifBlank { roleBadge }} ($roleBadge)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (idx < previewNotices.lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (canPostNotices) {
+                    Button(
+                        onClick = onOpenAnnouncements,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("home_post_notice_button")
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("नोटिस पोस्ट करें", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenAnnouncements,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("home_view_all_notices_button")
+                    ) {
+                        Text("सभी (${activeNotices.size})")
+                    }
+                } else {
+                    FilledTonalButton(
+                        onClick = onOpenAnnouncements,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("home_view_all_notices_button")
+                    ) {
+                        Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("सभी नोटिस एवं सूचनाएँ देखें (${activeNotices.size})")
                     }
                 }
             }

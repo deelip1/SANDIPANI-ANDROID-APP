@@ -152,7 +152,7 @@ class CommunicationViewModel(
     fun broadcastAnnouncement(
         ownerId: String,
         authorizedUids: List<String>,
-        isPrincipalOrAdmin: Boolean,
+        canPostNotice: Boolean,
         title: String,
         message: String,
         priority: AnnouncementPriority,
@@ -162,8 +162,8 @@ class CommunicationViewModel(
         senderRole: String,
         onComplete: (Boolean) -> Unit = {}
     ) {
-        if (!isPrincipalOrAdmin) {
-            _statusMessage.value = "केवल प्राचार्य / एडमिन विद्यालय-व्यापी तत्काल प्रसारण भेज सकते हैं।"
+        if (!canPostNotice) {
+            _statusMessage.value = "केवल प्राचार्य, एडमिन या स्वीकृत शिक्षक ही नोटिस / सूचना पोस्ट कर सकते हैं।"
             onComplete(false)
             return
         }
@@ -183,22 +183,22 @@ class CommunicationViewModel(
             )
             _isBusy.value = false
             result.onSuccess {
-                _statusMessage.value = "🚨 रियल-टाइम प्रसारण सभी पंजीकृत डैशबोर्ड पर भेज दिया गया!"
+                _statusMessage.value = "📢 नोटिस / सूचना सभी उपयोगकर्ताओं के होम स्क्रीन पर लाइव प्रकाशित हो गई!"
                 onComplete(true)
             }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "प्रसारण भेजने में त्रुटि हुई।"
+                _statusMessage.value = err.localizedMessage ?: "सूचना पोस्ट करने में त्रुटि हुई।"
                 onComplete(false)
             }
         }
     }
 
     fun toggleAnnouncementActive(
-        isPrincipalOrAdmin: Boolean,
+        canManageAnnouncement: Boolean,
         announcement: SchoolAnnouncement,
         active: Boolean
     ) {
-        if (!isPrincipalOrAdmin) {
-            _statusMessage.value = "केवल प्राचार्य / एडमिन सूचना की स्थिति बदल सकते हैं।"
+        if (!canManageAnnouncement) {
+            _statusMessage.value = "आप केवल अपनी पोस्ट की गई सूचना या प्राचार्य के रूप में स्थिति बदल सकते हैं।"
             return
         }
         viewModelScope.launch {
@@ -214,12 +214,12 @@ class CommunicationViewModel(
     }
 
     fun toggleAnnouncementPinned(
-        isPrincipalOrAdmin: Boolean,
+        canManageAnnouncement: Boolean,
         announcement: SchoolAnnouncement,
         pinned: Boolean
     ) {
-        if (!isPrincipalOrAdmin) {
-            _statusMessage.value = "केवल प्राचार्य / एडमिन सूचना को पिन कर सकते हैं।"
+        if (!canManageAnnouncement) {
+            _statusMessage.value = "आप केवल अपनी पोस्ट की गई सूचना या प्राचार्य के रूप में पिन कर सकते हैं।"
             return
         }
         viewModelScope.launch {
@@ -235,11 +235,11 @@ class CommunicationViewModel(
     }
 
     fun deleteAnnouncement(
-        isPrincipalOrAdmin: Boolean,
+        canManageAnnouncement: Boolean,
         announcement: SchoolAnnouncement
     ) {
-        if (!isPrincipalOrAdmin) {
-            _statusMessage.value = "केवल प्राचार्य / एडमिन सूचना हटा सकते हैं।"
+        if (!canManageAnnouncement) {
+            _statusMessage.value = "आप केवल अपनी पोस्ट की गई सूचना या प्राचार्य के रूप में सूचना हटा सकते हैं।"
             return
         }
         viewModelScope.launch {
@@ -247,7 +247,7 @@ class CommunicationViewModel(
             val res = repository.deleteAnnouncement(announcement.id)
             _isBusy.value = false
             res.onSuccess {
-                _statusMessage.value = "प्रसारण सूचना हटाई गई।"
+                _statusMessage.value = "सूचना सफलतापूर्वक हटाई गई।"
             }.onFailure { err ->
                 _statusMessage.value = err.localizedMessage ?: "सूचना हटाने में त्रुटि हुई।"
             }

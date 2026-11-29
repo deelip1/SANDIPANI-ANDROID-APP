@@ -24,11 +24,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.EditCalendar
 import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
@@ -69,6 +71,7 @@ import com.example.data.model.EffectivePermissions
 import com.example.data.model.OverallAttendanceSummary
 import com.example.data.model.PrincipalDashboardAnalytics
 import com.example.data.model.SCHOOL_FULL_NAME_HI
+import com.example.data.model.SchoolAnnouncement
 import com.example.data.model.SchoolSettings
 import com.example.data.model.Student
 import com.example.data.model.TeacherApprovalSummary
@@ -81,15 +84,18 @@ import com.example.ui.components.ClassAttendanceBarChartCard
 import com.example.ui.components.ConsolidatedDayReportCard
 import com.example.ui.components.DateSelectorBar
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.MonthlyAttendanceChartsSection
 import com.example.ui.components.OfficialClassWhatsAppDashboardCard
 import com.example.ui.components.PrincipalAttendanceCalendarCard
 import com.example.ui.components.RecentAttendanceStatsCard
+import com.example.ui.components.SchoolNoticeBoardHomeCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StudentCountSummaryGrid
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.CrimsonAbsentContainer
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
+import com.example.ui.theme.OnEmeraldPresentContainer
 import com.example.ui.theme.OnSaffronContainer
 import com.example.ui.theme.RoyalIndigo
 import com.example.ui.theme.RoyalIndigoDark
@@ -97,6 +103,7 @@ import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
 import com.example.ui.theme.SandipaniSchoolTheme
 import com.example.ui.viewmodel.SchoolViewModel
+import com.example.util.DailyScheduleSnapshot
 import java.util.Locale
 
 private enum class DashboardViewMode(val label: String, val testTag: String) {
@@ -142,7 +149,16 @@ fun DashboardScreen(
     onOpenWhatsAppGroupsModule: () -> Unit = {},
     teacherApprovalSummary: TeacherApprovalSummary = TeacherApprovalSummary(),
     pendingTeacherRegistrations: List<TeacherRegistration> = emptyList(),
-    onOpenTeacherApproval: () -> Unit = {}
+    onOpenTeacherApproval: () -> Unit = {},
+    onOpenStudentIdCards: () -> Unit = {},
+    onOpenQrAttendanceScanner: (() -> Unit)? = null,
+    onOpenMonthlyAttendancePdfExport: ((year: Int, monthZeroBased: Int) -> Unit)? = null,
+    todayTimetableSnapshot: DailyScheduleSnapshot? = null,
+    timetableSubtitle: String = "कक्षा समय सारिणी",
+    onOpenTimetable: (() -> Unit)? = null,
+    announcements: List<SchoolAnnouncement> = emptyList(),
+    canPostNotices: Boolean = false,
+    onOpenAnnouncements: () -> Unit = {}
 ) {
     val todayIso = remember { SchoolViewModel.todayIso() }
     val isToday = summary.dateIso == todayIso
@@ -210,6 +226,123 @@ fun DashboardScreen(
             )
         }
 
+        // 1.6 Quick Access: Official Student ID Card Generator (Logo + Photo + Code-128B Barcode)
+        item {
+            Card(
+                onClick = onOpenStudentIdCards,
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_student_id_card_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Badge,
+                                contentDescription = "विद्यार्थी पहचान पत्र",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "विद्यार्थी पहचान पत्र (Student ID Cards)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "आधिकारिक स्कूल लोगो, फोटो, विवरण व बारकोड सहित PDF / PNG कार्ड बनाएं",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenStudentIdCards,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_id_cards_button")
+                    ) {
+                        Text("खोलें", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 1.65 Quick Access: Camera QR Code Student Attendance Scanner
+        if (onOpenQrAttendanceScanner != null) {
+            item {
+                Card(
+                    onClick = onOpenQrAttendanceScanner,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = EmeraldPresentContainer.copy(alpha = 0.85f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_qr_attendance_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = EmeraldPresent,
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.QrCodeScanner,
+                                    contentDescription = "QR उपस्थिति स्कैनर",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "QR कोड उपस्थिति स्कैनर (Scan ID Card QR)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = OnEmeraldPresentContainer
+                            )
+                            Text(
+                                text = "कैमरे से विद्यार्थी ID कार्ड का QR स्कैन करें व तुरंत उपस्थिति दर्ज करें",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = OnEmeraldPresentContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        Button(
+                            onClick = onOpenQrAttendanceScanner,
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPresent),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("dashboard_open_qr_scanner_button")
+                        ) {
+                            Text("स्कैन", fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                }
+            }
+        }
+
         // 1.75 Official Class WhatsApp Groups Card (Students & Parents 1-tap Join, Teachers/Principal Manage)
         item {
             OfficialClassWhatsAppDashboardCard(
@@ -221,6 +354,27 @@ fun DashboardScreen(
                 onCopyGroupLink = onCopyWhatsAppGroupLink,
                 onOpenWhatsAppGroupsModule = onOpenWhatsAppGroupsModule
             )
+        }
+
+        // 1.80 Live School Notices & Announcements Card (Visible on ALL users' home screens)
+        item {
+            SchoolNoticeBoardHomeCard(
+                announcements = announcements,
+                canPostNotices = canPostNotices,
+                onOpenAnnouncements = onOpenAnnouncements
+            )
+        }
+
+        // 1.85 Live Today's Timetable Preview Card (Fetched from Firestore)
+        if (todayTimetableSnapshot != null && onOpenTimetable != null) {
+            item {
+                TodayTimetableDashboardCard(
+                    title = "आज की समय सारिणी (Today's Timetable)",
+                    subtitle = timetableSubtitle,
+                    snapshot = todayTimetableSnapshot,
+                    onOpenFullTimetable = onOpenTimetable
+                )
+            }
         }
 
         // 2. View Mode Switcher: Visual Analytics Overview vs Calendar Consolidated Report
@@ -306,6 +460,17 @@ fun DashboardScreen(
                     summary = summary,
                     canExportReports = permissions.canExportReports,
                     onExportAttendancePdf = onExportAttendancePdf
+                )
+            }
+
+            // Monthly Attendance Trends Charts Section (Vico Compose M3 Line & Column Charts)
+            item {
+                MonthlyAttendanceChartsSection(
+                    selectedDateIso = summary.dateIso,
+                    attendanceRecords = attendanceRecords,
+                    students = students,
+                    canExportPdf = permissions.canExportReports,
+                    onExportMonthlyPdf = onOpenMonthlyAttendancePdfExport
                 )
             }
 

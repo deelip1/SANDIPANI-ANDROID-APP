@@ -38,11 +38,19 @@ data class StudentBusAttendanceBadge(
             BusBoardingStatus.BOARDED -> "बस में चढ़े"
             BusBoardingStatus.ARRIVED_DROPPED -> "स्कूल पहुँचे"
             BusBoardingStatus.ABSENT -> "बस में अनुपस्थित"
+            BusBoardingStatus.LATE -> "बस से विलंबित"
+            BusBoardingStatus.PARENT_PICKUP -> "अभिभावक द्वारा छोड़े गए"
+            BusBoardingStatus.LEFT_INDEPENDENTLY -> "स्वयं विद्यालय आए"
+            BusBoardingStatus.NOT_ASSIGNED_TO_BUS -> "बस आवंटित नहीं"
         }
         BusTripType.AFTERNOON_DROP -> when (boardingStatus) {
             BusBoardingStatus.BOARDED -> "वापसी प्रस्थान"
             BusBoardingStatus.ARRIVED_DROPPED -> "सुरक्षित उतरे"
-            BusBoardingStatus.ABSENT -> "बस में अनुपस्थित"
+            BusBoardingStatus.ABSENT -> "वापसी बस अनुपस्थित"
+            BusBoardingStatus.LATE -> "विलंब प्रस्थान"
+            BusBoardingStatus.PARENT_PICKUP -> "अभिभावक पिकअप (Parent Pickup)"
+            BusBoardingStatus.LEFT_INDEPENDENTLY -> "स्वयं प्रस्थान"
+            BusBoardingStatus.NOT_ASSIGNED_TO_BUS -> "बस आवंटित नहीं"
         }
     }
 
@@ -75,8 +83,13 @@ data class ClassBusCrossCheckSummary(
 object BusAttendanceCrossCheckHelper {
 
     fun mapBoardingToClassStatus(status: BusBoardingStatus): AttendanceStatus = when (status) {
-        BusBoardingStatus.BOARDED, BusBoardingStatus.ARRIVED_DROPPED -> AttendanceStatus.PRESENT
+        BusBoardingStatus.BOARDED,
+        BusBoardingStatus.ARRIVED_DROPPED,
+        BusBoardingStatus.LATE,
+        BusBoardingStatus.PARENT_PICKUP,
+        BusBoardingStatus.LEFT_INDEPENDENTLY -> AttendanceStatus.PRESENT
         BusBoardingStatus.ABSENT -> AttendanceStatus.ABSENT
+        BusBoardingStatus.NOT_ASSIGNED_TO_BUS -> AttendanceStatus.PRESENT
     }
 
     /**

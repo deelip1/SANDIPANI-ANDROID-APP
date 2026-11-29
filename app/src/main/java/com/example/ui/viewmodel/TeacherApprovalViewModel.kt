@@ -127,10 +127,11 @@ class TeacherApprovalViewModel(
 
     val pendingRegistrations: StateFlow<List<TeacherRegistration>> =
         combine(pendingRegistrationsState, allRegistrations) { pendingState, allList ->
-            when (pendingState) {
-                is UiState.Success -> pendingState.data
-                else -> allList.filter { it.statusEnum == AccountStatus.PENDING_APPROVAL }
-            }
+            val fromAll = allList.filter { it.statusEnum == AccountStatus.PENDING_APPROVAL }
+            val fromPendingQuery = (pendingState as? UiState.Success)?.data.orEmpty()
+            (fromPendingQuery + fromAll)
+                .distinctBy { it.resolvedUid.ifBlank { it.id } }
+                .sortedByDescending { it.registeredAtMillis }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val approvalSummary: StateFlow<TeacherApprovalSummary> =
@@ -175,13 +176,26 @@ class TeacherApprovalViewModel(
         repository.observeUserNotifications(currentUserUid)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
+    // Persistent School Staff Broadcast notifications (e.g., Bus Arrival / Departure locked alerts)
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val staffBroadcastNotifications: StateFlow<List<AppNotification>> =
+        _centralOwnerId.flatMapLatest { owner ->
+            if (owner.isBlank()) flowOf(emptyList())
+            else repository.observeStaffBroadcastNotifications(owner)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
     // Unified notifications relevant to the signed-in user
     val allRelevantNotifications: StateFlow<List<AppNotification>> =
-        combine(adminNotifications, userNotifications, _isAdminOrPrincipal) { adminList, userList, isAdmin ->
+        combine(
+            adminNotifications,
+            userNotifications,
+            staffBroadcastNotifications,
+            _isAdminOrPrincipal
+        ) { adminList, userList, staffList, isAdmin ->
             if (isAdmin) {
-                (adminList + userList).distinctBy { it.id }.sortedByDescending { it.createdAtMillis }
+                (adminList + userList + staffList).distinctBy { it.id }.sortedByDescending { it.createdAtMillis }
             } else {
-                userList.sortedByDescending { it.createdAtMillis }
+                (userList + staffList).distinctBy { it.id }.sortedByDescending { it.createdAtMillis }
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
@@ -213,10 +227,19 @@ class TeacherApprovalViewModel(
         password: String,
         designation: String,
         employeeId: String,
+        requestedRole: StaffRole = StaffRole.TEACHER,
         requestedSubject: String,
         requestedClass: String,
         requestedSection: String,
-        onSubmitted: () -> Unit = {}
+        requestedClasses: List<String> = emptyList(),
+        requestedSections: List<String> = emptyList(),
+        requestedSubjects: List<String> = emptyList(),
+        requestedAcademicSession: String = "2026-27",
+        requestedIsClassTeacher: Boolean = false,
+        requestedClassTeacherClass: String = "",
+        requestedClassTeacherSection: String = "",
+        onSubmitted: () -> Unit = {},
+        onResult: (Boolean, String?) -> Unit = { _, _ -> }
     ) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -231,14 +254,25 @@ class TeacherApprovalViewModel(
                 password = password,
                 designation = designation,
                 employeeId = employeeId,
+                requestedRole = requestedRole,
                 requestedSubject = requestedSubject,
                 requestedClass = requestedClass,
-                requestedSection = requestedSection
+                requestedSection = requestedSection,
+                requestedClasses = requestedClasses,
+                requestedSections = requestedSections,
+                requestedSubjects = requestedSubjects,
+                requestedAcademicSession = requestedAcademicSession,
+                requestedIsClassTeacher = requestedIsClassTeacher,
+                requestedClassTeacherClass = requestedClassTeacherClass,
+                requestedClassTeacherSection = requestedClassTeacherSection
             ).onSuccess {
                 _statusMessage.value = "पंजीयन सफलतापूर्वक सबमिट हो गया। प्राचार्य/एडमिन अनुमोदन की प्रतीक्षा है।"
+                onResult(true, null)
                 onSubmitted()
             }.onFailure { err ->
-                _errorMessage.value = err.localizedMessage ?: "पंजीयन सबमिट करने में त्रुटि हुई।"
+                val msg = err.localizedMessage ?: "पंजीयन सबमिट करने में त्रुटि हुई।"
+                _errorMessage.value = msg
+                onResult(false, msg)
             }
             _isBusy.value = false
         }

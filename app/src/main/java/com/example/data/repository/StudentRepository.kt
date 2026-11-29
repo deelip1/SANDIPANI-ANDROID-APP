@@ -617,6 +617,7 @@ class FirestoreStudentRepository(
                     StaffRole.COMPUTER_OPERATOR -> 4
                     StaffRole.REPORT_VIEWER -> 3
                     StaffRole.STAFF -> 3
+                    StaffRole.BUS_INCHARGE -> 2
                     StaffRole.DRIVER -> 2
                     StaffRole.CONDUCTOR -> 2
                     StaffRole.PARENT -> 1

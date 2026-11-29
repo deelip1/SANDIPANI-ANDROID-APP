@@ -32,9 +32,9 @@ enum class LoginPortalChoice(
         testTag = "login_role_student_parent"
     ),
     TRANSPORT_CREW(
-        hindiTitle = "चालक / कंडक्टर",
-        englishTitle = "Driver / Conductor",
-        subtitle = "केवल बस रूट छात्र असाइनमेंट व आगमन/प्रस्थान उपस्थिति",
+        hindiTitle = "बस प्रभारी / चालक / कंडक्टर",
+        englishTitle = "Bus In-Charge / Driver / Conductor",
+        subtitle = "केवल आवंटित बस रूट छात्र व आगमन/प्रस्थान उपस्थिति",
         testTag = "login_role_transport_crew"
     )
 }
@@ -70,6 +70,8 @@ object AuthRolePolicy {
      *
      * Security invariants:
      * - A [StaffRole.TEACHER] NEVER gains Admin/Principal access.
+     * - A [StaffRole.BUS_INCHARGE], [StaffRole.DRIVER], or [StaffRole.CONDUCTOR] NEVER gains
+     *   Teacher or Admin/Principal access.
      * - A [StaffRole.STUDENT] or [StaffRole.PARENT] NEVER gains Teacher or Admin/Principal access.
      * - Higher roles selecting a lower portal enter safely in scoped preview mode to verify permissions live.
      */
@@ -188,7 +190,7 @@ object AuthRolePolicy {
                         effectiveAsAdminPrincipal = false,
                         startInTeacherPreview = false,
                         previewRoleOverride = null,
-                        accessDeniedReason = "प्रवेश प्रतिबंधित: बस चालक / कंडक्टर पोर्टल केवल अधिकृत ट्रांसपोर्ट स्टाफ या प्रिंसिपल प्रीव्यू के लिए है।"
+                        accessDeniedReason = "प्रवेश प्रतिबंधित: बस प्रभारी / चालक / कंडक्टर पोर्टल केवल अधिकृत ट्रांसपोर्ट स्टाफ या प्रिंसिपल प्रीव्यू के लिए है।"
                     )
                 }
             }

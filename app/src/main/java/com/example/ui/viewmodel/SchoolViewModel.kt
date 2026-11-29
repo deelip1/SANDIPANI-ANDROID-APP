@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.auth.AuthRolePolicy
 import com.example.auth.LoginPortalChoice
 import com.example.auth.PendingPortalCredentials
+import com.example.data.model.AppReleaseInfo
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceStatus
 import com.example.data.model.BusBoardingStatus
@@ -134,6 +135,17 @@ class SchoolViewModel(
     val isScanningMissingInfo: StateFlow<Boolean> = _isScanningMissingInfo.asStateFlow()
 
     private val _lastFirestoreScanReport = MutableStateFlow<MissingInfoScanReport?>(null)
+
+    private val _dismissedUpdateVersionCode = MutableStateFlow<Int?>(null)
+    val dismissedUpdateVersionCode: StateFlow<Int?> = _dismissedUpdateVersionCode.asStateFlow()
+
+    val latestAppRelease: StateFlow<AppReleaseInfo?> =
+        repository.observeLatestAppRelease()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+
+    fun dismissAppUpdateBanner(versionCode: Int) {
+        _dismissedUpdateVersionCode.value = versionCode
+    }
 
     init {
         initializeWorkspace()
@@ -339,19 +351,7 @@ class SchoolViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val transportAttendanceState: StateFlow<UiState<List<TransportAttendanceRecord>>> =
-        _centralSchoolOwnerId
-            .flatMapLatest { ownerId ->
-                if (ownerId.isNullOrBlank()) {
-                    flowOf<UiState<List<TransportAttendanceRecord>>>(UiState.Success(emptyList()))
-                } else {
-                    repository.observeTransportAttendance(currentUserId, ownerId)
-                        .map<List<TransportAttendanceRecord>, UiState<List<TransportAttendanceRecord>>> { UiState.Success(it) }
-                        .catch { emit(handleStreamError("transport_attendance", it)) }
-                }
-            }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+    // transportAttendanceState is declared below accessibleBusRoutes to support assignment-scoped queries for transport crew.
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val busLiveLocationsState: StateFlow<UiState<List<BusLiveLocation>>> =
@@ -456,24 +456,48 @@ class SchoolViewModel(
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val accessibleBusRoutes: StateFlow<List<BusRoute>> =
-        combine(busRoutesState, effectiveRole, isActualPrincipal) { routeState, role, actualPrincipal ->
+        combine(busRoutesState, effectiveRole, isActualPrincipal, staffProfileState) { routeState, role, actualPrincipal, profState ->
             val allRoutes = (routeState as? UiState.Success)?.data.orEmpty()
+            val prof = (profState as? UiState.Success)?.data
+            val staffUniqueId = prof?.resolvedUniqueId.orEmpty()
+            val assignedBusKeys = prof?.assignedBusRoutes.orEmpty().map { it.trim().lowercase() }.toSet()
+            fun matchesCrewOrIncharge(r: BusRoute): Boolean =
+                r.isAssignedCrew(currentUserId, staffUniqueId) ||
+                    r.isInchargeTeacher(currentUserId, staffUniqueId) ||
+                    r.id.trim().lowercase() in assignedBusKeys ||
+                    r.routeNo.trim().lowercase() in assignedBusKeys
+
             if (role.isTransportCrew && !actualPrincipal) {
-                // Driver & Conductor strictly see only routes assigned to their UID
-                allRoutes.filter {
-                    it.driverUid.equals(currentUserId, ignoreCase = false) ||
-                        it.conductorUid.equals(currentUserId, ignoreCase = false)
-                }
+                // Bus In-Charge, Driver & Conductor strictly see only routes assigned to them
+                allRoutes.filter(::matchesCrewOrIncharge)
             } else if (role.isTransportCrew && actualPrincipal) {
-                // Principal previewing Driver/Conductor mode sees assigned routes or all routes for testing
-                val assigned = allRoutes.filter {
-                    it.driverUid == currentUserId || it.conductorUid == currentUserId
-                }
+                // Principal previewing Transport Crew mode sees assigned routes or all routes for testing
+                val assigned = allRoutes.filter(::matchesCrewOrIncharge)
                 assigned.ifEmpty { allRoutes }
             } else {
                 allRoutes
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val transportAttendanceState: StateFlow<UiState<List<TransportAttendanceRecord>>> =
+        combine(_centralSchoolOwnerId, effectiveRole, isActualPrincipal, accessibleBusRoutes) { ownerId, role, actualPrincipal, routes ->
+            Triple(ownerId, role.isTransportCrew && !actualPrincipal, routes.map { it.id }.filter { it.isNotBlank() }.distinct())
+        }
+            .flatMapLatest { (ownerId, isRestrictedCrew, assignedRouteIds) ->
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<List<TransportAttendanceRecord>>>(UiState.Success(emptyList()))
+                } else if (isRestrictedCrew) {
+                    repository.observeTransportAttendanceForRoutes(currentUserId, ownerId, assignedRouteIds)
+                        .map<List<TransportAttendanceRecord>, UiState<List<TransportAttendanceRecord>>> { UiState.Success(it) }
+                        .catch { emit(handleStreamError("transport_attendance", it)) }
+                } else {
+                    repository.observeTransportAttendance(currentUserId, ownerId)
+                        .map<List<TransportAttendanceRecord>, UiState<List<TransportAttendanceRecord>>> { UiState.Success(it) }
+                        .catch { emit(handleStreamError("transport_attendance", it)) }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
     val overallAttendanceSummary: StateFlow<OverallAttendanceSummary> =
         combine(
@@ -1236,12 +1260,15 @@ class SchoolViewModel(
         viewModelScope.launch {
             val perms = effectivePermissions.value
             val role = effectiveRole.value
-            val myStaffId = (staffProfileState.value as? UiState.Success)?.data?.resolvedUniqueId.orEmpty()
+            val prof = (staffProfileState.value as? UiState.Success)?.data
+            val myStaffId = prof?.resolvedUniqueId.orEmpty()
+            val assignedRoutes = prof?.assignedBusRoutes.orEmpty()
             val isMappedIncharge = route.isInchargeTeacher(currentUserId, myStaffId)
-            val isMappedCrew = route.isAssignedCrew(currentUserId, myStaffId)
+            val isMappedCrew = route.isAssignedCrew(currentUserId, myStaffId) ||
+                assignedRoutes.any { it.equals(route.id, ignoreCase = true) || it.equals(route.routeNo, ignoreCase = true) }
             val allowed = perms.actingAsPrincipal ||
-                (role.isTransportCrew && (isMappedCrew || isActualPrincipal.value)) ||
-                (role == StaffRole.TEACHER && (isMappedIncharge || perms.canMarkTransportAttendance))
+                (role.isTransportCrew && (isMappedCrew || isMappedIncharge || isActualPrincipal.value)) ||
+                (role == StaffRole.TEACHER && isMappedIncharge)
             if (!allowed) {
                 _statusMessage.value = "इस बस रूट की उपस्थिति दर्ज करने की अनुमति नहीं है।"
                 onComplete(false)
@@ -1508,6 +1535,49 @@ class SchoolViewModel(
         if (isActualPrincipal.value) {
             _previewRoleOverride.value = null
             _statusMessage.value = "प्राचार्य / एडमिन मुख्य सत्र पुनः सक्रिय।"
+        }
+    }
+
+    fun publishAppRelease(
+        latestVersionCode: Int,
+        latestVersionName: String,
+        minSupportedVersionCode: Int,
+        releaseTitle: String,
+        releaseNotes: String,
+        updateUrl: String,
+        forceUpdate: Boolean,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        if (!isActualPrincipal.value) {
+            _statusMessage.value = "केवल प्राचार्य / एडमिन नया ऐप अपडेट नोटिफिकेशन जारी कर सकते हैं।"
+            onComplete(false)
+            return
+        }
+        val settings = (settingsState.value as? UiState.Success)?.data
+        val ownerId = settings?.ownerId?.ifBlank { currentUserId } ?: currentUserId
+        val publisherName = (staffProfileState.value as? UiState.Success)?.data?.displayName
+            ?.takeIf { it.isNotBlank() } ?: "प्राचार्य / एडमिन"
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.publishAppRelease(
+                ownerId = ownerId,
+                latestVersionCode = latestVersionCode,
+                latestVersionName = latestVersionName,
+                minSupportedVersionCode = minSupportedVersionCode,
+                releaseTitle = releaseTitle,
+                releaseNotes = releaseNotes,
+                updateUrl = updateUrl,
+                forceUpdate = forceUpdate,
+                publisherName = publisherName
+            )
+            _isBusy.value = false
+            result.onSuccess { published ->
+                _statusMessage.value = "ऐप अपडेट v${published.latestVersionName} (Code ${published.latestVersionCode}) सभी यूज़र्स के लिए प्रसारित किया गया!"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "ऐप अपडेट नोटिफिकेशन सेव करने में त्रुटि हुई।"
+                onComplete(false)
+            }
         }
     }
 

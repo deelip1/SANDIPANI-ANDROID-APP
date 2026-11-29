@@ -322,8 +322,106 @@ class UserRegistrationRepository(
         return try {
             requireUserId()
             db.collection(COLLECTION).document(registeredUser.userId).delete().await()
+
+            val ownerId = registeredUser.ownerId.trim()
             val oldEmail = registeredUser.email.trim().lowercase()
-            if (oldEmail.isNotBlank()) {
+            val linkedUids = mutableSetOf<String>()
+            if (registeredUser.linkedAuthUid.isNotBlank() && registeredUser.linkedAuthUid != ownerId) {
+                linkedUids.add(registeredUser.linkedAuthUid.trim())
+            }
+
+            // Locate & remove any matching teacher_registrations (by linkedAuthUid AND by email)
+            // so when the deleted user registers again, a fresh PENDING_APPROVAL record appears cleanly
+            // in the Principal/Admin approval panel instead of colliding with stale data.
+            if (ownerId.isNotBlank()) {
+                if (oldEmail.isNotBlank()) {
+                    runCatching {
+                        val regSnaps = db.collection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS)
+                            .whereEqualTo("ownerId", ownerId)
+                            .whereEqualTo("email", oldEmail)
+                            .get()
+                            .await()
+                        for (doc in regSnaps.documents) {
+                            if (doc.id != ownerId) {
+                                linkedUids.add(doc.id)
+                                runCatching { doc.reference.delete().await() }
+                            }
+                        }
+                    }
+                }
+                for (uidToDelete in linkedUids) {
+                    runCatching {
+                        db.collection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS)
+                            .document(uidToDelete)
+                            .delete()
+                            .await()
+                    }
+                }
+
+                // Clean school_settings: remove deleted user from authorizedUids, authorizedEmails, roleByUid, roleByEmail
+                runCatching {
+                    val settingsRef = db.collection("school_settings").document(ownerId)
+                    val snap = settingsRef.get().await()
+                    if (snap.exists()) {
+                        @Suppress("UNCHECKED_CAST")
+                        val existingUids = (snap.get("authorizedUids") as? List<String>).orEmpty()
+                        @Suppress("UNCHECKED_CAST")
+                        val existingEmails = (snap.get("authorizedEmails") as? List<String>).orEmpty()
+                        @Suppress("UNCHECKED_CAST")
+                        val roleByUid = (snap.get("roleByUid") as? Map<String, String>).orEmpty().toMutableMap()
+                        @Suppress("UNCHECKED_CAST")
+                        val roleByEmail = (snap.get("roleByEmail") as? Map<String, String>).orEmpty().toMutableMap()
+
+                        linkedUids.forEach { roleByUid.remove(it) }
+                        if (oldEmail.isNotBlank()) roleByEmail.remove(oldEmail)
+                        val updatedUids = (existingUids.filter { it !in linkedUids } + ownerId).distinct()
+                        val updatedEmails = existingEmails.filter { !it.equals(oldEmail, ignoreCase = true) }
+
+                        settingsRef.update(
+                            mapOf(
+                                "authorizedUids" to updatedUids,
+                                "authorizedEmails" to updatedEmails,
+                                "roleByUid" to roleByUid,
+                                "roleByEmail" to roleByEmail,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }.onFailure {
+                    if (oldEmail.isNotBlank()) {
+                        val updatedMap = existingRoleByEmail.toMutableMap().apply { remove(oldEmail) }
+                        runCatching { updateSettingsEmailDirectory(ownerId, updatedMap) }
+                    }
+                }
+
+                // Mark staff_profiles/{uid} & users/{uid} INACTIVE so deleted user cannot bypass registration gate
+                for (targetUid in linkedUids) {
+                    runCatching {
+                        val spSnap = db.collection("staff_profiles").document(targetUid).get().await()
+                        if (spSnap.exists()) {
+                            db.collection("staff_profiles").document(targetUid).update(
+                                mapOf(
+                                    "accountStatus" to com.example.data.model.AccountStatus.INACTIVE.name,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                    }
+                    runCatching {
+                        val uSnap = db.collection("users").document(targetUid).get().await()
+                        if (uSnap.exists()) {
+                            db.collection("users").document(targetUid).update(
+                                mapOf(
+                                    "accountStatus" to com.example.data.model.AccountStatus.INACTIVE.name,
+                                    "canMarkClassAttendance" to false,
+                                    "canMarkBusAttendance" to false,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                    }
+                }
+            } else if (oldEmail.isNotBlank()) {
                 val updatedMap = existingRoleByEmail.toMutableMap().apply { remove(oldEmail) }
                 updateSettingsEmailDirectory(registeredUser.ownerId, updatedMap)
             }

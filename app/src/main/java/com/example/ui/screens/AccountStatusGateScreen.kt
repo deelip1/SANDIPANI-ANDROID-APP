@@ -22,6 +22,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.HourglassTop
+import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.Button
@@ -63,6 +64,7 @@ fun AccountStatusGateScreen(
     schoolName: String,
     isBusy: Boolean,
     onRefreshStatus: () -> Unit,
+    onReRegister: (() -> Unit)? = null,
     onSignOut: () -> Unit
 ) {
     val isPending = status == AccountStatus.PENDING_APPROVAL
@@ -263,10 +265,27 @@ fun AccountStatusGateScreen(
                             if (registration.requestedSubject.isNotBlank()) {
                                 GateDetailRow("विषय (Subject)", registration.requestedSubject)
                             }
-                            GateDetailRow("भूमिका (Role)", "शिक्षक (TEACHER)")
+                            val roleLabel = "${registration.resolvedRequestedRole.hindiLabel} (${registration.resolvedRequestedRole.englishLabel})"
+                            GateDetailRow("अनुरोधित भूमिका (Role)", roleLabel)
                             GateDetailRow("स्थिति (Status)", "${status.hindiLabel} (${status.englishLabel})")
                             GateDetailRow("पंजीयन दिनांक", regDateText)
                         }
+                    }
+                }
+
+                if ((status == AccountStatus.REJECTED || status == AccountStatus.INACTIVE) && onReRegister != null) {
+                    Button(
+                        onClick = onReRegister,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("account_gate_reregister_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.HowToReg, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("पुनः पंजीयन करें (Re-Register for Approval)", fontWeight = FontWeight.Bold)
                     }
                 }
 

@@ -747,6 +747,7 @@ private fun BusAttendanceTabContent(
             item {
                 val markerRole = StaffRole.safeValueOf(currentRecord.markedByRole)
                 val markerRoleLabel = when (markerRole) {
+                    StaffRole.BUS_INCHARGE -> "बस प्रभारी (Bus In-Charge)"
                     StaffRole.DRIVER -> "चालक (Driver)"
                     StaffRole.CONDUCTOR -> "कंडक्टर (Conductor)"
                     StaffRole.TEACHER -> "बस प्रभारी शिक्षक (Bus In-Charge)"
@@ -1236,12 +1237,16 @@ private fun BusStudentAttendanceRowCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                BusBoardingStatus.entries.forEach { option ->
+                BusBoardingStatus.optionsFor(tripType).take(3).forEach { option ->
                     val isSelected = status == option
                     val (bg, fg) = when (option) {
                         BusBoardingStatus.BOARDED -> SaffronContainer to SaffronGold
                         BusBoardingStatus.ARRIVED_DROPPED -> EmeraldPresentContainer to EmeraldPresent
                         BusBoardingStatus.ABSENT -> CrimsonAbsentContainer to CrimsonAbsent
+                        BusBoardingStatus.LATE -> SaffronContainer to SaffronGold
+                        BusBoardingStatus.PARENT_PICKUP -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.tertiary
+                        BusBoardingStatus.LEFT_INDEPENDENTLY -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary
+                        BusBoardingStatus.NOT_ASSIGNED_TO_BUS -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     FilterChip(
                         selected = isSelected,

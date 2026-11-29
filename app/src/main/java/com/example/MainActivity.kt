@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.FactCheck
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.ManageAccounts
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -75,7 +76,9 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import com.example.data.model.AccountStatus
 import com.example.data.model.AnnouncementPriority
+import com.example.data.model.AppUpdateLauncher
 import com.example.data.model.BusRoute
+import com.example.data.model.NotificationDeliveryStatus
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.SchoolAnnouncement
 import com.example.data.model.SchoolSettings
@@ -91,10 +94,15 @@ import com.example.data.repository.CommunicationRepository
 import com.example.data.repository.FirestoreAttendanceRepository
 import com.example.data.repository.SchoolRepository
 import com.example.data.repository.TeacherApprovalRepository
+import com.example.ui.components.AdminAppReleaseManagerDialog
+import com.example.ui.components.AppPresentationDialog
+import com.example.ui.components.AppUpdateNotificationBanner
 import com.example.ui.components.AttendancePrintExportDialog
 import com.example.ui.components.BirthdayCelebrationCard
 import com.example.ui.components.ClassWhatsAppGroupDialog
 import com.example.ui.components.FontSizeQuickDialog
+import com.example.ui.components.MandatoryAppUpdateDialog
+import com.example.ui.components.MonthlyAttendancePdfExportDialog
 import com.example.ui.components.RoleSessionHeaderBar
 import com.example.ui.components.SignOutConfirmationDialog
 import com.example.ui.components.UrgentSchoolAlertsBanner
@@ -106,13 +114,17 @@ import com.example.ui.screens.ApprovalCredentialsEmailDialog
 import com.example.ui.screens.AttendanceScreen
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.BatchImportScreen
+import com.example.ui.screens.BusCrewDashboardScreen
 import com.example.ui.screens.BusRouteMapScreen
 import com.example.ui.screens.ClassTeacherAndDelegationScreen
 import com.example.ui.screens.ClassWhatsAppGroupsScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ExportFormat
 import com.example.ui.screens.LocationTrackerScreen
+import com.example.ui.screens.NotificationDeliveryCenterScreen
 import com.example.ui.screens.NotificationsCenterScreen
+import com.example.ui.screens.PrincipalAttendanceControlScreen
+import com.example.ui.screens.QrAttendanceScannerScreen
 import com.example.ui.screens.RecordStudentAttendanceScreen
 import com.example.ui.screens.ReportsExportScreen
 import com.example.ui.screens.RoleAndDocumentAccessScreen
@@ -120,23 +132,31 @@ import com.example.ui.screens.SchoolAiChatScreen
 import com.example.ui.screens.SchoolAnnouncementsScreen
 import com.example.ui.screens.StudentDetailScreen
 import com.example.ui.screens.StudentFormScreen
+import com.example.ui.screens.StudentIdCardScreen
 import com.example.ui.screens.StudentsListScreen
 import com.example.ui.screens.TeacherApprovalModule
 import com.example.ui.screens.TeacherDashboardScreen
+import com.example.ui.screens.TeacherPermissionManagementScreen
 import com.example.ui.screens.TeacherSelfRegistrationScreen
 import com.example.ui.screens.TimetableAndSubjectMappingScreen
+import com.example.ui.screens.TimetableScreen
 import com.example.ui.screens.TransportManagementScreen
 import com.example.ui.screens.UserCredentialLoginDialog
 import com.example.ui.screens.UserRegistrationScreen
 import com.example.ui.theme.SandipaniSchoolTheme
 import com.example.ui.viewmodel.AcademicManagementViewModel
+import com.example.ui.viewmodel.AdvancedAttendanceViewModel
 import com.example.ui.viewmodel.AttendanceViewModel
 import com.example.ui.viewmodel.CommunicationViewModel
 import com.example.ui.viewmodel.SchoolAiChatViewModel
 import com.example.ui.viewmodel.SchoolViewModel
 import com.example.ui.viewmodel.TeacherApprovalViewModel
 import com.example.ui.viewmodel.UiState
+import com.example.util.AdvancedAttendanceAndPermissionHelper
 import com.example.util.AppFontSizeOption
+import com.example.util.AppPresentationPptxGenerator
+import com.example.util.PresentationDeckContext
+import com.example.util.PresentationExportAction
 import com.example.util.AttendancePrintManager
 import com.example.util.AttendancePrintScope
 import com.example.util.BirthdayHelper
@@ -146,9 +166,15 @@ import com.example.util.CommunicationBroadcastHelper
 import com.example.util.ExportManager
 import com.example.util.ExportedArtifact
 import com.example.util.FontScalePreferenceStore
+import com.example.util.MonthlyAttendanceChartHelper
+import com.example.util.MonthlyAttendancePdfHelper
+import com.example.util.MonthlyPdfExportAction
+import com.example.util.MonthlyPdfReportData
 import com.example.util.PrintableAttendanceReportData
 import com.example.util.PrintableOutputAction
 import com.example.util.TeacherIdentitySnapshot
+import com.example.util.TimetableScheduleHelper
+import com.example.util.TimetableViewPerspective
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -184,6 +210,7 @@ class MainActivity : ComponentActivity() {
 
 private enum class MainTab(val label: String, val icon: ImageVector, val testTag: String) {
     DASHBOARD("होम", Icons.Default.Dashboard, "nav_dashboard"),
+    TIMETABLE("सारिणी", Icons.Default.Schedule, "nav_timetable"),
     ATTENDANCE("उपस्थिति", Icons.Default.FactCheck, "nav_attendance"),
     STUDENTS("छात्र", Icons.Default.Groups, "nav_students"),
     TRANSPORT("बस", Icons.Default.DirectionsBus, "nav_transport"),
@@ -196,6 +223,7 @@ private sealed interface SubScreen {
     data object AddStudent : SubScreen
     data object BatchImport : SubScreen
     data object RecordSingleAttendance : SubScreen
+    data object QrAttendanceScanner : SubScreen
     data object AiChat : SubScreen
     data object LocationTracker : SubScreen
     data object RoleAndDocumentAccess : SubScreen
@@ -204,12 +232,21 @@ private sealed interface SubScreen {
     data object UserRegistration : SubScreen
     data object ClassTeacherAndDelegation : SubScreen
     data object TimetableAndSubjectMapping : SubScreen
+    data class DailyTimetable(
+        val initialClass: String? = null,
+        val initialSection: String? = null,
+        val initialSubject: String? = null
+    ) : SubScreen
     data object ClassWhatsAppGroups : SubScreen
     data object SchoolAnnouncements : SubScreen
     data object TeacherApprovalManagement : SubScreen
     data object NotificationsCenter : SubScreen
+    data object TeacherPermissions : SubScreen
+    data object PrincipalAttendanceControl : SubScreen
+    data object NotificationDeliveryCenter : SubScreen
     data class StudentDetail(val studentId: String) : SubScreen
     data class StudentForm(val editingStudentId: String?) : SubScreen
+    data class StudentIdCard(val studentId: String? = null) : SubScreen
 }
 
 private data class WhatsAppGroupDialogState(
@@ -344,6 +381,9 @@ private fun AuthenticatedSchoolApp(
         }
     )
 
+    val advancedAttendanceViewModel: AdvancedAttendanceViewModel = viewModel(
+        key = "advanced_attendance_$currentUserId"
+    )
     val aiChatViewModel: SchoolAiChatViewModel = viewModel(key = "ai_chat_$currentUserId")
     val clipboardManager = LocalClipboardManager.current
 
@@ -409,16 +449,32 @@ private fun AuthenticatedSchoolApp(
     val approvalStatusMessage by teacherApprovalViewModel.statusMessage.collectAsStateWithLifecycle()
     val approvalErrorMessage by teacherApprovalViewModel.errorMessage.collectAsStateWithLifecycle()
     val pendingCredentialsDispatch by teacherApprovalViewModel.pendingCredentialsDispatch.collectAsStateWithLifecycle()
+    val allTeacherGrants by advancedAttendanceViewModel.allTeacherGrants.collectAsStateWithLifecycle()
+    val ownPermissionGrant by advancedAttendanceViewModel.ownPermissionGrant.collectAsStateWithLifecycle()
+    val classTeacherConfirmations by advancedAttendanceViewModel.classTeacherConfirmations.collectAsStateWithLifecycle()
+    val modificationAudits by advancedAttendanceViewModel.modificationLogs.collectAsStateWithLifecycle()
+    val deliveryLogs by advancedAttendanceViewModel.deliveryLogs.collectAsStateWithLifecycle()
+    val notificationTemplateConfig by advancedAttendanceViewModel.templateConfig.collectAsStateWithLifecycle()
+    val advIsBusy by advancedAttendanceViewModel.isBusy.collectAsStateWithLifecycle()
+    val advStatusBanner by advancedAttendanceViewModel.statusBanner.collectAsStateWithLifecycle()
+    val advErrorMessage by advancedAttendanceViewModel.errorMessage.collectAsStateWithLifecycle()
+    val latestAppRelease by viewModel.latestAppRelease.collectAsStateWithLifecycle()
+    val dismissedUpdateVersionCode by viewModel.dismissedUpdateVersionCode.collectAsStateWithLifecycle()
 
     val settings = (settingsState as? UiState.Success)?.data
         ?: SchoolSettings(ownerId = centralSchoolOwnerId.orEmpty())
-    LaunchedEffect(centralSchoolOwnerId, isActualPrincipal) {
+    LaunchedEffect(centralSchoolOwnerId, currentUserId, isActualPrincipal) {
         val approvedOwner = centralSchoolOwnerId.orEmpty()
         attendanceViewModel.setCentralSchoolOwnerId(centralSchoolOwnerId)
         teacherApprovalViewModel.bindSession(centralSchoolOwnerId, isActualPrincipal)
         if (approvedOwner.isNotBlank()) {
             academicViewModel.bindWorkspaceOwner(approvedOwner)
             communicationViewModel.bindWorkspaceOwner(approvedOwner)
+            advancedAttendanceViewModel.bindSession(
+                ownerId = approvedOwner,
+                currentUid = currentUserId,
+                isAdminOrPrincipal = isActualPrincipal
+            )
         }
     }
     LaunchedEffect(ownRegistration?.accountStatus, isActualPrincipal) {
@@ -477,15 +533,32 @@ private fun AuthenticatedSchoolApp(
         currentTeacherIdentity,
         selectedDateIso,
         classTeacherAssignments,
-        attendanceDelegations
+        attendanceDelegations,
+        teacherSubjectMappings,
+        ownPermissionGrant
     ) {
-        ClassAccessAndTimetableHelper.resolveTeacherClassAccess(
+        val baseScope = ClassAccessAndTimetableHelper.resolveTeacherClassAccess(
             effectiveRole = effectiveRole,
             identity = currentTeacherIdentity,
             dateIso = selectedDateIso,
             assignments = classTeacherAssignments,
             delegations = attendanceDelegations
         )
+        if (!baseScope.isRestrictedToAssignedClasses) {
+            baseScope
+        } else {
+            val allAccessible = AdvancedAttendanceAndPermissionHelper.collectAllTeacherAccessibleClassSections(
+                identity = currentTeacherIdentity,
+                dateIso = selectedDateIso,
+                assignments = classTeacherAssignments,
+                delegations = attendanceDelegations,
+                subjectMappings = teacherSubjectMappings,
+                permissionGrant = ownPermissionGrant
+            )
+            baseScope.copy(
+                primaryAssignedClasses = (baseScope.primaryAssignedClasses + allAccessible).distinct()
+            )
+        }
     }
 
     val scopedStudents = remember(students, teacherAccessScope) {
@@ -496,6 +569,64 @@ private fun AuthenticatedSchoolApp(
     }
     val scopedAttendanceRecords = remember(attendanceRecords, teacherAccessScope) {
         teacherAccessScope.filterAccessibleAttendance(attendanceRecords)
+    }
+    val assignedGradeForUser = remember(staffProfile, activeRegisteredSession, students, currentTeacherIdentity.email, teacherAccessScope) {
+        TimetableScheduleHelper.resolveAssignedGradeForUser(
+            staffProfile = staffProfile,
+            registeredUser = activeRegisteredSession,
+            students = students,
+            userEmail = currentTeacherIdentity.email,
+            fallbackPrimaryClass = teacherAccessScope.primaryAssignedClasses.firstOrNull()
+        )
+    }
+    val assignedSubjectsForTeacher = remember(staffProfile, ownRegistration, teacherSubjectMappings, timetableEntries, currentTeacherIdentity) {
+        TimetableScheduleHelper.resolveAssignedSubjectsForTeacher(
+            staffProfile = staffProfile,
+            ownRegistration = ownRegistration,
+            mappings = teacherSubjectMappings,
+            timetableEntries = timetableEntries,
+            identity = currentTeacherIdentity
+        )
+    }
+    val timetableTeacherDisplayName = remember(activeRegisteredSession, staffProfile) {
+        activeRegisteredSession?.fullName?.takeIf { it.isNotBlank() }
+            ?: staffProfile?.displayName?.takeIf { it.isNotBlank() }
+            ?: Firebase.auth.currentUser?.displayName.orEmpty()
+    }
+    val todayTimetableSnapshot = remember(
+        timetableEntries,
+        effectiveRole,
+        assignedGradeForUser,
+        assignedSubjectsForTeacher,
+        currentTeacherIdentity,
+        timetableTeacherDisplayName,
+        teacherAccessScope
+    ) {
+        val (todayDay, isSunday) = TimetableScheduleHelper.resolveTodaySchoolDay()
+        val perspective = when (effectiveRole) {
+            StaffRole.TEACHER, StaffRole.STUDENT, StaffRole.PARENT -> TimetableViewPerspective.MY_SCHEDULE
+            else -> TimetableViewPerspective.BY_GRADE
+        }
+        val filtered = TimetableScheduleHelper.filterEntriesForPerspective(
+            entries = timetableEntries,
+            perspective = perspective,
+            effectiveRole = effectiveRole,
+            selectedClass = assignedGradeForUser?.normalizedClass.orEmpty(),
+            selectedSection = assignedGradeForUser?.normalizedSection.orEmpty(),
+            selectedSubject = assignedSubjectsForTeacher.firstOrNull().orEmpty(),
+            teacherIdentity = currentTeacherIdentity,
+            teacherDisplayName = timetableTeacherDisplayName,
+            teacherAssignedSubjects = assignedSubjectsForTeacher,
+            teacherAccessScope = teacherAccessScope,
+            assignedGradeForUser = assignedGradeForUser
+        )
+        TimetableScheduleHelper.buildDailySchedule(
+            filteredWeekEntries = filtered,
+            selectedDay = todayDay,
+            isToday = true,
+            isSundayHoliday = isSunday,
+            includeEmptyGradePeriods = false
+        )
     }
     val scopedOverallSummary = remember(
         teacherAccessScope,
@@ -554,8 +685,12 @@ private fun AuthenticatedSchoolApp(
     var showSignOutDialog by remember { mutableStateOf(false) }
     var showCredentialSwitchDialog by remember { mutableStateOf(false) }
     var showFontSizeDialog by remember { mutableStateOf(false) }
+    var showAppReleaseManagerDialog by remember { mutableStateOf(false) }
+    var showAppPresentationDialog by remember { mutableStateOf(false) }
+    var reRegisterOverride by remember { mutableStateOf(false) }
     var whatsAppGroupDialogState by remember { mutableStateOf<WhatsAppGroupDialogState?>(null) }
     var attendancePrintDialogRequest by remember { mutableStateOf<AttendancePrintDialogRequest?>(null) }
+    var monthlyPdfDialogRequest by remember { mutableStateOf<MonthlyAttendancePdfDialogRequest?>(null) }
     var requestedNotificationPerm by remember { mutableStateOf(false) }
     var seenAnnouncementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var announcementsBaselineReady by remember { mutableStateOf(false) }
@@ -683,6 +818,7 @@ private fun AuthenticatedSchoolApp(
             )
             effectiveRole == StaffRole.STAFF -> buildList {
                 add(MainTab.DASHBOARD)
+                add(MainTab.TIMETABLE)
                 if (permissions.canViewAttendance) add(MainTab.ATTENDANCE)
                 if (settings.staffCanViewStudents) add(MainTab.STUDENTS)
                 if (permissions.canExportReports) add(MainTab.REPORTS)
@@ -690,6 +826,7 @@ private fun AuthenticatedSchoolApp(
             }
             else -> buildList {
                 add(MainTab.DASHBOARD)
+                add(MainTab.TIMETABLE)
                 if (permissions.canViewAttendance) add(MainTab.ATTENDANCE)
                 add(MainTab.STUDENTS)
                 add(MainTab.ADMIN)
@@ -744,6 +881,18 @@ private fun AuthenticatedSchoolApp(
             teacherApprovalViewModel.clearMessages()
         }
     }
+    LaunchedEffect(advStatusBanner) {
+        advStatusBanner?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            advancedAttendanceViewModel.clearMessages()
+        }
+    }
+    LaunchedEffect(advErrorMessage) {
+        advErrorMessage?.let { msg ->
+            snackbarHostState.showSnackbar(msg)
+            advancedAttendanceViewModel.clearMessages()
+        }
+    }
 
     // Storage Access Framework (SAF) CreateDocument for saving PDF / Excel / CSV cleanly with zero storage permissions
     var pendingSaveArtifact by remember { mutableStateOf<ExportedArtifact?>(null) }
@@ -791,6 +940,17 @@ private fun AuthenticatedSchoolApp(
         }
         pendingSaveArtifact = null
     }
+    val savePptxLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(AppPresentationPptxGenerator.MIME_PPTX)
+    ) { uri ->
+        val art = pendingSaveArtifact
+        if (uri != null && art != null) {
+            ExportManager.copyArtifactToUri(context, art, uri)
+                .onSuccess { viewModel.showMessage("PowerPoint (.pptx) प्रस्तुति सफलतापूर्वक सेव की गई।") }
+                .onFailure { viewModel.showMessage("PPTX फ़ाइल सेव करने में त्रुटि हुई।") }
+        }
+        pendingSaveArtifact = null
+    }
 
     fun handleAttendancePdfExport(saveToDevice: Boolean) {
         ExportManager.generateAttendanceReportPdf(
@@ -808,6 +968,52 @@ private fun AuthenticatedSchoolApp(
         }.onFailure { err ->
             viewModel.showMessage("PDF बनाने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
         }
+    }
+
+    fun openMonthlyPdfDialog(
+        year: Int? = null,
+        monthZeroBased: Int? = null,
+        className: String? = null,
+        section: String? = null
+    ) {
+        if (!permissions.canExportReports) {
+            viewModel.showMessage("प्रिंसिपल द्वारा रिपोर्ट डाउनलोड/एक्सपोर्ट बंद किया गया है।")
+            return
+        }
+        val (defaultYear, defaultMonth) = MonthlyAttendanceChartHelper.parseYearMonthFromIso(selectedDateIso)
+        monthlyPdfDialogRequest = MonthlyAttendancePdfDialogRequest(
+            year = year ?: defaultYear,
+            monthZeroBased = monthZeroBased ?: defaultMonth,
+            className = className,
+            section = section
+        )
+    }
+
+    fun handleMonthlyAttendancePdfAction(
+        report: MonthlyPdfReportData,
+        action: MonthlyPdfExportAction
+    ) {
+        MonthlyAttendancePdfHelper.generateMonthlyAttendancePdf(context, report)
+            .onSuccess { artifact ->
+                monthlyPdfDialogRequest = null
+                when (action) {
+                    MonthlyPdfExportAction.DOWNLOAD_TO_DEVICE -> {
+                        pendingSaveArtifact = artifact
+                        savePdfLauncher.launch(artifact.displayName)
+                    }
+                    MonthlyPdfExportAction.SHARE -> {
+                        ExportManager.shareExportedFile(context, artifact)
+                        viewModel.showMessage("मासिक उपस्थिति PDF तैयार है: ${artifact.displayName}")
+                    }
+                    MonthlyPdfExportAction.PREVIEW -> {
+                        ExportManager.openPdfPreview(context, artifact)
+                        viewModel.showMessage("मासिक उपस्थिति PDF प्रीव्यू खुल रहा है: ${artifact.displayName}")
+                    }
+                }
+            }
+            .onFailure { err ->
+                viewModel.showMessage("मासिक PDF बनाने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+            }
     }
 
     fun handlePrintableAttendanceAction(
@@ -1035,7 +1241,7 @@ private fun AuthenticatedSchoolApp(
                 signedInDisplayName = authUser?.displayName.orEmpty(),
                 isBusy = approvalIsBusy || isBusy,
                 errorMessage = approvalErrorMessage,
-                onSubmitRegistration = { fullName, email, mobile, password, designation, employeeId, subject, reqClass, reqSection ->
+                onSubmitRegistration = { fullName, email, mobile, password, designation, employeeId, requestedRole, subject, reqClass, reqSection, reqClasses, reqSections, reqSubjects, reqSession, isClassTeacher, ctClass, ctSection, onResult ->
                     teacherApprovalViewModel.submitSelfRegistration(
                         centralOwnerId = access.centralSchoolOwnerId,
                         fullName = fullName,
@@ -1044,10 +1250,19 @@ private fun AuthenticatedSchoolApp(
                         password = password,
                         designation = designation,
                         employeeId = employeeId,
+                        requestedRole = requestedRole,
                         requestedSubject = subject,
                         requestedClass = reqClass,
                         requestedSection = reqSection,
-                        onSubmitted = { viewModel.refreshWorkspaceAccess() }
+                        requestedClasses = reqClasses,
+                        requestedSections = reqSections,
+                        requestedSubjects = reqSubjects,
+                        requestedAcademicSession = reqSession,
+                        requestedIsClassTeacher = isClassTeacher,
+                        requestedClassTeacherClass = ctClass,
+                        requestedClassTeacherSection = ctSection,
+                        onSubmitted = { viewModel.refreshWorkspaceAccess() },
+                        onResult = onResult
                     )
                 },
                 onRefreshStatus = { viewModel.refreshWorkspaceAccess() },
@@ -1057,6 +1272,7 @@ private fun AuthenticatedSchoolApp(
         }
 
         is WorkspaceAccessState.PendingApproval -> {
+            reRegisterOverride = false
             AccountStatusGateScreen(
                 status = AccountStatus.PENDING_APPROVAL,
                 registration = ownRegistration ?: access.registration,
@@ -1069,26 +1285,124 @@ private fun AuthenticatedSchoolApp(
         }
 
         is WorkspaceAccessState.Rejected -> {
-            AccountStatusGateScreen(
-                status = AccountStatus.REJECTED,
-                registration = ownRegistration ?: access.registration,
-                schoolName = access.schoolName,
-                isBusy = isBusy,
-                onRefreshStatus = { viewModel.refreshWorkspaceAccess() },
-                onSignOut = performSignOut
-            )
+            val activeReg = ownRegistration ?: access.registration
+            val targetOwnerId = activeReg?.ownerId?.ifBlank { centralSchoolOwnerId.orEmpty() }.orEmpty()
+            if (reRegisterOverride && targetOwnerId.isNotBlank()) {
+                TeacherSelfRegistrationScreen(
+                    centralSchoolOwnerId = targetOwnerId,
+                    schoolName = access.schoolName,
+                    schoolNameEn = "",
+                    signedInEmail = authUser?.email.orEmpty(),
+                    signedInDisplayName = activeReg?.fullName?.ifBlank { authUser?.displayName.orEmpty() }.orEmpty(),
+                    isBusy = approvalIsBusy || isBusy,
+                    errorMessage = approvalErrorMessage,
+                    onSubmitRegistration = { fullName, email, mobile, password, designation, employeeId, requestedRole, subject, reqClass, reqSection, reqClasses, reqSections, reqSubjects, reqSession, isClassTeacher, ctClass, ctSection, onResult ->
+                        teacherApprovalViewModel.submitSelfRegistration(
+                            centralOwnerId = targetOwnerId,
+                            fullName = fullName,
+                            email = email,
+                            mobileNumber = mobile,
+                            password = password,
+                            designation = designation,
+                            employeeId = employeeId,
+                            requestedRole = requestedRole,
+                            requestedSubject = subject,
+                            requestedClass = reqClass,
+                            requestedSection = reqSection,
+                            requestedClasses = reqClasses,
+                            requestedSections = reqSections,
+                            requestedSubjects = reqSubjects,
+                            requestedAcademicSession = reqSession,
+                            requestedIsClassTeacher = isClassTeacher,
+                            requestedClassTeacherClass = ctClass,
+                            requestedClassTeacherSection = ctSection,
+                            onSubmitted = {
+                                reRegisterOverride = false
+                                viewModel.refreshWorkspaceAccess()
+                            },
+                            onResult = onResult
+                        )
+                    },
+                    onRefreshStatus = {
+                        reRegisterOverride = false
+                        viewModel.refreshWorkspaceAccess()
+                    },
+                    onSignOut = performSignOut
+                )
+            } else {
+                AccountStatusGateScreen(
+                    status = AccountStatus.REJECTED,
+                    registration = activeReg,
+                    schoolName = access.schoolName,
+                    isBusy = isBusy,
+                    onRefreshStatus = { viewModel.refreshWorkspaceAccess() },
+                    onReRegister = if (targetOwnerId.isNotBlank()) {
+                        { reRegisterOverride = true }
+                    } else null,
+                    onSignOut = performSignOut
+                )
+            }
             return
         }
 
         is WorkspaceAccessState.Inactive -> {
-            AccountStatusGateScreen(
-                status = AccountStatus.INACTIVE,
-                registration = ownRegistration ?: access.registration,
-                schoolName = access.schoolName,
-                isBusy = isBusy,
-                onRefreshStatus = { viewModel.refreshWorkspaceAccess() },
-                onSignOut = performSignOut
-            )
+            val activeReg = ownRegistration ?: access.registration
+            val targetOwnerId = activeReg?.ownerId?.ifBlank { centralSchoolOwnerId.orEmpty() }.orEmpty()
+            if (reRegisterOverride && targetOwnerId.isNotBlank()) {
+                TeacherSelfRegistrationScreen(
+                    centralSchoolOwnerId = targetOwnerId,
+                    schoolName = access.schoolName,
+                    schoolNameEn = "",
+                    signedInEmail = authUser?.email.orEmpty(),
+                    signedInDisplayName = activeReg?.fullName?.ifBlank { authUser?.displayName.orEmpty() }.orEmpty(),
+                    isBusy = approvalIsBusy || isBusy,
+                    errorMessage = approvalErrorMessage,
+                    onSubmitRegistration = { fullName, email, mobile, password, designation, employeeId, requestedRole, subject, reqClass, reqSection, reqClasses, reqSections, reqSubjects, reqSession, isClassTeacher, ctClass, ctSection, onResult ->
+                        teacherApprovalViewModel.submitSelfRegistration(
+                            centralOwnerId = targetOwnerId,
+                            fullName = fullName,
+                            email = email,
+                            mobileNumber = mobile,
+                            password = password,
+                            designation = designation,
+                            employeeId = employeeId,
+                            requestedRole = requestedRole,
+                            requestedSubject = subject,
+                            requestedClass = reqClass,
+                            requestedSection = reqSection,
+                            requestedClasses = reqClasses,
+                            requestedSections = reqSections,
+                            requestedSubjects = reqSubjects,
+                            requestedAcademicSession = reqSession,
+                            requestedIsClassTeacher = isClassTeacher,
+                            requestedClassTeacherClass = ctClass,
+                            requestedClassTeacherSection = ctSection,
+                            onSubmitted = {
+                                reRegisterOverride = false
+                                viewModel.refreshWorkspaceAccess()
+                            },
+                            onResult = onResult
+                        )
+                    },
+                    onRefreshStatus = {
+                        reRegisterOverride = false
+                        viewModel.refreshWorkspaceAccess()
+                    },
+                    onSignOut = performSignOut
+                )
+            } else {
+                AccountStatusGateScreen(
+                    status = AccountStatus.INACTIVE,
+                    registration = activeReg,
+                    schoolName = access.schoolName,
+                    isBusy = isBusy,
+                    onRefreshStatus = { viewModel.refreshWorkspaceAccess() },
+                    onReRegister = if (targetOwnerId.isNotBlank()) {
+                        { reRegisterOverride = true }
+                    } else null,
+                    onSignOut = performSignOut
+                )
+            }
             return
         }
 
@@ -1139,6 +1453,39 @@ private fun AuthenticatedSchoolApp(
         "विद्यालय: ${settings.schoolName}, कुल विद्यार्थी: ${students.size}, " +
             "आज उपस्थित: ${overallSummary.totalPresent}, अनुपस्थित: ${overallSummary.totalAbsent}, " +
             "आज जन्मदिन: ${todaysBirthdays.size}, उपयोगकर्ता भूमिका: ${effectiveRole.hindiLabel}"
+    }
+
+    // Dedicated restricted portal for Bus Drivers & Bus Conductors (zero exposure to school admin/teacher data)
+    if (permissions.isTransportOnlyUser && !isActualPrincipal) {
+        BusCrewDashboardScreen(
+            staffProfile = staffProfile,
+            effectiveRole = effectiveRole,
+            allRoutes = accessibleBusRoutes,
+            allStudents = students,
+            transportRecords = transportAttendanceRecords,
+            notifications = allRelevantNotifications,
+            isBusy = isBusy || advIsBusy,
+            statusBanner = advStatusBanner,
+            errorMessage = advErrorMessage,
+            onSubmitBusAttendance = { date, route, trip, entries, times, remarks, routeStudents, lockNow ->
+                advancedAttendanceViewModel.submitAndLockBusAttendance(
+                    ownerId = settings.ownerId,
+                    authorizedUids = settings.authorizedUids,
+                    dateIso = date,
+                    route = route,
+                    tripType = trip,
+                    entries = entries,
+                    entryTimestamps = times,
+                    entryRemarks = remarks,
+                    routeStudents = routeStudents,
+                    markedByRole = effectiveRole,
+                    markedByName = sessionDisplayName,
+                    lockImmediately = lockNow
+                )
+            },
+            onSignOut = performSignOut
+        )
+        return
     }
 
     // Sub-screens take full screen with explicit BackHandler inside
@@ -1370,6 +1717,30 @@ private fun AuthenticatedSchoolApp(
             return
         }
 
+        is SubScreen.DailyTimetable -> {
+            TimetableScreen(
+                effectiveRole = effectiveRole,
+                userDisplayName = sessionDisplayName,
+                classes = settings.effectiveClasses,
+                sections = settings.effectiveSections,
+                timetableEntries = timetableEntries,
+                teacherSubjectMappings = teacherSubjectMappings,
+                teacherIdentity = currentTeacherIdentity,
+                teacherAccessScope = teacherAccessScope,
+                assignedGradeForUser = assignedGradeForUser,
+                assignedSubjectsForTeacher = assignedSubjectsForTeacher,
+                isPrincipalOrAdmin = permissions.actingAsPrincipal,
+                initialClass = screen.initialClass,
+                initialSection = screen.initialSection,
+                initialSubject = screen.initialSubject,
+                onBack = { subScreen = SubScreen.None },
+                onOpenAdminTimetableEditor = if (permissions.actingAsPrincipal) {
+                    { subScreen = SubScreen.TimetableAndSubjectMapping }
+                } else null
+            )
+            return
+        }
+
         SubScreen.ClassWhatsAppGroups -> {
             val preferredClass = teacherAccessScope.primaryAssignedClasses.firstOrNull()?.normalizedClass
                 ?: activeRegisteredSession?.assignedClass?.takeIf { it.isNotBlank() }
@@ -1443,6 +1814,12 @@ private fun AuthenticatedSchoolApp(
         }
 
         SubScreen.SchoolAnnouncements -> {
+            val canPostNoticesHere = permissions.actingAsPrincipal || effectiveRole == StaffRole.TEACHER
+            val resolvedAuthorRole = if (permissions.actingAsPrincipal) {
+                if (currentStaffRole.isAdminOrPrincipal) currentStaffRole.name else "PRINCIPAL"
+            } else {
+                "TEACHER"
+            }
             SchoolAnnouncementsScreen(
                 schoolName = settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
                 announcements = schoolAnnouncements,
@@ -1455,30 +1832,37 @@ private fun AuthenticatedSchoolApp(
                     communicationViewModel.broadcastAnnouncement(
                         ownerId = settings.ownerId,
                         authorizedUids = settings.authorizedUids,
-                        isPrincipalOrAdmin = permissions.actingAsPrincipal,
+                        canPostNotice = canPostNoticesHere,
                         title = title,
                         message = msg,
                         priority = prio,
                         audience = aud,
                         pinned = pinned,
                         senderName = sessionDisplayName,
-                        senderRole = if (currentStaffRole.isAdminOrPrincipal) currentStaffRole.name else "PRINCIPAL",
+                        senderRole = resolvedAuthorRole,
                         onComplete = onDone
                     )
                 },
                 onToggleActive = { ann, active ->
-                    communicationViewModel.toggleAnnouncementActive(permissions.actingAsPrincipal, ann, active)
+                    val canManage = permissions.actingAsPrincipal ||
+                        (effectiveRole == StaffRole.TEACHER && ann.createdByUid == currentUserId)
+                    communicationViewModel.toggleAnnouncementActive(canManage, ann, active)
                 },
                 onTogglePinned = { ann, pinned ->
-                    communicationViewModel.toggleAnnouncementPinned(permissions.actingAsPrincipal, ann, pinned)
+                    val canManage = permissions.actingAsPrincipal ||
+                        (effectiveRole == StaffRole.TEACHER && ann.createdByUid == currentUserId)
+                    communicationViewModel.toggleAnnouncementPinned(canManage, ann, pinned)
                 },
                 onDeleteAnnouncement = { ann ->
-                    communicationViewModel.deleteAnnouncement(permissions.actingAsPrincipal, ann)
+                    val canManage = permissions.actingAsPrincipal ||
+                        (effectiveRole == StaffRole.TEACHER && ann.createdByUid == currentUserId)
+                    communicationViewModel.deleteAnnouncement(canManage, ann)
                 },
                 onShareToWhatsApp = { text ->
                     CommunicationAndLocationHelper.shareTextToWhatsAppGroup(context, text)
                         .onFailure { viewModel.showMessage("WhatsApp शेयर विफल।") }
-                }
+                },
+                currentUserUid = currentUserId
             )
             return
         }
@@ -1576,6 +1960,79 @@ private fun AuthenticatedSchoolApp(
             return
         }
 
+        SubScreen.TeacherPermissions -> {
+            TeacherPermissionManagementScreen(
+                ownerId = settings.ownerId,
+                teachers = combinedStaffDirectory,
+                existingGrants = allTeacherGrants,
+                availableClasses = settings.effectiveClasses,
+                availableSections = settings.effectiveSections,
+                isBusy = advIsBusy || isBusy,
+                statusBanner = advStatusBanner,
+                onSaveGrant = { grant ->
+                    advancedAttendanceViewModel.saveTeacherPermissionGrant(
+                        grant = grant,
+                        actorName = sessionDisplayName,
+                        actorRole = currentStaffRole
+                    )
+                },
+                onBack = { subScreen = SubScreen.None }
+            )
+            return
+        }
+
+        SubScreen.PrincipalAttendanceControl -> {
+            PrincipalAttendanceControlScreen(
+                students = students,
+                routes = accessibleBusRoutes,
+                transportRecords = transportAttendanceRecords,
+                confirmations = classTeacherConfirmations,
+                modificationAudits = modificationAudits,
+                deliveryLogs = deliveryLogs,
+                isBusy = advIsBusy || isBusy,
+                statusBanner = advStatusBanner,
+                onAdminModifyLockedBus = { rec, newEntries, newRemarks, reason ->
+                    advancedAttendanceViewModel.adminModifyLockedBusAttendance(
+                        existingRecord = rec,
+                        newEntries = newEntries,
+                        newRemarks = newRemarks,
+                        reason = reason,
+                        adminName = sessionDisplayName,
+                        adminRole = currentStaffRole
+                    )
+                },
+                onOpenDeliveryCenter = { subScreen = SubScreen.NotificationDeliveryCenter },
+                onBack = { subScreen = SubScreen.None }
+            )
+            return
+        }
+
+        SubScreen.NotificationDeliveryCenter -> {
+            NotificationDeliveryCenterScreen(
+                ownerId = settings.ownerId,
+                logs = deliveryLogs,
+                templateConfig = notificationTemplateConfig,
+                isBusy = advIsBusy || isBusy,
+                statusBanner = advStatusBanner,
+                onRetryLog = { log, newStatus, note ->
+                    advancedAttendanceViewModel.retryNotificationDeliveryLog(
+                        log = log,
+                        newStatus = newStatus,
+                        note = note
+                    )
+                },
+                onSaveTemplateConfig = { cfg ->
+                    advancedAttendanceViewModel.saveNotificationTemplateConfig(
+                        config = cfg,
+                        adminName = sessionDisplayName,
+                        adminRole = currentStaffRole
+                    )
+                },
+                onBack = { subScreen = SubScreen.None }
+            )
+            return
+        }
+
         SubScreen.NotificationsCenter -> {
             NotificationsCenterScreen(
                 notifications = allRelevantNotifications,
@@ -1590,11 +2047,13 @@ private fun AuthenticatedSchoolApp(
                     teacherApprovalViewModel.approveRegistration(
                         registration = reg,
                         assignment = TeacherApprovalAssignment(
-                            role = StaffRole.TEACHER,
-                            assignedClasses = listOfNotNull(reg.requestedClass.takeIf { it.isNotBlank() }),
-                            assignedSections = listOfNotNull(reg.requestedSection.takeIf { it.isNotBlank() }),
-                            assignedSubjects = listOfNotNull(reg.requestedSubject.takeIf { it.isNotBlank() }),
-                            isClassTeacher = false,
+                            role = reg.resolvedRequestedRole,
+                            assignedClasses = reg.requestedClasses.ifEmpty { listOfNotNull(reg.requestedClass.takeIf { it.isNotBlank() }) },
+                            assignedSections = reg.requestedSections.ifEmpty { listOfNotNull(reg.requestedSection.takeIf { it.isNotBlank() }) },
+                            assignedSubjects = reg.requestedSubjects.ifEmpty { listOfNotNull(reg.requestedSubject.takeIf { it.isNotBlank() }) },
+                            isClassTeacher = reg.requestedIsClassTeacher,
+                            classTeacherClass = reg.requestedClassTeacherClass,
+                            classTeacherSection = reg.requestedClassTeacherSection,
                             canMarkAttendance = true,
                             canAccessStudents = true
                         ),
@@ -1693,7 +2152,8 @@ private fun AuthenticatedSchoolApp(
                         }
                     }
                 },
-                onShowMessage = { viewModel.showMessage(it) }
+                onShowMessage = { viewModel.showMessage(it) },
+                existingStudents = students
             )
             return
         }
@@ -1732,6 +2192,50 @@ private fun AuthenticatedSchoolApp(
             return
         }
 
+        SubScreen.QrAttendanceScanner -> {
+            QrAttendanceScannerScreen(
+                dateIso = selectedDateIso,
+                students = scopedStudents,
+                attendanceRecords = scopedAttendanceRecords,
+                permissions = permissions,
+                resolveClassCapabilities = { cls, sec ->
+                    AdvancedAttendanceAndPermissionHelper.resolveClassCapabilities(
+                        role = effectiveRole,
+                        identity = currentTeacherIdentity,
+                        className = cls,
+                        section = sec,
+                        dateIso = selectedDateIso,
+                        classTeacherAssignments = classTeacherAssignments,
+                        delegations = attendanceDelegations,
+                        subjectMappings = teacherSubjectMappings,
+                        permissionGrant = ownPermissionGrant
+                    )
+                },
+                onMarkStudentAttendance = { student, dateIso, status, onComplete ->
+                    attendanceViewModel.saveSingleStudentAttendanceFromQr(
+                        ownerId = settings.ownerId,
+                        authorizedUids = settings.authorizedUids,
+                        student = student,
+                        dateIso = dateIso,
+                        status = status,
+                        permissions = permissions,
+                        markedByNameOverride = sessionDisplayName,
+                        onResult = { ok, err ->
+                            if (ok) {
+                                viewModel.setSelectedDate(dateIso)
+                            }
+                            onComplete(ok, err)
+                        }
+                    )
+                },
+                onOpenStudentProfile = { stu ->
+                    subScreen = SubScreen.StudentDetail(stu.id)
+                },
+                onBack = { subScreen = SubScreen.None }
+            )
+            return
+        }
+
         is SubScreen.StudentDetail -> {
             val student = students.firstOrNull { it.id == screen.studentId }
             if (student == null) {
@@ -1740,6 +2244,32 @@ private fun AuthenticatedSchoolApp(
                 val studentDocs = remember(allDocuments, student.id) {
                     allDocuments.filter { it.studentId == student.id }
                 }
+                val studentClassCaps = remember(
+                    effectiveRole,
+                    currentTeacherIdentity,
+                    student.className,
+                    student.section,
+                    selectedDateIso,
+                    classTeacherAssignments,
+                    attendanceDelegations,
+                    teacherSubjectMappings,
+                    ownPermissionGrant
+                ) {
+                    AdvancedAttendanceAndPermissionHelper.resolveClassCapabilities(
+                        role = effectiveRole,
+                        identity = currentTeacherIdentity,
+                        className = student.className,
+                        section = student.section,
+                        dateIso = selectedDateIso,
+                        classTeacherAssignments = classTeacherAssignments,
+                        delegations = attendanceDelegations,
+                        subjectMappings = teacherSubjectMappings,
+                        permissionGrant = ownPermissionGrant
+                    )
+                }
+                val canEditThisStudent = permissions.actingAsPrincipal ||
+                    permissions.canEditAnyStudentField ||
+                    studentClassCaps.canEditAnyStudentField
                 StudentDetailScreen(
                     student = student,
                     documents = studentDocs,
@@ -1769,6 +2299,18 @@ private fun AuthenticatedSchoolApp(
                     schoolName = settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
                     onPrintStudentAttendance = { report ->
                         handlePrintableAttendanceAction(report, PrintableOutputAction.PRINT_DIRECT)
+                    },
+                    transportRecords = transportAttendanceRecords,
+                    busConfirmations = classTeacherConfirmations,
+                    modificationAudits = modificationAudits,
+                    canEditThisStudent = canEditThisStudent,
+                    isSubjectTeacherViewOnly = !permissions.actingAsPrincipal && studentClassCaps.isViewOnlySubjectAccess,
+                    onGenerateIdCard = { subScreen = SubScreen.StudentIdCard(student.id) },
+                    onViewClassTimetable = {
+                        subScreen = SubScreen.DailyTimetable(
+                            initialClass = student.className,
+                            initialSection = student.section
+                        )
                     }
                 )
             }
@@ -1806,6 +2348,18 @@ private fun AuthenticatedSchoolApp(
                         }
                     }
                 },
+                onShowMessage = { viewModel.showMessage(it) }
+            )
+            return
+        }
+
+        is SubScreen.StudentIdCard -> {
+            StudentIdCardScreen(
+                students = scopedStudents.ifEmpty { students },
+                initialStudentId = screen.studentId,
+                schoolNameHi = settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                academicSession = settings.academicSession.ifBlank { "2026-27" },
+                onBack = { subScreen = SubScreen.None },
                 onShowMessage = { viewModel.showMessage(it) }
             )
             return
@@ -1867,6 +2421,44 @@ private fun AuthenticatedSchoolApp(
             currentOption = fontSizeOption,
             onSelectOption = onSelectFontSize,
             onDismiss = { showFontSizeDialog = false }
+        )
+    }
+
+    if (showAppReleaseManagerDialog && isActualPrincipal) {
+        AdminAppReleaseManagerDialog(
+            currentPublishedRelease = latestAppRelease,
+            isBusy = isBusy,
+            onPublish = { code, name, minCode, title, notes, url, force ->
+                viewModel.publishAppRelease(
+                    latestVersionCode = code,
+                    latestVersionName = name,
+                    minSupportedVersionCode = minCode,
+                    releaseTitle = title,
+                    releaseNotes = notes,
+                    updateUrl = url,
+                    forceUpdate = force
+                ) { ok ->
+                    if (ok) showAppReleaseManagerDialog = false
+                }
+            },
+            onDismiss = { showAppReleaseManagerDialog = false }
+        )
+    }
+
+    // Play-Policy-compliant mandatory update dialog when older app falls below minSupportedVersionCode or forceUpdate=true
+    val activeMandatoryRelease = latestAppRelease?.takeIf {
+        it.isForceUpdateRequired(BuildConfig.VERSION_CODE) && !isActualPrincipal
+    }
+    if (activeMandatoryRelease != null) {
+        MandatoryAppUpdateDialog(
+            release = activeMandatoryRelease,
+            installedVersionName = BuildConfig.VERSION_NAME,
+            onOneTapUpdate = {
+                AppUpdateLauncher.openOneTapUpdate(context, activeMandatoryRelease)
+                    .onFailure { err ->
+                        viewModel.showMessage(err.localizedMessage ?: "अपडेट पेज नहीं खुल सका।")
+                    }
+            }
         )
     }
 
@@ -1935,6 +2527,98 @@ private fun AuthenticatedSchoolApp(
             onDismiss = { attendancePrintDialogRequest = null },
             onExecuteAction = { report, action ->
                 handlePrintableAttendanceAction(report, action)
+            }
+        )
+    }
+
+    monthlyPdfDialogRequest?.let { req ->
+        MonthlyAttendancePdfExportDialog(
+            schoolNameHi = settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+            academicSession = settings.academicSession.ifBlank { "2026-27" },
+            generatedByName = sessionDisplayName,
+            initialYear = req.year,
+            initialMonthZeroBased = req.monthZeroBased,
+            initialClass = req.className,
+            initialSection = req.section,
+            students = scopedStudents,
+            attendanceRecords = scopedAttendanceRecords,
+            onDismiss = { monthlyPdfDialogRequest = null },
+            onExportMonthlyPdf = { reportData, action ->
+                handleMonthlyAttendancePdfAction(reportData, action)
+            }
+        )
+    }
+
+    if (showAppPresentationDialog) {
+        val deckContext = remember(
+            settings,
+            students.size,
+            combinedStaffDirectory.size,
+            accessibleBusRoutes.size,
+            roleScopedAnnouncements.size,
+            timetableEntries.size
+        ) {
+            PresentationDeckContext(
+                schoolNameHi = settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                academicSession = settings.academicSession.ifBlank { "2026-27" },
+                totalStudents = students.size,
+                totalClasses = settings.effectiveClasses.size,
+                totalTeachers = combinedStaffDirectory.size.coerceAtLeast(approvalSummary.approvedTeachers),
+                totalBusRoutes = accessibleBusRoutes.size,
+                activeNoticesCount = roleScopedAnnouncements.count { it.active },
+                timetableSlotsCount = timetableEntries.size
+            )
+        }
+        AppPresentationDialog(
+            deckContext = deckContext,
+            onDismiss = { showAppPresentationDialog = false },
+            onExportAction = { action ->
+                when (action) {
+                    PresentationExportAction.DOWNLOAD_PPTX -> {
+                        AppPresentationPptxGenerator.generatePptxFile(context, deckContext)
+                            .onSuccess { artifact ->
+                                showAppPresentationDialog = false
+                                pendingSaveArtifact = artifact
+                                savePptxLauncher.launch(artifact.displayName)
+                            }
+                            .onFailure { err ->
+                                viewModel.showMessage("PPTX बनाने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+                            }
+                    }
+                    PresentationExportAction.SHARE_PPTX -> {
+                        AppPresentationPptxGenerator.generatePptxFile(context, deckContext)
+                            .onSuccess { artifact ->
+                                showAppPresentationDialog = false
+                                ExportManager.shareExportedFile(context, artifact)
+                                viewModel.showMessage("PowerPoint (.pptx) प्रस्तुति तैयार है: ${artifact.displayName}")
+                            }
+                            .onFailure { err ->
+                                viewModel.showMessage("PPTX शेयर करने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+                            }
+                    }
+                    PresentationExportAction.PREVIEW_PDF -> {
+                        AppPresentationPptxGenerator.generateSlideDeckPdf(context, deckContext)
+                            .onSuccess { artifact ->
+                                showAppPresentationDialog = false
+                                ExportManager.openPdfPreview(context, artifact)
+                                viewModel.showMessage("PDF स्लाइड डेक खुल रहा है: ${artifact.displayName}")
+                            }
+                            .onFailure { err ->
+                                viewModel.showMessage("PDF स्लाइड बनाने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+                            }
+                    }
+                    PresentationExportAction.DOWNLOAD_PDF -> {
+                        AppPresentationPptxGenerator.generateSlideDeckPdf(context, deckContext)
+                            .onSuccess { artifact ->
+                                showAppPresentationDialog = false
+                                pendingSaveArtifact = artifact
+                                savePdfLauncher.launch(artifact.displayName)
+                            }
+                            .onFailure { err ->
+                                viewModel.showMessage("PDF स्लाइड सेव करने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}")
+                            }
+                    }
+                }
             }
         )
     }
@@ -2035,6 +2719,28 @@ private fun AuthenticatedSchoolApp(
                 Column(modifier = Modifier.weight(1f).fillMaxSize()) {
                     val effectiveTab = if (currentTab in visibleTabs) currentTab else visibleTabs.first()
 
+                    // Automatic App Version Update Notification Banner with One-Tap Update for all older app versions
+                    val bannerRelease = latestAppRelease?.takeIf {
+                        it.isUpdateAvailable(BuildConfig.VERSION_CODE) &&
+                            dismissedUpdateVersionCode != it.latestVersionCode
+                    }
+                    if (bannerRelease != null) {
+                        AppUpdateNotificationBanner(
+                            release = bannerRelease,
+                            installedVersionName = BuildConfig.VERSION_NAME,
+                            onOneTapUpdate = {
+                                AppUpdateLauncher.openOneTapUpdate(context, bannerRelease)
+                                    .onFailure { err ->
+                                        viewModel.showMessage(err.localizedMessage ?: "अपडेट पेज नहीं खुल सका।")
+                                    }
+                            },
+                            onDismiss = { viewModel.dismissAppUpdateBanner(bannerRelease.latestVersionCode) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+
                     // Real-time Principal Urgent Announcements / Emergency Alerts Banner (visible on ALL user dashboards)
                     if (roleScopedAnnouncements.isNotEmpty() && (effectiveTab == MainTab.DASHBOARD || effectiveTab == visibleTabs.first())) {
                         UrgentSchoolAlertsBanner(
@@ -2109,15 +2815,26 @@ private fun AuthenticatedSchoolApp(
                                             currentTab = MainTab.STUDENTS
                                         },
                                         onOpenDailyAttendance = { currentTab = MainTab.ATTENDANCE },
+                                        onOpenQrAttendanceScanner = {
+                                            subScreen = SubScreen.QrAttendanceScanner
+                                        },
+                                        onOpenMonthlyAttendancePdfExport = {
+                                            val primary = teacherAccessScope.primaryAssignedClasses.firstOrNull()
+                                            openMonthlyPdfDialog(
+                                                className = primary?.normalizedClass,
+                                                section = primary?.normalizedSection
+                                            )
+                                        },
                                         onOpenReports = { currentTab = MainTab.REPORTS },
-                                        onOpenTimetable = { subScreen = SubScreen.TimetableAndSubjectMapping },
+                                        onOpenTimetable = { subScreen = SubScreen.DailyTimetable() },
                                         onOpenAnnouncements = { subScreen = SubScreen.SchoolAnnouncements },
                                         onOpenNotifications = { subScreen = SubScreen.NotificationsCenter },
                                         onOpenWhatsAppGroups = { subScreen = SubScreen.ClassWhatsAppGroups },
                                         onChangePassword = { currPw, newPw, onDone ->
                                             teacherApprovalViewModel.changeOwnPassword(currPw, newPw, onDone)
                                         },
-                                        onSignOut = { showSignOutDialog = true }
+                                        onSignOut = { showSignOutDialog = true },
+                                        todayTimetableSnapshot = todayTimetableSnapshot
                                     )
                                 } else {
                                     DashboardScreen(
@@ -2172,10 +2889,50 @@ private fun AuthenticatedSchoolApp(
                                         pendingTeacherRegistrations = pendingRegistrations,
                                         onOpenTeacherApproval = {
                                             subScreen = SubScreen.TeacherApprovalManagement
+                                        },
+                                        onOpenStudentIdCards = {
+                                            subScreen = SubScreen.StudentIdCard(null)
+                                        },
+                                        onOpenQrAttendanceScanner = if (permissions.actingAsPrincipal || permissions.canMarkAttendance) {
+                                            { subScreen = SubScreen.QrAttendanceScanner }
+                                        } else null,
+                                        onOpenMonthlyAttendancePdfExport = { y, m ->
+                                            openMonthlyPdfDialog(year = y, monthZeroBased = m)
+                                        },
+                                        todayTimetableSnapshot = todayTimetableSnapshot,
+                                        timetableSubtitle = assignedGradeForUser?.let { "कक्षा ${it.displayKey}" } ?: "विद्यालय समय सारिणी",
+                                        onOpenTimetable = {
+                                            if (MainTab.TIMETABLE in visibleTabs) {
+                                                currentTab = MainTab.TIMETABLE
+                                            } else {
+                                                subScreen = SubScreen.DailyTimetable()
+                                            }
+                                        },
+                                        announcements = roleScopedAnnouncements,
+                                        canPostNotices = permissions.actingAsPrincipal || effectiveRole == StaffRole.TEACHER,
+                                        onOpenAnnouncements = {
+                                            subScreen = SubScreen.SchoolAnnouncements
                                         }
                                     )
                                 }
                             }
+
+                            MainTab.TIMETABLE -> TimetableScreen(
+                                effectiveRole = effectiveRole,
+                                userDisplayName = sessionDisplayName,
+                                classes = settings.effectiveClasses,
+                                sections = settings.effectiveSections,
+                                timetableEntries = timetableEntries,
+                                teacherSubjectMappings = teacherSubjectMappings,
+                                teacherIdentity = currentTeacherIdentity,
+                                teacherAccessScope = teacherAccessScope,
+                                assignedGradeForUser = assignedGradeForUser,
+                                assignedSubjectsForTeacher = assignedSubjectsForTeacher,
+                                isPrincipalOrAdmin = permissions.actingAsPrincipal,
+                                onOpenAdminTimetableEditor = if (permissions.actingAsPrincipal) {
+                                    { subScreen = SubScreen.TimetableAndSubjectMapping }
+                                } else null
+                            )
 
                             MainTab.ATTENDANCE -> {
                                 val teacherAssignedClass = teacherAccessScope.primaryAssignedClasses.firstOrNull()?.normalizedClass
@@ -2191,13 +2948,24 @@ private fun AuthenticatedSchoolApp(
                                     students = scopedStudents,
                                     attendanceRecords = scopedAttendanceRecords,
                                     permissions = permissions,
-                                    isBusy = isBusy || attendanceIsSaving,
+                                    isBusy = isBusy || attendanceIsSaving || advIsBusy,
                                     onPrevDay = { viewModel.shiftSelectedDate(-1) },
                                     onNextDay = { viewModel.shiftSelectedDate(1) },
                                     onTodayClick = { viewModel.setTodayDate() },
                                     onSaveAttendance = { cls, sec, entries ->
-                                        if (!teacherAccessScope.canAccessClass(cls, sec)) {
-                                            viewModel.showMessage("सुरक्षा प्रतिबंध: आप केवल अपनी आवंटित या प्राचार्य द्वारा अनुमति प्राप्त कक्षा की उपस्थिति दर्ज कर सकते हैं।")
+                                        val caps = AdvancedAttendanceAndPermissionHelper.resolveClassCapabilities(
+                                            role = effectiveRole,
+                                            identity = currentTeacherIdentity,
+                                            className = cls,
+                                            section = sec,
+                                            dateIso = selectedDateIso,
+                                            classTeacherAssignments = classTeacherAssignments,
+                                            delegations = attendanceDelegations,
+                                            subjectMappings = teacherSubjectMappings,
+                                            permissionGrant = ownPermissionGrant
+                                        )
+                                        if (!permissions.actingAsPrincipal && !caps.canMarkAttendance) {
+                                            viewModel.showMessage("सुरक्षा प्रतिबंध: विषय शिक्षकों को केवल देखने की अनुमति है। कक्षा $cls-$sec की उपस्थिति दर्ज करने हेतु कक्षा शिक्षक या प्राचार्य की अनुमति आवश्यक है।")
                                         } else {
                                             attendanceViewModel.saveAttendance(
                                                 ownerId = settings.ownerId,
@@ -2231,10 +2999,83 @@ private fun AuthenticatedSchoolApp(
                                             scope = AttendancePrintScope.SPECIFIC_CLASS_AND_DATE
                                         )
                                     },
+                                    onOpenMonthlyAttendancePdfExport = { cls, sec ->
+                                        openMonthlyPdfDialog(
+                                            className = cls.takeIf { it.isNotBlank() },
+                                            section = sec.takeIf { it.isNotBlank() }
+                                        )
+                                    },
                                     onOpenStudentProfile = { stu ->
                                         subScreen = SubScreen.StudentDetail(stu.id)
                                     },
-                                    teacherAccessScope = teacherAccessScope
+                                    teacherAccessScope = teacherAccessScope,
+                                    resolveClassCapabilities = { cls, sec ->
+                                        AdvancedAttendanceAndPermissionHelper.resolveClassCapabilities(
+                                            role = effectiveRole,
+                                            identity = currentTeacherIdentity,
+                                            className = cls,
+                                            section = sec,
+                                            dateIso = selectedDateIso,
+                                            classTeacherAssignments = classTeacherAssignments,
+                                            delegations = attendanceDelegations,
+                                            subjectMappings = teacherSubjectMappings,
+                                            permissionGrant = ownPermissionGrant
+                                        )
+                                    },
+                                    onSubmitAndLockAttendance = { cls, sec, entries, lockNow ->
+                                        val caps = AdvancedAttendanceAndPermissionHelper.resolveClassCapabilities(
+                                            role = effectiveRole,
+                                            identity = currentTeacherIdentity,
+                                            className = cls,
+                                            section = sec,
+                                            dateIso = selectedDateIso,
+                                            classTeacherAssignments = classTeacherAssignments,
+                                            delegations = attendanceDelegations,
+                                            subjectMappings = teacherSubjectMappings,
+                                            permissionGrant = ownPermissionGrant
+                                        )
+                                        if (!permissions.actingAsPrincipal && !caps.canMarkAttendance) {
+                                            viewModel.showMessage("सुरक्षा प्रतिबंध: विषय शिक्षकों को केवल देखने की अनुमति है। कक्षा $cls-$sec की उपस्थिति दर्ज नहीं की जा सकती।")
+                                        } else {
+                                            advancedAttendanceViewModel.submitAndLockClassAttendance(
+                                                ownerId = settings.ownerId,
+                                                authorizedUids = settings.authorizedUids,
+                                                dateIso = selectedDateIso,
+                                                className = cls,
+                                                section = sec,
+                                                entries = entries.mapValues { it.value.name },
+                                                markedByRole = effectiveRole,
+                                                markedByName = sessionDisplayName,
+                                                lockImmediately = lockNow
+                                            )
+                                        }
+                                    },
+                                    onAdminModifyLockedAttendance = { record, newEntries, reason ->
+                                        advancedAttendanceViewModel.adminModifyLockedClassAttendance(
+                                            existingRecord = record,
+                                            newEntries = newEntries.mapValues { it.value.name },
+                                            reason = reason,
+                                            adminName = sessionDisplayName,
+                                            adminRole = currentStaffRole
+                                        )
+                                    },
+                                    classTeacherConfirmations = classTeacherConfirmations,
+                                    onConfirmBusAttendanceReviewed = { cls, sec, evCode, discrepancies, remarks ->
+                                        advancedAttendanceViewModel.confirmBusAttendanceReviewed(
+                                            ownerId = settings.ownerId,
+                                            authorizedUids = settings.authorizedUids,
+                                            teacherName = sessionDisplayName,
+                                            className = cls,
+                                            section = sec,
+                                            dateIso = selectedDateIso,
+                                            attendanceEvent = evCode,
+                                            discrepancyCount = discrepancies,
+                                            remarks = remarks
+                                        )
+                                    },
+                                    onOpenQrScanner = {
+                                        subScreen = SubScreen.QrAttendanceScanner
+                                    }
                                 )
                             }
 
@@ -2270,46 +3111,86 @@ private fun AuthenticatedSchoolApp(
                                 },
                                 onOpenFullEditForm = { target ->
                                     subScreen = SubScreen.StudentForm(target.id)
+                                },
+                                onOpenStudentIdCards = { studentId ->
+                                    subScreen = SubScreen.StudentIdCard(studentId)
                                 }
                             )
 
-                            MainTab.TRANSPORT -> TransportManagementScreen(
-                                settings = settings,
-                                currentUserId = currentUserId,
-                                effectiveRole = effectiveRole,
-                                permissions = permissions,
-                                dateIso = selectedDateIso,
-                                routes = accessibleBusRoutes,
-                                students = students,
-                                transportRecords = transportAttendanceRecords,
-                                staffProfiles = combinedStaffDirectory,
-                                isBusy = isBusy,
-                                onPrevDay = { viewModel.shiftSelectedDate(-1) },
-                                onNextDay = { viewModel.shiftSelectedDate(1) },
-                                onTodayClick = { viewModel.setTodayDate() },
-                                onSaveBusRoute = { route, onDone -> viewModel.saveBusRoute(route, onDone) },
-                                onDeleteBusRoute = { route -> viewModel.deleteBusRoute(route) },
-                                onSaveTransportAttendance = { date, route, trip, entries, times ->
-                                    viewModel.saveTransportAttendance(date, route, trip, entries, times)
-                                },
-                                onAssignStudentsToRoute = { assignIds, unassignIds, routeNo ->
-                                    viewModel.assignStudentsToBusRoute(assignIds, unassignIds, routeNo)
-                                },
-                                onUpdateClassesAndSections = { clsList, secList ->
-                                    viewModel.updateCustomClassesAndSections(clsList, secList)
-                                },
-                                onExportRouteReportPdf = { route, assigned, mRec, aRec ->
-                                    handleBusRouteExport(route, assigned, mRec, aRec, isPdf = true)
-                                },
-                                onExportRouteReportCsv = { route, assigned, mRec, aRec ->
-                                    handleBusRouteExport(route, assigned, mRec, aRec, isPdf = false)
-                                },
-                                onShowMessage = { viewModel.showMessage(it) },
-                                onOpenAdminBusRoutes = if (permissions.canManageBusRoutes) {
-                                    { subScreen = SubScreen.AdminBusRoutes }
-                                } else null,
-                                onOpenBusRouteMap = { subScreen = SubScreen.BusRouteMap }
-                            )
+                            MainTab.TRANSPORT -> {
+                                val isBusInchargeTeacher = effectiveRole == StaffRole.TEACHER &&
+                                    accessibleBusRoutes.any {
+                                        it.isInchargeTeacher(currentUserId, staffProfile?.resolvedUniqueId.orEmpty())
+                                    }
+                                if (permissions.isTransportOnlyUser || isBusInchargeTeacher) {
+                                    BusCrewDashboardScreen(
+                                        staffProfile = staffProfile,
+                                        effectiveRole = effectiveRole,
+                                        allRoutes = accessibleBusRoutes,
+                                        allStudents = students,
+                                        transportRecords = transportAttendanceRecords,
+                                        notifications = allRelevantNotifications,
+                                        isBusy = isBusy || advIsBusy,
+                                        statusBanner = advStatusBanner,
+                                        errorMessage = advErrorMessage,
+                                        onSubmitBusAttendance = { date, route, trip, entries, times, remarks, routeStudents, lockNow ->
+                                            advancedAttendanceViewModel.submitAndLockBusAttendance(
+                                                ownerId = settings.ownerId,
+                                                authorizedUids = settings.authorizedUids,
+                                                dateIso = date,
+                                                route = route,
+                                                tripType = trip,
+                                                entries = entries,
+                                                entryTimestamps = times,
+                                                entryRemarks = remarks,
+                                                routeStudents = routeStudents,
+                                                markedByRole = effectiveRole,
+                                                markedByName = sessionDisplayName,
+                                                lockImmediately = lockNow
+                                            )
+                                        },
+                                        onSignOut = { showSignOutDialog = true }
+                                    )
+                                } else {
+                                    TransportManagementScreen(
+                                        settings = settings,
+                                        currentUserId = currentUserId,
+                                        effectiveRole = effectiveRole,
+                                        permissions = permissions,
+                                        dateIso = selectedDateIso,
+                                        routes = accessibleBusRoutes,
+                                        students = students,
+                                        transportRecords = transportAttendanceRecords,
+                                        staffProfiles = combinedStaffDirectory,
+                                        isBusy = isBusy,
+                                        onPrevDay = { viewModel.shiftSelectedDate(-1) },
+                                        onNextDay = { viewModel.shiftSelectedDate(1) },
+                                        onTodayClick = { viewModel.setTodayDate() },
+                                        onSaveBusRoute = { route, onDone -> viewModel.saveBusRoute(route, onDone) },
+                                        onDeleteBusRoute = { route -> viewModel.deleteBusRoute(route) },
+                                        onSaveTransportAttendance = { date, route, trip, entries, times ->
+                                            viewModel.saveTransportAttendance(date, route, trip, entries, times)
+                                        },
+                                        onAssignStudentsToRoute = { assignIds, unassignIds, routeNo ->
+                                            viewModel.assignStudentsToBusRoute(assignIds, unassignIds, routeNo)
+                                        },
+                                        onUpdateClassesAndSections = { clsList, secList ->
+                                            viewModel.updateCustomClassesAndSections(clsList, secList)
+                                        },
+                                        onExportRouteReportPdf = { route, assigned, mRec, aRec ->
+                                            handleBusRouteExport(route, assigned, mRec, aRec, isPdf = true)
+                                        },
+                                        onExportRouteReportCsv = { route, assigned, mRec, aRec ->
+                                            handleBusRouteExport(route, assigned, mRec, aRec, isPdf = false)
+                                        },
+                                        onShowMessage = { viewModel.showMessage(it) },
+                                        onOpenAdminBusRoutes = if (permissions.canManageBusRoutes) {
+                                            { subScreen = SubScreen.AdminBusRoutes }
+                                        } else null,
+                                        onOpenBusRouteMap = { subScreen = SubScreen.BusRouteMap }
+                                    )
+                                }
+                            }
 
                             MainTab.REPORTS -> ReportsExportScreen(
                                 students = scopedStudents,
@@ -2330,6 +3211,12 @@ private fun AuthenticatedSchoolApp(
                                         section = null,
                                         scope = AttendancePrintScope.SPECIFIC_DATE_ALL_CLASSES
                                     )
+                                },
+                                onOpenMonthlyAttendancePdfExport = {
+                                    openMonthlyPdfDialog()
+                                },
+                                onOpenAppPresentation = {
+                                    showAppPresentationDialog = true
                                 }
                             )
 
@@ -2407,6 +3294,32 @@ private fun AuthenticatedSchoolApp(
                                 totalTeacherRegistrationsCount = approvalSummary.totalTeachers,
                                 onOpenTeacherApproval = {
                                     subScreen = SubScreen.TeacherApprovalManagement
+                                },
+                                teacherGrantsCount = allTeacherGrants.size,
+                                onOpenTeacherPermissions = {
+                                    subScreen = SubScreen.TeacherPermissions
+                                },
+                                modificationAuditsCount = modificationAudits.size,
+                                onOpenPrincipalAttendanceControl = {
+                                    subScreen = SubScreen.PrincipalAttendanceControl
+                                },
+                                deliveryLogsCount = deliveryLogs.size,
+                                failedDeliveryLogsCount = deliveryLogs.count {
+                                    it.statusEnum == NotificationDeliveryStatus.FAILED ||
+                                        it.statusEnum == NotificationDeliveryStatus.PENDING
+                                },
+                                onOpenNotificationDeliveryCenter = {
+                                    subScreen = SubScreen.NotificationDeliveryCenter
+                                },
+                                onOpenStudentIdCards = {
+                                    subScreen = SubScreen.StudentIdCard(null)
+                                },
+                                latestAppRelease = latestAppRelease,
+                                onOpenAppReleaseManager = {
+                                    showAppReleaseManagerDialog = true
+                                },
+                                onOpenAppPresentation = {
+                                    showAppPresentationDialog = true
                                 }
                             )
                         }
@@ -2422,5 +3335,12 @@ private data class AttendancePrintDialogRequest(
     val className: String?,
     val section: String?,
     val scope: AttendancePrintScope
+)
+
+private data class MonthlyAttendancePdfDialogRequest(
+    val year: Int,
+    val monthZeroBased: Int,
+    val className: String?,
+    val section: String?
 )
 

@@ -44,6 +44,7 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
     COMPUTER_OPERATOR("कंप्यूटर ऑपरेटर (Computer Operator)", "Computer Operator"),
     REPORT_VIEWER("रिपोर्ट दर्शक (Report Viewer)", "Report Viewer"),
     STAFF("अन्य स्टाफ (Staff)", "Staff"),
+    BUS_INCHARGE("बस प्रभारी (Bus In-Charge)", "Bus In-Charge"),
     DRIVER("बस चालक (Driver)", "Driver"),
     CONDUCTOR("बस कंडक्टर (Conductor)", "Conductor"),
     STUDENT("विद्यार्थी (Student)", "Student"),
@@ -59,7 +60,7 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
         get() = isAdminOrPrincipal || this == TEACHER || this == COMPUTER_OPERATOR
 
     val isTransportCrew: Boolean
-        get() = this == DRIVER || this == CONDUCTOR
+        get() = this == BUS_INCHARGE || this == DRIVER || this == CONDUCTOR
 
     val isStudentOrParent: Boolean
         get() = this == STUDENT || this == PARENT
@@ -72,54 +73,129 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
 
         val ASSIGNABLE_SCHOOL_ROLES: List<StaffRole> = listOf(
             TEACHER,
+            BUS_INCHARGE,
+            DRIVER,
+            CONDUCTOR,
             COMPUTER_OPERATOR,
             REPORT_VIEWER,
+            STAFF,
             VICE_PRINCIPAL,
             ADMIN,
             PRINCIPAL,
             SUPER_ADMIN
         )
+
+        /**
+         * Non-privileged roles that a new user may request during public self-registration.
+         * Privileged roles (PRINCIPAL, ADMIN, SUPER_ADMIN, VICE_PRINCIPAL) can NEVER be self-selected
+         * and can only be assigned by an existing Principal/Admin during or after approval.
+         */
+        val SELF_REGISTERABLE_ROLES: List<StaffRole> = listOf(
+            TEACHER,
+            BUS_INCHARGE,
+            DRIVER,
+            CONDUCTOR,
+            COMPUTER_OPERATOR,
+            REPORT_VIEWER,
+            STAFF,
+            STUDENT,
+            PARENT
+        )
+
+        fun clampSelfRegisterableRole(role: StaffRole): StaffRole =
+            if (role in SELF_REGISTERABLE_ROLES) role else TEACHER
     }
 }
 
-enum class BusTripType(val hindiLabel: String, val englishLabel: String) {
-    MORNING_PICKUP("सुबह पिकअप (स्कूल आगमन)", "Morning Pickup (Arrival)"),
-    AFTERNOON_DROP("दोपहर ड्रॉप (स्कूल प्रस्थान)", "Afternoon Drop (Departure)");
+enum class AttendanceLockStatus(val hindiLabel: String, val englishLabel: String) {
+    DRAFT("ड्राफ्ट (संपादन योग्य)", "Draft"),
+    SUBMITTED("सबमिट किया गया", "Submitted"),
+    LOCKED("लॉक्ड (संपादन प्रतिबंधित)", "Locked"),
+    ADMIN_EDITED("एडमिन द्वारा संशोधित (लॉक्ड)", "Admin Edited (Locked)");
+
+    val isLockedForNonAdmin: Boolean
+        get() = this == LOCKED || this == ADMIN_EDITED
 
     companion object {
-        fun safeValueOf(raw: String?): BusTripType =
-            entries.firstOrNull { it.name == raw } ?: MORNING_PICKUP
+        fun safeValueOf(raw: String?): AttendanceLockStatus {
+            val cleaned = raw?.trim()?.uppercase() ?: return DRAFT
+            return entries.firstOrNull { it.name == cleaned } ?: DRAFT
+        }
+    }
+}
+
+enum class BusTripType(val hindiLabel: String, val englishLabel: String, val eventCode: String) {
+    MORNING_PICKUP("सुबह आगमन (Arrival / Morning Pickup)", "Arrival (Morning Pickup)", "ARRIVAL"),
+    AFTERNOON_DROP("दोपहर प्रस्थान (Departure / Afternoon Drop)", "Departure (Afternoon Drop)", "DEPARTURE");
+
+    companion object {
+        fun safeValueOf(raw: String?): BusTripType {
+            val norm = raw?.trim()?.uppercase() ?: return MORNING_PICKUP
+            if (norm == "ARRIVAL") return MORNING_PICKUP
+            if (norm == "DEPARTURE") return AFTERNOON_DROP
+            return entries.firstOrNull { it.name == norm } ?: MORNING_PICKUP
+        }
     }
 }
 
 enum class BusBoardingStatus(val hindiLabel: String, val englishLabel: String, val shortCode: String) {
-    BOARDED("बस में चढ़े", "Boarded", "B"),
-    ARRIVED_DROPPED("सुरक्षित पहुँचे", "Arrived / Dropped", "✓"),
-    ABSENT("अनुपस्थित", "Absent", "A");
+    BOARDED("बस में चढ़े / उपस्थित", "Present / Boarded", "B"),
+    ARRIVED_DROPPED("सुरक्षित पहुँचे / उतरे", "Arrived / Dropped", "✓"),
+    ABSENT("अनुपस्थित / नहीं चढ़े", "Absent / Not Boarded", "A"),
+    LATE("विलंबित (Late)", "Late", "L"),
+    PARENT_PICKUP("अभिभावक साथ ले गए", "Parent Pickup", "PP"),
+    LEFT_INDEPENDENTLY("स्वयं प्रस्थान", "Left Independently", "LI"),
+    NOT_ASSIGNED_TO_BUS("बस आवंटित नहीं", "Not Assigned to Bus", "NA");
 
     val morningEnglish: String
         get() = when (this) {
-            BOARDED -> "Boarded"
+            BOARDED -> "Present / Boarded"
             ARRIVED_DROPPED -> "Arrived School"
-            ABSENT -> "Absent"
+            ABSENT -> "Absent / Not Boarded"
+            LATE -> "Late"
+            PARENT_PICKUP -> "Parent Drop"
+            LEFT_INDEPENDENTLY -> "Arrived Independently"
+            NOT_ASSIGNED_TO_BUS -> "Not Assigned to Bus"
         }
 
     val afternoonEnglish: String
         get() = when (this) {
-            BOARDED -> "Departed"
+            BOARDED -> "Boarded for Departure"
             ARRIVED_DROPPED -> "Dropped Home"
-            ABSENT -> "Absent"
+            ABSENT -> "Absent / Not Boarded"
+            LATE -> "Late Departure"
+            PARENT_PICKUP -> "Parent Pickup"
+            LEFT_INDEPENDENTLY -> "Left Independently"
+            NOT_ASSIGNED_TO_BUS -> "Not Assigned to Bus"
         }
 
     fun shortLabel(tripType: BusTripType): String = when (this) {
-        BOARDED -> if (tripType == BusTripType.MORNING_PICKUP) "चढ़े (Board)" else "प्रस्थान (Dept)"
+        BOARDED -> if (tripType == BusTripType.MORNING_PICKUP) "चढ़े (Boarded)" else "प्रस्थान (Boarded)"
         ARRIVED_DROPPED -> if (tripType == BusTripType.MORNING_PICKUP) "पहुँचे (Arr)" else "उतरे (Drop)"
-        ABSENT -> "अनुपस्थित"
+        ABSENT -> "अनुपस्थित (Absent)"
+        LATE -> "विलंब (Late)"
+        PARENT_PICKUP -> "अभिभावक पिकअप"
+        LEFT_INDEPENDENTLY -> "स्वयं गए"
+        NOT_ASSIGNED_TO_BUS -> "बस नहीं"
     }
 
+    val countsAsBoardedOrPresent: Boolean
+        get() = this == BOARDED || this == ARRIVED_DROPPED || this == LATE
+
     companion object {
+        val ARRIVAL_OPTIONS: List<BusBoardingStatus> = listOf(
+            BOARDED, ABSENT, LATE, ARRIVED_DROPPED, NOT_ASSIGNED_TO_BUS
+        )
+
+        val DEPARTURE_OPTIONS: List<BusBoardingStatus> = listOf(
+            BOARDED, ABSENT, PARENT_PICKUP, LEFT_INDEPENDENTLY, ARRIVED_DROPPED, NOT_ASSIGNED_TO_BUS
+        )
+
+        fun optionsFor(tripType: BusTripType): List<BusBoardingStatus> =
+            if (tripType == BusTripType.MORNING_PICKUP) ARRIVAL_OPTIONS else DEPARTURE_OPTIONS
+
         fun safeValueOf(raw: String?): BusBoardingStatus =
-            entries.firstOrNull { it.name == raw } ?: BOARDED
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: BOARDED
     }
 }
 
@@ -373,6 +449,9 @@ data class StaffProfile(
     @get:PropertyName("class_ids") @PropertyName("class_ids") val classIds: List<String> = emptyList(),
     @get:PropertyName("section_ids") @PropertyName("section_ids") val sectionIds: List<String> = emptyList(),
     val assignedSubjects: List<String> = emptyList(),
+    val classTeacherClass: String = "",
+    val classTeacherSection: String = "",
+    val assignedBusRoutes: List<String> = emptyList(),
     val responsibilities: String = "",
     val canMarkAttendance: Boolean = true,
     val canAccessStudents: Boolean = true,
@@ -396,6 +475,7 @@ data class StaffProfile(
             StaffRole.TEACHER -> "TCH"
             StaffRole.COMPUTER_OPERATOR -> "COP"
             StaffRole.REPORT_VIEWER -> "RPV"
+            StaffRole.BUS_INCHARGE -> "BUS"
             StaffRole.DRIVER -> "DRV"
             StaffRole.CONDUCTOR -> "CND"
             StaffRole.STAFF -> "STF"
@@ -532,9 +612,22 @@ data class AttendanceRecord(
     val markedByUid: String = "",
     val markedByName: String = "",
     val markedByRole: String = StaffRole.TEACHER.name,
+    val lockStatus: String = AttendanceLockStatus.DRAFT.name,
+    val lockedByUid: String = "",
+    val lockedByName: String = "",
+    val lockedAtMillis: Long = 0L,
+    val lastEditedByUid: String = "",
+    val lastEditedByName: String = "",
+    val lastEditReason: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    val resolvedLockStatus: AttendanceLockStatus
+        get() = AttendanceLockStatus.safeValueOf(lockStatus)
+
+    val isLocked: Boolean
+        get() = resolvedLockStatus.isLockedForNonAdmin
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -676,18 +769,41 @@ data class TransportAttendanceRecord(
     val routeNo: String = "",
     val busNumber: String = "",
     val tripType: String = BusTripType.MORNING_PICKUP.name,
+    val attendanceEvent: String = "",
     val totalStudents: Long = 0L,
     val boardedCount: Long = 0L,
     val arrivedDroppedCount: Long = 0L,
     val absentCount: Long = 0L,
     val entries: Map<String, String> = emptyMap(),
     val entryTimestamps: Map<String, String> = emptyMap(),
+    val entryRemarks: Map<String, String> = emptyMap(),
     val markedByUid: String = "",
     val markedByName: String = "",
     val markedByRole: String = StaffRole.CONDUCTOR.name,
+    val lockStatus: String = AttendanceLockStatus.DRAFT.name,
+    val lockedByUid: String = "",
+    val lockedByName: String = "",
+    val lockedAtMillis: Long = 0L,
+    val gpsLat: Double = 0.0,
+    val gpsLng: Double = 0.0,
+    val lastEditedByUid: String = "",
+    val lastEditedByName: String = "",
+    val lastEditReason: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    val resolvedTripType: BusTripType
+        get() = BusTripType.safeValueOf(tripType)
+
+    val resolvedEventCode: String
+        get() = attendanceEvent.trim().uppercase().ifBlank { resolvedTripType.eventCode }
+
+    val resolvedLockStatus: AttendanceLockStatus
+        get() = AttendanceLockStatus.safeValueOf(lockStatus)
+
+    val isLocked: Boolean
+        get() = resolvedLockStatus.isLockedForNonAdmin
+}
 
 data class ClassSectionAttendanceSummary(
     val className: String,
@@ -950,7 +1066,7 @@ data class EffectivePermissions(
                     isTransportOnlyUser = false
                 )
 
-                StaffRole.DRIVER, StaffRole.CONDUCTOR -> EffectivePermissions(
+                StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR -> EffectivePermissions(
                     activeRole = role,
                     actingAsPrincipal = false,
                     canAddStudent = false,

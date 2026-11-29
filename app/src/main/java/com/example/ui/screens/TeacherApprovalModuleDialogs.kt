@@ -90,7 +90,11 @@ internal fun TeacherProfileDetailDialog(
                         .joinToString("-")
                         .ifBlank { "—" }
                 )
-                ApprovalDetailRow("भूमिका (Role)", "${registration.staffRole.hindiLabel} (${registration.staffRole.englishLabel})")
+                ApprovalDetailRow(
+                    "अनुरोधित भूमिका (Requested Role)",
+                    "${registration.resolvedRequestedRole.hindiLabel} (${registration.resolvedRequestedRole.englishLabel})"
+                )
+                ApprovalDetailRow("वर्तमान भूमिका (Assigned Role)", "${registration.staffRole.hindiLabel} (${registration.staffRole.englishLabel})")
                 ApprovalDetailRow("स्थिति (Status)", "${registration.statusEnum.hindiLabel} (${registration.accountStatus})")
                 if (registration.resolvedClassIds.isNotEmpty()) {
                     ApprovalDetailRow("class_ids", registration.resolvedClassIds.joinToString(", "))
@@ -180,16 +184,31 @@ internal fun AdvancedApproveAndMapDialog(
         }
     }
 
-    var selectedRole by remember(registration) { mutableStateOf(registration.staffRole) }
+    var selectedRole by remember(registration) {
+        mutableStateOf(
+            if (registration.statusEnum == AccountStatus.APPROVED) registration.staffRole
+            else registration.resolvedRequestedRole
+        )
+    }
     var selectedClasses by remember(registration, defaultClasses) { mutableStateOf(defaultClasses) }
     var selectedSections by remember(registration, defaultSections) { mutableStateOf(defaultSections) }
     var subjectsText by remember(registration) { mutableStateOf(defaultSubjects.joinToString(", ")) }
-    var isClassTeacher by remember(registration) { mutableStateOf(registration.isClassTeacher) }
+    var isClassTeacher by remember(registration) {
+        mutableStateOf(registration.isClassTeacher || registration.requestedIsClassTeacher)
+    }
     var classTeacherClass by remember(registration) {
-        mutableStateOf(registration.classTeacherClass.ifBlank { defaultClasses.firstOrNull().orEmpty() })
+        mutableStateOf(
+            registration.classTeacherClass
+                .ifBlank { registration.requestedClassTeacherClass }
+                .ifBlank { defaultClasses.firstOrNull().orEmpty() }
+        )
     }
     var classTeacherSection by remember(registration) {
-        mutableStateOf(registration.classTeacherSection.ifBlank { defaultSections.firstOrNull() ?: "A" })
+        mutableStateOf(
+            registration.classTeacherSection
+                .ifBlank { registration.requestedClassTeacherSection }
+                .ifBlank { defaultSections.firstOrNull() ?: "A" }
+        )
     }
     var responsibilities by remember(registration) { mutableStateOf(registration.responsibilities) }
     var canMarkAttendance by remember(registration) {
@@ -233,7 +252,7 @@ internal fun AdvancedApproveAndMapDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "1. भूमिका (Role — डिफ़ॉल्ट TEACHER)",
+                    text = "1. भूमिका चुनें / बदलें (Assign / Change Role — Admin/Principal)",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )

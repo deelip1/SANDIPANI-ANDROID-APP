@@ -46,6 +46,14 @@ data class TeacherRegistration(
     val requestedSubject: String = "",
     val requestedClass: String = "",
     val requestedSection: String = "",
+    val requestedClasses: List<String> = emptyList(),
+    val requestedSections: List<String> = emptyList(),
+    val requestedSubjects: List<String> = emptyList(),
+    val requestedAcademicSession: String = "2026-27",
+    val requestedIsClassTeacher: Boolean = false,
+    val requestedClassTeacherClass: String = "",
+    val requestedClassTeacherSection: String = "",
+    val requestedRole: String = StaffRole.TEACHER.name,
     val role: String = StaffRole.TEACHER.name,
     val accountStatus: String = AccountStatus.PENDING_APPROVAL.name,
     val assignedClasses: List<String> = emptyList(),
@@ -70,6 +78,9 @@ data class TeacherRegistration(
     val staffRole: StaffRole
         get() = StaffRole.safeValueOf(role)
 
+    val resolvedRequestedRole: StaffRole
+        get() = StaffRole.safeValueOf(requestedRole.ifBlank { role })
+
     val statusEnum: AccountStatus
         get() = AccountStatus.safeValueOf(accountStatus)
 
@@ -88,7 +99,12 @@ enum class AppNotificationType(val hindiLabel: String, val englishLabel: String)
     TEACHER_APPROVED("खाता स्वीकृत", "Account Approved"),
     TEACHER_REJECTED("पंजीयन अस्वीकृत", "Registration Rejected"),
     ACCOUNT_STATUS_CHANGED("खाता स्थिति अपडेट", "Account Status Updated"),
-    ROLE_CHANGED("भूमिका परिवर्तन", "Role Updated");
+    ROLE_CHANGED("भूमिका परिवर्तन", "Role Updated"),
+    BUS_ATTENDANCE_ARRIVAL("बस आगमन उपस्थिति दर्ज", "Bus Arrival Attendance Submitted"),
+    BUS_ATTENDANCE_DEPARTURE("बस प्रस्थान उपस्थिति दर्ज", "Bus Departure Attendance Submitted"),
+    ATTENDANCE_LOCKED("उपस्थिति लॉक हुई", "Attendance Locked"),
+    ATTENDANCE_ADMIN_EDITED("एडमिन द्वारा उपस्थिति संशोधन", "Attendance Modified by Admin"),
+    TEACHER_PERMISSIONS_UPDATED("शिक्षक अनुमतियाँ अपडेट", "Teacher Permissions Updated");
 
     companion object {
         fun safeValueOf(raw: String?): AppNotificationType =
@@ -151,7 +167,11 @@ enum class AuditLogAction(val hindiLabel: String, val englishLabel: String) {
     TEACHER_DELETED("पंजीयन हटाया गया", "Registration Deleted"),
     ROLE_CHANGED("भूमिका बदली गई", "Role Changed"),
     PERMISSIONS_UPDATED("अनुमतियाँ अपडेट", "Permissions Updated"),
-    PASSWORD_CHANGED("पासवर्ड बदला गया", "Password Changed");
+    PASSWORD_CHANGED("पासवर्ड बदला गया", "Password Changed"),
+    ATTENDANCE_LOCKED("उपस्थिति लॉक की गई", "Attendance Locked"),
+    ATTENDANCE_ADMIN_EDITED("एडमिन उपस्थिति संशोधन", "Admin Attendance Modified"),
+    CLASS_TEACHER_CONFIRMED_BUS("कक्षा शिक्षक बस पुष्टि", "Class Teacher Confirmed Bus Attendance"),
+    TEACHER_PERMISSION_GRANTED("विशेष कक्षा अनुमति प्रदान", "Class-Specific Permission Updated");
 
     companion object {
         fun safeValueOf(raw: String?): AuditLogAction =

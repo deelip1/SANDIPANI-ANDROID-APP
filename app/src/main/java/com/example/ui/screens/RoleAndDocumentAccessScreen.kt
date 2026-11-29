@@ -194,11 +194,12 @@ fun RoleAndDocumentAccessScreen(
                         StaffRole.TEACHER -> 4
                         StaffRole.COMPUTER_OPERATOR -> 5
                         StaffRole.REPORT_VIEWER -> 6
-                        StaffRole.DRIVER -> 7
-                        StaffRole.CONDUCTOR -> 8
-                        StaffRole.STAFF -> 9
-                        StaffRole.STUDENT -> 10
-                        StaffRole.PARENT -> 11
+                        StaffRole.BUS_INCHARGE -> 7
+                        StaffRole.DRIVER -> 8
+                        StaffRole.CONDUCTOR -> 9
+                        StaffRole.STAFF -> 10
+                        StaffRole.STUDENT -> 11
+                        StaffRole.PARENT -> 12
                     }
                 }
                 .thenBy { it.displayName.lowercase() }
@@ -733,7 +734,8 @@ private fun ManagedUserRoleCard(
         StaffRole.TEACHER -> EmeraldPresentContainer to EmeraldPresent
         StaffRole.COMPUTER_OPERATOR, StaffRole.REPORT_VIEWER ->
             MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary
-        StaffRole.DRIVER, StaffRole.CONDUCTOR -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.tertiary
+        StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR ->
+            MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.tertiary
         StaffRole.STAFF -> SaffronContainer to SaffronGold
         StaffRole.STUDENT, StaffRole.PARENT -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary
     }

@@ -194,7 +194,10 @@ class CommunicationRepository(
         val cleanAudience = targetAudience.trim().uppercase().takeIf {
             it in listOf("ALL", "TEACHERS", "STUDENTS_PARENTS", "TRANSPORT")
         } ?: "ALL"
-        val cleanRole = if (createdByRole.equals("ADMIN", ignoreCase = true)) "ADMIN" else "PRINCIPAL"
+        val cleanRole = when (createdByRole.trim().uppercase()) {
+            "SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER" -> createdByRole.trim().uppercase()
+            else -> "TEACHER"
+        }
 
         val payload = hashMapOf<String, Any>(
             "ownerId" to ownerId,

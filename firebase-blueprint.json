@@ -65,10 +65,13 @@
         "staffUniqueId": { "type": "string", "description": "Human-readable unique staff/teacher ID (e.g., TCH-4821, DRV-2190)." },
         "displayName": { "type": "string", "description": "Full name of member." },
         "email": { "type": "string", "description": "Verified Google email address." },
-        "role": { "type": "string", "enum": ["PRINCIPAL", "ADMIN", "TEACHER", "STAFF", "DRIVER", "CONDUCTOR", "STUDENT", "PARENT"], "description": "Role in school." },
-        "designation": { "type": "string", "description": "Designation title e.g. Principal, Class Teacher, Student." },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR", "STUDENT", "PARENT"], "description": "Role in school." },
+        "designation": { "type": "string", "description": "Designation title e.g. Principal, Class Teacher, Bus In-Charge, Driver, Conductor, Student." },
         "assignedClass": { "type": "string", "description": "Primary assigned class." },
         "assignedSection": { "type": "string", "description": "Primary assigned section." },
+        "classTeacherClass": { "type": "string", "description": "Exact class for which the teacher is assigned as Class Teacher." },
+        "classTeacherSection": { "type": "string", "description": "Exact section for which the teacher is assigned as Class Teacher." },
+        "assignedBusRoutes": { "type": "array", "items": { "type": "string" }, "description": "Assigned bus route IDs or route numbers for Bus In-Charge, Driver, Conductor, or Bus In-Charge Teacher." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
       },
@@ -297,7 +300,7 @@
         "entryTimestamps": { "type": "object" },
         "markedByUid": { "type": "string" },
         "markedByName": { "type": "string" },
-        "markedByRole": { "type": "string", "enum": ["PRINCIPAL", "ADMIN", "TEACHER", "DRIVER", "CONDUCTOR"] },
+        "markedByRole": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "BUS_INCHARGE", "DRIVER", "CONDUCTOR"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -322,7 +325,7 @@
         "statusNote": { "type": "string" },
         "updatedByUid": { "type": "string" },
         "updatedByName": { "type": "string" },
-        "updatedByRole": { "type": "string", "enum": ["PRINCIPAL", "ADMIN", "TEACHER", "DRIVER", "CONDUCTOR"] },
+        "updatedByRole": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "BUS_INCHARGE", "DRIVER", "CONDUCTOR"] },
         "capturedAtMillis": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -339,7 +342,7 @@
         "fullName": { "type": "string", "description": "Full display name of the registered user." },
         "email": { "type": "string", "description": "Normalized lowercased login email address." },
         "mobileNumber": { "type": "string", "description": "Contact mobile number." },
-        "role": { "type": "string", "enum": ["PRINCIPAL", "ADMIN", "TEACHER", "STAFF", "DRIVER", "CONDUCTOR", "STUDENT", "PARENT"] },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR", "STUDENT", "PARENT"] },
         "designation": { "type": "string", "description": "Designation or subject title." },
         "assignedClass": { "type": "string", "description": "Primary assigned class." },
         "assignedSection": { "type": "string", "description": "Primary assigned section." },
@@ -474,7 +477,7 @@
     },
     "SchoolAnnouncement": {
       "title": "SchoolAnnouncement",
-      "description": "Real-time urgent school-wide announcement or emergency broadcast alert issued by Principal/Admin to all registered user dashboards.",
+      "description": "Real-time school-wide notices, announcements, and emergency broadcast alerts published by Principals, Admins, or approved Teachers to all registered user home screens.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string" },
@@ -487,7 +490,7 @@
         "active": { "type": "boolean" },
         "createdByUid": { "type": "string" },
         "createdByName": { "type": "string" },
-        "createdByRole": { "type": "string", "enum": ["PRINCIPAL", "ADMIN"] },
+        "createdByRole": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER"] },
         "createdAtMillis": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -526,6 +529,7 @@
         "requestedSubject": { "type": "string" },
         "requestedClass": { "type": "string" },
         "requestedSection": { "type": "string" },
+        "requestedRole": { "type": "string", "enum": ["TEACHER", "BUS_INCHARGE", "DRIVER", "CONDUCTOR", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "STUDENT", "PARENT"], "description": "Non-privileged role requested by the applicant during public self-registration." },
         "role": { "type": "string" },
         "accountStatus": { "type": "string", "enum": ["PENDING_APPROVAL", "APPROVED", "REJECTED", "INACTIVE"] },
         "assignedClasses": { "type": "array", "items": { "type": "string" } },
@@ -594,16 +598,79 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "action", "actorUid", "actorRole", "timestampMillis", "createdAt"]
+    },
+    "UserAuthRoleProfile": {
+      "title": "UserAuthRoleProfile",
+      "description": "Authoritative Firebase Auth UID to school role and specific class/bus attendance assignment mapping stored in /users/{uid}.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID matching document ID." },
+        "ownerId": { "type": "string", "description": "School workspace Principal UID." },
+        "email": { "type": "string", "description": "Verified lowercased email address." },
+        "displayName": { "type": "string", "description": "User full display name." },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR", "STUDENT", "PARENT"], "description": "Authoritative role defining attendance and module permissions." },
+        "accountStatus": { "type": "string", "enum": ["PENDING_APPROVAL", "APPROVED", "REJECTED", "INACTIVE"], "description": "Account approval status enforced in Firestore Security Rules." },
+        "isClassTeacher": { "type": "boolean", "description": "Whether this user is a designated Class Teacher." },
+        "classTeacherClass": { "type": "string", "description": "Assigned class name for Class Teacher attendance marking." },
+        "classTeacherSection": { "type": "string", "description": "Assigned section for Class Teacher attendance marking." },
+        "assignedClasses": { "type": "array", "items": { "type": "string" }, "description": "List of classes assigned to this teacher." },
+        "assignedSections": { "type": "array", "items": { "type": "string" }, "description": "List of sections assigned to this teacher." },
+        "assignedClassSections": { "type": "array", "items": { "type": "string" }, "description": "Canonical UPPERCASE CLASS_SECTION keys (e.g. 8_A) authorized for attendance." },
+        "assignedBusRouteIds": { "type": "array", "items": { "type": "string" }, "description": "Bus route document IDs assigned to this Bus In-Charge, Driver, Conductor, or Bus In-Charge Teacher." },
+        "assignedBusRouteNos": { "type": "array", "items": { "type": "string" }, "description": "Bus route numbers (e.g. Route-01) assigned to this user." },
+        "canMarkClassAttendance": { "type": "boolean", "description": "Whether this user may create/edit unlocked classroom attendance for their assigned class-sections." },
+        "canMarkBusAttendance": { "type": "boolean", "description": "Whether this user may create/edit unlocked bus arrival/departure attendance for their assigned bus routes." },
+        "updatedByUid": { "type": "string", "description": "UID of Principal/Admin who last updated this role assignment." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid", "ownerId", "email", "displayName", "role", "accountStatus",
+        "isClassTeacher", "classTeacherClass", "classTeacherSection",
+        "assignedClasses", "assignedSections", "assignedClassSections",
+        "assignedBusRouteIds", "assignedBusRouteNos",
+        "canMarkClassAttendance", "canMarkBusAttendance",
+        "updatedByUid", "createdAt", "updatedAt"
+      ]
+    },
+    "AppRelease": {
+      "title": "AppRelease",
+      "description": "Principal/Admin published app version release metadata for in-app update notifications and Play-Policy-compliant one-tap updates.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "School workspace Principal UID." },
+        "latestVersionCode": { "type": "integer", "description": "Latest published Android versionCode." },
+        "latestVersionName": { "type": "string", "description": "Latest published semantic versionName (e.g. 2.0.0)." },
+        "minSupportedVersionCode": { "type": "integer", "description": "Minimum supported versionCode below which update is mandatory." },
+        "releaseTitle": { "type": "string", "description": "Headline displayed in the in-app update notification banner." },
+        "releaseNotes": { "type": "string", "description": "Summary of new features and fixes in the release." },
+        "updateUrl": { "type": "string", "description": "Verified https:// or market:// Play Store update link (empty defaults to Play Store package listing)." },
+        "forceUpdate": { "type": "boolean", "description": "Whether users on older versions must update immediately." },
+        "publishedAtMillis": { "type": "integer", "description": "Epoch milliseconds when release notification was published." },
+        "publishedByUid": { "type": "string", "description": "UID of Principal/Admin who published the release." },
+        "publishedByName": { "type": "string", "description": "Name of Principal/Admin who published the release." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId", "latestVersionCode", "latestVersionName", "minSupportedVersionCode",
+        "releaseTitle", "releaseNotes", "updateUrl", "forceUpdate",
+        "publishedAtMillis", "publishedByUid", "publishedByName", "createdAt", "updatedAt"
+      ]
     }
   },
   "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAuthRoleProfile" },
+      "description": "Authoritative Firebase Authentication user role and class/bus attendance assignment registry."
+    },
     "/school_settings/{ownerId}": {
       "schema": { "$ref": "#/entities/SchoolSettings" },
       "description": "School metadata, customizable classes/sections, and Principal-controlled role permissions."
     },
     "/staff_profiles/{userId}": {
       "schema": { "$ref": "#/entities/StaffProfile" },
-      "description": "Authenticated Principal, Admin, Teacher, Staff, Driver, Conductor, Student, and Parent profiles."
+      "description": "Authenticated Principal, Admin, Teacher, Staff, Bus In-Charge, Driver, Conductor, Student, and Parent profiles."
     },
     "/students/{studentId}": {
       "schema": { "$ref": "#/entities/Student" },
@@ -655,7 +722,7 @@
     },
     "/school_announcements/{announcementId}": {
       "schema": { "$ref": "#/entities/SchoolAnnouncement" },
-      "description": "Real-time school-wide urgent announcements and emergency broadcast alerts published by the Principal to all user dashboards."
+      "description": "Real-time school-wide notices, announcements, and emergency broadcast alerts published by Principals, Admins, or approved Teachers to all user home screens."
     },
     "/school_directory/{docId}": {
       "schema": { "$ref": "#/entities/SchoolDirectory" },
@@ -672,6 +739,10 @@
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Immutable audit log tracking registration, approval, rejection, role changes, and sensitive actions."
+    },
+    "/app_releases/{releaseId}": {
+      "schema": { "$ref": "#/entities/AppRelease" },
+      "description": "Latest published app version metadata read by all signed-in users to display in-app update banners and one-tap Play Store update links."
     }
   }
 }

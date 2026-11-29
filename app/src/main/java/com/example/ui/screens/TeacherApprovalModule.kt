@@ -83,6 +83,7 @@ import com.example.data.model.AccountStatus
 import com.example.data.model.AuditLog
 import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.SCHOOL_SECTIONS
+import com.example.data.model.StaffRole
 import com.example.data.model.TeacherApprovalAssignment
 import com.example.data.model.TeacherApprovalSummary
 import com.example.data.model.TeacherClassIdMapper
@@ -162,10 +163,10 @@ fun TeacherApprovalModule(
     }
 
     val livePendingList = remember(pendingRegistrationsState, pendingRegistrations) {
-        when (pendingRegistrationsState) {
-            is UiState.Success -> pendingRegistrationsState.data
-            else -> pendingRegistrations
-        }
+        val fromQuery = (pendingRegistrationsState as? UiState.Success)?.data.orEmpty()
+        (fromQuery + pendingRegistrations)
+            .distinctBy { it.resolvedUid.ifBlank { it.id } }
+            .sortedByDescending { it.registeredAtMillis }
     }
     val filteredPending = remember(livePendingList, searchQuery) { filterList(livePendingList) }
     val filteredApproved = remember(approvedRegistrations, searchQuery) { filterList(approvedRegistrations) }
@@ -636,17 +637,30 @@ private fun PendingTeacherApprovalCard(
     val dateFmt = remember { SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault()) }
     var isMappingExpanded by remember(registration.resolvedUid) { mutableStateOf(defaultExpanded) }
 
+    var selectedRole by remember(registration.resolvedUid) {
+        mutableStateOf(registration.resolvedRequestedRole)
+    }
     var selectedClasses by remember(registration.resolvedUid) {
         mutableStateOf(
-            registration.requestedClass.takeIf { it.isNotBlank() }?.let { setOf(it) } ?: emptySet()
+            when {
+                registration.requestedClasses.isNotEmpty() -> registration.requestedClasses.toSet()
+                registration.requestedClass.isNotBlank() -> setOf(registration.requestedClass)
+                else -> emptySet()
+            }
         )
     }
     var selectedSections by remember(registration.resolvedUid) {
         mutableStateOf(
-            registration.requestedSection.takeIf { it.isNotBlank() }?.let { setOf(it) } ?: setOf("A")
+            when {
+                registration.requestedSections.isNotEmpty() -> registration.requestedSections.toSet()
+                registration.requestedSection.isNotBlank() -> setOf(registration.requestedSection)
+                else -> setOf("A")
+            }
         )
     }
-    var isClassTeacher by remember(registration.resolvedUid) { mutableStateOf(false) }
+    var isClassTeacher by remember(registration.resolvedUid) {
+        mutableStateOf(registration.requestedIsClassTeacher || registration.isClassTeacher)
+    }
     var canMarkAttendance by remember(registration.resolvedUid) { mutableStateOf(true) }
     var canAccessStudents by remember(registration.resolvedUid) { mutableStateOf(true) }
 
@@ -708,7 +722,7 @@ private fun PendingTeacherApprovalCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${registration.designation} • ${registration.role}",
+                            text = "${registration.designation} • अनुरोधित भूमिका: ${registration.resolvedRequestedRole.hindiLabel} (${registration.resolvedRequestedRole.englishLabel})",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -803,6 +817,30 @@ private fun PendingTeacherApprovalCard(
                         .padding(top = 2.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Text(
+                        text = "0. अंतिम भूमिका चुनें (Assign Role — Admin/Principal)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        StaffRole.ASSIGNABLE_SCHOOL_ROLES.forEach { roleOption ->
+                            FilterChip(
+                                selected = selectedRole == roleOption,
+                                onClick = { selectedRole = roleOption },
+                                label = {
+                                    Text(
+                                        text = roleOption.englishLabel,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                modifier = Modifier.testTag("inline_role_chip_${registration.resolvedUid}_${roleOption.name}")
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -940,15 +978,15 @@ private fun PendingTeacherApprovalCard(
                         val subjectsOut = listOfNotNull(registration.requestedSubject.takeIf { it.isNotBlank() })
                         onQuickApprove(
                             TeacherApprovalAssignment(
-                                role = registration.staffRole,
+                                role = selectedRole,
                                 assignedClasses = classesOut,
                                 assignedSections = sectionsOut,
                                 classIds = TeacherClassIdMapper.toClassIds(classesOut),
                                 sectionIds = TeacherClassIdMapper.toSectionIds(sectionsOut),
                                 assignedSubjects = subjectsOut,
                                 isClassTeacher = isClassTeacher,
-                                classTeacherClass = classesOut.firstOrNull().orEmpty(),
-                                classTeacherSection = sectionsOut.firstOrNull().orEmpty(),
+                                classTeacherClass = registration.requestedClassTeacherClass.ifBlank { classesOut.firstOrNull().orEmpty() },
+                                classTeacherSection = registration.requestedClassTeacherSection.ifBlank { sectionsOut.firstOrNull().orEmpty() },
                                 canMarkAttendance = canMarkAttendance,
                                 canAccessStudents = canAccessStudents
                             )
@@ -1165,11 +1203,13 @@ private fun ProcessedTeacherCard(
                             onClick = onEditMapping,
                             enabled = !isBusy,
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("change_role_mapping_btn_${registration.resolvedUid}")
                         ) {
                             Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("EDIT MAPPING", style = MaterialTheme.typography.labelSmall)
+                            Text("भूमिका / मैपिंग बदलें", style = MaterialTheme.typography.labelSmall)
                         }
                         OutlinedButton(
                             onClick = { onToggleActive(false) },

@@ -32,6 +32,8 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TaskAlt
@@ -42,6 +44,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -70,6 +73,8 @@ import com.example.data.model.StaffProfile
 import com.example.data.model.Student
 import com.example.data.model.TeacherRegistration
 import com.example.data.model.TeacherSubjectMapping
+import com.example.ui.components.SchoolNoticeBoardHomeCard
+import com.example.util.DailyScheduleSnapshot
 import com.example.util.TeacherClassAccessScope
 
 /**
@@ -102,7 +107,10 @@ fun TeacherDashboardScreen(
     onOpenNotifications: () -> Unit,
     onOpenWhatsAppGroups: () -> Unit,
     onChangePassword: (currentPassword: String, newPassword: String, onDone: () -> Unit) -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onOpenQrAttendanceScanner: (() -> Unit)? = null,
+    onOpenMonthlyAttendancePdfExport: (() -> Unit)? = null,
+    todayTimetableSnapshot: DailyScheduleSnapshot? = null
 ) {
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showAssignedClassesDialog by remember { mutableStateOf(false) }
@@ -325,15 +333,49 @@ fun TeacherDashboardScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("दैनिक उपस्थिति दर्ज करें (Mark Daily Attendance)")
                     }
+                    if (onOpenQrAttendanceScanner != null) {
+                        OutlinedButton(
+                            onClick = onOpenQrAttendanceScanner,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("teacher_dash_qr_attendance_cta"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("QR कोड से उपस्थिति स्कैन करें (Scan ID Card QR)")
+                        }
+                    }
                 }
             }
         }
 
-        // 3. Recent Notifications & Announcements Banner
-        if (unreadNotificationCount > 0 || announcements.isNotEmpty()) {
+        // 2.5 Today's Teaching Timetable Preview (Fetched from Firestore)
+        if (todayTimetableSnapshot != null) {
+            item {
+                TodayTimetableDashboardCard(
+                    title = "आज का शिक्षण शेड्यूल (My Timetable)",
+                    subtitle = if (assignedSubjects.isNotEmpty()) assignedSubjects.take(2).joinToString(", ") else "मेरे आवंटित विषय व कक्षाएं",
+                    snapshot = todayTimetableSnapshot,
+                    onOpenFullTimetable = onOpenTimetable
+                )
+            }
+        }
+
+        // 3. Live School Notices & Announcements Card (Teachers can post directly to all users' home screens)
+        item {
+            SchoolNoticeBoardHomeCard(
+                announcements = announcements,
+                canPostNotices = true,
+                onOpenAnnouncements = onOpenAnnouncements
+            )
+        }
+
+        // 3.5 Unread System / Bus Notifications Banner
+        if (unreadNotificationCount > 0) {
             item {
                 Card(
-                    onClick = if (unreadNotificationCount > 0) onOpenNotifications else onOpenAnnouncements,
+                    onClick = onOpenNotifications,
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
@@ -347,23 +389,18 @@ fun TeacherDashboardScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Icon(
-                            imageVector = if (unreadNotificationCount > 0) Icons.Default.Notifications else Icons.Default.Campaign,
+                            imageVector = Icons.Default.Notifications,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.tertiary,
                             modifier = Modifier.size(28.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (unreadNotificationCount > 0) {
-                                    "$unreadNotificationCount नए नोटिफिकेशन (Unread Notifications)"
-                                } else {
-                                    "नवीनतम विद्यालय सूचना (${announcements.size})"
-                                },
+                                text = "$unreadNotificationCount नए नोटिफिकेशन (Unread Notifications)",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             val previewText = notifications.firstOrNull()?.message?.ifBlank { null }
-                                ?: announcements.firstOrNull()?.title
                                 ?: "देखने के लिए टैप करें"
                             Text(
                                 text = previewText,
@@ -395,7 +432,14 @@ fun TeacherDashboardScreen(
                 TeacherMenuTile("दैनिक उपस्थिति", "Daily Attendance", Icons.Default.Checklist, Color(0xFF15803D), "tmenu_daily_att", onOpenDailyAttendance),
                 TeacherMenuTile("कक्षा उपस्थिति", "Class Attendance", Icons.Default.TaskAlt, Color(0xFF047857), "tmenu_class_att", onOpenDailyAttendance),
                 TeacherMenuTile("उपस्थिति रिपोर्ट", "Student Attendance Reports", Icons.Default.Assessment, Color(0xFF7C3AED), "tmenu_att_reports", onOpenReports),
-                TeacherMenuTile("कक्षावार रिपोर्ट", "Class-wise Reports", Icons.AutoMirrored.Filled.Assignment, Color(0xFF9333EA), "tmenu_class_reports", onOpenReports),
+                TeacherMenuTile(
+                    hindiTitle = "मासिक उपस्थिति PDF",
+                    englishTitle = "Monthly Attendance PDF",
+                    icon = Icons.Default.PictureAsPdf,
+                    tint = Color(0xFF9333EA),
+                    testTag = "tmenu_monthly_att_pdf",
+                    onClick = onOpenMonthlyAttendancePdfExport ?: onOpenReports
+                ),
                 TeacherMenuTile("शैक्षणिक / समय-सारणी", "Academic Info & Timetable", Icons.Default.CalendarMonth, Color(0xFFB45309), "tmenu_academic", onOpenTimetable),
                 TeacherMenuTile("सूचनाएं व घोषणाएं", "Notices & Announcements", Icons.Default.Campaign, Color(0xFFDC2626), "tmenu_notices", onOpenAnnouncements),
                 TeacherMenuTile("नोटिफिकेशन ($unreadNotificationCount)", "Notifications", Icons.Default.Notifications, Color(0xFFD97706), "tmenu_notifications", onOpenNotifications),

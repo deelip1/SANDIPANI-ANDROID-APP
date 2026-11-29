@@ -98,19 +98,29 @@ fun SchoolAnnouncementsScreen(
     onToggleActive: (SchoolAnnouncement, Boolean) -> Unit,
     onTogglePinned: (SchoolAnnouncement, Boolean) -> Unit,
     onDeleteAnnouncement: (SchoolAnnouncement) -> Unit,
-    onShareToWhatsApp: (String) -> Unit
+    onShareToWhatsApp: (String) -> Unit,
+    currentUserUid: String = ""
 ) {
     BackHandler(onBack = onBack)
 
+    val canPostNotices = isPrincipalOrAdmin || effectiveRole == StaffRole.TEACHER
+    val quickTemplates = remember(isPrincipalOrAdmin) {
+        if (isPrincipalOrAdmin) {
+            CommunicationBroadcastHelper.PRINCIPAL_QUICK_TEMPLATES
+        } else {
+            CommunicationBroadcastHelper.TEACHER_QUICK_TEMPLATES
+        }
+    }
+
     var titleInput by remember { mutableStateOf("") }
     var messageInput by remember { mutableStateOf("") }
-    var selectedPriority by remember { mutableStateOf(AnnouncementPriority.URGENT) }
+    var selectedPriority by remember { mutableStateOf(if (isPrincipalOrAdmin) AnnouncementPriority.URGENT else AnnouncementPriority.INFO) }
     var selectedAudience by remember { mutableStateOf(AnnouncementAudience.ALL) }
-    var pinToTop by remember { mutableStateOf(true) }
+    var pinToTop by remember { mutableStateOf(isPrincipalOrAdmin) }
     var filterPriority by remember { mutableStateOf<AnnouncementPriority?>(null) }
     var pendingDelete by remember { mutableStateOf<SchoolAnnouncement?>(null) }
 
-    val roleScopedList = remember(announcements, effectiveRole, isPrincipalOrAdmin) {
+    val roleScopedList = remember(announcements, effectiveRole, isPrincipalOrAdmin, currentUserUid) {
         CommunicationBroadcastHelper.filterAndSortAnnouncementsForRole(
             announcements = announcements,
             role = effectiveRole,
@@ -159,17 +169,17 @@ fun SchoolAnnouncementsScreen(
                 title = {
                     Column {
                         Text(
-                            text = if (isPrincipalOrAdmin) "आपातकालीन प्रसारण एवं सूचना केंद्र" else "विद्यालय सूचना एवं अलर्ट",
+                            text = "नोटिस एवं सूचना पट्ट (Notices & Announcements)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (isPrincipalOrAdmin) {
-                                "सभी पंजीकृत डैशबोर्ड पर रियल-टाइम ब्रॉडकास्ट भेजें"
+                            text = if (canPostNotices) {
+                                "प्राचार्य व शिक्षक सभी होम स्क्रीन पर रियल-टाइम नोटिस पोस्ट करें"
                             } else {
-                                "प्राचार्य द्वारा भेजी गई तत्काल एवं आपातकालीन सूचनाएँ"
+                                "प्राचार्य एवं शिक्षकों द्वारा पोस्ट की गई नवीनतम विद्यालय सूचनाएँ"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -195,8 +205,8 @@ fun SchoolAnnouncementsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Principal/Admin Real-Time Broadcast Composer
-            if (isPrincipalOrAdmin) {
+            // Principal/Admin & Teacher Real-Time Notice / Announcement Composer
+            if (canPostNotices) {
                 item {
                     val isEmergencySelected = selectedPriority == AnnouncementPriority.EMERGENCY
                     Card(
@@ -232,12 +242,16 @@ fun SchoolAnnouncementsScreen(
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "नया रियल-टाइम स्कूल ब्रॉडकास्ट भेजें",
+                                        text = if (isPrincipalOrAdmin) {
+                                            "नया नोटिस / रियल-टाइम ब्रॉडकास्ट पोस्ट करें"
+                                        } else {
+                                            "शिक्षक नोटिस / कक्षा सूचना पोस्ट करें (Post Notice)"
+                                        },
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "तुरंत सभी लॉग-इन डैशबोर्ड पर लाइव बैनर व नोटिफिकेशन दिखेगा",
+                                        text = "पोस्ट होते ही सभी उपयोगकर्ताओं के होम स्क्रीन पर लाइव दिखाई देगा",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -250,7 +264,7 @@ fun SchoolAnnouncementsScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(CommunicationBroadcastHelper.PRINCIPAL_QUICK_TEMPLATES) { tpl ->
+                                items(quickTemplates) { tpl ->
                                     FilterChip(
                                         selected = titleInput == tpl.title,
                                         onClick = {
@@ -436,10 +450,10 @@ fun SchoolAnnouncementsScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (isPrincipalOrAdmin) {
-                                    "ऊपर दिए गए ब्रॉडकास्ट फ़ॉर्म से तुरंत कोई आपातकालीन या आवश्यक सूचना भेजें।"
+                                text = if (canPostNotices) {
+                                    "ऊपर दिए गए फ़ॉर्म से तुरंत कोई नोटिस, परीक्षा अपडेट या आवश्यक सूचना पोस्ट करें।"
                                 } else {
-                                    "प्राचार्य द्वारा कोई भी आपातकालीन या अत्यावश्यक सूचना भेजते ही यहाँ रियल-टाइम में दिखाई देगी।"
+                                    "प्राचार्य या शिक्षकों द्वारा कोई भी नोटिस या सूचना पोस्ट करते ही यहाँ रियल-टाइम में दिखाई देगी।"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -449,19 +463,22 @@ fun SchoolAnnouncementsScreen(
                 }
             } else {
                 items(displayedList, key = { it.id }) { ann ->
+                    val canManageThisNotice = isPrincipalOrAdmin ||
+                        (effectiveRole == StaffRole.TEACHER && currentUserUid.isNotBlank() && ann.createdByUid == currentUserUid)
                     AnnouncementFeedCard(
                         schoolName = schoolName,
                         announcement = ann,
-                        isPrincipalOrAdmin = isPrincipalOrAdmin,
+                        canManage = canManageThisNotice,
                         onTogglePinned = { onTogglePinned(ann, !ann.pinned) },
                         onToggleActive = { onToggleActive(ann, !ann.active) },
                         onDelete = { pendingDelete = ann },
                         onShareToWhatsApp = {
+                            val roleBadge = CommunicationBroadcastHelper.formatAuthorRoleBadge(ann.createdByRole)
                             val shareText = buildString {
                                 append("📢 *${ann.priorityEnum.hindiLabel}* — $schoolName\n\n")
                                 append("*${ann.title}*\n")
                                 append("${ann.message}\n\n")
-                                append("— ${ann.createdByName.ifBlank { "प्राचार्य" }} (${CommunicationBroadcastHelper.formatBroadcastTime(ann.createdAtMillis)})")
+                                append("— ${ann.createdByName.ifBlank { roleBadge }} ($roleBadge) • ${CommunicationBroadcastHelper.formatBroadcastTime(ann.createdAtMillis)}")
                             }
                             onShareToWhatsApp(shareText)
                         }
@@ -478,7 +495,7 @@ fun SchoolAnnouncementsScreen(
 private fun AnnouncementFeedCard(
     schoolName: String,
     announcement: SchoolAnnouncement,
-    isPrincipalOrAdmin: Boolean,
+    canManage: Boolean,
     onTogglePinned: () -> Unit,
     onToggleActive: () -> Unit,
     onDelete: () -> Unit,
@@ -486,6 +503,7 @@ private fun AnnouncementFeedCard(
 ) {
     val isEmergency = announcement.priorityEnum == AnnouncementPriority.EMERGENCY
     val isUrgent = announcement.priorityEnum == AnnouncementPriority.URGENT
+    val authorRoleLabel = CommunicationBroadcastHelper.formatAuthorRoleBadge(announcement.createdByRole)
     val accent = when {
         !announcement.active -> MaterialTheme.colorScheme.outline
         isEmergency -> CrimsonAbsent
@@ -589,14 +607,21 @@ private fun AnnouncementFeedCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "प्रेषक: ${announcement.createdByName.ifBlank { "प्राचार्य" }} • ${CommunicationBroadcastHelper.formatBroadcastTime(announcement.createdAtMillis)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "प्रेषक: ${announcement.createdByName.ifBlank { authorRoleLabel }} • $authorRoleLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = CommunicationBroadcastHelper.formatBroadcastTime(announcement.createdAtMillis),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 TextButton(
                     onClick = onShareToWhatsApp,
@@ -608,7 +633,7 @@ private fun AnnouncementFeedCard(
                 }
             }
 
-            if (isPrincipalOrAdmin) {
+            if (canManage) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End

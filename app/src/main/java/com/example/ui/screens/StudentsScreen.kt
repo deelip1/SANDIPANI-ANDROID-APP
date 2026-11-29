@@ -40,20 +40,24 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.EventNote
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Numbers
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
@@ -92,16 +96,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AttendanceModificationAudit
 import com.example.data.model.AttendanceRecord
+import com.example.data.model.ClassTeacherBusConfirmation
 import com.example.data.model.DocumentType
 import com.example.data.model.EduPortalStatus
 import com.example.data.model.EffectivePermissions
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.Student
+import com.example.data.model.StudentDailyTimelineEvent
 import com.example.data.model.StudentDocument
 import com.example.data.model.StudentGender
+import com.example.data.model.StudentTimelineEventType
+import com.example.data.model.TransportAttendanceRecord
 import com.example.data.model.TransportMode
 import com.example.data.model.UdiseStatus
+import com.example.ui.viewmodel.SchoolViewModel
+import com.example.util.AdvancedAttendanceAndPermissionHelper
 import com.example.ui.components.DirectWhatsAppComposerDialog
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.PermissionLockedBanner
@@ -147,7 +158,8 @@ fun StudentsListScreen(
     onQuickCreateStudent: (student: Student, onDone: (Boolean) -> Unit) -> Unit = { _, _ -> },
     onQuickUpdateStudent: (existing: Student, updated: Student, onDone: (Boolean) -> Unit) -> Unit = { _, _, _ -> },
     onDeleteStudent: (student: Student, onDone: (Boolean) -> Unit) -> Unit = { _, _ -> },
-    onOpenFullEditForm: (Student) -> Unit = {}
+    onOpenFullEditForm: (Student) -> Unit = {},
+    onOpenStudentIdCards: (String?) -> Unit = {}
 ) {
     val context = LocalContext.current
     val availableClasses = remember(allStudents) {
@@ -328,6 +340,26 @@ fun StudentsListScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+
+                        Button(
+                            onClick = { onOpenStudentIdCards(null) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("students_open_id_cards_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Badge,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "विद्यार्थी पहचान पत्र बनाएं (Student ID Cards + Barcode)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
@@ -1115,11 +1147,45 @@ fun StudentDetailScreen(
     onShowMessage: (String) -> Unit,
     attendanceRecords: List<AttendanceRecord> = emptyList(),
     schoolName: String = SCHOOL_FULL_NAME_HI,
-    onPrintStudentAttendance: ((PrintableAttendanceReportData) -> Unit)? = null
+    onPrintStudentAttendance: ((PrintableAttendanceReportData) -> Unit)? = null,
+    transportRecords: List<TransportAttendanceRecord> = emptyList(),
+    busConfirmations: List<ClassTeacherBusConfirmation> = emptyList(),
+    modificationAudits: List<AttendanceModificationAudit> = emptyList(),
+    canEditThisStudent: Boolean = permissions.canEditAnyStudentField,
+    isSubjectTeacherViewOnly: Boolean = false,
+    onGenerateIdCard: () -> Unit = {},
+    onViewClassTimetable: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
+    val todayIso = remember { SchoolViewModel.todayIso() }
+    val timelineDates = remember(student.id, todayIso, attendanceRecords, transportRecords, modificationAudits) {
+        val dates = linkedSetOf(todayIso)
+        transportRecords.filter { student.id in it.entries }.map { it.dateIso }.sortedDescending().forEach { dates.add(it) }
+        attendanceRecords.filter { student.id in it.entries }.map { it.dateIso }.sortedDescending().forEach { dates.add(it) }
+        modificationAudits.filter { student.id in it.newEntriesSnapshot || student.id in it.previousEntriesSnapshot }
+            .map { it.dateIso }.sortedDescending().forEach { dates.add(it) }
+        dates.take(7).toList()
+    }
+    var selectedTimelineDate by remember(timelineDates) { mutableStateOf(timelineDates.firstOrNull() ?: todayIso) }
+    val dailyTimelineEvents = remember(
+        student,
+        selectedTimelineDate,
+        attendanceRecords,
+        transportRecords,
+        busConfirmations,
+        modificationAudits
+    ) {
+        AdvancedAttendanceAndPermissionHelper.buildStudentDailyTimeline(
+            student = student,
+            dateIso = selectedTimelineDate,
+            classRecords = attendanceRecords,
+            transportRecords = transportRecords,
+            confirmations = busConfirmations,
+            modificationAudits = modificationAudits
+        )
+    }
     val attendanceSummary = remember(student.id, attendanceRecords) {
         StudentAttendanceAnalyticsHelper.computeProfileSummary(student.id, attendanceRecords)
     }
@@ -1179,7 +1245,21 @@ fun StudentDetailScreen(
                     }
                 },
                 actions = {
-                    if (permissions.canEditAnyStudentField) {
+                    if (onViewClassTimetable != null) {
+                        IconButton(
+                            onClick = onViewClassTimetable,
+                            modifier = Modifier.testTag("detail_view_timetable_button")
+                        ) {
+                            Icon(Icons.Default.Schedule, contentDescription = "कक्षा समय सारिणी देखें")
+                        }
+                    }
+                    IconButton(
+                        onClick = onGenerateIdCard,
+                        modifier = Modifier.testTag("detail_generate_id_card_button")
+                    ) {
+                        Icon(Icons.Default.Badge, contentDescription = "विद्यार्थी ID कार्ड बनाएं")
+                    }
+                    if (canEditThisStudent) {
                         IconButton(onClick = onEdit, modifier = Modifier.testTag("detail_edit_button")) {
                             Icon(Icons.Default.Edit, contentDescription = "संपादित करें")
                         }
@@ -1389,7 +1469,23 @@ fun StudentDetailScreen(
                 )
             }
 
-            if (!permissions.canEditAnyStudentField && !permissions.canDeleteStudent) {
+            // Student Daily Attendance Timeline Card (Arrival, Class, Review, Departure, Admin Edits)
+            item {
+                StudentDailyAttendanceTimelineCard(
+                    selectedDateIso = selectedTimelineDate,
+                    availableDates = timelineDates,
+                    events = dailyTimelineEvents,
+                    onSelectDate = { selectedTimelineDate = it }
+                )
+            }
+
+            if (isSubjectTeacherViewOnly && !canEditThisStudent) {
+                item {
+                    PermissionLockedBanner(
+                        "विषय शिक्षक — केवल देखने की अनुमति (Subject Teacher View-Only): आप विद्यार्थी का विवरण देख सकते हैं, परंतु एडिट हेतु प्राचार्य/एडमिन की विशेष अनुमति आवश्यक है।"
+                    )
+                }
+            } else if (!canEditThisStudent && !permissions.canDeleteStudent) {
                 item {
                     PermissionLockedBanner(
                         "प्रिंसिपल / एडमिन द्वारा आपकी भूमिका के लिए विद्यार्थी रिकॉर्ड Edit / Delete अनुमति बंद की गई है।"
@@ -1836,3 +1932,150 @@ private fun DetailSectionCard(
         }
     }
 }
+
+@Composable
+private fun StudentDailyAttendanceTimelineCard(
+    selectedDateIso: String,
+    availableDates: List<String>,
+    events: List<StudentDailyTimelineEvent>,
+    onSelectDate: (String) -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("student_daily_attendance_timeline_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Schedule,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "दैनिक उपस्थिति टाइमलाइन (Daily Timeline)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "बस आगमन, विद्यालय उपस्थिति, समीक्षा, प्रस्थान व एडमिन संशोधन अलग-अलग दर्ज",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (availableDates.size > 1) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(availableDates) { date ->
+                        FilterChip(
+                            selected = date == selectedDateIso,
+                            onClick = { onSelectDate(date) },
+                            label = { Text(date, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            if (events.isEmpty()) {
+                Text(
+                    text = "$selectedDateIso के लिए कोई आगमन / विद्यालय / प्रस्थान इवेंट दर्ज नहीं है।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                events.forEach { ev ->
+                    val badgeColor = when (ev.eventType) {
+                        StudentTimelineEventType.BUS_ARRIVAL -> EmeraldPresentContainer
+                        StudentTimelineEventType.SCHOOL_ATTENDANCE -> MaterialTheme.colorScheme.primaryContainer
+                        StudentTimelineEventType.CLASS_TEACHER_CONFIRMATION -> EmeraldPresentContainer
+                        StudentTimelineEventType.BUS_DEPARTURE -> MaterialTheme.colorScheme.secondaryContainer
+                        StudentTimelineEventType.PARENT_PICKUP -> MaterialTheme.colorScheme.tertiaryContainer
+                        StudentTimelineEventType.ADMIN_CORRECTION -> CrimsonAbsentContainer
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = badgeColor.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = when (ev.eventType) {
+                                            StudentTimelineEventType.BUS_ARRIVAL,
+                                            StudentTimelineEventType.BUS_DEPARTURE -> Icons.Default.DirectionsBus
+                                            StudentTimelineEventType.CLASS_TEACHER_CONFIRMATION -> Icons.Default.CheckCircle
+                                            StudentTimelineEventType.ADMIN_CORRECTION -> Icons.Default.Lock
+                                            else -> Icons.Default.EventNote
+                                        },
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = ev.eventType.hindiLabel,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = ev.timeLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = ev.statusLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            val meta = buildList {
+                                if (ev.markedByName.isNotBlank()) add("द्वारा: ${ev.markedByName}")
+                                if (ev.busNumber.isNotBlank()) add("बस: ${ev.busNumber}")
+                                if (ev.lockStatus.isLockedForNonAdmin) add("🔒 ${ev.lockStatus.hindiLabel}")
+                            }.joinToString(" • ")
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    text = meta,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (ev.remarks.isNotBlank()) {
+                                Text(
+                                    text = "टिप्पणी: ${ev.remarks}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

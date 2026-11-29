@@ -2,6 +2,8 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.auth.FirebaseAuthRoleService
+import com.example.auth.RoleAssignmentSpec
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AccountStatus
@@ -63,6 +65,7 @@ class TeacherApprovalRepository(context: Context) {
     private val staffProfilesCol get() = db.collection("staff_profiles")
     private val classTeacherCol get() = db.collection("class_teacher_assignments")
     private val registeredUsersCol get() = db.collection(UserRegistrationRepository.COLLECTION)
+    private val authRoleService = FirebaseAuthRoleService(db, auth)
 
     private fun requireUserId(): String =
         auth.currentUser?.uid ?: throw IllegalStateException("लॉगिन आवश्यक है। (Sign-in required.)")
@@ -238,9 +241,18 @@ class TeacherApprovalRepository(context: Context) {
         employeeId: String = "",
         requestedSubject: String = "",
         requestedClass: String = "",
-        requestedSection: String = ""
+        requestedSection: String = "",
+        requestedClasses: List<String> = emptyList(),
+        requestedSections: List<String> = emptyList(),
+        requestedSubjects: List<String> = emptyList(),
+        requestedAcademicSession: String = "2026-27",
+        requestedIsClassTeacher: Boolean = false,
+        requestedClassTeacherClass: String = "",
+        requestedClassTeacherSection: String = "",
+        requestedRole: StaffRole = StaffRole.TEACHER
     ): Result<TeacherRegistration> = runCatching {
         val uid = requireUserId()
+        val safeRequestedRole = StaffRole.clampSelfRegisterableRole(requestedRole)
         val cleanOwner = centralOwnerId.trim()
         require(cleanOwner.isNotBlank()) {
             "केंद्रीय विद्यालय डेटाबेस नहीं मिला। कृपया प्राचार्य से संपर्क करें। (Central school not found.)"
@@ -269,7 +281,28 @@ class TeacherApprovalRepository(context: Context) {
             throw IllegalArgumentException(passwordCheck.message)
         }
 
+        if (requestedIsClassTeacher) {
+            require(requestedClassTeacherClass.isNotBlank() && requestedClassTeacherSection.isNotBlank()) {
+                "यदि आप कक्षा शिक्षक हैं, तो कृपया अपनी सटीक कक्षा और सेक्शन चुनें। (Please select exact Class & Section for Class Teacher role.)"
+            }
+        }
+
         val cleanDesignation = designation.trim().ifBlank { "Teacher" }
+        val cleanReqClasses = requestedClasses.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            .ifEmpty { listOfNotNull(requestedClass.trim().takeIf { it.isNotBlank() }) }
+        val cleanReqSections = requestedSections.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            .ifEmpty { listOfNotNull(requestedSection.trim().takeIf { it.isNotBlank() }) }
+        val cleanReqSubjects = requestedSubjects.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            .ifEmpty {
+                requestedSubject.split(",").map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            }
+        val summaryClass = requestedClass.trim().ifBlank { cleanReqClasses.firstOrNull().orEmpty() }
+        val summarySection = requestedSection.trim().ifBlank { cleanReqSections.firstOrNull().orEmpty() }
+        val summarySubject = requestedSubject.trim().ifBlank { cleanReqSubjects.joinToString(", ") }
+        val cleanSession = requestedAcademicSession.trim().ifBlank { "2026-27" }.take(30)
+        val ctClass = if (requestedIsClassTeacher) requestedClassTeacherClass.trim().take(20) else ""
+        val ctSection = if (requestedIsClassTeacher) requestedClassTeacherSection.trim().take(10) else ""
+
         val hashed = PasswordSecurityHelper.hashPassword(password)
         val nowMillis = System.currentTimeMillis()
 
@@ -284,11 +317,19 @@ class TeacherApprovalRepository(context: Context) {
             "passwordHash" to hashed.hashHex,
             "designation" to cleanDesignation.take(80),
             "employeeId" to employeeId.trim().take(40),
-            "requestedSubject" to requestedSubject.trim().take(80),
-            "requestedClass" to requestedClass.trim().take(20),
-            "requestedSection" to requestedSection.trim().take(10),
-            "role" to StaffRole.TEACHER.name, // LOCKED: always TEACHER on self-registration
-            "accountStatus" to AccountStatus.PENDING_APPROVAL.name, // LOCKED: always PENDING_APPROVAL
+            "requestedSubject" to summarySubject.take(120),
+            "requestedClass" to summaryClass.take(20),
+            "requestedSection" to summarySection.take(10),
+            "requestedClasses" to cleanReqClasses.take(30),
+            "requestedSections" to cleanReqSections.take(20),
+            "requestedSubjects" to cleanReqSubjects.take(30),
+            "requestedAcademicSession" to cleanSession,
+            "requestedIsClassTeacher" to requestedIsClassTeacher,
+            "requestedClassTeacherClass" to ctClass,
+            "requestedClassTeacherSection" to ctSection,
+            "requestedRole" to safeRequestedRole.name,
+            "role" to safeRequestedRole.name, // Clamped strictly to non-privileged roles; Principal/Admin approves final role
+            "accountStatus" to AccountStatus.PENDING_APPROVAL.name, // LOCKED: always PENDING_APPROVAL until Principal/Admin approves
             "assignedClasses" to emptyList<String>(),
             "assignedSections" to emptyList<String>(),
             "class_ids" to emptyList<String>(),
@@ -309,28 +350,41 @@ class TeacherApprovalRepository(context: Context) {
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
+        // Check if a prior registration document already exists (e.g., deleted/revoked/rejected/inactive user
+        // re-registering). If so, call update() preserving createdAt so Firestore security rules allow re-submission!
+        val existingDoc = runCatching { registrationsCol.document(uid).get().await() }.getOrNull()
         try {
-            registrationsCol.document(uid).set(payload).await()
+            if (existingDoc != null && existingDoc.exists()) {
+                val updatePayload = HashMap(payload).apply { remove("createdAt") }
+                registrationsCol.document(uid).update(updatePayload).await()
+            } else {
+                registrationsCol.document(uid).set(payload).await()
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, "$COLLECTION_TEACHER_REGISTRATIONS/$uid")
+            handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_TEACHER_REGISTRATIONS/$uid")
+            throw e
         }
 
         // Immediately create persistent Principal & Admin notification (1:1 parity with firestore.rules)
         val notifId = "reg_${uid}_${nowMillis}"
-        val subjectNote = requestedSubject.trim().ifBlank { "Not specified" }
+        val subjectNote = summarySubject.ifBlank { "Not specified" }
+        val ctNote = if (requestedIsClassTeacher) " | Class Teacher Request: $ctClass-$ctSection" else " | Role: ${safeRequestedRole.englishLabel}"
+        val classesNote = if (cleanReqClasses.isNotEmpty()) " | Classes: ${cleanReqClasses.joinToString(",")}" else ""
         val notifPayload = hashMapOf<String, Any>(
             "ownerId" to cleanOwner,
             "targetAudience" to "ADMIN_PRINCIPAL",
             "targetUid" to "",
             "type" to AppNotificationType.NEW_TEACHER_REGISTRATION.name,
             "title" to "New Teacher Registration Pending Approval",
-            "message" to "नया शिक्षक पंजीयन अनुमोदन हेतु लंबित है: $cleanName ($cleanDesignation) | विषय: $subjectNote | मोबाइल: $cleanMobile",
+            "message" to "नया शिक्षक पंजीयन अनुमोदन हेतु लंबित है: $cleanName ($cleanDesignation) | विषय: $subjectNote$classesNote$ctNote | मोबाइल: $cleanMobile",
             "applicantUid" to uid,
             "applicantName" to cleanName.take(120),
             "applicantEmail" to cleanEmail.take(150),
             "applicantMobile" to cleanMobile.take(20),
             "applicantDesignation" to cleanDesignation.take(80),
-            "applicantSubject" to requestedSubject.trim().take(80),
+            "applicantSubject" to summarySubject.take(80),
             "registrationStatus" to AccountStatus.PENDING_APPROVAL.name,
             "actorUid" to uid,
             "actorName" to cleanName.take(120),
@@ -352,7 +406,7 @@ class TeacherApprovalRepository(context: Context) {
             targetUid = uid,
             targetName = cleanName,
             targetEmail = cleanEmail,
-            details = "Self-registered as Teacher ($cleanDesignation), status=PENDING_APPROVAL"
+            details = "Self-registered as Teacher ($cleanDesignation, classes=${cleanReqClasses.joinToString(",")}, classTeacher=$requestedIsClassTeacher $ctClass-$ctSection), status=PENDING_APPROVAL"
         )
 
         TeacherRegistration(
@@ -367,10 +421,18 @@ class TeacherApprovalRepository(context: Context) {
             passwordHash = hashed.hashHex,
             designation = cleanDesignation,
             employeeId = employeeId.trim(),
-            requestedSubject = requestedSubject.trim(),
-            requestedClass = requestedClass.trim(),
-            requestedSection = requestedSection.trim(),
-            role = StaffRole.TEACHER.name,
+            requestedSubject = summarySubject,
+            requestedClass = summaryClass,
+            requestedSection = summarySection,
+            requestedClasses = cleanReqClasses,
+            requestedSections = cleanReqSections,
+            requestedSubjects = cleanReqSubjects,
+            requestedAcademicSession = cleanSession,
+            requestedIsClassTeacher = requestedIsClassTeacher,
+            requestedClassTeacherClass = ctClass,
+            requestedClassTeacherSection = ctSection,
+            requestedRole = safeRequestedRole.name,
+            role = safeRequestedRole.name,
             accountStatus = AccountStatus.PENDING_APPROVAL.name,
             registeredAtMillis = nowMillis
         )
@@ -515,6 +577,8 @@ class TeacherApprovalRepository(context: Context) {
                     "designation" to registration.designation.trim().take(80),
                     "assignedClass" to primaryClass.take(20),
                     "assignedSection" to primarySection.take(10),
+                    "classTeacherClass" to if (assignment.isClassTeacher) primaryClass.take(20) else "",
+                    "classTeacherSection" to if (assignment.isClassTeacher) primarySection.take(10) else "",
                     "mobileNumber" to registration.mobileNumber.trim().take(20),
                     "accountStatus" to AccountStatus.APPROVED.name,
                     "employeeId" to registration.employeeId.trim().take(40),
@@ -540,6 +604,8 @@ class TeacherApprovalRepository(context: Context) {
                 "designation" to registration.designation.trim().take(80),
                 "assignedClass" to primaryClass.take(20),
                 "assignedSection" to primarySection.take(10),
+                "classTeacherClass" to if (assignment.isClassTeacher) primaryClass.take(20) else "",
+                "classTeacherSection" to if (assignment.isClassTeacher) primarySection.take(10) else "",
                 "dateOfBirth" to "",
                 "mobileNumber" to registration.mobileNumber.trim().take(20),
                 "photoBase64" to "",
@@ -557,6 +623,27 @@ class TeacherApprovalRepository(context: Context) {
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             staffRef.set(staffPayload).await()
+        }
+
+        // 3.2) Sync authoritative /users/{targetUid} role & assignment doc for backend Firestore Security Rules
+        runCatching {
+            authRoleService.assignUserRoleAndAssignments(
+                ownerId = ownerId,
+                targetUid = targetUid,
+                targetEmail = registration.email,
+                targetDisplayName = registration.fullName,
+                spec = RoleAssignmentSpec(
+                    role = cleanRole,
+                    accountStatus = AccountStatus.APPROVED,
+                    isClassTeacher = assignment.isClassTeacher,
+                    classTeacherClass = if (assignment.isClassTeacher) primaryClass else "",
+                    classTeacherSection = if (assignment.isClassTeacher) primarySection else "",
+                    assignedClasses = cleanClasses,
+                    assignedSections = cleanSections,
+                    canMarkClassAttendance = assignment.canMarkAttendance || assignment.isClassTeacher || cleanRole.isAdminOrPrincipal,
+                    canMarkBusAttendance = cleanRole.isAdminOrPrincipal || cleanRole.isTransportCrew
+                )
+            )
         }
 
         // 3.5) Provision/sync login credentials in `registered_users/{uniqueId}` so the teacher
@@ -961,8 +1048,32 @@ class TeacherApprovalRepository(context: Context) {
                     snap.toObjects(
                         AppNotification::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).filter { it.targetAudience == "ADMIN_PRINCIPAL" || it.targetAudience == "ADMINS" }
-                        .sortedByDescending { it.createdAtMillis }
+                    ).filter {
+                        it.targetAudience == "ADMIN_PRINCIPAL" ||
+                            it.targetAudience == "ADMINS" ||
+                            it.targetAudience == "APPROVED_STAFF"
+                    }.sortedByDescending { it.createdAtMillis }
+                }
+                .catch { emit(emptyList()) }
+        )
+    }
+
+    fun observeStaffBroadcastNotifications(centralOwnerId: String): Flow<List<AppNotification>> = flow {
+        val cleanOwner = centralOwnerId.trim()
+        if (cleanOwner.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        emitAll(
+            notificationsCol
+                .whereEqualTo("ownerId", cleanOwner)
+                .whereEqualTo("targetAudience", "APPROVED_STAFF")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        AppNotification::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAtMillis }
                 }
                 .catch { emit(emptyList()) }
         )
@@ -1086,13 +1197,29 @@ class TeacherApprovalRepository(context: Context) {
                 ).await()
             }
         }
-        // Deactivate any linked registered_users credential record when access is revoked
+        // Sync revoked status to /users/{targetUid} so backend security rules immediately deny attendance writes
+        runCatching {
+            authRoleService.updateUserAccountStatus(ownerId, targetUid, newStatus)
+        }
+        // Deactivate any linked registered_users credential record (match by linkedAuthUid OR email)
         runCatching {
             val linkedRegUsers = registeredUsersCol
                 .whereEqualTo("linkedAuthUid", targetUid)
                 .get()
                 .await()
-            for (doc in linkedRegUsers.documents) {
+            val cleanEmail = targetEmail.trim().lowercase(Locale.ROOT)
+            val emailRegUsers = if (cleanEmail.isNotBlank()) {
+                runCatching {
+                    registeredUsersCol
+                        .whereEqualTo("ownerId", ownerId)
+                        .whereEqualTo("email", cleanEmail)
+                        .get()
+                        .await()
+                        .documents
+                }.getOrDefault(emptyList())
+            } else emptyList()
+            val allMatchedDocs = (linkedRegUsers.documents + emailRegUsers).distinctBy { it.id }
+            for (doc in allMatchedDocs) {
                 doc.reference.update(
                     mapOf(
                         "active" to false,

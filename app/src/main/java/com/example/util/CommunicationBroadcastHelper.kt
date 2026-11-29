@@ -270,6 +270,14 @@ object CommunicationBroadcastHelper {
         val audience: AnnouncementAudience
     )
 
+    fun formatAuthorRoleBadge(createdByRole: String): String = when (createdByRole.trim().uppercase()) {
+        "PRINCIPAL" -> "प्राचार्य (Principal)"
+        "VICE_PRINCIPAL" -> "उप-प्राचार्य (Vice Principal)"
+        "SUPER_ADMIN", "ADMIN" -> "एडमिन (Admin)"
+        "TEACHER" -> "शिक्षक (Teacher)"
+        else -> "विद्यालय प्रशासन"
+    }
+
     val PRINCIPAL_QUICK_TEMPLATES: List<BroadcastQuickTemplate> = listOf(
         BroadcastQuickTemplate(
             label = "आपातकालीन अवकाश",
@@ -298,6 +306,37 @@ object CommunicationBroadcastHelper {
             message = "इस शनिवार प्रातः 9:30 से 12:30 बजे तक विद्यालय में अभिभावक–शिक्षक बैठक (PTM) आयोजित की गई है। सभी अभिभावकों से उपस्थिति का अनुरोध है।",
             priority = AnnouncementPriority.INFO,
             audience = AnnouncementAudience.STUDENTS_PARENTS
+        )
+    )
+
+    val TEACHER_QUICK_TEMPLATES: List<BroadcastQuickTemplate> = listOf(
+        BroadcastQuickTemplate(
+            label = "इकाई परीक्षा / टेस्ट",
+            title = "कक्षा इकाई परीक्षण (Unit Test) सूचना",
+            message = "सभी विद्यार्थियों को सूचित किया जाता है कि आगामी कार्यदिवस में कक्षा का इकाई परीक्षण आयोजित होगा। कृपया समय पर एवं पूरी तैयारी के साथ उपस्थित हों।",
+            priority = AnnouncementPriority.URGENT,
+            audience = AnnouncementAudience.ALL
+        ),
+        BroadcastQuickTemplate(
+            label = "गृहकार्य / प्रोजेक्ट",
+            title = "गृहकार्य एवं प्रोजेक्ट जमा करने की सूचना",
+            message = "सभी विद्यार्थी अपना दिया गया विषय प्रोजेक्ट एवं गृहकार्य कॉपी कल विद्यालय में अवश्य जमा करें।",
+            priority = AnnouncementPriority.INFO,
+            audience = AnnouncementAudience.STUDENTS_PARENTS
+        ),
+        BroadcastQuickTemplate(
+            label = "अभिभावक संवाद",
+            title = "कक्षा अभिभावक–शिक्षक संवाद (PTM)",
+            message = "अभिभावकों से अनुरोध है कि विद्यार्थियों की मासिक प्रगति एवं उपस्थिति समीक्षा हेतु निर्धारित समय पर कक्षा शिक्षक से अवश्य मिलें।",
+            priority = AnnouncementPriority.INFO,
+            audience = AnnouncementAudience.STUDENTS_PARENTS
+        ),
+        BroadcastQuickTemplate(
+            label = "अतिरिक्त कक्षा",
+            title = "अतिरिक्त पुनरावृत्ति कक्षा (Revision Class) सूचना",
+            message = "आगामी परीक्षा की तैयारी हेतु कल विद्यालय समय के उपरांत 45 मिनट की विशेष पुनरावृत्ति कक्षा आयोजित की जाएगी।",
+            priority = AnnouncementPriority.URGENT,
+            audience = AnnouncementAudience.ALL
         )
     )
 }

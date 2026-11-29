@@ -381,6 +381,50 @@ class AttendanceViewModel(
     }
 
     /**
+     * Marks a single student's attendance immediately upon scanning their Student ID QR code
+     * and returns both success flag and human-readable error feedback for the live scanner HUD.
+     */
+    fun saveSingleStudentAttendanceFromQr(
+        ownerId: String,
+        authorizedUids: List<String>,
+        student: Student,
+        dateIso: String,
+        status: AttendanceStatus,
+        permissions: EffectivePermissions,
+        markedByNameOverride: String? = null,
+        onResult: (Boolean, String?) -> Unit
+    ) {
+        viewModelScope.launch {
+            if (!permissions.canMarkAttendance && !permissions.actingAsPrincipal) {
+                val msg = "प्रिंसिपल द्वारा उपस्थिति दर्ज करने की अनुमति बंद है।"
+                _errorMessage.value = msg
+                onResult(false, msg)
+                return@launch
+            }
+
+            val role = if (permissions.actingAsPrincipal) StaffRole.PRINCIPAL else StaffRole.TEACHER
+            val result = attendanceRepository.saveSingleStudentAttendance(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                student = student,
+                dateIso = dateIso,
+                status = status,
+                markedByRole = role,
+                markedByNameOverride = markedByNameOverride
+            )
+
+            result.onSuccess {
+                _selectedDateIso.value = dateIso
+                onResult(true, null)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "Firestore उपस्थिति अपडेट विफल हुआ।"
+                _errorMessage.value = msg
+                onResult(false, msg)
+            }
+        }
+    }
+
+    /**
      * Deletes a saved attendance register document (Admin / Principal only).
      */
     fun deleteAttendanceRecord(

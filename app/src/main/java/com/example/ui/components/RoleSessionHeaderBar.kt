@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Badge
@@ -74,7 +75,8 @@ fun RoleSessionHeaderBar(
     onOpenFontSizeDialog: (() -> Unit)? = null,
     activeAlertsCount: Int = 0,
     hasEmergencyAlert: Boolean = false,
-    onOpenAnnouncements: (() -> Unit)? = null
+    onOpenAnnouncements: (() -> Unit)? = null,
+    onOpenUserManual: (() -> Unit)? = null
 ) {
     val isPreviewingLowerRole = isActualPrincipal && !actingAsPrincipal
     val badgeContainerColor = when {
@@ -255,6 +257,19 @@ fun RoleSessionHeaderBar(
                                 tint = if (hasEmergencyAlert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                             )
                         }
+                    }
+                }
+
+                if (onOpenUserManual != null) {
+                    IconButton(
+                        onClick = onOpenUserManual,
+                        modifier = Modifier.testTag("topbar_user_manual_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                            contentDescription = "ऐप उपयोग गाइड (User Manual — हिन्दी & English)",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
 

@@ -25,9 +25,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -40,6 +44,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,7 +55,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +68,8 @@ import com.example.data.model.SCHOOL_SECTIONS
 import com.example.data.model.Student
 import com.example.util.BirthdayCelebrant
 import com.example.util.BirthdayHelper
+import com.example.util.CommunicationAndLocationHelper
+import com.example.util.WhatsAppShareOutcome
 
 /**
  * In-app Birthday Notification & Celebration Card showing student/teacher photos
@@ -535,6 +545,66 @@ fun DirectWhatsAppComposerDialog(
                     }
                 }
 
+                val clipboardManager = LocalClipboardManager.current
+                val context = LocalContext.current
+                var copyNotice by remember { mutableStateOf<String?>(null) }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val textToCopy = if (currentTarget != null) {
+                                "प्रिय ${currentTarget.name} (${currentTarget.className}-${currentTarget.section}) के अभिभावक,\n$messageBody"
+                            } else {
+                                messageBody
+                            }
+                            clipboardManager.setText(AnnotatedString(textToCopy))
+                            copyNotice = "संदेश कॉपी हो गया (Message Copied) — अब आप इसे WhatsApp में पेस्ट कर सकते हैं।"
+                        },
+                        enabled = messageBody.isNotBlank(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("copy_whatsapp_message_button")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy Message", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val phone = currentTarget?.let { it.mobileNumber.ifBlank { it.alternateMobile } }.orEmpty()
+                            val msg = if (currentTarget != null) {
+                                "प्रिय ${currentTarget.name} (${currentTarget.className}-${currentTarget.section}) के अभिभावक,\n$messageBody"
+                            } else {
+                                messageBody
+                            }
+                            CommunicationAndLocationHelper.openWhatsAppClickToChatUrl(context, phone, msg)
+                                .onFailure { onShareToGroup(msg) }
+                        },
+                        enabled = messageBody.isNotBlank(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("open_whatsapp_fallback_button")
+                    ) {
+                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open WhatsApp", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+
+                if (!copyNotice.isNullOrBlank()) {
+                    Text(
+                        text = copyNotice.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
                 OutlinedButton(
                     onClick = { onShareToGroup(messageBody) },
                     enabled = messageBody.isNotBlank(),
@@ -551,3 +621,113 @@ fun DirectWhatsAppComposerDialog(
         }
     }
 }
+
+/**
+ * Resilient WhatsApp sharing fallback dialog shown when direct sharing fails or mobile number is invalid.
+ * Offers: Retry Sharing, Open WhatsApp (wa.me Click-to-Chat), and Copy Message without falsely claiming delivery.
+ */
+@Composable
+fun WhatsAppShareFallbackDialog(
+    recipientPhone: String,
+    messageText: String,
+    errorReason: String,
+    onDismiss: () -> Unit,
+    onShowMessage: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error
+            )
+        },
+        title = {
+            Text(
+                text = "WhatsApp शेयर विकल्प (Sharing Options)",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = errorReason,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = messageText,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 5,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                Text(
+                    text = "नोट: संदेश भेजने की पुष्टि केवल WhatsApp ऐप में 'Send' दबाने के बाद होती है।",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            clipboardManager.setText(AnnotatedString(messageText))
+                            onShowMessage("संदेश कॉपी किया गया (Message Copied)।")
+                        },
+                        modifier = Modifier.testTag("fallback_copy_whatsapp_button")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Copy Message")
+                    }
+                    Button(
+                        onClick = {
+                            val outcome = CommunicationAndLocationHelper.shareToWhatsAppWithOutcome(
+                                context = context,
+                                rawPhone = recipientPhone.ifBlank { null },
+                                message = messageText
+                            )
+                            val opened = outcome is WhatsAppShareOutcome.OpenedWhatsApp ||
+                                outcome is WhatsAppShareOutcome.OpenedBrowserClickToChat ||
+                                outcome is WhatsAppShareOutcome.OpenedSystemShareSheet
+                            if (opened) {
+                                onDismiss()
+                            } else {
+                                CommunicationAndLocationHelper.openWhatsAppClickToChatUrl(context, recipientPhone.ifBlank { null }, messageText)
+                                    .onSuccess { onDismiss() }
+                                    .onFailure {
+                                        onShowMessage(it.localizedMessage ?: "कृपया 'Copy Message' दबाकर WhatsApp में पेस्ट करें।")
+                                    }
+                            }
+                        },
+                        modifier = Modifier.testTag("fallback_retry_whatsapp_button")
+                    ) {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Open / Retry")
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("बंद करें")
+            }
+        }
+    )
+}
+

@@ -174,6 +174,7 @@ fun AddStudentScreen(
     var udiseStatus by remember { mutableStateOf(UdiseStatus.PROFILE_INCOMPLETE.name) }
     var eduPortalStatus by remember { mutableStateOf(EduPortalStatus.UNMAPPED.name) }
     var photoBase64 by remember { mutableStateOf("") }
+    var photoThumbnailBase64 by remember { mutableStateOf("") }
 
     // Live class-section intelligence: next available roll number & duplicate check
     val classSectionStudents = remember(existingStudents, className, section) {
@@ -198,8 +199,12 @@ fun AddStudentScreen(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            MediaStorageHelper.compressStudentAvatar(context, uri)
-                .onSuccess { b64 -> photoBase64 = b64 }
+            MediaStorageHelper.optimizeProfilePhoto(context, uri)
+                .onSuccess { opt ->
+                    photoBase64 = opt.profileBase64
+                    photoThumbnailBase64 = opt.thumbnailBase64
+                    onShowMessage("फोटो ऑटो-ऑप्टिमाइज़ हो गई (${opt.widthPx}x${opt.heightPx}, ${opt.optimizedSizeBytes / 1024} KB)")
+                }
                 .onFailure { err -> onShowMessage(err.localizedMessage ?: "फोटो लोड नहीं हो सकी") }
         }
     }
@@ -229,6 +234,7 @@ fun AddStudentScreen(
         apaarId = ""
         penNumber = ""
         photoBase64 = ""
+        photoThumbnailBase64 = ""
     }
 
     fun submit(addAnother: Boolean) {
@@ -280,7 +286,8 @@ fun AddStudentScreen(
             apaarId = apaarId.trim(),
             udiseStatus = udiseStatus,
             eduPortalStatus = eduPortalStatus,
-            photoBase64 = photoBase64
+            photoBase64 = photoBase64,
+            photoThumbnailBase64 = photoThumbnailBase64
         )
         onSaveStudent(newStudent, addAnother) {
             resetFieldsForNextStudent()

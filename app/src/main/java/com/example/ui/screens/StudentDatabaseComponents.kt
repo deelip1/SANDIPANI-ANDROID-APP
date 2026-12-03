@@ -173,7 +173,8 @@ fun StudentDatabaseDesktopTable(
     onWhatsAppStudent: (Student) -> Unit,
     onEmailStudent: (Student) -> Unit,
     onOpenMaps: (Student) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    canEditStudent: (Student) -> Boolean = { permissions.canEditAnyStudentField }
 ) {
     val activeStudent = remember(students, selectedStudentId) {
         students.firstOrNull { it.id == selectedStudentId } ?: students.firstOrNull()
@@ -325,7 +326,8 @@ fun StudentDatabaseDesktopTable(
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (permissions.canEditAnyStudentField) {
+                            val canEditRow = canEditStudent(student)
+                            if (canEditRow) {
                                 IconButton(
                                     onClick = { onQuickEdit(student) },
                                     modifier = Modifier.testTag("desktop_edit_student_${student.id}")
@@ -338,7 +340,7 @@ fun StudentDatabaseDesktopTable(
                                     )
                                 }
                             }
-                            if (permissions.canDeleteStudent) {
+                            if (permissions.canDeleteStudent && canEditRow) {
                                 IconButton(
                                     onClick = { onRequestDelete(student) },
                                     modifier = Modifier.testTag("desktop_delete_student_${student.id}")
@@ -366,6 +368,7 @@ fun StudentDatabaseDesktopTable(
                 student = activeStudent,
                 permissions = permissions,
                 canSendWhatsApp = canSendWhatsApp,
+                canEditThisStudent = canEditStudent(activeStudent),
                 onOpenFullProfile = { onOpenFullProfile(activeStudent) },
                 onQuickEdit = { onQuickEdit(activeStudent) },
                 onRequestDelete = { onRequestDelete(activeStudent) },
@@ -384,6 +387,7 @@ private fun StudentInspectorPane(
     student: Student,
     permissions: EffectivePermissions,
     canSendWhatsApp: Boolean,
+    canEditThisStudent: Boolean,
     onOpenFullProfile: () -> Unit,
     onQuickEdit: () -> Unit,
     onRequestDelete: () -> Unit,
@@ -413,6 +417,7 @@ private fun StudentInspectorPane(
                 StudentAvatar(
                     name = student.name,
                     photoBase64 = student.photoBase64,
+                    thumbnailBase64 = student.photoThumbnailBase64,
                     size = 56.dp
                 )
                 Column(modifier = Modifier.weight(1f)) {
@@ -522,7 +527,7 @@ private fun StudentInspectorPane(
                     Spacer(Modifier.width(6.dp))
                     Text("पूर्ण प्रोफ़ाइल", style = MaterialTheme.typography.labelMedium)
                 }
-                if (permissions.canEditAnyStudentField) {
+                if (canEditThisStudent) {
                     OutlinedButton(
                         onClick = onQuickEdit,
                         shape = RoundedCornerShape(12.dp),
@@ -537,7 +542,7 @@ private fun StudentInspectorPane(
                 }
             }
 
-            if (permissions.canDeleteStudent) {
+            if (permissions.canDeleteStudent && canEditThisStudent) {
                 OutlinedButton(
                     onClick = onRequestDelete,
                     shape = RoundedCornerShape(12.dp),

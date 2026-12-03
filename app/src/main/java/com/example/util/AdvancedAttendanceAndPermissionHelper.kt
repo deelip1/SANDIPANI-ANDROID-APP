@@ -22,6 +22,7 @@ import com.example.data.model.StudentDailyTimelineEvent
 import com.example.data.model.StudentTimelineEventType
 import com.example.data.model.TeacherPermissionGrant
 import com.example.data.model.TeacherSubjectMapping
+import com.example.data.model.TimetableEntry
 import com.example.data.model.TransportAttendanceRecord
 import java.util.Locale
 
@@ -51,7 +52,8 @@ data class ResolvedClassCapabilities(
     val canUpdateStudentInfo: Boolean,
     val canViewReports: Boolean,
     val canExportReports: Boolean,
-    val canManageAssignedClasses: Boolean
+    val canManageAssignedClasses: Boolean,
+    val isPeriodAssignedForThisClass: Boolean = false
 ) {
     val canEditAnyStudentField: Boolean
         get() = canEditStudentProfile || canUpdateStudentMobile || canUpdateStudentAddress || canUpdateStudentInfo
@@ -92,6 +94,25 @@ data class PrincipalBusControlMetrics(
  */
 object AdvancedAttendanceAndPermissionHelper {
 
+    fun matchesTimetableEntry(
+        entry: TimetableEntry,
+        identity: TeacherIdentitySnapshot,
+        teacherDisplayName: String = ""
+    ): Boolean {
+        if (identity.matches(entry.teacherUserId, entry.teacherAuthUid, "")) return true
+        val normalizedTargetName = entry.teacherName.trim()
+        val normalizedSelfName = teacherDisplayName.trim()
+        if (normalizedTargetName.length >= 3 && normalizedSelfName.length >= 3) {
+            if (normalizedTargetName.equals(normalizedSelfName, ignoreCase = true)) return true
+            // Handle displayName formatted as "Name (CODE)"
+            val baseSelfName = normalizedSelfName.substringBefore("(").trim()
+            if (baseSelfName.length >= 3 && normalizedTargetName.equals(baseSelfName, ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
     fun resolveClassCapabilities(
         role: StaffRole,
         identity: TeacherIdentitySnapshot,
@@ -101,7 +122,9 @@ object AdvancedAttendanceAndPermissionHelper {
         classTeacherAssignments: List<ClassTeacherAssignment>,
         delegations: List<AttendanceDelegation>,
         subjectMappings: List<TeacherSubjectMapping>,
-        permissionGrant: TeacherPermissionGrant?
+        permissionGrant: TeacherPermissionGrant?,
+        timetableEntries: List<TimetableEntry> = emptyList(),
+        teacherDisplayName: String = ""
     ): ResolvedClassCapabilities {
         val normClass = className.trim()
         val normSec = section.trim().ifBlank { "A" }
@@ -193,41 +216,69 @@ object AdvancedAttendanceAndPermissionHelper {
                 identity.matches(del.substituteTeacherUserId, del.substituteTeacherAuthUid, del.substituteTeacherEmail)
         }
 
-        // 3. Check Subject Teacher assignment for this class-section
-        val isSubjectTeacherForThisClass = subjectMappings.any { map ->
-            map.active &&
-                ClassSectionKey(map.className, map.section) == targetKey &&
-                identity.matches(map.teacherUserId, map.teacherAuthUid, map.teacherEmail)
-        } || (identity.approvedAssignedClasses.any { it.trim().equals(normClass, ignoreCase = true) } &&
-            (identity.approvedAssignedSections.isEmpty() ||
-                identity.approvedAssignedSections.any { it.trim().equals(normSec, ignoreCase = true) })) ||
+        // 3. Check Assigned Timetable Period for this class-section
+        val isPeriodAssignedForThisClass = timetableEntries.any { entry ->
+            entry.className.isNotBlank() &&
+                ClassSectionKey(entry.className, entry.section) == targetKey &&
+                matchesTimetableEntry(entry, identity, teacherDisplayName)
+        }
+
+        // 4. Check Subject Teacher assignment for this class-section (subject mapping, permissionGrant, or assigned period)
+        val isSubjectTeacherForThisClass = isPeriodAssignedForThisClass ||
+            subjectMappings.any { map ->
+                map.active &&
+                    ClassSectionKey(map.className, map.section) == targetKey &&
+                    identity.matches(map.teacherUserId, map.teacherAuthUid, map.teacherEmail)
+            } ||
             (permissionGrant?.subjectAssignedClasses?.any { raw ->
                 val parts = raw.split("-", "_")
                 parts.size >= 2 && ClassSectionKey(parts[0], parts[1]) == targetKey
             } == true)
 
-        // 4. Resolve class-specific Admin override flags
+        // 5. Resolve class-specific Admin override flags
         val classGrant: ClassPermissionFlags? = permissionGrant?.flagsForClassSection(normClass, normSec)
+        val explicitlyRevokedMark = classGrant != null && !classGrant.canMarkAttendance
 
+        // Every teacher with an assigned period, subject mapping, delegation, or class teacher role can VIEW students.
         val canViewStudents = classGrant?.canViewStudents
-            ?: (permissionGrant?.globalViewStudents ?: true)
+            ?: if (isClassTeacherForThisClass || isDelegated || isPeriodAssignedForThisClass || isSubjectTeacherForThisClass) {
+                true
+            } else {
+                false
+            }
         val canViewAttendance = classGrant?.canViewAttendance
-            ?: (permissionGrant?.globalViewAttendance ?: true)
+            ?: if (isClassTeacherForThisClass || isDelegated || isPeriodAssignedForThisClass || isSubjectTeacherForThisClass) {
+                true
+            } else {
+                permissionGrant?.globalViewAttendance ?: false
+            }
 
-        // CRITICAL: Subject Teachers CANNOT mark attendance by default!
-        // Only Class Teacher (for their own class), active substitute delegation, or explicit Admin grant can mark!
-        val canMarkAttendance = isClassTeacherForThisClass ||
-            isDelegated ||
-            (classGrant?.canMarkAttendance == true) ||
-            (permissionGrant?.globalMarkAttendance == true)
+        // CRITICAL: Subject/Period Teachers CANNOT mark attendance by default!
+        // Only Class Teacher (for their own class), active substitute delegation, or explicit Admin grant can mark,
+        // and explicit revocation in classSpecificGrants ALWAYS takes immediate effect!
+        val canMarkAttendance = if (explicitlyRevokedMark) {
+            false
+        } else {
+            isClassTeacherForThisClass ||
+                isDelegated ||
+                (classGrant?.canMarkAttendance == true) ||
+                (permissionGrant?.globalMarkAttendance == true)
+        }
 
-        val canEditBeforeLock = isClassTeacherForThisClass ||
-            isDelegated ||
-            (classGrant?.canEditAttendanceBeforeLock == true) ||
-            (classGrant?.canMarkAttendance == true) ||
-            (permissionGrant?.globalEditAttendanceBeforeLock == true)
+        val canEditBeforeLock = if (explicitlyRevokedMark) {
+            false
+        } else {
+            isClassTeacherForThisClass ||
+                isDelegated ||
+                (classGrant?.canEditAttendanceBeforeLock == true) ||
+                (classGrant?.canMarkAttendance == true) ||
+                (permissionGrant?.globalEditAttendanceBeforeLock == true)
+        }
 
-        val canEditProfile = (classGrant?.canEditStudentProfile == true) ||
+        // CRITICAL: Student profile edit access is granted ONLY to the Class Teacher of this specific
+        // class-section (or explicit Admin/Principal override) — NEVER to period-only/subject teachers!
+        val canEditProfile = isClassTeacherForThisClass ||
+            (classGrant?.canEditStudentProfile == true) ||
             (permissionGrant?.globalEditStudentProfile == true)
         val canUpdateMobile = canEditProfile ||
             (classGrant?.canUpdateStudentMobile == true) ||
@@ -266,7 +317,8 @@ object AdvancedAttendanceAndPermissionHelper {
             canUpdateStudentInfo = canUpdateInfo,
             canViewReports = canViewReports,
             canExportReports = canExportReports,
-            canManageAssignedClasses = canManageClasses
+            canManageAssignedClasses = canManageClasses,
+            isPeriodAssignedForThisClass = isPeriodAssignedForThisClass
         )
     }
 
@@ -279,8 +331,66 @@ object AdvancedAttendanceAndPermissionHelper {
     }
 
     /**
-     * Returns all Class-Section combinations a teacher can view (Class Teacher + Subject Teacher +
-     * Delegated + Admin-granted classes) so Subject Teachers can effortlessly switch between all assigned classes.
+     * Collects ONLY the Class-Section combinations where the teacher is the designated Class Teacher
+     * (these are the classes where the teacher has Student Profile Edit access).
+     */
+    fun collectTeacherClassTeacherSections(
+        identity: TeacherIdentitySnapshot,
+        assignments: List<ClassTeacherAssignment>,
+        permissionGrant: TeacherPermissionGrant?
+    ): List<ClassSectionKey> {
+        val result = LinkedHashSet<ClassSectionKey>()
+
+        assignments.filter { it.active && identity.matches(it.teacherUserId, it.teacherAuthUid, it.teacherEmail) }
+            .forEach { result.add(ClassSectionKey(it.className, it.section)) }
+
+        if (permissionGrant != null && permissionGrant.isClassTeacher) {
+            if (permissionGrant.classTeacherClass.isNotBlank()) {
+                result.add(ClassSectionKey(permissionGrant.classTeacherClass, permissionGrant.classTeacherSection))
+            }
+            permissionGrant.additionalClassTeacherSections.forEach { raw ->
+                val parts = raw.split("-", "_")
+                if (parts.size >= 2 && parts[0].isNotBlank()) {
+                    result.add(ClassSectionKey(parts[0], parts[1]))
+                }
+            }
+        }
+
+        if ((permissionGrant == null || permissionGrant.isClassTeacher) && identity.fallbackAssignedClass.isNotBlank()) {
+            val fallbackKey = ClassSectionKey(identity.fallbackAssignedClass, identity.fallbackAssignedSection)
+            val otherAssigned = assignments.any {
+                it.active &&
+                    ClassSectionKey(it.className, it.section) == fallbackKey &&
+                    !identity.matches(it.teacherUserId, it.teacherAuthUid, it.teacherEmail)
+            }
+            if (!otherAssigned) {
+                result.add(fallbackKey)
+            }
+        }
+
+        return result.sortedWith(compareBy({ it.normalizedClass.toIntOrNull() ?: 99 }, { it.normalizedClass }, { it.normalizedSection }))
+    }
+
+    /**
+     * Collects all Class-Section combinations where the teacher has at least one assigned period
+     * in the school Timetable so they always have View access to those students.
+     */
+    fun collectTeacherPeriodAssignedClassSections(
+        identity: TeacherIdentitySnapshot,
+        timetableEntries: List<TimetableEntry>,
+        teacherDisplayName: String = ""
+    ): List<ClassSectionKey> {
+        val result = LinkedHashSet<ClassSectionKey>()
+        timetableEntries
+            .filter { it.className.isNotBlank() && matchesTimetableEntry(it, identity, teacherDisplayName) }
+            .forEach { result.add(ClassSectionKey(it.className, it.section)) }
+        return result.sortedWith(compareBy({ it.normalizedClass.toIntOrNull() ?: 99 }, { it.normalizedClass }, { it.normalizedSection }))
+    }
+
+    /**
+     * Returns all Class-Section combinations a teacher can view (Class Teacher + Assigned Timetable
+     * Periods + Subject Teacher + Delegated + Admin-granted classes) so every teacher can view
+     * students for every period they teach while edit access remains restricted to Class Teachers.
      */
     fun collectAllTeacherAccessibleClassSections(
         identity: TeacherIdentitySnapshot,
@@ -288,7 +398,9 @@ object AdvancedAttendanceAndPermissionHelper {
         assignments: List<ClassTeacherAssignment>,
         delegations: List<AttendanceDelegation>,
         subjectMappings: List<TeacherSubjectMapping>,
-        permissionGrant: TeacherPermissionGrant?
+        permissionGrant: TeacherPermissionGrant?,
+        timetableEntries: List<TimetableEntry> = emptyList(),
+        teacherDisplayName: String = ""
     ): List<ClassSectionKey> {
         val result = LinkedHashSet<ClassSectionKey>()
 
@@ -303,18 +415,21 @@ object AdvancedAttendanceAndPermissionHelper {
         subjectMappings.filter { it.active && identity.matches(it.teacherUserId, it.teacherAuthUid, it.teacherEmail) }
             .forEach { result.add(ClassSectionKey(it.className, it.section)) }
 
-        if (identity.approvedAssignedClasses.isNotEmpty()) {
-            val secs = identity.approvedAssignedSections.ifEmpty { listOf("A") }
-            identity.approvedAssignedClasses.forEach { cls ->
-                secs.forEach { sec ->
-                    if (cls.isNotBlank()) result.add(ClassSectionKey(cls, sec))
-                }
-            }
-        }
+        collectTeacherPeriodAssignedClassSections(
+            identity = identity,
+            timetableEntries = timetableEntries,
+            teacherDisplayName = teacherDisplayName
+        ).forEach { result.add(it) }
 
         if (permissionGrant != null) {
             if (permissionGrant.isClassTeacher && permissionGrant.classTeacherClass.isNotBlank()) {
                 result.add(ClassSectionKey(permissionGrant.classTeacherClass, permissionGrant.classTeacherSection))
+            }
+            permissionGrant.additionalClassTeacherSections.forEach { raw ->
+                val parts = raw.split("-", "_")
+                if (parts.size >= 2 && parts[0].isNotBlank()) {
+                    result.add(ClassSectionKey(parts[0], parts[1]))
+                }
             }
             permissionGrant.subjectAssignedClasses.forEach { raw ->
                 val parts = raw.split("-", "_")
@@ -322,16 +437,32 @@ object AdvancedAttendanceAndPermissionHelper {
                     result.add(ClassSectionKey(parts[0], parts[1]))
                 }
             }
-            permissionGrant.classSpecificGrants.keys.forEach { rawKey ->
-                val parts = rawKey.split("_")
-                if (parts.size >= 2 && parts[0].isNotBlank()) {
-                    result.add(ClassSectionKey(parts[0], parts.last()))
+            permissionGrant.classSpecificGrants.forEach { (rawKey, flags) ->
+                if (flags.canViewStudents || flags.canViewAttendance || flags.canMarkAttendance) {
+                    val parts = rawKey.split("_")
+                    if (parts.size >= 2 && parts[0].isNotBlank()) {
+                        result.add(ClassSectionKey(parts[0], parts.last()))
+                    }
                 }
             }
         }
 
-        if (identity.fallbackAssignedClass.isNotBlank()) {
-            result.add(ClassSectionKey(identity.fallbackAssignedClass, identity.fallbackAssignedSection))
+        // Only fall back to approvedAssignedClasses/fallbackAssignedClass when NO explicit structured assignment exists
+        if (result.isEmpty()) {
+            val cleanClasses = identity.approvedAssignedClasses.map { it.trim() }.filter { it.isNotBlank() }
+            val cleanSections = identity.approvedAssignedSections.map { it.trim() }.filter { it.isNotBlank() }
+            when {
+                cleanClasses.size == 1 -> {
+                    val secs = cleanSections.ifEmpty { listOf("A") }
+                    secs.forEach { sec -> result.add(ClassSectionKey(cleanClasses.first(), sec)) }
+                }
+                cleanClasses.isNotEmpty() && cleanSections.size == 1 -> {
+                    cleanClasses.forEach { cls -> result.add(ClassSectionKey(cls, cleanSections.first())) }
+                }
+            }
+            if (result.isEmpty() && identity.fallbackAssignedClass.isNotBlank()) {
+                result.add(ClassSectionKey(identity.fallbackAssignedClass, identity.fallbackAssignedSection))
+            }
         }
 
         return result.sortedWith(compareBy({ it.normalizedClass.toIntOrNull() ?: 99 }, { it.normalizedClass }, { it.normalizedSection }))

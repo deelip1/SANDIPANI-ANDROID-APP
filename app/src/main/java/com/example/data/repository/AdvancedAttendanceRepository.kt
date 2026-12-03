@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.content.Context
+import java.util.Locale
 import com.example.R
 import com.example.auth.FirebaseAuthRoleService
 import com.example.auth.RoleAssignmentSpec
@@ -172,7 +173,7 @@ class AdvancedAttendanceRepository(
             "teacherUid" to grant.teacherUid.trim(),
             "teacherUserId" to grant.teacherUserId.trim().take(64),
             "teacherName" to grant.teacherName.trim().take(120),
-            "teacherEmail" to grant.teacherEmail.trim().take(150),
+            "teacherEmail" to grant.teacherEmail.trim().lowercase(Locale.ROOT).take(150),
             "isClassTeacher" to grant.isClassTeacher,
             "classTeacherClass" to grant.classTeacherClass.trim().take(20),
             "classTeacherSection" to grant.classTeacherSection.trim().take(10),
@@ -202,17 +203,35 @@ class AdvancedAttendanceRepository(
             docRef.update(payload).await()
         }
 
-        // Mirror class-specific attendance marking assignments into /users/{teacherUid} for backend rules
+        val cleanEmail = grant.teacherEmail.trim().lowercase(Locale.ROOT)
+        // Mirror ALL authorized class-sections (Class Teacher + Subject + Grant overrides) into /users/{teacherUid}
+        // so database-level Firestore Rules allow reading ONLY authorized students and marking ONLY permitted attendance.
         runCatching {
             val markableClassKeys = grant.classSpecificGrants
                 .filterValues { it.canMarkAttendance }
                 .keys
                 .toList()
-            val allClassKeys = (markableClassKeys + grant.additionalClassTeacherSections).distinct()
+            val viewableClassKeys = grant.classSpecificGrants
+                .filterValues { it.canViewStudents || it.canViewAttendance || it.canMarkAttendance }
+                .keys
+                .toList()
+            val ctPrimaryKey = if (grant.isClassTeacher && grant.classTeacherClass.isNotBlank()) {
+                listOf(
+                    com.example.auth.FirebaseAuthRoleService.normalizeClassSectionKey(
+                        grant.classTeacherClass,
+                        grant.classTeacherSection.ifBlank { "A" }
+                    )
+                )
+            } else emptyList()
+            val allClassKeys = (ctPrimaryKey + grant.additionalClassTeacherSections + grant.subjectAssignedClasses + viewableClassKeys)
+                .map { it.trim().uppercase(Locale.ROOT).replace("-", "_") }
+                .filter { it.contains("_") }
+                .distinct()
+
             authRoleService.assignUserRoleAndAssignments(
                 ownerId = grant.ownerId,
                 targetUid = grant.teacherUid,
-                targetEmail = grant.teacherEmail,
+                targetEmail = cleanEmail,
                 targetDisplayName = grant.teacherName,
                 spec = RoleAssignmentSpec(
                     role = StaffRole.TEACHER,
@@ -225,6 +244,54 @@ class AdvancedAttendanceRepository(
                     canMarkBusAttendance = false
                 )
             )
+        }
+
+        // Ensure teacher UID & lowercase email are registered on school_settings/{ownerId} so isApprovedSchoolMember succeeds
+        runCatching {
+            val settingsRef = db.collection("school_settings").document(grant.ownerId.trim())
+            val settingsSnap = settingsRef.get().await()
+            if (settingsSnap.exists()) {
+                val settingsUpdate = mutableMapOf<String, Any>(
+                    "authorizedUids" to FieldValue.arrayUnion(grant.teacherUid.trim()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanEmail.isNotBlank() && cleanEmail.contains("@")) {
+                    settingsUpdate["authorizedEmails"] = FieldValue.arrayUnion(cleanEmail)
+                }
+                settingsRef.update(settingsUpdate).await()
+            }
+        }
+
+        // Keep single source of truth: mirror primary Class Teacher status into class_teacher_assignments
+        if (grant.isClassTeacher && grant.classTeacherClass.isNotBlank()) {
+            runCatching {
+                val cls = grant.classTeacherClass.trim().take(20)
+                val sec = grant.classTeacherSection.trim().ifBlank { "A" }.uppercase(Locale.ROOT).take(10)
+                val ctDocId = "${grant.ownerId.trim()}_${cls}_${sec}"
+                    .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
+                    .take(120)
+                val ctRef = db.collection("class_teacher_assignments").document(ctDocId)
+                val ctSnap = ctRef.get().await()
+                val ctPayload = hashMapOf<String, Any>(
+                    "ownerId" to grant.ownerId.trim(),
+                    "authorizedUids" to listOf(grant.ownerId.trim(), uid, grant.teacherUid.trim()).distinct(),
+                    "className" to cls,
+                    "section" to sec,
+                    "teacherUserId" to grant.teacherUserId.trim().ifBlank { grant.teacherUid.trim() }.take(64),
+                    "teacherAuthUid" to grant.teacherUid.trim().take(128),
+                    "teacherName" to grant.teacherName.trim().take(120),
+                    "teacherEmail" to cleanEmail.take(150),
+                    "teacherMobile" to "",
+                    "academicSession" to "2026-27",
+                    "assignmentType" to "CLASS_TEACHER",
+                    "active" to true,
+                    "assignedByUid" to uid,
+                    "assignedByName" to actorName.ifBlank { currentUserName() }.take(120),
+                    "createdAt" to (ctSnap.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                ctRef.set(ctPayload).await()
+            }
         }
 
         // Write immutable audit trail entry for permission change

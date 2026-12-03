@@ -22,11 +22,14 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
+import com.example.util.ClassSectionKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 
@@ -45,6 +48,17 @@ interface StudentRepository {
      * Protected server-side by `isApprovedSchoolMember(resource.data.ownerId)` in Firestore Rules.
      */
     fun observeStudentsForSchool(userId: String, schoolOwnerId: String): Flow<List<Student>>
+
+    /**
+     * Streams ONLY students belonging to the caller's authorized [classSections] via scoped
+     * Firestore queries (`whereEqualTo("ownerId", ...).whereEqualTo("className", ...).whereEqualTo("section", ...)`).
+     * Emits an empty list immediately with zero Firestore reads when [classSections] is empty.
+     */
+    fun observeStudentsForClassSections(
+        userId: String,
+        schoolOwnerId: String,
+        classSections: List<ClassSectionKey>
+    ): Flow<List<Student>>
 
     /** Streams student records for a specific [className] (and optional [section]) in real time. */
     fun observeStudentsByClass(
@@ -124,6 +138,19 @@ interface StudentRepository {
         ownerId: String,
         authorizedUids: List<String>
     ): Result<Int>
+
+    /**
+     * Safely reconciles matched students in-place (preserving Firestore document IDs and all
+     * Attendance / Dakshata / Exam links) and creates only genuinely new records in chunks of 200.
+     * Returns `(updatedCount, addedCount)`.
+     */
+    suspend fun reconcileStudentsBatch(
+        updates: List<Pair<Student, Student>>,
+        additions: List<Student>,
+        ownerId: String,
+        authorizedUids: List<String>,
+        effectiveRoleOverride: StaffRole? = null
+    ): Result<Pair<Int, Int>>
 
     /** Updates changed fields between [existing] and [updated]. Restricted strictly to Admin or Principal roles. */
     suspend fun updateStudent(
@@ -293,6 +320,50 @@ class FirestoreStudentRepository(
                     logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_STUDENTS, uid)
                     throw error
                 }
+        )
+    }
+
+    override fun observeStudentsForClassSections(
+        userId: String,
+        schoolOwnerId: String,
+        classSections: List<ClassSectionKey>
+    ): Flow<List<Student>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
+        val distinctScopes = classSections
+            .filter { it.normalizedClass.isNotBlank() }
+            .distinct()
+        if (distinctScopes.isEmpty()) {
+            emit(emptyList())
+            return@flow
+        }
+        val perClassFlows: List<Flow<List<Student>>> = distinctScopes.map { scopeKey ->
+            val cls = scopeKey.normalizedClass
+            val sec = scopeKey.normalizedSection
+            db.collection(COLLECTION_STUDENTS)
+                .whereEqualTo("ownerId", targetOwner)
+                .whereEqualTo("className", cls)
+                .whereEqualTo("section", sec)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        Student::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, "$COLLECTION_STUDENTS/$cls-$sec", uid)
+                    emit(emptyList())
+                }
+        }
+        emitAll(
+            combine(perClassFlows) { arrays ->
+                arrays
+                    .flatMap { it }
+                    .distinctBy { it.id }
+                    .sortedWith(STUDENT_COMPARATOR)
+            }
         )
     }
 
@@ -511,6 +582,76 @@ class FirestoreStudentRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, COLLECTION_STUDENTS)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun reconcileStudentsBatch(
+        updates: List<Pair<Student, Student>>,
+        additions: List<Student>,
+        ownerId: String,
+        authorizedUids: List<String>,
+        effectiveRoleOverride: StaffRole?
+    ): Result<Pair<Int, Int>> {
+        return try {
+            val uid = requireUserId()
+            requireAuthorizedForStudentMutation(
+                uid = uid,
+                ownerId = ownerId,
+                isDelete = false,
+                actionLabel = "सुधार एवं मिलान (Reconcile)",
+                effectiveRoleOverride = effectiveRoleOverride
+            )
+            val safeAuthorized = (authorizedUids + ownerId + uid).distinct().take(50)
+            val staffName = currentUserName()
+            var updatedCount = 0
+            var addedCount = 0
+
+            // 1. Update matched students IN-PLACE preserving exact Firestore document ID & createdAt
+            val validUpdates = updates.filter { (existing, _) -> existing.id.isNotBlank() }
+            validUpdates.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                var opsInBatch = 0
+                chunk.forEach { (existing, merged) ->
+                    val diff = buildUpdateDiff(existing, merged)
+                    if (diff.isNotEmpty()) {
+                        diff["updatedByUid"] = uid
+                        diff["updatedByName"] = staffName
+                        diff["updatedAt"] = FieldValue.serverTimestamp()
+                        batch.update(db.collection(COLLECTION_STUDENTS).document(existing.id), diff)
+                        updatedCount++
+                        opsInBatch++
+                    }
+                }
+                if (opsInBatch > 0) {
+                    batch.commit().await()
+                }
+            }
+
+            // 2. Add only genuinely new students not already in Firestore
+            additions.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                var opsInBatch = 0
+                chunk.forEach { stu ->
+                    if (stu.name.trim().isNotEmpty() && stu.className.trim().isNotEmpty()) {
+                        val normalized = if (stu.section.isBlank()) stu.copy(section = "A") else stu
+                        val docRef = db.collection(COLLECTION_STUDENTS).document()
+                        val payload = buildCreatePayload(normalized, ownerId, safeAuthorized, uid, staffName)
+                        batch.set(docRef, payload)
+                        addedCount++
+                        opsInBatch++
+                    }
+                }
+                if (opsInBatch > 0) {
+                    batch.commit().await()
+                }
+            }
+
+            Result.success(updatedCount to addedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_STUDENTS/reconcile_batch")
             Result.failure(e)
         }
     }
@@ -753,7 +894,8 @@ class FirestoreStudentRepository(
             "apaarId" to student.apaarId.trim().take(20),
             "udiseStatus" to UdiseStatus.safeValueOf(student.udiseStatus).name,
             "eduPortalStatus" to EduPortalStatus.safeValueOf(student.eduPortalStatus).name,
-            "photoBase64" to student.photoBase64.take(150000),
+            "photoBase64" to student.photoBase64.take(350000),
+            "photoThumbnailBase64" to student.photoThumbnailBase64.take(65000),
             "parentsPhotoBase64" to student.parentsPhotoBase64.take(150000),
             "studentPhotoUrl" to student.studentPhotoUrl.trim().take(500),
             "parentsPhotoUrl" to student.parentsPhotoUrl.trim().take(500),
@@ -815,7 +957,10 @@ class FirestoreStudentRepository(
             if (existing.eduPortalStatus != newPortal) diff["eduPortalStatus"] = newPortal
 
             if (existing.photoBase64 != updated.photoBase64) {
-                diff["photoBase64"] = updated.photoBase64.take(150000)
+                diff["photoBase64"] = updated.photoBase64.take(350000)
+            }
+            if (existing.photoThumbnailBase64 != updated.photoThumbnailBase64) {
+                diff["photoThumbnailBase64"] = updated.photoThumbnailBase64.take(65000)
             }
             if (existing.parentsPhotoBase64 != updated.parentsPhotoBase64) {
                 diff["parentsPhotoBase64"] = updated.parentsPhotoBase64.take(150000)

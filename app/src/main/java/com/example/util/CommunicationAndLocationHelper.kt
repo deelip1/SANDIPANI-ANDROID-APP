@@ -31,6 +31,15 @@ data class DeviceLocationReading(
     val bearing: Double = 0.0
 )
 
+sealed class WhatsAppShareOutcome {
+    data class OpenedWhatsApp(val targetUrl: String? = null) : WhatsAppShareOutcome()
+    data class OpenedBrowserClickToChat(val targetUrl: String) : WhatsAppShareOutcome()
+    data object OpenedSystemShareSheet : WhatsAppShareOutcome()
+    data class InvalidPhoneNumber(val message: String) : WhatsAppShareOutcome()
+    data class EmptyMessage(val message: String) : WhatsAppShareOutcome()
+    data class Failed(val message: String, val fallbackClickToChatUrl: String? = null) : WhatsAppShareOutcome()
+}
+
 object CommunicationAndLocationHelper {
 
     // Sardar Vallabhbhai Patel Sandipani Vidyalaya, Shajapur, Madhya Pradesh coordinates
@@ -39,26 +48,52 @@ object CommunicationAndLocationHelper {
     const val SCHOOL_MAP_LABEL = "सरदार वल्लभभाई पटेल सांदीपनि विद्यालय शाजापुर"
 
     /**
-     * Normalizes an Indian mobile number for WhatsApp `wa.me` deep links (e.g., `9876543210` -> `919876543210`).
-     * Returns null when fewer than 10 valid digits are present.
+     * Normalizes an Indian or international mobile number for official WhatsApp Click-to-Chat
+     * (`https://wa.me/PHONE_NUMBER?text=...`):
+     * - Strips spaces, brackets, hyphens, plus signs, and all non-digit characters.
+     * - 10-digit Indian mobile -> prepends `91` (no `+` sign).
+     * - 11-digit starting with `0` -> replaces leading `0` with `91`.
+     * - 12-digit starting with `91` -> validates remaining 10 digits.
+     * - Rejects missing, dummy all-zero, or out-of-range numbers cleanly.
      */
     fun formatIndianWhatsAppNumber(rawPhone: String): String? {
         val digits = rawPhone.filter { it.isDigit() }
-        return when {
+        if (digits.isBlank() || digits.all { it == '0' }) return null
+        val normalized = when {
             digits.length == 10 -> "91$digits"
             digits.length == 11 && digits.startsWith("0") -> "91${digits.drop(1)}"
             digits.length == 12 && digits.startsWith("91") -> digits
+            digits.length == 13 && digits.startsWith("091") -> digits.drop(1)
             digits.length in 11..15 -> digits
-            else -> null
+            else -> return null
         }
+        // For Indian numbers (91 + 10 digits), ensure the subscriber digit starts with 5-9
+        if (normalized.length == 12 && normalized.startsWith("91")) {
+            val firstMobileDigit = normalized[2]
+            if (firstMobileDigit !in '5'..'9') return null
+        }
+        return normalized
     }
 
     /**
-     * Builds a safe `https://wa.me/<digits>?text=<encoded>` link for direct WhatsApp messaging.
+     * Properly percent-encodes a UTF-8 message (Hindi Devanagari, English, emojis, newlines)
+     * using RFC-3986 `%20` for spaces (never `+` which breaks in some WhatsApp clients).
+     */
+    fun encodeWhatsAppMessage(message: String): String {
+        val trimmed = message.trim()
+        if (trimmed.isBlank()) return ""
+        // Keep WhatsApp Click-to-Chat URLs well within browser/intent URI limits
+        val safeText = if (trimmed.length > 3500) trimmed.take(3500) + "…" else trimmed
+        return URLEncoder.encode(safeText, "UTF-8").replace("+", "%20")
+    }
+
+    /**
+     * Builds an official WhatsApp Click-to-Chat URL: `https://wa.me/PHONE_NUMBER?text=ENCODED_MESSAGE`
+     * Returns null when [rawPhone] is missing or invalid.
      */
     fun buildWhatsAppUrl(rawPhone: String, message: String): String? {
         val normalized = formatIndianWhatsAppNumber(rawPhone) ?: return null
-        val encodedText = URLEncoder.encode(message.trim(), Charsets.UTF_8.name())
+        val encodedText = encodeWhatsAppMessage(message)
         return if (encodedText.isBlank()) {
             "https://wa.me/$normalized"
         } else {
@@ -66,9 +101,143 @@ object CommunicationAndLocationHelper {
         }
     }
 
+    /**
+     * Builds a recipient-free Click-to-Chat URL (`https://wa.me/?text=ENCODED_MESSAGE`) so users
+     * can pick any WhatsApp contact or class group reliably even when direct ACTION_SEND fails.
+     */
+    fun buildWhatsAppUniversalClickToChatUrl(message: String): String? {
+        val encodedText = encodeWhatsAppMessage(message)
+        if (encodedText.isBlank()) return null
+        return "https://wa.me/?text=$encodedText"
+    }
+
+    /**
+     * Reliable dual-method WhatsApp sharing (Method A: Direct WhatsApp / Native Android Share Sheet,
+     * Method B: Official `https://wa.me/...` Click-to-Chat URL fallback).
+     * Never claims "Message Sent"; reports the exact handoff outcome.
+     */
+    fun shareToWhatsAppWithOutcome(
+        context: Context,
+        rawPhone: String?,
+        message: String,
+        preferDirectApp: Boolean = true
+    ): WhatsAppShareOutcome {
+        val body = message.trim()
+        if (body.isBlank()) {
+            return WhatsAppShareOutcome.EmptyMessage("शेयर करने के लिए संदेश खाली है। (Message cannot be empty.)")
+        }
+
+        val hasPhoneInput = !rawPhone.isNullOrBlank()
+        val clickToChatUrl = if (hasPhoneInput) {
+            buildWhatsAppUrl(rawPhone.orEmpty(), body)
+                ?: return WhatsAppShareOutcome.InvalidPhoneNumber(
+                    "मान्य 10-अंकीय मोबाइल नंबर उपलब्ध नहीं है। कृपया मोबाइल नंबर जांचें या 'Copy Message' उपयोग करें। (Valid mobile number missing.)"
+                )
+        } else {
+            buildWhatsAppUniversalClickToChatUrl(body)
+        }
+
+        // If a specific recipient phone is supplied, open WhatsApp directly via Click-to-Chat URL
+        // (targeted to WhatsApp / WhatsApp Business first, then browser fallback, then Share Sheet).
+        if (hasPhoneInput && clickToChatUrl != null) {
+            val uri = Uri.parse(clickToChatUrl)
+            if (preferDirectApp) {
+                for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+                    val pkgIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                        setPackage(pkg)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    if (runCatching { context.startActivity(pkgIntent) }.isSuccess) {
+                        return WhatsAppShareOutcome.OpenedWhatsApp(clickToChatUrl)
+                    }
+                }
+            }
+            val browserIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(browserIntent) }.isSuccess) {
+                return WhatsAppShareOutcome.OpenedBrowserClickToChat(clickToChatUrl)
+            }
+            // Final fallback: native Android Share Sheet so sharing NEVER dead-ends with "Couldn't share"
+            val chooser = Intent.createChooser(
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, body)
+                },
+                "WhatsApp / संदेश शेयर करें (Share Message)"
+            ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            if (runCatching { context.startActivity(chooser) }.isSuccess) {
+                return WhatsAppShareOutcome.OpenedSystemShareSheet
+            }
+            return WhatsAppShareOutcome.Failed(
+                message = "इस डिवाइस पर WhatsApp या शेयर शीट नहीं खुल सकी। कृपया 'Copy Message' या 'Open WhatsApp' का उपयोग करें।",
+                fallbackClickToChatUrl = clickToChatUrl
+            )
+        }
+
+        // Recipient-free group / broadcast share:
+        // Tier 1: Direct WhatsApp / WhatsApp Business ACTION_SEND
+        if (preferDirectApp) {
+            for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+                val directIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, body)
+                    setPackage(pkg)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (runCatching { context.startActivity(directIntent) }.isSuccess) {
+                    return WhatsAppShareOutcome.OpenedWhatsApp(clickToChatUrl)
+                }
+            }
+        }
+        // Tier 2: Official Click-to-Chat URL (https://wa.me/?text=...)
+        if (clickToChatUrl != null) {
+            val waUrlIntent = Intent(Intent.ACTION_VIEW, Uri.parse(clickToChatUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(waUrlIntent) }.isSuccess) {
+                return WhatsAppShareOutcome.OpenedBrowserClickToChat(clickToChatUrl)
+            }
+        }
+        // Tier 3: Native Android Share Sheet chooser
+        val chooser = Intent.createChooser(
+            Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_TEXT, body)
+            },
+            "WhatsApp ग्रुप में शेयर करें (Share via WhatsApp)"
+        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+        if (runCatching { context.startActivity(chooser) }.isSuccess) {
+            return WhatsAppShareOutcome.OpenedSystemShareSheet
+        }
+        return WhatsAppShareOutcome.Failed(
+            message = "संदेश शेयर नहीं हो सका। कृपया 'Copy Message' पर क्लिक करें और WhatsApp में पेस्ट करें।",
+            fallbackClickToChatUrl = clickToChatUrl
+        )
+    }
+
     fun openWhatsAppChat(context: Context, rawPhone: String, message: String): Result<Unit> {
-        val url = buildWhatsAppUrl(rawPhone, message)
-            ?: return Result.failure(IllegalArgumentException("मान्य 10-अंकीय मोबाइल नंबर उपलब्ध नहीं है।"))
+        return when (val outcome = shareToWhatsAppWithOutcome(context, rawPhone, message, preferDirectApp = true)) {
+            is WhatsAppShareOutcome.OpenedWhatsApp,
+            is WhatsAppShareOutcome.OpenedBrowserClickToChat,
+            is WhatsAppShareOutcome.OpenedSystemShareSheet -> Result.success(Unit)
+            is WhatsAppShareOutcome.InvalidPhoneNumber -> Result.failure(IllegalArgumentException(outcome.message))
+            is WhatsAppShareOutcome.EmptyMessage -> Result.failure(IllegalArgumentException(outcome.message))
+            is WhatsAppShareOutcome.Failed -> Result.failure(IllegalStateException(outcome.message))
+        }
+    }
+
+    /**
+     * Opens official WhatsApp Click-to-Chat URL directly in browser/WhatsApp without ACTION_SEND chooser.
+     */
+    fun openWhatsAppClickToChatUrl(context: Context, rawPhone: String?, message: String): Result<Unit> {
+        val url = if (!rawPhone.isNullOrBlank()) {
+            buildWhatsAppUrl(rawPhone, message)
+                ?: return Result.failure(IllegalArgumentException("मान्य 10-अंकीय मोबाइल नंबर उपलब्ध नहीं है।"))
+        } else {
+            buildWhatsAppUniversalClickToChatUrl(message)
+                ?: return Result.failure(IllegalArgumentException("शेयर करने के लिए संदेश खाली है।"))
+        }
         return runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -104,42 +273,16 @@ object CommunicationAndLocationHelper {
 
     /**
      * Shares any school activity (attendance summary, birthday wish, notice, location update)
-     * directly to WhatsApp so the teacher can tap the connected class WhatsApp group immediately.
+     * directly to WhatsApp with automatic Click-to-Chat & native Share Sheet fallbacks.
      */
     fun shareTextToWhatsAppGroup(context: Context, message: String): Result<Unit> {
-        val body = message.trim()
-        if (body.isBlank()) {
-            return Result.failure(IllegalArgumentException("शेयर करने के लिए संदेश खाली है।"))
-        }
-        return runCatching {
-            val directWhatsApp = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, body)
-                setPackage("com.whatsapp")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val businessWhatsApp = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_TEXT, body)
-                setPackage("com.whatsapp.w4b")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            when {
-                directWhatsApp.resolveActivity(context.packageManager) != null ->
-                    context.startActivity(directWhatsApp)
-                businessWhatsApp.resolveActivity(context.packageManager) != null ->
-                    context.startActivity(businessWhatsApp)
-                else -> {
-                    val chooser = Intent.createChooser(
-                        Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, body)
-                        },
-                        "WhatsApp ग्रुप में शेयर करें"
-                    ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
-                    context.startActivity(chooser)
-                }
-            }
+        return when (val outcome = shareToWhatsAppWithOutcome(context, rawPhone = null, message = message, preferDirectApp = true)) {
+            is WhatsAppShareOutcome.OpenedWhatsApp,
+            is WhatsAppShareOutcome.OpenedBrowserClickToChat,
+            is WhatsAppShareOutcome.OpenedSystemShareSheet -> Result.success(Unit)
+            is WhatsAppShareOutcome.InvalidPhoneNumber -> Result.failure(IllegalArgumentException(outcome.message))
+            is WhatsAppShareOutcome.EmptyMessage -> Result.failure(IllegalArgumentException(outcome.message))
+            is WhatsAppShareOutcome.Failed -> Result.failure(IllegalStateException(outcome.message))
         }
     }
 

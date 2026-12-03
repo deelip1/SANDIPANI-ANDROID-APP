@@ -224,6 +224,123 @@ class UserRegistrationRepository(
         }
     }
 
+    /**
+     * Bulk registers Teachers and Staff from Excel/CSV import without creating duplicates.
+     * Hashes each initial password with salted PBKDF2-SHA256 and syncs all newly imported
+     * emails into school_settings.authorizedEmails / roleByEmail in a single update.
+     */
+    suspend fun bulkRegisterUsers(
+        ownerId: String,
+        candidates: List<com.example.util.ImportedStaffCandidate>,
+        existingRoleByEmail: Map<String, String>
+    ): Result<com.example.util.BulkStaffImportOutcome> {
+        return try {
+            val adminUid = requireUserId()
+            require(ownerId.isNotBlank()) { "विद्यालय Workspace ID उपलब्ध नहीं है।" }
+            val creatorName = currentUserName()
+
+            val imported = mutableListOf<com.example.util.ImportedStaffCandidate>()
+            val failed = mutableListOf<String>()
+            var skippedDuplicates = 0
+            val updatedRoleMap = existingRoleByEmail.toMutableMap()
+
+            for (candidate in candidates) {
+                val normalizedId = PasswordSecurityHelper.normalizeUserId(candidate.userId)
+                if (!PasswordSecurityHelper.isValidUserId(normalizedId)) {
+                    failed.add("${candidate.fullName}: अमान्य यूज़र ID ($normalizedId)")
+                    continue
+                }
+                val normalizedEmail = candidate.email.trim().lowercase().take(150)
+                val docRef = db.collection(COLLECTION).document(normalizedId)
+                val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+                if (existingSnap != null && existingSnap.exists()) {
+                    skippedDuplicates++
+                    val existingActive = existingSnap.getBoolean("active") ?: true
+                    val existingEmail = existingSnap.getString("email").orEmpty().trim().lowercase()
+                    val emailToSync = existingEmail.ifBlank { normalizedEmail }
+                    if (existingActive && emailToSync.isNotBlank() && emailToSync.contains("@")) {
+                        val currentAssigned = updatedRoleMap[emailToSync]
+                        val isProtectedAdmin = emailToSync.equals("jaiswaldilip8@gmail.com", ignoreCase = true) ||
+                            currentAssigned in setOf(
+                                StaffRole.PRINCIPAL.name,
+                                StaffRole.SUPER_ADMIN.name,
+                                StaffRole.ADMIN.name
+                            )
+                        if (!isProtectedAdmin) {
+                            updatedRoleMap[emailToSync] = candidate.role.name
+                        }
+                    }
+                    continue
+                }
+
+                val pwToHash = if (PasswordSecurityHelper.validatePasswordStrength(candidate.initialPassword).isValid) {
+                    candidate.initialPassword
+                } else {
+                    "Sandipani@2026"
+                }
+                val hashResult = PasswordSecurityHelper.hashPassword(pwToHash)
+                val payload = mapOf(
+                    "userId" to normalizedId,
+                    "ownerId" to ownerId,
+                    "fullName" to candidate.fullName.trim().take(120),
+                    "email" to normalizedEmail,
+                    "mobileNumber" to candidate.mobileNumber.trim().take(20),
+                    "role" to candidate.role.name,
+                    "designation" to candidate.designation.trim().ifBlank { candidate.role.hindiLabel }.take(80),
+                    "assignedClass" to candidate.assignedClass.trim().take(20),
+                    "assignedSection" to candidate.assignedSection.trim().uppercase().take(10),
+                    "busRouteNo" to candidate.busRouteNo.trim().take(40),
+                    "passwordSalt" to hashResult.saltHex,
+                    "passwordHash" to hashResult.hashHex,
+                    "linkedAuthUid" to "",
+                    "active" to true,
+                    "createdByUid" to adminUid,
+                    "createdByName" to creatorName,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                try {
+                    docRef.set(payload).await()
+                    imported.add(candidate.copy(userId = normalizedId, initialPassword = pwToHash))
+                    if (normalizedEmail.isNotBlank() && normalizedEmail.contains("@")) {
+                        val currentAssigned = updatedRoleMap[normalizedEmail]
+                        val isProtectedAdmin = normalizedEmail.equals("jaiswaldilip8@gmail.com", ignoreCase = true) ||
+                            currentAssigned in setOf(
+                                StaffRole.PRINCIPAL.name,
+                                StaffRole.SUPER_ADMIN.name,
+                                StaffRole.ADMIN.name
+                            )
+                        if (!isProtectedAdmin) {
+                            updatedRoleMap[normalizedEmail] = candidate.role.name
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    handleFirestoreError(e, OperationType.CREATE, "$COLLECTION/$normalizedId")
+                    failed.add("${candidate.fullName} ($normalizedId): ${e.localizedMessage ?: "Write error"}")
+                }
+            }
+
+            if (updatedRoleMap != existingRoleByEmail) {
+                updateSettingsEmailDirectory(ownerId, updatedRoleMap)
+            }
+
+            Result.success(
+                com.example.util.BulkStaffImportOutcome(
+                    importedCandidates = imported,
+                    skippedDuplicatesCount = skippedDuplicates,
+                    failedRows = failed
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, COLLECTION)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateRegisteredUserDetails(
         existing: RegisteredUser,
         fullNameRaw: String,
@@ -421,6 +538,27 @@ class UserRegistrationRepository(
                         }
                     }
                 }
+
+                // Permanently delete all app_notifications belonging to this deleted user
+                // (matched by linkedAuthUid or email) so no stale "Pending Approval" alerts remain.
+                runCatching {
+                    val notifSnap = db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
+                        .whereEqualTo("ownerId", ownerId)
+                        .get()
+                        .await()
+                    for (doc in notifSnap.documents) {
+                        val matches = com.example.util.ApprovalNotificationReconciler.matchesApplicant(
+                            applicantUid = doc.getString("applicantUid"),
+                            targetUid = doc.getString("targetUid"),
+                            applicantEmail = doc.getString("applicantEmail"),
+                            matchUids = linkedUids,
+                            matchEmailLower = oldEmail
+                        )
+                        if (matches) {
+                            runCatching { doc.reference.delete().await() }
+                        }
+                    }
+                }
             } else if (oldEmail.isNotBlank()) {
                 val updatedMap = existingRoleByEmail.toMutableMap().apply { remove(oldEmail) }
                 updateSettingsEmailDirectory(registeredUser.ownerId, updatedMap)
@@ -544,7 +682,7 @@ class UserRegistrationRepository(
             val cleanedMap = roleByEmail
                 .entries
                 .filter { it.key.isNotBlank() }
-                .take(200)
+                .take(300)
                 .associate { it.key.trim().lowercase() to it.value }
             db.collection("school_settings").document(ownerId).update(
                 mapOf(

@@ -1,0 +1,380 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.model.DakshataCompetency
+import com.example.data.model.DakshataCompetencyRecord
+import com.example.data.model.DakshataDefaults
+import com.example.data.model.DakshataExam
+import com.example.data.model.DakshataExamConfig
+import com.example.data.model.DakshataMarksSheet
+import com.example.data.model.DakshataRemedialPlan
+import com.example.data.model.MarksAuditEntry
+import com.example.data.model.MarksSheetStatus
+import com.example.data.model.RemedialCompletionStatus
+import com.example.data.model.StudentMarkCell
+import com.example.data.repository.DakshataRepository
+import com.example.data.repository.OfflineSchoolCacheRepository
+import com.example.util.NetworkConnectivityMonitor
+import com.example.util.OfflineSyncNotificationHelper
+import com.example.util.isLikelyOfflineError
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * ViewModel for the Dakshata Tracker & Student Examination Management System (Classes 1–8).
+ * Observes real-time Firestore collections scoped to the central school ownerId and coordinates
+ * exam creation, marks entry/approval/locking with audit trail, competency tracking, and remedial plans.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class DakshataViewModel(
+    application: Application,
+    private val repository: DakshataRepository
+) : AndroidViewModel(application) {
+
+    constructor(application: Application) : this(application, DakshataRepository(application))
+
+    private val offlineCacheRepository = OfflineSchoolCacheRepository(application)
+
+    private val _centralOwnerId = MutableStateFlow("")
+    val centralOwnerId: StateFlow<String> = _centralOwnerId.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
+    val examConfig: StateFlow<DakshataExamConfig> = _centralOwnerId
+        .flatMapLatest { ownerId ->
+            if (ownerId.isBlank()) flowOf(DakshataExamConfig())
+            else repository.observeExamConfig(ownerId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DakshataExamConfig())
+
+    val exams: StateFlow<List<DakshataExam>> = _centralOwnerId
+        .flatMapLatest { ownerId ->
+            if (ownerId.isBlank()) flowOf(emptyList())
+            else repository.observeExams(ownerId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val marksSheets: StateFlow<List<DakshataMarksSheet>> = _centralOwnerId
+        .flatMapLatest { ownerId ->
+            if (ownerId.isBlank()) flowOf(emptyList())
+            else repository.observeMarksSheets(ownerId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val customCompetencies: StateFlow<List<DakshataCompetency>> = _centralOwnerId
+        .flatMapLatest { ownerId ->
+            if (ownerId.isBlank()) flowOf(emptyList())
+            else repository.observeCustomCompetencies(ownerId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allCompetencies: StateFlow<List<DakshataCompetency>> = combine(
+        _centralOwnerId,
+        customCompetencies
+    ) { ownerId, customList ->
+        val builtIn = DakshataDefaults.defaultCompetencyBank().map { it.copy(ownerId = ownerId) }
+        val customIds = customList.map { it.id }.toSet()
+        builtIn.filter { it.id !in customIds } + customList
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DakshataDefaults.defaultCompetencyBank())
+
+    val competencyRecords: StateFlow<List<DakshataCompetencyRecord>> = _centralOwnerId
+        .flatMapLatest { ownerId ->
+            if (ownerId.isBlank()) flowOf(emptyList())
+            else repository.observeCompetencyRecords(ownerId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val remedialPlans: StateFlow<List<DakshataRemedialPlan>> = _centralOwnerId
+        .flatMapLatest { ownerId ->
+            if (ownerId.isBlank()) flowOf(emptyList())
+            else repository.observeRemedialPlans(ownerId)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun bindCentralOwnerId(ownerId: String) {
+        val clean = ownerId.trim()
+        if (clean.isNotBlank() && _centralOwnerId.value != clean) {
+            _centralOwnerId.value = clean
+        }
+    }
+
+    fun clearFeedback() {
+        _statusMessage.value = null
+        _errorMessage.value = null
+    }
+
+    fun saveExamConfig(config: DakshataExamConfig) {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank()) {
+            _errorMessage.value = "विद्यालय डेटाबेस अभी जुड़ा नहीं है। (School database not ready.)"
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            val scopedConfig = config.copy(ownerId = ownerId)
+            val appContext = getApplication<Application>()
+
+            if (!NetworkConnectivityMonitor.isOnlineNow(appContext)) {
+                offlineCacheRepository.saveExamConfigSubjectsPendingLocally(scopedConfig)
+                OfflineSyncNotificationHelper.postOfflineSavedNotificationIfPermitted(
+                    appContext,
+                    "विषय एवं परीक्षा सेटिंग्स"
+                )
+                _statusMessage.value =
+                    "आप ऑफ़लाइन हैं — विषय एवं परीक्षा सेटिंग्स लोकल सेव की गईं। ऑनलाइन आते ही ऑटो-सिंक और नोटिफिकेशन मिलेगा।"
+                _isBusy.value = false
+                return@launch
+            }
+
+            val res = withTimeoutOrNull(12_000L) {
+                repository.saveExamConfig(scopedConfig)
+            }
+            if (res == null) {
+                offlineCacheRepository.saveExamConfigSubjectsPendingLocally(scopedConfig)
+                OfflineSyncNotificationHelper.postOfflineSavedNotificationIfPermitted(
+                    appContext,
+                    "विषय एवं परीक्षा सेटिंग्स"
+                )
+                _statusMessage.value =
+                    "नेटवर्क अनुपलब्ध — विषय सेटिंग्स लोकल सेव हुईं। इंटरनेट आते ही ऑटो-सिंक होगा।"
+                _isBusy.value = false
+                return@launch
+            }
+
+            res.onSuccess {
+                offlineCacheRepository.syncSubjectsFromExamConfig(scopedConfig)
+                _statusMessage.value = "परीक्षा एवं दक्षता सेटिंग्स सफलतापूर्वक सहेजी गईं। (Settings saved.)"
+            }.onFailure { err ->
+                if (isLikelyOfflineError(err)) {
+                    offlineCacheRepository.saveExamConfigSubjectsPendingLocally(scopedConfig)
+                    OfflineSyncNotificationHelper.postOfflineSavedNotificationIfPermitted(
+                        appContext,
+                        "विषय एवं परीक्षा सेटिंग्स"
+                    )
+                    _statusMessage.value =
+                        "ऑफ़लाइन लोकल सेव: विषय सेटिंग्स सुरक्षित सेव हैं। ऑनलाइन आते ही ऑटो-सिंक होगा।"
+                } else {
+                    _errorMessage.value = err.message ?: "सेटिंग्स सहेजने में त्रुटि हुई।"
+                }
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun saveCustomCompetency(competency: DakshataCompetency) {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.saveCustomCompetency(competency.copy(ownerId = ownerId))
+                .onSuccess {
+                    _statusMessage.value = "दक्षता (Competency) सफलतापूर्वक जोड़ी/अपडेट की गई।"
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.message ?: "दक्षता सहेजने में त्रुटि हुई।"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun saveExam(exam: DakshataExam, actorName: String, onSaved: ((String) -> Unit)? = null) {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank()) {
+            _errorMessage.value = "विद्यालय डेटाबेस अभी जुड़ा नहीं है।"
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.saveExam(exam.copy(ownerId = ownerId), actorName)
+                .onSuccess { examId ->
+                    _statusMessage.value = "परीक्षा '${exam.examName}' सफलतापूर्वक सहेजी गई।"
+                    onSaved?.invoke(examId)
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.message ?: "परीक्षा सहेजने में त्रुटि हुई।"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteExam(examId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.deleteExam(examId)
+                .onSuccess {
+                    _statusMessage.value = "परीक्षा हटा दी गई।"
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.message ?: "परीक्षा हटाने में त्रुटि हुई।"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun saveMarksSheet(
+        exam: DakshataExam,
+        className: String,
+        section: String,
+        subjectName: String,
+        entries: Map<String, StudentMarkCell>,
+        targetStatus: MarksSheetStatus,
+        actorName: String,
+        existingSheet: DakshataMarksSheet?,
+        auditEntriesToAppend: List<MarksAuditEntry> = emptyList(),
+        reviewRemarks: String? = null
+    ) {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank()) {
+            _errorMessage.value = "विद्यालय डेटाबेस अभी जुड़ा नहीं है।"
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.saveMarksSheet(
+                ownerId = ownerId,
+                exam = exam,
+                className = className,
+                section = section,
+                subjectName = subjectName,
+                entries = entries,
+                targetStatus = targetStatus,
+                actorName = actorName,
+                existingSheet = existingSheet,
+                auditEntriesToAppend = auditEntriesToAppend,
+                reviewRemarks = reviewRemarks
+            )
+                .onSuccess {
+                    _statusMessage.value = when (targetStatus) {
+                        MarksSheetStatus.DRAFT -> "अंक ड्राफ्ट के रूप में सहेजे गए। (Saved as Draft.)"
+                        MarksSheetStatus.SUBMITTED -> "अंक प्राचार्य अनुमोदन हेतु सबमिट किए गए। (Submitted for Approval.)"
+                        MarksSheetStatus.APPROVED -> "अंक शीट स्वीकृत की गई। (Approved.)"
+                        MarksSheetStatus.PUBLISHED -> "परिणाम प्रकाशित किया गया। (Published.)"
+                        MarksSheetStatus.LOCKED -> "अंक शीट लॉक की गई। (Locked.)"
+                        MarksSheetStatus.RETURNED -> "अंक शीट सुधार हेतु वापस भेजी गई। (Returned for Correction.)"
+                    }
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.message ?: "अंक सहेजने में त्रुटि हुई।"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun transitionMarksSheetStatus(
+        sheet: DakshataMarksSheet,
+        newStatus: MarksSheetStatus,
+        actorName: String,
+        remarks: String = "",
+        auditReason: String = ""
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.transitionMarksSheetStatus(
+                sheet = sheet,
+                newStatus = newStatus,
+                actorName = actorName,
+                remarks = remarks,
+                auditReason = auditReason
+            )
+                .onSuccess {
+                    _statusMessage.value = when (newStatus) {
+                        MarksSheetStatus.APPROVED -> "अंक शीट प्राचार्य द्वारा स्वीकृत की गई।"
+                        MarksSheetStatus.RETURNED -> "अंक शीट शिक्षक को सुधार हेतु वापस भेजी गई।"
+                        MarksSheetStatus.PUBLISHED -> "परीक्षा परिणाम प्रकाशित किया गया।"
+                        MarksSheetStatus.LOCKED -> "अंक शीट स्थायी रूप से लॉक की गई।"
+                        MarksSheetStatus.DRAFT -> "अंक शीट ऑडिट लॉग सहित अनलॉक की गई।"
+                        MarksSheetStatus.SUBMITTED -> "अंक शीट सबमिट की गई।"
+                    }
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.message ?: "स्थिति अपडेट करने में त्रुटि हुई।"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun saveCompetencyRecord(record: DakshataCompetencyRecord, actorName: String) {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.saveCompetencyRecord(record.copy(ownerId = ownerId), actorName)
+                .onSuccess {
+                    _statusMessage.value = "${record.studentName} की दक्षता मूल्यांकन प्रविष्टि सहेजी गई।"
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.message ?: "दक्षता प्रविष्टि सहेजने में त्रुटि हुई।"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun saveRemedialPlan(plan: DakshataRemedialPlan, actorName: String) {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank()) return
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.saveRemedialPlan(plan.copy(ownerId = ownerId), actorName)
+                .onSuccess {
+                    _statusMessage.value = "${plan.studentName} हेतु उपचारात्मक शिक्षण योजना सहेजी गई।"
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.message ?: "उपचारात्मक योजना सहेजने में त्रुटि हुई।"
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun updateRemedialProgress(
+        planId: String,
+        newStatus: RemedialCompletionStatus,
+        reassessmentLevel: Int,
+        reassessmentPercent: Double,
+        improvementNote: String
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.updateRemedialProgress(
+                planId = planId,
+                newStatus = newStatus,
+                reassessmentLevel = reassessmentLevel,
+                reassessmentPercent = reassessmentPercent,
+                improvementNote = improvementNote
+            )
+                .onSuccess {
+                    _statusMessage.value = "उपचारात्मक प्रगति एवं पुनर्मूल्यांकन सहेजा गया।"
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.message ?: "उपचारात्मक प्रगति अपडेट करने में त्रुटि हुई।"
+                }
+            _isBusy.value = false
+        }
+    }
+}

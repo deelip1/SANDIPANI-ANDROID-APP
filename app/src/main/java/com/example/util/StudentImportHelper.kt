@@ -114,7 +114,8 @@ data class ImportParseResult(
     val fileName: String,
     val validStudents: List<Student>,
     val skippedRowsCount: Int,
-    val warnings: List<String>
+    val warnings: List<String>,
+    val discoveredClassSections: Map<String, List<String>> = emptyMap()
 )
 
 object StudentImportHelper {
@@ -200,7 +201,7 @@ object StudentImportHelper {
 
     /**
      * Infers (className, section) from an Excel sheet tab name or filename such as:
-     * "Class 8-A", "कक्षा 10", "7B", "Nursery", "KG-1", "12 C".
+     * "Class 8-A", "Class 6-E", "Class 7 Section E", "कक्षा 10", "7E", "Nursery", "KG-1", "12 C".
      */
     fun inferClassAndSectionFromLabel(label: String): Pair<String?, String?> {
         val cleaned = label.trim()
@@ -214,17 +215,54 @@ object StudentImportHelper {
             else -> null
         }
         if (specialClass != null) {
-            val secMatch = Regex("(?:^|[\\s_-])([A-D])$", RegexOption.IGNORE_CASE).find(cleaned)
-            val sec = secMatch?.groupValues?.getOrNull(1)?.uppercase()?.takeIf { it in SCHOOL_SECTIONS }
+            val secMatch = Regex("(?:section|sec|सेक्शन)?[\\s_-]+([A-Z])$", RegexOption.IGNORE_CASE).find(cleaned)
+            val sec = secMatch?.groupValues?.getOrNull(1)?.uppercase()
             return specialClass to sec
         }
 
-        // Match class number 1..12 with optional section letter A..D (e.g., "Class 8-A", "8B", "कक्षा 10 B")
-        val regex = Regex("(?:class|कक्षा|std|grade)?[\\s_-]*(1[0-2]|[1-9])(?:[\\s_-]*([A-D]))?(?:\\b|$)", RegexOption.IGNORE_CASE)
+        // Match class number 1..12 with optional section letter A..Z (e.g., "Class 6-E", "7E", "Class 7 Section E", "कक्षा 6 E")
+        val regex = Regex(
+            "(?:class|कक्षा|std|grade)?[\\s_-]*(1[0-2]|[1-9])(?:(?:[\\s_-]+(?:section|sec|सेक्शन)[\\s_-]*|[\\s_-]*)([A-Z]))?(?:\\b|$)",
+            RegexOption.IGNORE_CASE
+        )
         val match = regex.find(cleaned) ?: return null to null
         val cls = match.groupValues.getOrNull(1)?.takeIf { it in SCHOOL_CLASSES }
-        val sec = match.groupValues.getOrNull(2)?.uppercase()?.takeIf { it in SCHOOL_SECTIONS }
+        val sec = match.groupValues.getOrNull(2)?.uppercase()?.takeIf { it.isNotBlank() }
         return cls to sec
+    }
+
+    /**
+     * Normalizes raw section text from CSV/Excel cells (e.g., "E", "Section E", "Sec-E", "सेक्शन E", "6-E")
+     * without silently collapsing Section E or other valid sections to "A".
+     */
+    fun normalizeSection(raw: String, fallback: String = "A"): String {
+        val trimmed = raw.trim()
+        val safeFallback = fallback.trim().uppercase().takeIf { it.isNotBlank() } ?: "A"
+        if (trimmed.isBlank()) return safeFallback
+
+        val cleaned = trimmed
+            .replace(Regex("^(?:section|sec\\.?|सेक्शन|वर्ग)[\\s:._\\-]*", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .uppercase()
+
+        if (cleaned.matches(Regex("^[A-Z]$"))) return cleaned
+
+        // Handle combined class-section cell values like "6-E", "7 E", "Class 6 E"
+        val trailingLetter = Regex("(?:^|[\\s_\\-0-9])([A-Z])$").find(cleaned)?.groupValues?.getOrNull(1)
+        if (!trailingLetter.isNullOrBlank()) return trailingLetter
+
+        // Preserve short alphanumeric custom section codes (e.g. "E1", "A1", "BLUE") up to 10 chars
+        val customCode = cleaned.replace(Regex("[^A-Z0-9\\-]"), "").take(10)
+        return customCode.ifBlank { safeFallback }
+    }
+
+    fun extractClassSectionsMap(students: List<Student>): Map<String, List<String>> {
+        if (students.isEmpty()) return emptyMap()
+        return students
+            .groupBy { it.className.trim().ifBlank { "1" } }
+            .mapValues { (_, list) ->
+                list.map { normalizeSection(it.section, "A") }.distinct().sorted()
+            }
     }
 
     /**
@@ -288,7 +326,8 @@ object StudentImportHelper {
             fileName = raw.fileName,
             validStudents = combinedStudents,
             skippedRowsCount = totalSkipped,
-            warnings = combinedWarnings
+            warnings = combinedWarnings,
+            discoveredClassSections = extractClassSectionsMap(combinedStudents)
         )
     }
 
@@ -421,8 +460,7 @@ object StudentImportHelper {
         val warnings = mutableListOf<String>()
         var skipped = 0
         val safeDefaultClass = normalizeClass(defaultClassName, fallback = "1")
-        val safeDefaultSection = defaultSection.trim().uppercase()
-            .takeIf { it in SCHOOL_SECTIONS } ?: "A"
+        val safeDefaultSection = normalizeSection(defaultSection, fallback = "A")
 
         dataRows.forEachIndexed { idx, row ->
             val rowNum = idx + 2
@@ -443,9 +481,21 @@ object StudentImportHelper {
             }
 
             val rawClass = cell(StudentImportField.CLASS_NAME)
-            val normalizedClass = if (rawClass.isBlank()) safeDefaultClass else normalizeClass(rawClass, safeDefaultClass)
-            val rawSection = cell(StudentImportField.SECTION).uppercase()
-            val normalizedSection = if (rawSection in SCHOOL_SECTIONS) rawSection else safeDefaultSection
+            val rawSection = cell(StudentImportField.SECTION)
+            // If Class column itself contains "6-E" or "7 E" and Section column is empty, infer section too!
+            val inferredFromClassCell = if (rawSection.isBlank() && rawClass.isNotBlank()) {
+                inferClassAndSectionFromLabel(rawClass)
+            } else null to null
+            val normalizedClass = if (rawClass.isBlank()) {
+                safeDefaultClass
+            } else {
+                normalizeClass(rawClass, inferredFromClassCell.first ?: safeDefaultClass)
+            }
+            val normalizedSection = when {
+                rawSection.isNotBlank() -> normalizeSection(rawSection, safeDefaultSection)
+                !inferredFromClassCell.second.isNullOrBlank() -> normalizeSection(inferredFromClassCell.second!!, safeDefaultSection)
+                else -> safeDefaultSection
+            }
 
             students.add(
                 Student(
@@ -484,7 +534,8 @@ object StudentImportHelper {
             fileName = fileName,
             validStudents = students,
             skippedRowsCount = skipped,
-            warnings = warnings
+            warnings = warnings,
+            discoveredClassSections = extractClassSectionsMap(students)
         )
     }
 
@@ -544,7 +595,9 @@ object StudentImportHelper {
     }
 
     private fun matchHeaderToField(h: String): StudentImportField? = when {
-        h.contains("scholar") || h.contains("स्कॉलर") || h.contains("admission") -> StudentImportField.SCHOLAR_NO
+        h.contains("scholar") || h.contains("स्कॉलर") || h.contains("admission") ||
+            h.contains("enrollment") || h.contains("enrolment") || h.contains("नामांकन") ||
+            h == "student id" || h == "reg no" || h == "registration no" -> StudentImportField.SCHOLAR_NO
         h.contains("roll") || h.contains("रोल") -> StudentImportField.ROLL_NO
         h.contains("father") || h.contains("पिता") -> StudentImportField.FATHER_NAME
         h.contains("mother") || h.contains("माता") -> StudentImportField.MOTHER_NAME

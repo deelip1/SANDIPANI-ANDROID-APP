@@ -133,6 +133,7 @@ fun UserRegistrationScreen(
     onResetPassword: (RegisteredUser, String, (Boolean) -> Unit) -> Unit,
     onDeleteUser: (RegisteredUser) -> Unit,
     onShowMessage: (String) -> Unit,
+    onOpenStaffBatchImport: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -242,6 +243,16 @@ fun UserRegistrationScreen(
                         modifier = Modifier.testTag("user_registration_back_button")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "वापस जाएँ")
+                    }
+                },
+                actions = {
+                    if (isActualPrincipal) {
+                        TextButton(
+                            onClick = onOpenStaffBatchImport,
+                            modifier = Modifier.testTag("user_reg_bulk_import_action")
+                        ) {
+                            Text("Excel इम्पोर्ट", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             )

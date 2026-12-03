@@ -1,5 +1,6 @@
 package com.example.util
 
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
@@ -38,7 +39,11 @@ object ExportManager {
     private fun exportsDir(context: Context): File =
         File(context.cacheDir, "exports").apply { mkdirs() }
 
-    fun shareExportedFile(context: Context, artifact: ExportedArtifact) {
+    fun shareExportedFile(
+        context: Context,
+        artifact: ExportedArtifact,
+        shareText: String = "$SCHOOL_FULL_NAME_HI — आधिकारिक रिपोर्ट: ${artifact.displayName}"
+    ) {
         val uri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
@@ -48,10 +53,15 @@ object ExportManager {
             type = artifact.mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
             putExtra(Intent.EXTRA_SUBJECT, artifact.displayName)
+            putExtra(Intent.EXTRA_TEXT, shareText)
+            clipData = ClipData.newUri(context.contentResolver, artifact.displayName, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(intent, "PDF / रिपोर्ट शेयर करें (Share Externally)").apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        context.startActivity(Intent.createChooser(intent, "रिपोर्ट शेयर / सेव करें"))
+        context.startActivity(chooser)
     }
 
     fun openPdfPreview(context: Context, artifact: ExportedArtifact) {

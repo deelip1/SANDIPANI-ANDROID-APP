@@ -22,11 +22,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -59,11 +61,14 @@ import com.example.ui.components.DefaultFallbackClassCard
 import com.example.ui.components.ImportFileUploadCard
 import com.example.ui.components.ImportPreviewSectionCard
 import com.example.ui.components.PermissionLockedBanner
+import com.example.ui.components.StudentVerificationReportCard
 import com.example.ui.theme.SandipaniSchoolTheme
 import com.example.util.RawSpreadsheetData
 import com.example.util.StudentImportField
 import com.example.util.StudentImportFilterCriteria
 import com.example.util.StudentImportHelper
+import com.example.util.StudentReconciliationEngine
+import com.example.util.StudentVerificationReport
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -79,7 +84,11 @@ fun BatchImportScreen(
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
     initialSpreadsheet: RawSpreadsheetData? = null,
-    existingStudents: List<Student> = emptyList()
+    existingStudents: List<Student> = emptyList(),
+    existingClassSectionsMap: Map<String, List<String>> = emptyMap(),
+    lastVerificationReport: StudentVerificationReport? = null,
+    onReconcileStudents: (List<Student>, String) -> Unit = { _, _ -> },
+    onRestoreBackup: (String) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -96,6 +105,9 @@ fun BatchImportScreen(
     var isParsingFile by remember { mutableStateOf(false) }
     var filterCriteria by remember { mutableStateOf(StudentImportFilterCriteria()) }
     var excludedIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var reconcileMode by remember(existingStudents.isNotEmpty()) {
+        mutableStateOf(existingStudents.isNotEmpty())
+    }
 
     val activeSheetData = remember(rawSpreadsheet, selectedSheetIndex) {
         val raw = rawSpreadsheet ?: return@remember null
@@ -142,6 +154,23 @@ fun BatchImportScreen(
             filteredStudents
                 .filter { it.index !in excludedIndices }
                 .map { it.student }
+        }
+    }
+    val reconciliationPreview by remember(
+        reconcileMode,
+        existingStudents,
+        selectedStudentsToImport,
+        existingClassSectionsMap,
+        rawSpreadsheet
+    ) {
+        derivedStateOf {
+            if (!reconcileMode || selectedStudentsToImport.isEmpty()) null
+            else StudentReconciliationEngine.reconcile(
+                existingStudents = existingStudents,
+                importedStudents = selectedStudentsToImport,
+                existingClassSectionsMap = existingClassSectionsMap,
+                sourceFileName = rawSpreadsheet?.fileName.orEmpty()
+            )
         }
     }
 
@@ -264,15 +293,26 @@ fun BatchImportScreen(
                         Button(
                             onClick = {
                                 if (selectedStudentsToImport.isNotEmpty()) {
-                                    onConfirmImport(selectedStudentsToImport)
+                                    if (reconcileMode) {
+                                        onReconcileStudents(
+                                            selectedStudentsToImport,
+                                            rawSpreadsheet?.fileName.orEmpty().ifBlank { "student_import.csv" }
+                                        )
+                                    } else {
+                                        onConfirmImport(selectedStudentsToImport)
+                                    }
                                 }
                             },
-                            enabled = permissions.canAddStudent && !isBusy && !isParsingFile && selectedImportCount > 0,
+                            enabled = (permissions.canAddStudent || (reconcileMode && permissions.actingAsPrincipal)) &&
+                                !isBusy && !isParsingFile && selectedImportCount > 0,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 52.dp)
-                                .testTag("confirm_batch_import_button")
+                                .testTag(
+                                    if (reconcileMode) "reconcile_students_apply_button"
+                                    else "confirm_batch_import_button"
+                                )
                         ) {
                             if (isBusy) {
                                 CircularProgressIndicator(
@@ -283,10 +323,17 @@ fun BatchImportScreen(
                                 Spacer(Modifier.width(10.dp))
                                 Text("Firestore में सेव हो रहा है...")
                             } else {
-                                Icon(Icons.Default.CloudUpload, contentDescription = null)
+                                Icon(
+                                    imageVector = if (reconcileMode) Icons.Default.Verified else Icons.Default.CloudUpload,
+                                    contentDescription = null
+                                )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "चयनित $selectedImportCount विद्यार्थी डेटाबेस में जोड़ें",
+                                    text = if (reconcileMode) {
+                                        "बैकअप लेकर मिलान व सुधार लागू करें ($selectedImportCount विद्यार्थी • Fix Section E)"
+                                    } else {
+                                        "चयनित $selectedImportCount विद्यार्थी डेटाबेस में जोड़ें"
+                                    },
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -335,12 +382,77 @@ fun BatchImportScreen(
                 )
             }
 
+            if (lastVerificationReport != null) {
+                item {
+                    StudentVerificationReportCard(
+                        report = lastVerificationReport,
+                        isPreviewOnly = false,
+                        isBusy = isBusy,
+                        onRestoreBackup = onRestoreBackup
+                    )
+                }
+            }
+
             if (rawSpreadsheet == null) {
                 item {
                     ImportGuideCard()
                 }
             } else {
                 val loaded = activeSheetData ?: rawSpreadsheet!!
+                item {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "इम्पोर्ट मोड चुनें (Import Mode)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "यदि पहले से इम्पोर्ट किए गए विद्यार्थियों (विशेषतः Section E) की कक्षा/सेक्शन सुधारना है, तो 'सुधार एवं मिलान (Reconcile)' मोड चुनें — यह बैकअप बनाता है, IDs सुरक्षित रखता है व डुप्लिकेट नहीं बनाता।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = reconcileMode,
+                                    onClick = { reconcileMode = true },
+                                    label = { Text("सुधार व मिलान (Fix Section E)", fontWeight = FontWeight.SemiBold) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("import_mode_reconcile_chip")
+                                )
+                                FilterChip(
+                                    selected = !reconcileMode,
+                                    onClick = { reconcileMode = false },
+                                    label = { Text("केवल नए जोड़ें (Add Only)") },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("import_mode_add_only_chip")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                reconciliationPreview?.let { plan ->
+                    item {
+                        StudentVerificationReportCard(
+                            report = plan.report,
+                            isPreviewOnly = true,
+                            isBusy = isBusy
+                        )
+                    }
+                }
                 item {
                     ClassWiseImportFilterCard(
                         sheets = rawSpreadsheet!!.sheets,

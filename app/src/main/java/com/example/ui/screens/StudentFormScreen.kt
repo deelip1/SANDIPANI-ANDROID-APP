@@ -134,6 +134,7 @@ fun StudentFormScreen(
     var eduPortalStatus by remember { mutableStateOf(initial.eduPortalStatus) }
 
     var photoBase64 by remember { mutableStateOf(initial.photoBase64) }
+    var photoThumbnailBase64 by remember { mutableStateOf(initial.photoThumbnailBase64) }
     var parentsPhotoBase64 by remember { mutableStateOf(initial.parentsPhotoBase64) }
 
     // Essential documents queued for secure upload right from the student form
@@ -144,8 +145,12 @@ fun StudentFormScreen(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            MediaStorageHelper.compressStudentAvatar(context, uri)
-                .onSuccess { b64 -> photoBase64 = b64 }
+            MediaStorageHelper.optimizeProfilePhoto(context, uri)
+                .onSuccess { opt ->
+                    photoBase64 = opt.profileBase64
+                    photoThumbnailBase64 = opt.thumbnailBase64
+                    onShowMessage("फोटो ऑटो-ऑप्टिमाइज़ हो गई (${opt.widthPx}x${opt.heightPx}, ${opt.optimizedSizeBytes / 1024} KB)")
+                }
                 .onFailure { err -> onShowMessage(err.localizedMessage ?: "फोटो लोड नहीं हो सकी") }
         }
     }
@@ -154,8 +159,11 @@ fun StudentFormScreen(
         ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            MediaStorageHelper.compressStudentAvatar(context, uri)
-                .onSuccess { b64 -> parentsPhotoBase64 = b64 }
+            MediaStorageHelper.optimizeProfilePhoto(context, uri, maxDimensionPx = 600, maxProfileBytes = 90_000)
+                .onSuccess { opt ->
+                    parentsPhotoBase64 = opt.profileBase64
+                    onShowMessage("माता-पिता की फोटो ऑप्टिमाइज़ हो गई (${opt.optimizedSizeBytes / 1024} KB)")
+                }
                 .onFailure { err -> onShowMessage(err.localizedMessage ?: "माता-पिता की फोटो लोड नहीं हो सकी") }
         }
     }
@@ -242,6 +250,7 @@ fun StudentFormScreen(
                                 udiseStatus = udiseStatus,
                                 eduPortalStatus = eduPortalStatus,
                                 photoBase64 = photoBase64,
+                                photoThumbnailBase64 = photoThumbnailBase64,
                                 parentsPhotoBase64 = parentsPhotoBase64
                             ),
                             pendingDocuments.toList()

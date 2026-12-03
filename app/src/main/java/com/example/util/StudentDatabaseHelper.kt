@@ -3,6 +3,11 @@ package com.example.util
 import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.Student
 import com.example.data.repository.FirestoreStudentRepository
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 enum class StudentSortOption(val hindiLabel: String, val englishLabel: String) {
     CLASS_ROLL("कक्षा व रोल क्रम", "Class & Roll"),
@@ -247,6 +252,41 @@ object StudentDatabaseHelper {
             if (location.isNotBlank()) add(location)
         }
         return if (parts.isEmpty()) "संपर्क विवरण दर्ज नहीं" else parts.joinToString(" • ")
+    }
+
+    fun parseDateOfBirthToUtcMillis(rawDob: String): Long? {
+        val cleaned = rawDob.trim()
+        if (cleaned.isEmpty()) return null
+        val patterns = listOf("dd/MM/yyyy", "dd-MM-yyyy", "yyyy-MM-dd", "dd.MM.yyyy")
+        for (pattern in patterns) {
+            val fmt = SimpleDateFormat(pattern, Locale.US).apply {
+                isLenient = false
+                timeZone = TimeZone.getTimeZone("UTC")
+            }
+            val parsed = runCatching { fmt.parse(cleaned) }.getOrNull()
+            if (parsed != null) return parsed.time
+        }
+        return null
+    }
+
+    fun formatDateOfBirthFromUtcMillis(utcMillis: Long): String {
+        val fmt = SimpleDateFormat("dd/MM/yyyy", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        return fmt.format(Date(utcMillis))
+    }
+
+    fun calculateAgeYears(rawDob: String): Int? {
+        val dobMillis = parseDateOfBirthToUtcMillis(rawDob) ?: return null
+        val dobCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply { timeInMillis = dobMillis }
+        val nowCal = Calendar.getInstance()
+        var age = nowCal.get(Calendar.YEAR) - dobCal.get(Calendar.YEAR)
+        val nowMonth = nowCal.get(Calendar.MONTH)
+        val dobMonth = dobCal.get(Calendar.MONTH)
+        if (nowMonth < dobMonth || (nowMonth == dobMonth && nowCal.get(Calendar.DAY_OF_MONTH) < dobCal.get(Calendar.DAY_OF_MONTH))) {
+            age--
+        }
+        return age.takeIf { it in 0..100 }
     }
 
     private fun classIndex(className: String): Int {

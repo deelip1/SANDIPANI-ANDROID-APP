@@ -17,7 +17,7 @@ val SCHOOL_CLASSES = listOf(
     "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"
 )
 
-val SCHOOL_SECTIONS = listOf("A", "B", "C", "D")
+val SCHOOL_SECTIONS = listOf("A", "B", "C", "D", "E")
 
 val BLOOD_GROUPS = listOf("", "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-")
 
@@ -415,6 +415,7 @@ data class SchoolSettings(
     val restrictedDocTypesForTeachers: List<String> = emptyList(),
     val customClasses: List<String> = emptyList(),
     val customSections: List<String> = emptyList(),
+    val classSectionsMap: Map<String, List<String>> = emptyMap(),
     val classWhatsAppGroups: Map<String, String> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -423,7 +424,35 @@ data class SchoolSettings(
         get() = customClasses.filter { it.isNotBlank() }.ifEmpty { SCHOOL_CLASSES }
 
     val effectiveSections: List<String>
-        get() = customSections.filter { it.isNotBlank() }.ifEmpty { SCHOOL_SECTIONS }
+        get() = (customSections.map { it.trim().uppercase() }.filter { it.isNotBlank() } + SCHOOL_SECTIONS)
+            .distinct()
+            .sorted()
+
+    /**
+     * Returns the actual sections available for a specific [className], keeping each class's
+     * sections independent (e.g., Class 6 Section E vs Class 7 Section E). Combines explicit
+     * per-class configured sections from [classSectionsMap] and any sections discovered on
+     * existing [students] of that class, falling back to [effectiveSections] if none are configured yet.
+     */
+    fun effectiveSectionsForClass(
+        className: String,
+        students: List<Student> = emptyList()
+    ): List<String> {
+        val cleanClass = className.trim()
+        if (cleanClass.isBlank()) return effectiveSections
+        val configured = classSectionsMap.entries
+            .firstOrNull { it.key.trim().equals(cleanClass, ignoreCase = true) }
+            ?.value
+            .orEmpty()
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() }
+        val fromStudents = students
+            .filter { it.className.trim().equals(cleanClass, ignoreCase = true) }
+            .map { it.section.trim().uppercase() }
+            .filter { it.isNotBlank() }
+        val combined = (configured + fromStudents).distinct().sorted()
+        return combined.ifEmpty { effectiveSections }
+    }
 }
 
 @Keep
@@ -442,6 +471,7 @@ data class StaffProfile(
     val dateOfBirth: String = "",
     val mobileNumber: String = "",
     val photoBase64: String = "",
+    val photoThumbnailBase64: String = "",
     val accountStatus: String = AccountStatus.APPROVED.name,
     val employeeId: String = "",
     val assignedClasses: List<String> = emptyList(),
@@ -562,6 +592,7 @@ data class Student(
     val udiseStatus: String = UdiseStatus.PROFILE_INCOMPLETE.name,
     val eduPortalStatus: String = EduPortalStatus.UNMAPPED.name,
     val photoBase64: String = "",
+    val photoThumbnailBase64: String = "",
     val parentsPhotoBase64: String = "",
     val studentPhotoUrl: String = "",
     val parentsPhotoUrl: String = "",

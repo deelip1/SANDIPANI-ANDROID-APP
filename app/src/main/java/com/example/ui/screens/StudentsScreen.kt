@@ -57,6 +57,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Numbers
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.UploadFile
@@ -132,8 +133,17 @@ import com.example.util.StudentAttendanceAnalyticsHelper
 import com.example.util.StudentContactFilter
 import com.example.util.StudentDatabaseHelper
 import com.example.util.StudentSortOption
+import com.example.util.TeacherClassAccessScope
 import java.util.Locale
 
+import androidx.compose.material.icons.filled.SwapHoriz
+import com.example.data.model.SCHOOL_CLASSES
+import com.example.data.model.SCHOOL_SECTIONS
+import com.example.ui.components.WhatsAppShareFallbackDialog
+import com.example.util.CentralizedPermissionService
+import com.example.util.WhatsAppShareOutcome
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudentsListScreen(
     allStudents: List<Student>,
@@ -159,7 +169,14 @@ fun StudentsListScreen(
     onQuickUpdateStudent: (existing: Student, updated: Student, onDone: (Boolean) -> Unit) -> Unit = { _, _, _ -> },
     onDeleteStudent: (student: Student, onDone: (Boolean) -> Unit) -> Unit = { _, _ -> },
     onOpenFullEditForm: (Student) -> Unit = {},
-    onOpenStudentIdCards: (String?) -> Unit = {}
+    onOpenStudentIdCards: (String?) -> Unit = {},
+    onOpenSectionEAudit: () -> Unit = {},
+    teacherAccessScope: TeacherClassAccessScope = TeacherClassAccessScope.UNRESTRICTED,
+    canEditStudent: (Student) -> Boolean = { permissions.actingAsPrincipal || permissions.canEditAnyStudentField },
+    canAddInCurrentScope: Boolean = permissions.canAddStudent,
+    availableSchoolClasses: List<String> = SCHOOL_CLASSES,
+    availableSchoolSections: List<String> = SCHOOL_SECTIONS,
+    onBulkMoveStudents: ((studentIds: Set<String>, targetClass: String, targetSection: String, onDone: (Boolean) -> Unit) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val availableClasses = remember(allStudents) {
@@ -202,8 +219,13 @@ fun StudentsListScreen(
     }
 
     var isWhatsAppSelectMode by remember { mutableStateOf(false) }
+    var isBulkMoveSelectMode by remember { mutableStateOf(false) }
+    val isAnySelectMode = isWhatsAppSelectMode || isBulkMoveSelectMode
     val selectedStudentIds = remember { mutableStateListOf<String>() }
     var composerTargetStudents by remember { mutableStateOf<List<Student>?>(null) }
+    var showBulkMoveDialog by remember { mutableStateOf(false) }
+    var whatsAppFallbackState by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    val canBulkMove = onBulkMoveStudents != null && (permissions.actingAsPrincipal || permissions.canEditAnyStudentField)
 
     fun launchEmailIntent(student: Student) {
         val emailAddress = student.email.trim()
@@ -361,6 +383,67 @@ fun StudentsListScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+
+                        if (permissions.actingAsPrincipal || permissions.canEditAnyStudentField) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (canBulkMove) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            isBulkMoveSelectMode = !isBulkMoveSelectMode
+                                            if (isBulkMoveSelectMode) {
+                                                isWhatsAppSelectMode = false
+                                            }
+                                            selectedStudentIds.clear()
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("toggle_bulk_move_select_mode_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isBulkMoveSelectMode) Icons.Default.Close else Icons.Default.SwapHoriz,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = if (isBulkMoveSelectMode) "बल्क मूव बंद करें" else "बल्क मूव (Class/Sec)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = onOpenSectionEAudit,
+                                    shape = RoundedCornerShape(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("students_open_section_e_audit_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = EmeraldPresent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        text = "Section E जांच",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -390,8 +473,65 @@ fun StudentsListScreen(
                 )
             }
 
+            // Teacher Per-Period View vs Class-Teacher Edit Access Clarity Card
+            if (teacherAccessScope.isRestrictedToAssignedClasses) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("teacher_student_access_scope_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "शिक्षक एक्सेस नियम (Teacher Access Scope)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = if (teacherAccessScope.classTeacherClasses.isNotEmpty()) {
+                                    "आप अपनी कक्षा-शिक्षक कक्षाओं को एडिट कर सकते हैं तथा आवंटित पीरियड की कक्षाओं के छात्र देख सकते हैं।"
+                                } else {
+                                    "आवंटित पीरियड / विषय कक्षाओं के विद्यार्थी केवल देखने (View Only) हेतु उपलब्ध हैं। संपादन (Edit) केवल कक्षा शिक्षक कर सकते हैं।"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                teacherAccessScope.classTeacherClasses.forEach { clsKey ->
+                                    MiniChip(
+                                        icon = Icons.Default.Edit,
+                                        text = "कक्षा शिक्षक (Edit): ${clsKey.displayKey}",
+                                        bg = EmeraldPresentContainer,
+                                        fg = OnEmeraldPresentContainer
+                                    )
+                                }
+                                teacherAccessScope.periodViewOnlyClasses.forEach { clsKey ->
+                                    MiniChip(
+                                        icon = Icons.Default.Lock,
+                                        text = "आवंटित पीरियड (View Only): ${clsKey.displayKey}",
+                                        bg = SaffronContainer,
+                                        fg = SaffronGold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Quick Action Bar: Quick Add (Name/Roll/Class/Contact), Full Form & Batch Import
-            if (permissions.canAddStudent) {
+            if (canAddInCurrentScope) {
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -566,7 +706,16 @@ fun StudentsListScreen(
                 }
             }
 
-            if (displayedStudents.isEmpty()) {
+            if (teacherAccessScope.isRestrictedToAssignedClasses && !teacherAccessScope.hasAnyAccess) {
+                item {
+                    EmptyStateCard(
+                        icon = Icons.Default.Lock,
+                        title = "कोई कक्षा या सेक्शन आवंटित नहीं है",
+                        description = CentralizedPermissionService.UNASSIGNED_CLASS_MESSAGE,
+                        action = null
+                    )
+                }
+            } else if (displayedStudents.isEmpty()) {
                 item {
                     EmptyStateCard(
                         icon = Icons.Default.People,
@@ -576,7 +725,7 @@ fun StudentsListScreen(
                         else
                             "कृपया अन्य नाम, कक्षा, सेक्शन या संपर्क फ़िल्टर आज़माएं।",
                         action = when {
-                            allStudents.isEmpty() && permissions.canAddStudent -> {
+                            allStudents.isEmpty() && canAddInCurrentScope -> {
                                 {
                                     Button(
                                         onClick = {
@@ -608,13 +757,14 @@ fun StudentsListScreen(
                         }
                     )
                 }
-            } else if (isWideDesktop && !isWhatsAppSelectMode) {
+            } else if (isWideDesktop && !isAnySelectMode) {
                 item {
                     StudentDatabaseDesktopTable(
                         students = displayedStudents,
                         selectedStudentId = desktopSelectedStudentId,
                         permissions = permissions,
                         canSendWhatsApp = canMessage,
+                        canEditStudent = canEditStudent,
                         onSelectRow = { desktopSelectedStudentId = it.id },
                         onOpenFullProfile = onSelectStudent,
                         onQuickEdit = { stu ->
@@ -641,19 +791,22 @@ fun StudentsListScreen(
             } else {
                 items(displayedStudents, key = { it.id }) { student ->
                     val isSelected = selectedStudentIds.contains(student.id)
+                    val studentEditable = canEditStudent(student)
+                    val isPeriodReadOnly = teacherAccessScope.isRestrictedToAssignedClasses && !studentEditable
                     StudentListCard(
                         student = student,
-                        isSelectMode = isWhatsAppSelectMode,
+                        isSelectMode = isAnySelectMode,
                         isSelected = isSelected,
                         canSendWhatsApp = canMessage,
-                        canQuickEdit = permissions.canEditAnyStudentField,
-                        canDelete = permissions.canDeleteStudent,
+                        canQuickEdit = studentEditable,
+                        canDelete = permissions.canDeleteStudent && studentEditable,
+                        isPeriodViewOnly = isPeriodReadOnly,
                         onToggleSelect = {
                             if (isSelected) selectedStudentIds.remove(student.id)
                             else selectedStudentIds.add(student.id)
                         },
                         onClick = {
-                            if (isWhatsAppSelectMode) {
+                            if (isAnySelectMode) {
                                 if (isSelected) selectedStudentIds.remove(student.id)
                                 else selectedStudentIds.add(student.id)
                             } else {
@@ -684,10 +837,12 @@ fun StudentsListScreen(
             }
         }
 
-        if (isWhatsAppSelectMode && selectedStudentIds.isNotEmpty()) {
+        if (isAnySelectMode) {
             val selectedObjects = remember(allStudents, selectedStudentIds.size) {
                 allStudents.filter { selectedStudentIds.contains(it.id) }
             }
+            val visibleIds = remember(displayedStudents) { displayedStudents.map { it.id } }
+            val allVisibleSelected = visibleIds.isNotEmpty() && visibleIds.all { selectedStudentIds.contains(it) }
             Surface(
                 tonalElevation = 8.dp,
                 shadowElevation = 10.dp,
@@ -700,30 +855,54 @@ fun StudentsListScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = "${selectedObjects.size} चयनित",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Button(
-                        onClick = { composerTargetStudents = selectedObjects },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("send_selected_students_whatsapp_button")
+                    TextButton(
+                        onClick = {
+                            if (allVisibleSelected) {
+                                selectedStudentIds.removeAll(visibleIds.toSet())
+                            } else {
+                                visibleIds.forEach { id ->
+                                    if (!selectedStudentIds.contains(id)) selectedStudentIds.add(id)
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("select_all_visible_students_button")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("WhatsApp संदेश भेजें")
+                        Text(if (allVisibleSelected) "सभी हटाएं" else "सभी चुनें (${visibleIds.size})")
+                    }
+                    if (isBulkMoveSelectMode) {
+                        Button(
+                            onClick = { showBulkMoveDialog = true },
+                            enabled = selectedObjects.isNotEmpty() && !isBusy,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_bulk_move_confirm_dialog_button")
+                        ) {
+                            Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("बल्क मूव करें (${selectedObjects.size})")
+                        }
+                    } else {
+                        Button(
+                            onClick = { composerTargetStudents = selectedObjects },
+                            enabled = selectedObjects.isNotEmpty(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("send_selected_students_whatsapp_button")
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("WhatsApp भेजें (${selectedObjects.size})")
+                        }
                     }
                 }
             }
-        } else if (permissions.canAddStudent) {
+        } else if (canAddInCurrentScope) {
             FloatingActionButton(
                 onClick = onAddStudent,
                 containerColor = MaterialTheme.colorScheme.primary,
@@ -738,6 +917,105 @@ fun StudentsListScreen(
         }
     }
 
+    if (showBulkMoveDialog && onBulkMoveStudents != null && selectedStudentIds.isNotEmpty()) {
+        val targetClasses = remember(availableSchoolClasses, allStudents) {
+            (availableSchoolClasses + allStudents.map { it.className })
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sortedWith(compareBy({ it.toIntOrNull() ?: 99 }, { it }))
+        }
+        val targetSections = remember(availableSchoolSections, allStudents) {
+            (availableSchoolSections + listOf("A", "B", "C", "D", "E") + allStudents.map { it.section })
+                .map { it.trim().uppercase() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sorted()
+        }
+        var targetClass by remember(selectedClass) {
+            mutableStateOf(
+                selectedClass.takeIf { it != "ALL" && it.isNotBlank() }
+                    ?: targetClasses.firstOrNull()
+                    ?: "6"
+            )
+        }
+        var targetSection by remember(selectedSection) {
+            mutableStateOf(
+                selectedSection.takeIf { it != "ALL" && it.isNotBlank() }
+                    ?: targetSections.firstOrNull()
+                    ?: "A"
+            )
+        }
+        AlertDialog(
+            onDismissRequest = { if (!isBusy) showBulkMoveDialog = false },
+            icon = { Icon(Icons.Default.SwapHoriz, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = {
+                Text(
+                    text = "${selectedStudentIds.size} चयनित विद्यार्थी स्थानांतरित करें (Bulk Move)",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "इन विद्यार्थियों को नई कक्षा व सेक्शन में मूव किया जाएगा। सभी Student ID, उपस्थिति (Attendance) और परीक्षा अंक (Marks) पूर्णतः सुरक्षित रहेंगे।",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text("लक्ष्य कक्षा चुनें (Target Class):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(targetClasses) { cls ->
+                            FilterChip(
+                                selected = targetClass.equals(cls, ignoreCase = true),
+                                onClick = { targetClass = cls },
+                                label = { Text("कक्षा $cls") },
+                                modifier = Modifier.testTag("bulk_move_class_$cls")
+                            )
+                        }
+                    }
+                    Text("लक्ष्य सेक्शन चुनें (Target Section):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(targetSections) { sec ->
+                            FilterChip(
+                                selected = targetSection.equals(sec, ignoreCase = true),
+                                onClick = { targetSection = sec },
+                                label = { Text("सेक्शन $sec") },
+                                modifier = Modifier.testTag("bulk_move_section_$sec")
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val idsSnapshot = selectedStudentIds.toSet()
+                        onBulkMoveStudents(idsSnapshot, targetClass, targetSection) { ok ->
+                            if (ok) {
+                                showBulkMoveDialog = false
+                                isBulkMoveSelectMode = false
+                                selectedStudentIds.clear()
+                            }
+                        }
+                    },
+                    enabled = !isBusy && targetClass.isNotBlank() && targetSection.isNotBlank(),
+                    modifier = Modifier.testTag("confirm_bulk_move_students_button")
+                ) {
+                    Text("कक्षा $targetClass-$targetSection में मूव करें")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showBulkMoveDialog = false },
+                    enabled = !isBusy
+                ) {
+                    Text("रद्द करें")
+                }
+            }
+        )
+    }
+
     val dialogTargets = composerTargetStudents
     if (dialogTargets != null) {
         DirectWhatsAppComposerDialog(
@@ -746,13 +1024,39 @@ fun StudentsListScreen(
             onDismiss = { composerTargetStudents = null },
             onSendToStudent = { stu, text ->
                 val phone = stu.mobileNumber.ifBlank { stu.alternateMobile }
-                CommunicationAndLocationHelper.openWhatsAppChat(context, phone, text)
-                    .onFailure { onShowMessage(it.localizedMessage ?: "WhatsApp खोलने में त्रुटि।") }
+                when (val outcome = CommunicationAndLocationHelper.shareToWhatsAppWithOutcome(context, phone, text)) {
+                    is WhatsAppShareOutcome.OpenedWhatsApp,
+                    is WhatsAppShareOutcome.OpenedBrowserClickToChat,
+                    is WhatsAppShareOutcome.OpenedSystemShareSheet -> Unit
+                    is WhatsAppShareOutcome.InvalidPhoneNumber -> {
+                        whatsAppFallbackState = Triple("", text, outcome.message)
+                    }
+                    is WhatsAppShareOutcome.EmptyMessage -> {
+                        whatsAppFallbackState = Triple(phone, text, outcome.message)
+                    }
+                    is WhatsAppShareOutcome.Failed -> {
+                        whatsAppFallbackState = Triple(phone, text, outcome.message)
+                    }
+                }
             },
             onShareToGroup = { text ->
                 CommunicationAndLocationHelper.shareTextToWhatsAppGroup(context, text)
-                    .onFailure { onShowMessage(it.localizedMessage ?: "WhatsApp शेयर विफल।") }
+                    .onFailure {
+                        whatsAppFallbackState = Triple("", text, it.localizedMessage ?: "WhatsApp शेयर विफल। नीचे दिए गए विकल्प उपयोग करें।")
+                    }
             }
+        )
+    }
+
+    val pendingWaFallback = whatsAppFallbackState
+    if (pendingWaFallback != null) {
+        val (phone, msg, reason) = pendingWaFallback
+        WhatsAppShareFallbackDialog(
+            recipientPhone = phone,
+            messageText = msg,
+            errorReason = reason,
+            onDismiss = { whatsAppFallbackState = null },
+            onShowMessage = onShowMessage
         )
     }
 
@@ -858,6 +1162,7 @@ private fun StudentListCard(
     canSendWhatsApp: Boolean = false,
     canQuickEdit: Boolean = false,
     canDelete: Boolean = false,
+    isPeriodViewOnly: Boolean = false,
     onToggleSelect: () -> Unit = {},
     onClick: () -> Unit,
     onQuickEdit: () -> Unit = {},
@@ -914,6 +1219,7 @@ private fun StudentListCard(
                 StudentAvatar(
                     name = student.name,
                     photoBase64 = student.photoBase64,
+                    thumbnailBase64 = student.photoThumbnailBase64,
                     size = 52.dp
                 )
                 Spacer(Modifier.width(12.dp))
@@ -979,6 +1285,9 @@ private fun StudentListCard(
                         }
                         if (student.documentCount > 0) {
                             MiniChip(Icons.Default.AttachFile, "${student.documentCount} Docs", EmeraldPresentContainer, EmeraldPresent)
+                        }
+                        if (isPeriodViewOnly) {
+                            MiniChip(Icons.Default.Lock, "केवल देखें (Period)", SaffronContainer, SaffronGold)
                         }
                         if (missingCount > 0) {
                             MiniChip(Icons.Default.Warning, "$missingCount अपूर्ण", CrimsonAbsentContainer, CrimsonAbsent)
@@ -1154,7 +1463,8 @@ fun StudentDetailScreen(
     canEditThisStudent: Boolean = permissions.canEditAnyStudentField,
     isSubjectTeacherViewOnly: Boolean = false,
     onGenerateIdCard: () -> Unit = {},
-    onViewClassTimetable: (() -> Unit)? = null
+    onViewClassTimetable: (() -> Unit)? = null,
+    onExportStudentReportPdf: ((saveToDevice: Boolean) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -1251,6 +1561,17 @@ fun StudentDetailScreen(
                             modifier = Modifier.testTag("detail_view_timetable_button")
                         ) {
                             Icon(Icons.Default.Schedule, contentDescription = "कक्षा समय सारिणी देखें")
+                        }
+                    }
+                    if (onExportStudentReportPdf != null && permissions.canExportReports) {
+                        IconButton(
+                            onClick = { onExportStudentReportPdf(false) },
+                            modifier = Modifier.testTag("detail_share_student_pdf_button")
+                        ) {
+                            Icon(
+                                Icons.Default.PictureAsPdf,
+                                contentDescription = "विद्यार्थी रिपोर्ट PDF शेयर करें"
+                            )
                         }
                     }
                     IconButton(
@@ -1482,13 +1803,13 @@ fun StudentDetailScreen(
             if (isSubjectTeacherViewOnly && !canEditThisStudent) {
                 item {
                     PermissionLockedBanner(
-                        "विषय शिक्षक — केवल देखने की अनुमति (Subject Teacher View-Only): आप विद्यार्थी का विवरण देख सकते हैं, परंतु एडिट हेतु प्राचार्य/एडमिन की विशेष अनुमति आवश्यक है।"
+                        "आवंटित पीरियड / विषय शिक्षक — केवल देखने की अनुमति (Assigned Period View-Only): आप इस कक्षा के विद्यार्थी विवरण देख सकते हैं। संपादन (Edit) केवल कक्षा ${student.className}-${student.section} के कक्षा शिक्षक या प्राचार्य कर सकते हैं।"
                     )
                 }
             } else if (!canEditThisStudent && !permissions.canDeleteStudent) {
                 item {
                     PermissionLockedBanner(
-                        "प्रिंसिपल / एडमिन द्वारा आपकी भूमिका के लिए विद्यार्थी रिकॉर्ड Edit / Delete अनुमति बंद की गई है।"
+                        "केवल इस कक्षा के कक्षा शिक्षक या प्राचार्य विद्यार्थी रिकॉर्ड Edit / Delete कर सकते हैं।"
                     )
                 }
             }

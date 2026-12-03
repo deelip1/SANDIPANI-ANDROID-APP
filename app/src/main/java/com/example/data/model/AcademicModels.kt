@@ -80,6 +80,8 @@ data class ClassTeacherAssignment(
     val teacherName: String = "",
     val teacherEmail: String = "",
     val teacherMobile: String = "",
+    val academicSession: String = "",
+    val assignmentType: String = "CLASS_TEACHER",
     val active: Boolean = true,
     val assignedByUid: String = "",
     val assignedByName: String = "",

@@ -34,6 +34,7 @@
         "restrictedDocTypesForTeachers": { "type": "array", "description": "List of DocumentType names blocked for Teacher role in Firestore rules." },
         "customClasses": { "type": "array", "description": "Admin-managed list of school classes." },
         "customSections": { "type": "array", "description": "Admin-managed list of school sections." },
+        "classSectionsMap": { "type": "object", "description": "Class-specific section lists (e.g., Class 6 -> [A,B,C,D,E], Class 7 -> [A,B,C,D,E]) managed by Principal/Admin and auto-created during student reconciliation." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
       },
@@ -657,6 +658,203 @@
         "releaseTitle", "releaseNotes", "updateUrl", "forceUpdate",
         "publishedAtMillis", "publishedByUid", "publishedByName", "createdAt", "updatedAt"
       ]
+    },
+    "DakshataExamConfig": {
+      "title": "DakshataExamConfig",
+      "description": "School-wide configurable Class 1-8 subjects, grade bands, assessment policies, competency scale mode, and remedial thresholds.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "academicSession": { "type": "string" },
+        "competencyScaleMode": { "type": "string", "enum": ["LEVEL_1_4", "ACHIEVEMENT_SCALE"] },
+        "enforcePassFail": { "type": "boolean" },
+        "enableClassRank": { "type": "boolean" },
+        "remedialThresholdPercent": { "type": "number" },
+        "allowNegativeMarks": { "type": "boolean" },
+        "subjects": { "type": "array", "items": { "type": "object" } },
+        "gradeBands": { "type": "array", "items": { "type": "object" } },
+        "classPolicies": { "type": "object" },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "academicSession", "competencyScaleMode", "enforcePassFail", "enableClassRank", "remedialThresholdPercent", "subjects", "gradeBands", "createdAt", "updatedAt"]
+    },
+    "DakshataExam": {
+      "title": "DakshataExam",
+      "description": "Examination or Unit Test definition for Classes 1-8 with customizable maximum marks, passing marks, dates, deadlines, and lifecycle status.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "academicSession": { "type": "string" },
+        "examName": { "type": "string" },
+        "examType": { "type": "string", "enum": ["UNIT_TEST", "QUARTERLY", "HALF_YEARLY", "ANNUAL", "CUSTOM"] },
+        "unitTestNumber": { "type": "integer" },
+        "className": { "type": "string" },
+        "section": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "topicOrChapter": { "type": "string" },
+        "examDateDdMmYyyy": { "type": "string" },
+        "maxMarks": { "type": "number" },
+        "passingMarks": { "type": "number" },
+        "assessmentCategory": { "type": "string" },
+        "durationMinutes": { "type": "integer" },
+        "marksDeadlineDdMmYyyy": { "type": "string" },
+        "resultPublishDateDdMmYyyy": { "type": "string" },
+        "competenciesTested": { "type": "array", "items": { "type": "string" } },
+        "status": { "type": "string", "enum": ["DRAFT", "ACTIVE", "MARKS_ENTRY", "SUBMITTED", "UNDER_REVIEW", "APPROVED", "PUBLISHED", "LOCKED"] },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "academicSession", "examName", "examType", "className", "section", "subjectName", "maxMarks", "passingMarks", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "DakshataMarksSheet": {
+      "title": "DakshataMarksSheet",
+      "description": "Class-section-subject examination marks sheet with AB/EX/PENDING handling, Principal approval workflow, locking, and immutable audit history.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "academicSession": { "type": "string" },
+        "examId": { "type": "string" },
+        "examName": { "type": "string" },
+        "examType": { "type": "string" },
+        "className": { "type": "string" },
+        "section": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "maxMarks": { "type": "number" },
+        "passingMarks": { "type": "number" },
+        "status": { "type": "string", "enum": ["DRAFT", "SUBMITTED", "RETURNED", "APPROVED", "PUBLISHED", "LOCKED"] },
+        "submittedByUid": { "type": "string" },
+        "submittedByName": { "type": "string" },
+        "submittedAtMillis": { "type": "integer" },
+        "reviewedByUid": { "type": "string" },
+        "reviewedByName": { "type": "string" },
+        "reviewRemarks": { "type": "string" },
+        "lockedByUid": { "type": "string" },
+        "lockedAtMillis": { "type": "integer" },
+        "entries": { "type": "object" },
+        "auditHistory": { "type": "array", "items": { "type": "object" } },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "academicSession", "examId", "examName", "examType", "className", "section", "subjectName", "maxMarks", "passingMarks", "status", "entries", "auditHistory", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "DakshataCompetency": {
+      "title": "DakshataCompetency",
+      "description": "Custom or school-configured learning competency definition per Class 1-8 and Subject.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "className": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "category": { "type": "string" },
+        "titleEn": { "type": "string" },
+        "titleHi": { "type": "string" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "className", "subjectName", "titleEn", "active", "createdAt", "updatedAt"]
+    },
+    "DakshataCompetencyRecord": {
+      "title": "DakshataCompetencyRecord",
+      "description": "Student competency assessment record with 4-level proficiency rating, method, evidence/observation, and remarks.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "academicSession": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "className": { "type": "string" },
+        "section": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "competencyId": { "type": "string" },
+        "competencyTitle": { "type": "string" },
+        "assessmentDateDdMmYyyy": { "type": "string" },
+        "assessmentMethod": { "type": "string" },
+        "level": { "type": "integer" },
+        "remarks": { "type": "string" },
+        "evidenceNote": { "type": "string" },
+        "assessedByUid": { "type": "string" },
+        "assessedByName": { "type": "string" },
+        "assessedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "academicSession", "studentId", "studentName", "className", "section", "subjectName", "competencyId", "competencyTitle", "assessmentDateDdMmYyyy", "assessmentMethod", "level", "assessedByUid", "assessedAtMillis", "createdAt", "updatedAt"]
+    },
+    "DakshataRemedialPlan": {
+      "title": "DakshataRemedialPlan",
+      "description": "Remedial teaching assignment and reassessment improvement tracker for students needing academic or competency support.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "academicSession": { "type": "string" },
+        "studentId": { "type": "string" },
+        "studentName": { "type": "string" },
+        "className": { "type": "string" },
+        "section": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "triggerReason": { "type": "string" },
+        "activityType": { "type": "string" },
+        "activityDescription": { "type": "string" },
+        "assignedDateDdMmYyyy": { "type": "string" },
+        "teacherUid": { "type": "string" },
+        "teacherName": { "type": "string" },
+        "completionStatus": { "type": "string", "enum": ["ASSIGNED", "IN_PROGRESS", "COMPLETED"] },
+        "initialCompetencyLevel": { "type": "integer" },
+        "reassessmentCompetencyLevel": { "type": "integer" },
+        "reassessmentMarksPercent": { "type": "number" },
+        "improvementNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "academicSession", "studentId", "studentName", "className", "section", "subjectName", "activityType", "assignedDateDdMmYyyy", "teacherUid", "completionStatus", "createdAt", "updatedAt"]
+    },
+    "StaffRecord": {
+      "title": "StaffRecord",
+      "description": "Comprehensive Staff and Teacher directory record including HR, academic qualifications, teaching assignments, transport duty, and service metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "description": "Principal UID owning the school workspace." },
+        "employeeCode": { "type": "string", "description": "Unique human-readable employee/teacher code (e.g. TCH-1001, EMP-204)." },
+        "fullName": { "type": "string", "description": "Full name of teacher or staff member." },
+        "fatherOrSpouseName": { "type": "string", "description": "Father or spouse name." },
+        "gender": { "type": "string", "enum": ["MALE", "FEMALE", "OTHER"] },
+        "dateOfBirth": { "type": "string", "description": "Date of birth in DD-MM-YYYY format." },
+        "bloodGroup": { "type": "string" },
+        "socialCategory": { "type": "string", "enum": ["GEN", "OBC", "SC", "ST", "EWS"] },
+        "staffCategory": { "type": "string", "enum": ["TEACHING", "ADMINISTRATION", "TRANSPORT", "SUPPORT_STAFF"] },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR"] },
+        "designation": { "type": "string", "description": "Official post/designation (e.g., Primary Teacher, TGT Maths, Clerk, Driver)." },
+        "department": { "type": "string", "description": "Department or wing (e.g., Primary 1-5, Middle 6-8, Administration, Transport)." },
+        "qualification": { "type": "string", "description": "Educational and professional qualifications (e.g., M.A., B.Ed., D.El.Ed.)." },
+        "experienceYears": { "type": "integer", "description": "Total years of teaching/service experience (0-60)." },
+        "employmentType": { "type": "string", "enum": ["REGULAR", "GUEST_FACULTY", "CONTRACT", "PART_TIME"] },
+        "joiningDate": { "type": "string", "description": "Date of joining in DD-MM-YYYY format." },
+        "status": { "type": "string", "enum": ["ACTIVE", "ON_LEAVE", "TRANSFERRED", "RESIGNED", "RETIRED"] },
+        "isClassTeacher": { "type": "boolean" },
+        "assignedClass": { "type": "string" },
+        "assignedSection": { "type": "string" },
+        "assignedSubjects": { "type": "array", "items": { "type": "string" } },
+        "busRouteNo": { "type": "string" },
+        "mobileNumber": { "type": "string" },
+        "alternateMobile": { "type": "string" },
+        "email": { "type": "string" },
+        "address": { "type": "string" },
+        "teacherPortalCode": { "type": "string", "description": "Education Portal / Unique Teacher ID." },
+        "aadhaarLast4": { "type": "string", "description": "Optional last 4 digits of Aadhaar for reference." },
+        "samagraId": { "type": "string" },
+        "remarks": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "updatedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "employeeCode", "fullName", "staffCategory", "role", "designation", "employmentType", "status", "isClassTeacher", "experienceYears", "assignedSubjects", "updatedByUid", "updatedByName", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -743,6 +941,34 @@
     "/app_releases/{releaseId}": {
       "schema": { "$ref": "#/entities/AppRelease" },
       "description": "Latest published app version metadata read by all signed-in users to display in-app update banners and one-tap Play Store update links."
+    },
+    "/dakshata_exam_configs/{ownerId}": {
+      "schema": { "$ref": "#/entities/DakshataExamConfig" },
+      "description": "School-wide Class 1-8 subjects, grade scales, assessment policies, and remedial thresholds."
+    },
+    "/dakshata_exams/{examId}": {
+      "schema": { "$ref": "#/entities/DakshataExam" },
+      "description": "Unit tests, quarterly, half-yearly, annual, and custom examination definitions for Classes 1-8."
+    },
+    "/dakshata_marks_sheets/{sheetId}": {
+      "schema": { "$ref": "#/entities/DakshataMarksSheet" },
+      "description": "Examination marks sheets with Principal approval workflow, locking, and immutable audit history."
+    },
+    "/dakshata_competencies/{competencyId}": {
+      "schema": { "$ref": "#/entities/DakshataCompetency" },
+      "description": "Configured class-wise and subject-wise learning competencies for Dakshata tracking."
+    },
+    "/dakshata_competency_records/{recordId}": {
+      "schema": { "$ref": "#/entities/DakshataCompetencyRecord" },
+      "description": "Student-wise competency assessment logs with Level 1-4 proficiency, assessment method, and evidence."
+    },
+    "/dakshata_remedial_plans/{planId}": {
+      "schema": { "$ref": "#/entities/DakshataRemedialPlan" },
+      "description": "Remedial teaching plans, completion status, and post-remedial reassessment improvement tracking."
+    },
+    "/staff_records/{staffId}": {
+      "schema": { "$ref": "#/entities/StaffRecord" },
+      "description": "School Staff and Teacher master directory with HR, qualification, teaching assignment, transport duty, and bulk import support."
     }
   }
 }

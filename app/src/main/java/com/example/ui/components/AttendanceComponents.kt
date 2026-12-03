@@ -475,7 +475,12 @@ fun StudentAttendanceRow(
                 modifier = Modifier.weight(1f),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                StudentAvatar(name = student.name, photoBase64 = student.photoBase64, size = 44.dp)
+                StudentAvatar(
+                    name = student.name,
+                    photoBase64 = student.photoBase64,
+                    thumbnailBase64 = student.photoThumbnailBase64,
+                    size = 44.dp
+                )
                 Spacer(Modifier.width(10.dp))
                 Column(
                     modifier = Modifier.weight(1f),

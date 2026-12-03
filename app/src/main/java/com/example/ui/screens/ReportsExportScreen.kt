@@ -51,6 +51,7 @@ import com.example.data.model.MissingInfoScanReport
 import com.example.data.model.OverallAttendanceSummary
 import com.example.data.model.Student
 import com.example.ui.components.PermissionLockedBanner
+import com.example.ui.components.PrincipalPdfExportHubCard
 import com.example.ui.components.SectionHeader
 
 enum class ExportFormat(val label: String, val extension: String) {
@@ -60,8 +61,8 @@ enum class ExportFormat(val label: String, val extension: String) {
 }
 
 private enum class ReportsSectionTab(val label: String, val testTag: String) {
-    MISSING_INFO("अपूर्ण डेटा स्कैन", "reports_tab_missing_info"),
-    EXPORT_CENTER("डेटा एक्सपोर्ट", "reports_tab_exports")
+    EXPORT_CENTER("PDF व एक्सपोर्ट", "reports_tab_exports"),
+    MISSING_INFO("अपूर्ण डेटा स्कैन", "reports_tab_missing_info")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -74,14 +75,17 @@ fun ReportsExportScreen(
     permissions: EffectivePermissions,
     onScanMissingInfo: () -> Unit,
     onExportAttendancePdf: (saveToDevice: Boolean) -> Unit,
+    onExportWeeklyAttendancePdf: (saveToDevice: Boolean) -> Unit = {},
+    onExportIndividualStudentPdf: (student: Student, saveToDevice: Boolean) -> Unit = { _, _ -> },
     onExportStudents: (format: ExportFormat, title: String, slug: String, list: List<Student>, saveToDevice: Boolean) -> Unit,
     onEditStudent: (Student) -> Unit,
     onOpenPrintableAttendanceExport: () -> Unit = {},
     onOpenMonthlyAttendancePdfExport: () -> Unit = {},
     onOpenAppPresentation: () -> Unit = {},
+    onOpenDakshataExamSystem: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var activeTab by remember { mutableStateOf(ReportsSectionTab.MISSING_INFO) }
+    var activeTab by remember { mutableStateOf(ReportsSectionTab.EXPORT_CENTER) }
 
     Column(modifier = modifier.fillMaxSize()) {
         // Top Segmented Switcher between Missing Info Scanner & Export Center
@@ -148,9 +152,12 @@ fun ReportsExportScreen(
                     attendanceSummary = attendanceSummary,
                     permissions = permissions,
                     onExportAttendancePdf = onExportAttendancePdf,
+                    onExportWeeklyAttendancePdf = onExportWeeklyAttendancePdf,
+                    onExportIndividualStudentPdf = onExportIndividualStudentPdf,
                     onOpenPrintableAttendanceExport = onOpenPrintableAttendanceExport,
                     onOpenMonthlyAttendancePdfExport = onOpenMonthlyAttendancePdfExport,
                     onOpenAppPresentation = onOpenAppPresentation,
+                    onOpenDakshataExamSystem = onOpenDakshataExamSystem,
                     onExportStudents = onExportStudents,
                     modifier = Modifier.weight(1f)
                 )
@@ -165,9 +172,12 @@ private fun ExportCenterContent(
     attendanceSummary: OverallAttendanceSummary,
     permissions: EffectivePermissions,
     onExportAttendancePdf: (saveToDevice: Boolean) -> Unit,
+    onExportWeeklyAttendancePdf: (saveToDevice: Boolean) -> Unit,
+    onExportIndividualStudentPdf: (student: Student, saveToDevice: Boolean) -> Unit,
     onOpenPrintableAttendanceExport: () -> Unit,
     onOpenMonthlyAttendancePdfExport: () -> Unit,
     onOpenAppPresentation: () -> Unit,
+    onOpenDakshataExamSystem: () -> Unit,
     onExportStudents: (format: ExportFormat, title: String, slug: String, list: List<Student>, saveToDevice: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -180,6 +190,22 @@ private fun ExportCenterContent(
             item {
                 PermissionLockedBanner("प्रिंसिपल द्वारा शिक्षकों के लिए रिपोर्ट डाउनलोड/एक्सपोर्ट बंद किया गया है।")
             }
+        }
+
+        // Principal PDF Export & External Sharing Hub (Daily, Weekly, Monthly Attendance + Class & Individual Student PDFs)
+        item {
+            PrincipalPdfExportHubCard(
+                students = students,
+                attendanceSummary = attendanceSummary,
+                canExportReports = permissions.canExportReports,
+                onExportDailyAttendancePdf = onExportAttendancePdf,
+                onExportWeeklyAttendancePdf = onExportWeeklyAttendancePdf,
+                onOpenMonthlyAttendancePdfExport = onOpenMonthlyAttendancePdfExport,
+                onExportStudentRosterPdf = { title, slug, list, saveToDevice ->
+                    onExportStudents(ExportFormat.PDF, title, slug, list, saveToDevice)
+                },
+                onExportIndividualStudentPdf = onExportIndividualStudentPdf
+            )
         }
 
         // 0. Monthly Attendance Register PDF Export (Full Month 1-31 Calendar Matrix)
@@ -242,6 +268,38 @@ private fun ExportCenterContent(
                         Icon(Icons.Default.Slideshow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("PPT स्लाइड डेक देखें / .pptx डाउनलोड करें")
+                    }
+                }
+            }
+        }
+
+        // 0.75 Dakshata Tracker, Student Marksheets (A4 PDF) & Class Exam Reports (Classes 1–8)
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SectionHeader(
+                        title = "दक्षता ट्रैकर, अंकसूची PDF एवं परीक्षा रिपोर्ट (Classes 1–8)",
+                        subtitle = "व्यक्तिगत A4 अंकसूची (हिन्दी/English/द्विभाषी), कक्षा परिणाम संकलन PDF/Excel एवं स्कूल समेकित दक्षता रिपोर्ट"
+                    )
+                    Button(
+                        onClick = onOpenDakshataExamSystem,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("reports_open_dakshata_btn")
+                    ) {
+                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("दक्षता एवं अंकसूची केंद्र खोलें")
                     }
                 }
             }
@@ -379,6 +437,20 @@ private fun ExportCenterContent(
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Excel सेव", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onExportStudents(ExportFormat.PDF, "संपूर्ण विद्यार्थी डेटाबेस", "All_Students", students, true)
+                            },
+                            enabled = permissions.canExportReports && students.isNotEmpty(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("save_all_pdf")
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("PDF सेव", style = MaterialTheme.typography.labelSmall)
                         }
                         OutlinedButton(
                             onClick = {

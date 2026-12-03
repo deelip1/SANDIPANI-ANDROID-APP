@@ -144,7 +144,17 @@ class FirebaseAuthRoleServiceTest {
             classTeacherClass = "6",
             classTeacherSection = "c"
         )
-        assertEquals(listOf("7_B", "6_C", "8_A", "8_B", "9_A", "9_B"), keys)
+        // Explicit keys + Class Teacher must NOT expand Cartesian product 8/9 x A/B (prevents cross-class leakage)
+        assertEquals(listOf("7_B", "6_C"), keys)
+
+        val singleClassMultiSection = FirebaseAuthRoleService.buildClassSectionKeys(
+            explicitKeys = emptyList(),
+            assignedClasses = listOf("8"),
+            assignedSections = listOf("a", "b"),
+            classTeacherClass = "",
+            classTeacherSection = ""
+        )
+        assertEquals(listOf("8_A", "8_B"), singleClassMultiSection)
 
         val busSpec = RoleAssignmentSpec(
             role = StaffRole.BUS_INCHARGE,

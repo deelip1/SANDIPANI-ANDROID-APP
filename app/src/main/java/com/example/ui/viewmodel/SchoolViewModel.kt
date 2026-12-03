@@ -9,6 +9,7 @@ import com.example.auth.PendingPortalCredentials
 import com.example.data.model.AppReleaseInfo
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceStatus
+import com.example.data.model.AuditLogAction
 import com.example.data.model.BusBoardingStatus
 import com.example.data.model.BusLiveLocation
 import com.example.data.model.BusRoute
@@ -29,11 +30,15 @@ import com.example.data.model.StudentDocument
 import com.example.data.model.TransportAttendanceRecord
 import com.example.data.model.WorkspaceAccessState
 import com.example.data.repository.FirestoreStudentRepository
+import com.example.data.repository.OfflineSchoolCacheRepository
 import com.example.data.repository.PrincipalAttendanceAggregator
 import com.example.data.repository.SchoolRepository
 import com.example.data.repository.StudentMissingInfoScanner
 import com.example.util.BirthdayCelebrant
 import com.example.util.BirthdayHelper
+import com.example.util.isLikelyOfflineError
+import com.example.util.mergeCloudAndPendingOfflineStudents
+import com.example.util.newOfflineStudentId
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -73,7 +78,10 @@ class SchoolViewModel(
     private val repository: SchoolRepository,
     val currentUserId: String,
     private val initialPortal: LoginPortalChoice = LoginPortalChoice.ADMIN_PRINCIPAL,
-    private val initialCredentials: PendingPortalCredentials? = null
+    private val initialCredentials: PendingPortalCredentials? = null,
+    private val offlineCacheRepository: OfflineSchoolCacheRepository? = null,
+    private val isOnlineProvider: () -> Boolean = { true },
+    private val onOfflineSavedNotify: (String) -> Unit = {}
 ) : ViewModel() {
 
     private val _selectedDateIso = MutableStateFlow(todayIso())
@@ -135,6 +143,10 @@ class SchoolViewModel(
     val isScanningMissingInfo: StateFlow<Boolean> = _isScanningMissingInfo.asStateFlow()
 
     private val _lastFirestoreScanReport = MutableStateFlow<MissingInfoScanReport?>(null)
+
+    private val _lastStudentVerificationReport = MutableStateFlow<com.example.util.StudentVerificationReport?>(null)
+    val lastStudentVerificationReport: StateFlow<com.example.util.StudentVerificationReport?> =
+        _lastStudentVerificationReport.asStateFlow()
 
     private val _dismissedUpdateVersionCode = MutableStateFlow<Int?>(null)
     val dismissedUpdateVersionCode: StateFlow<Int?> = _dismissedUpdateVersionCode.asStateFlow()
@@ -203,6 +215,7 @@ class SchoolViewModel(
                         }
 
                         is WorkspaceAccessState.NeedsSelfRegistration,
+                        is WorkspaceAccessState.NeedsImportedTeacherActivation,
                         is WorkspaceAccessState.PendingApproval,
                         is WorkspaceAccessState.Rejected,
                         is WorkspaceAccessState.Inactive,
@@ -219,6 +232,36 @@ class SchoolViewModel(
             }
             _workspaceReady.value = true
             _isBusy.value = false
+        }
+    }
+
+    /**
+     * Completes first-time Google Auth account activation for an imported teacher without
+     * showing a registration form or creating any duplicate teacher record.
+     */
+    fun activateImportedTeacherAccount(
+        activation: WorkspaceAccessState.NeedsImportedTeacherActivation,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.activateImportedTeacherAccount(activation)
+            _isBusy.value = false
+            res.onSuccess { approved ->
+                _workspaceAccessState.value = approved
+                _centralSchoolOwnerId.value = approved.centralOwnerId
+                _initializedProfile.value = approved.profile
+                applyLoginPortalChoiceInternal(
+                    authoritativeRole = approved.role,
+                    portal = initialPortal
+                )
+                _statusMessage.value = "खाता सफलतापूर्वक सक्रिय हुआ: ${approved.profile.displayName} (${approved.role.hindiLabel})"
+                onResult(true, "Account activated successfully")
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "खाता सक्रिय करने में त्रुटि।"
+                _statusMessage.value = msg
+                onResult(false, msg)
+            }
         }
     }
 
@@ -281,16 +324,56 @@ class SchoolViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    /**
+     * Database-level student query scope:
+     * - `null` = unrestricted school-wide query (Principal / Super Admin / Admin / Transport Crew)
+     * - Non-null `List<ClassSectionKey>` = strict teacher/read-only Firestore query scoped ONLY
+     *   to authorized class-sections (zero reads if empty).
+     */
+    private val _studentQueryScope = MutableStateFlow<List<com.example.util.ClassSectionKey>?>(null)
+
+    fun bindStudentQueryScope(scope: List<com.example.util.ClassSectionKey>?) {
+        val normalized = scope?.distinct()
+        if (_studentQueryScope.value != normalized) {
+            _studentQueryScope.value = normalized
+        }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val studentsState: StateFlow<UiState<List<Student>>> =
-        _centralSchoolOwnerId
-            .flatMapLatest { ownerId ->
+        combine(_centralSchoolOwnerId, _studentQueryScope) { ownerId, scope -> ownerId to scope }
+            .flatMapLatest { (ownerId, scope) ->
                 if (ownerId.isNullOrBlank()) {
                     flowOf<UiState<List<Student>>>(UiState.Success(emptyList()))
                 } else {
-                    repository.observeStudentsForSchool(currentUserId, ownerId)
-                        .map<List<Student>, UiState<List<Student>>> { UiState.Success(it) }
-                        .catch { emit(handleStreamError("students", it)) }
+                    val cloudFlow = if (scope == null) {
+                        repository.observeStudentsForSchool(currentUserId, ownerId)
+                    } else {
+                        repository.observeStudentsForClassSections(currentUserId, ownerId, scope)
+                    }
+                    val cacheRepo = offlineCacheRepository
+                    if (cacheRepo == null) {
+                        cloudFlow
+                            .map<List<Student>, UiState<List<Student>>> { UiState.Success(it) }
+                            .catch { emit(handleStreamError("students", it)) }
+                    } else {
+                        combine(
+                            cloudFlow.catch { emit(emptyList()) },
+                            cacheRepo.allStudents.catch { emit(emptyList()) },
+                            cacheRepo.pendingSyncStudents.catch { emit(emptyList()) }
+                        ) { cloudList, cachedAll, pendingLocal ->
+                            val scopedCache = if (scope == null) cachedAll else {
+                                val allowed = scope.toSet()
+                                cachedAll.filter { com.example.util.ClassSectionKey(it.className, it.section) in allowed }
+                            }
+                            val scopedPending = if (scope == null) pendingLocal else {
+                                val allowed = scope.toSet()
+                                pendingLocal.filter { com.example.util.ClassSectionKey(it.className, it.section) in allowed }
+                            }
+                            val base = if (cloudList.isNotEmpty() || isOnlineProvider()) cloudList else scopedCache
+                            UiState.Success(mergeCloudAndPendingOfflineStudents(base, scopedPending)) as UiState<List<Student>>
+                        }.catch { emit(handleStreamError("students", it)) }
+                    }
                 }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
@@ -670,13 +753,48 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data
                 ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
             _isBusy.value = true
-            val res = repository.createStudent(student, settings.ownerId, settings.authorizedUids)
-            res.onSuccess { newId ->
+
+            val cacheRepo = offlineCacheRepository
+            if (cacheRepo != null && !isOnlineProvider()) {
+                val offlineStudent = student.copy(
+                    id = newOfflineStudentId(),
+                    ownerId = settings.ownerId,
+                    authorizedUids = (settings.authorizedUids + settings.ownerId + currentUserId).distinct()
+                )
+                cacheRepo.upsertStudentLocally(offlineStudent, syncPending = true)
+                _isBusy.value = false
+                _statusMessage.value =
+                    "आप ऑफ़लाइन हैं — विद्यार्थी '${student.name}' लोकल सेव हुआ। ऑनलाइन आते ही ऑटो-सिंक और नोटिफिकेशन मिलेगा।"
+                onOfflineSavedNotify("विद्यार्थी '${student.name}'")
+                onComplete(true)
+                return@launch
+            }
+
+            val res = withTimeoutOrNull(12_000L) {
+                repository.createStudent(student, settings.ownerId, settings.authorizedUids)
+            }
+            if (res == null && cacheRepo != null) {
+                val offlineStudent = student.copy(
+                    id = newOfflineStudentId(),
+                    ownerId = settings.ownerId,
+                    authorizedUids = (settings.authorizedUids + settings.ownerId + currentUserId).distinct()
+                )
+                cacheRepo.upsertStudentLocally(offlineStudent, syncPending = true)
+                _isBusy.value = false
+                _statusMessage.value =
+                    "नेटवर्क अनुपलब्ध — विद्यार्थी '${student.name}' लोकल सेव किया गया। ऑनलाइन आते ही ऑटो-सिंक होगा।"
+                onOfflineSavedNotify("विद्यार्थी '${student.name}'")
+                onComplete(true)
+                return@launch
+            }
+            val effectiveRes = res ?: Result.failure(IllegalStateException("नेटवर्क टाइमआउट"))
+            effectiveRes.onSuccess { newId ->
                 val createdStudent = student.copy(
                     id = newId,
                     ownerId = settings.ownerId,
                     authorizedUids = (settings.authorizedUids + settings.ownerId + currentUserId).distinct()
                 )
+                cacheRepo?.upsertStudentLocally(createdStudent, syncPending = false)
                 var docFailures = 0
                 if (perms.canUploadDocuments) {
                     pendingDocuments.forEach { doc ->
@@ -707,9 +825,23 @@ class SchoolViewModel(
                 }
                 onComplete(true)
             }.onFailure { err ->
-                _isBusy.value = false
-                _statusMessage.value = "त्रुटि: ${err.localizedMessage ?: "विद्यार्थी सेव नहीं हो सका"}"
-                onComplete(false)
+                if (cacheRepo != null && isLikelyOfflineError(err)) {
+                    val offlineStudent = student.copy(
+                        id = newOfflineStudentId(),
+                        ownerId = settings.ownerId,
+                        authorizedUids = (settings.authorizedUids + settings.ownerId + currentUserId).distinct()
+                    )
+                    cacheRepo.upsertStudentLocally(offlineStudent, syncPending = true)
+                    _isBusy.value = false
+                    _statusMessage.value =
+                        "ऑफ़लाइन लोकल सेव: विद्यार्थी '${student.name}' सुरक्षित सेव है। इंटरनेट आते ही ऑटो-सिंक होगा।"
+                    onOfflineSavedNotify("विद्यार्थी '${student.name}'")
+                    onComplete(true)
+                } else {
+                    _isBusy.value = false
+                    _statusMessage.value = "त्रुटि: ${err.localizedMessage ?: "विद्यार्थी सेव नहीं हो सका"}"
+                    onComplete(false)
+                }
             }
         }
     }
@@ -759,8 +891,34 @@ class SchoolViewModel(
             }
             val roleOverride = _previewRoleOverride.value
             _isBusy.value = true
-            val res = repository.updateStudent(existing, updated, roleOverride)
-            res.onSuccess {
+
+            val cacheRepo = offlineCacheRepository
+            val mergedUpdated = updated.copy(id = existing.id, ownerId = existing.ownerId)
+            if (cacheRepo != null && !isOnlineProvider()) {
+                cacheRepo.upsertStudentLocally(mergedUpdated, syncPending = true)
+                _isBusy.value = false
+                _statusMessage.value =
+                    "आप ऑफ़लाइन हैं — '${mergedUpdated.name}' का अपडेट लोकल सेव किया गया। ऑनलाइन आते ही ऑटो-सिंक होगा।"
+                onOfflineSavedNotify("विद्यार्थी '${mergedUpdated.name}' अपडेट")
+                onComplete(true)
+                return@launch
+            }
+
+            val res = withTimeoutOrNull(12_000L) {
+                repository.updateStudent(existing, updated, roleOverride)
+            }
+            if (res == null && cacheRepo != null) {
+                cacheRepo.upsertStudentLocally(mergedUpdated, syncPending = true)
+                _isBusy.value = false
+                _statusMessage.value =
+                    "नेटवर्क अनुपलब्ध — '${mergedUpdated.name}' का अपडेट लोकल सेव हुआ। इंटरनेट आते ही ऑटो-सिंक होगा।"
+                onOfflineSavedNotify("विद्यार्थी '${mergedUpdated.name}' अपडेट")
+                onComplete(true)
+                return@launch
+            }
+            val effectiveRes = res ?: Result.failure(IllegalStateException("नेटवर्क टाइमआउट"))
+            effectiveRes.onSuccess {
+                cacheRepo?.upsertStudentLocally(mergedUpdated, syncPending = false)
                 var docFailures = 0
                 val currentPerms = effectivePermissions.value
                 if (currentPerms.canUploadDocuments) {
@@ -792,11 +950,475 @@ class SchoolViewModel(
                 }
                 onComplete(true)
             }.onFailure { err ->
+                if (cacheRepo != null && isLikelyOfflineError(err)) {
+                    cacheRepo.upsertStudentLocally(mergedUpdated, syncPending = true)
+                    _isBusy.value = false
+                    _statusMessage.value =
+                        "ऑफ़लाइन लोकल सेव: '${mergedUpdated.name}' का अपडेट सेव है। ऑनलाइन आते ही ऑटो-सिंक होगा।"
+                    onOfflineSavedNotify("विद्यार्थी '${mergedUpdated.name}' अपडेट")
+                    onComplete(true)
+                } else {
+                    _isBusy.value = false
+                    _statusMessage.value = "अपडेट विफल: ${err.localizedMessage ?: "विद्यार्थी एडिट करने की अनुमति नहीं है"}"
+                    onComplete(false)
+                }
+            }
+        }
+    }
+
+    /**
+     * Safely reconciles existing students against the original uploaded student file:
+     * 1. Creates a recoverable local backup snapshot before modifying any records.
+     * 2. Matches students by unique ID / Scholar No / Samagra / PEN / Aadhaar (and unambiguous
+     *    Name+Father+DOB/Class), flagging ambiguous rows for manual admin review.
+     * 3. Updates existing records IN-PLACE preserving Firestore student IDs (so Attendance,
+     *    Dakshata & Exam links remain intact) and never overwrites non-blank fields with blanks.
+     * 4. Auto-creates missing class-specific sections (such as Class 6-E, Class 7-E) in `school_settings`.
+     * 5. Records an immutable audit trail entry and exposes a full Class 1–8 Verification Report.
+     */
+    fun reconcileStudentsFromImport(
+        context: android.content.Context,
+        importedStudents: List<Student>,
+        sourceFileName: String,
+        attendanceRecords: List<AttendanceRecord> = emptyList(),
+        dakshataMarksSheets: List<com.example.data.model.DakshataMarksSheet> = emptyList(),
+        dakshataCompetencyRecords: List<com.example.data.model.DakshataCompetencyRecord> = emptyList(),
+        dakshataRemedialPlans: List<com.example.data.model.DakshataRemedialPlan> = emptyList(),
+        onComplete: (com.example.util.StudentVerificationReport?) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.actingAsPrincipal && !perms.canEditAnyStudentField) {
+                _statusMessage.value = "विद्यार्थी डेटा सुधार व मिलान केवल प्राचार्य / एडमिन द्वारा किया जा सकता है।"
+                onComplete(null)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            val existingStudents = (studentsState.value as? UiState.Success)?.data.orEmpty()
+
+            _isBusy.value = true
+
+            // Step 1: Create recoverable backup snapshot before bulk reconciliation
+            val snapshotMeta = com.example.util.StudentBackupSnapshotStore.createSnapshot(
+                context = context,
+                students = existingStudents,
+                sourceLabel = "Pre-reconcile ($sourceFileName)"
+            ).getOrNull()
+
+            // Step 2: Compute deterministic reconciliation plan & verification report
+            val plan = com.example.util.StudentReconciliationEngine.reconcile(
+                existingStudents = existingStudents,
+                importedStudents = importedStudents,
+                existingClassSectionsMap = settings.classSectionsMap,
+                sourceFileName = sourceFileName
+            )
+
+            // Step 3: Apply in-place updates & genuinely new additions to Firestore
+            val batchRes = repository.reconcileStudentsBatch(
+                updates = plan.updatesToApply,
+                additions = plan.newStudentsToAdd,
+                ownerId = settings.ownerId,
+                authorizedUids = settings.authorizedUids,
+                effectiveRoleOverride = _previewRoleOverride.value
+            )
+
+            if (batchRes.isFailure) {
                 _isBusy.value = false
-                _statusMessage.value = "अपडेट विफल: ${err.localizedMessage ?: "विद्यार्थी एडिट करने की अनुमति नहीं है"}"
+                _statusMessage.value = "सुधार लागू करने में त्रुटि: ${batchRes.exceptionOrNull()?.localizedMessage ?: "अज्ञात त्रुटि"}"
+                onComplete(null)
+                return@launch
+            }
+
+            // Step 4: Auto-create missing class-specific sections in school_settings
+            repository.saveClassSectionsMap(
+                ownerId = settings.ownerId,
+                classSectionsMap = plan.discoveredClassSections,
+                customSections = settings.effectiveSections
+            )
+
+            // Step 5: Enrich verification report with preserved Attendance & Exam Marks link counts
+            val (updatedApplied, addedApplied) = batchRes.getOrDefault(0 to 0)
+            val enrichedReport = com.example.util.StudentSectionEAnalyzer.enrichReportWithDataIntegrityCounts(
+                report = plan.report,
+                updatedStudentIds = plan.updatesToApply.map { it.first.id },
+                attendanceRecords = attendanceRecords,
+                dakshataMarksSheets = dakshataMarksSheets,
+                dakshataCompetencyRecords = dakshataCompetencyRecords,
+                dakshataRemedialPlans = dakshataRemedialPlans
+            )
+
+            // Step 6: Write immutable audit log entry
+            val secESummary = enrichedReport.sectionEVerification
+            val auditDetails = buildString {
+                append("Source: $sourceFileName | Updated: $updatedApplied (Class/Section fixed: ${enrichedReport.classOrSectionCorrectedCount}) | ")
+                append("Added: $addedApplied | Duplicates skipped: ${enrichedReport.duplicateRecordsDetectedCount} | ")
+                append("Manual review: ${enrichedReport.manualReviewRequiredCount} | ")
+                append("Section E total: ${secESummary.totalAssignedToSectionE} (corrected into E: ${secESummary.totalCorrectedToSectionE}) | ")
+                append("Preserved IDs: ${enrichedReport.preservedStudentIdsCount}, Attendance links: ${enrichedReport.preservedAttendanceLinksCount}, Exam marks links: ${enrichedReport.preservedExamMarksLinksCount}")
+                if (snapshotMeta != null) append(" | Backup: ${snapshotMeta.fileName}")
+            }
+            repository.writeAuditEntry(
+                ownerId = settings.ownerId,
+                action = AuditLogAction.STUDENT_RECONCILIATION,
+                actorRole = effectiveRole.value,
+                targetUid = settings.ownerId,
+                targetName = sourceFileName.take(120),
+                details = auditDetails
+            )
+
+            val finalReport = enrichedReport.copy(
+                backupSnapshotFileName = snapshotMeta?.fileName.orEmpty(),
+                studentsCorrectedCount = updatedApplied,
+                studentsNewlyAddedCount = addedApplied
+            )
+            _lastStudentVerificationReport.value = finalReport
+            _isBusy.value = false
+            _statusMessage.value =
+                "विद्यार्थी मिलान पूर्ण: $updatedApplied सुधारे गए (${finalReport.classOrSectionCorrectedCount} कक्षा/सेक्शन सही), $addedApplied नए जुड़े, ${finalReport.duplicateRecordsDetectedCount} डुप्लिकेट रोके गए।"
+            onComplete(finalReport)
+        }
+    }
+
+    /**
+     * Safely applies direct live-database Section E corrections across Classes 1–8:
+     * 1. Creates a recoverable local backup snapshot before modifying any student.
+     * 2. Updates only the `section` field IN-PLACE preserving Firestore `student.id` and every
+     *    linked Attendance, Exam Marks, Competency, and Remedial record.
+     * 3. Auto-creates missing class-specific sections (e.g., Class 6-E, Class 7-E) in `school_settings`.
+     * 4. Logs an immutable audit entry and emits a complete Class 1–8 Verification Report.
+     */
+    fun applyDirectSectionCorrections(
+        context: android.content.Context,
+        targetSectionByStudentId: Map<String, String>,
+        attendanceRecords: List<AttendanceRecord> = emptyList(),
+        dakshataMarksSheets: List<com.example.data.model.DakshataMarksSheet> = emptyList(),
+        dakshataCompetencyRecords: List<com.example.data.model.DakshataCompetencyRecord> = emptyList(),
+        dakshataRemedialPlans: List<com.example.data.model.DakshataRemedialPlan> = emptyList(),
+        sourceLabel: String = "Live DB Section E Audit (Classes 1–8)",
+        onComplete: (com.example.util.StudentVerificationReport?) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.actingAsPrincipal && !perms.canEditAnyStudentField) {
+                _statusMessage.value = "सेक्शन सुधार केवल प्राचार्य / एडमिन द्वारा किया जा सकता है।"
+                onComplete(null)
+                return@launch
+            }
+            if (targetSectionByStudentId.isEmpty()) {
+                _statusMessage.value = "सुधार के लिए कम से कम एक विद्यार्थी चुनें।"
+                onComplete(null)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            val existingStudents = (studentsState.value as? UiState.Success)?.data.orEmpty()
+
+            _isBusy.value = true
+
+            val snapshotMeta = com.example.util.StudentBackupSnapshotStore.createSnapshot(
+                context = context,
+                students = existingStudents,
+                sourceLabel = "Pre-Section-E-Audit ($sourceLabel)"
+            ).getOrNull()
+
+            val plan = com.example.util.StudentSectionEAnalyzer.buildDirectCorrectionPlan(
+                allStudents = existingStudents,
+                targetSectionByStudentId = targetSectionByStudentId,
+                existingClassSectionsMap = settings.classSectionsMap,
+                attendanceRecords = attendanceRecords,
+                dakshataMarksSheets = dakshataMarksSheets,
+                dakshataCompetencyRecords = dakshataCompetencyRecords,
+                dakshataRemedialPlans = dakshataRemedialPlans,
+                sourceLabel = sourceLabel
+            )
+
+            if (plan.updatesToApply.isEmpty()) {
+                _isBusy.value = false
+                _statusMessage.value = "चयनित विद्यार्थी पहले से ही सही सेक्शन में हैं — कोई परिवर्तन आवश्यक नहीं।"
+                onComplete(plan.report)
+                return@launch
+            }
+
+            val batchRes = repository.reconcileStudentsBatch(
+                updates = plan.updatesToApply,
+                additions = emptyList(),
+                ownerId = settings.ownerId,
+                authorizedUids = settings.authorizedUids,
+                effectiveRoleOverride = _previewRoleOverride.value
+            )
+
+            if (batchRes.isFailure) {
+                _isBusy.value = false
+                _statusMessage.value = "Section E सुधार विफल: ${batchRes.exceptionOrNull()?.localizedMessage ?: "अज्ञात त्रुटि"}"
+                onComplete(null)
+                return@launch
+            }
+
+            repository.saveClassSectionsMap(
+                ownerId = settings.ownerId,
+                classSectionsMap = plan.discoveredClassSections,
+                customSections = settings.effectiveSections
+            )
+
+            val (updatedApplied, _) = batchRes.getOrDefault(0 to 0)
+            val secE = plan.report.sectionEVerification
+            val auditDetails = buildString {
+                append("Live Section E Fix | Corrected: $updatedApplied students in-place | ")
+                append("Section E Total (1-8): ${secE.totalAssignedToSectionE} (+${secE.totalCorrectedToSectionE} moved to E) | ")
+                append("Preserved IDs: ${plan.report.preservedStudentIdsCount}, Attendance links: ${plan.report.preservedAttendanceLinksCount}, Exam marks links: ${plan.report.preservedExamMarksLinksCount}")
+                if (snapshotMeta != null) append(" | Backup: ${snapshotMeta.fileName}")
+            }
+            repository.writeAuditEntry(
+                ownerId = settings.ownerId,
+                action = AuditLogAction.STUDENT_RECONCILIATION,
+                actorRole = effectiveRole.value,
+                targetUid = settings.ownerId,
+                targetName = sourceLabel.take(120),
+                details = auditDetails
+            )
+
+            val finalReport = plan.report.copy(
+                backupSnapshotFileName = snapshotMeta?.fileName.orEmpty(),
+                studentsCorrectedCount = updatedApplied,
+                classOrSectionCorrectedCount = updatedApplied,
+                preservedStudentIdsCount = updatedApplied
+            )
+            _lastStudentVerificationReport.value = finalReport
+            _isBusy.value = false
+            _statusMessage.value =
+                "Section E सुधार पूर्ण: $updatedApplied विद्यार्थी सुरक्षित रूप से अपडेट हुए (0 ID बदली, ${finalReport.preservedAttendanceLinksCount} उपस्थिति व ${finalReport.preservedExamMarksLinksCount} परीक्षा अंक सुरक्षित)।"
+            onComplete(finalReport)
+        }
+    }
+
+    /**
+     * Moves bulk-selected students from their current class/section to [targetClassName] & [targetSection]:
+     * 1. Creates a recoverable local backup snapshot before modifying any records.
+     * 2. Updates `className` and `section` IN-PLACE preserving exact `student.id`, attendance,
+     *    exam marks, competency, and remedial records.
+     * 3. Auto-registers `(targetClassName, targetSection)` in `school_settings.classSectionsMap`.
+     * 4. Logs an immutable audit entry and emits a verification report.
+     */
+    fun bulkMoveStudentsToClassSection(
+        context: android.content.Context,
+        studentIds: Set<String>,
+        targetClassName: String,
+        targetSection: String,
+        attendanceRecords: List<AttendanceRecord> = emptyList(),
+        dakshataMarksSheets: List<com.example.data.model.DakshataMarksSheet> = emptyList(),
+        dakshataCompetencyRecords: List<com.example.data.model.DakshataCompetencyRecord> = emptyList(),
+        dakshataRemedialPlans: List<com.example.data.model.DakshataRemedialPlan> = emptyList(),
+        onComplete: (com.example.util.StudentVerificationReport?) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.actingAsPrincipal && !perms.canEditAnyStudentField) {
+                _statusMessage.value = "बल्क विद्यार्थी ट्रांसफर केवल प्राचार्य / एडमिन द्वारा किया जा सकता है।"
+                onComplete(null)
+                return@launch
+            }
+            val cleanClass = targetClassName.trim()
+            val cleanSection = targetSection.trim().ifBlank { "A" }.uppercase()
+            if (studentIds.isEmpty() || cleanClass.isBlank()) {
+                _statusMessage.value = "कृपया स्थानांतरण हेतु कम से कम एक विद्यार्थी तथा लक्ष्य कक्षा/सेक्शन चुनें।"
+                onComplete(null)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            val existingStudents = (studentsState.value as? UiState.Success)?.data.orEmpty()
+
+            _isBusy.value = true
+
+            val snapshotMeta = com.example.util.StudentBackupSnapshotStore.createSnapshot(
+                context = context,
+                students = existingStudents,
+                sourceLabel = "Pre-BulkMove-to-$cleanClass-$cleanSection"
+            ).getOrNull()
+
+            val plan = com.example.util.StudentSectionEAnalyzer.buildBulkClassSectionMovePlan(
+                allStudents = existingStudents,
+                selectedStudentIds = studentIds,
+                targetClassName = cleanClass,
+                targetSection = cleanSection,
+                existingClassSectionsMap = settings.classSectionsMap,
+                attendanceRecords = attendanceRecords,
+                dakshataMarksSheets = dakshataMarksSheets,
+                dakshataCompetencyRecords = dakshataCompetencyRecords,
+                dakshataRemedialPlans = dakshataRemedialPlans
+            )
+
+            if (plan.updatesToApply.isEmpty()) {
+                _isBusy.value = false
+                _statusMessage.value = "चयनित विद्यार्थी पहले से ही कक्षा $cleanClass-$cleanSection में हैं।"
+                onComplete(plan.report)
+                return@launch
+            }
+
+            val batchRes = repository.reconcileStudentsBatch(
+                updates = plan.updatesToApply,
+                additions = emptyList(),
+                ownerId = settings.ownerId,
+                authorizedUids = settings.authorizedUids,
+                effectiveRoleOverride = _previewRoleOverride.value
+            )
+
+            if (batchRes.isFailure) {
+                _isBusy.value = false
+                _statusMessage.value = "बल्क मूव विफल: ${batchRes.exceptionOrNull()?.localizedMessage ?: "अज्ञात त्रुटि"}"
+                onComplete(null)
+                return@launch
+            }
+
+            repository.saveClassSectionsMap(
+                ownerId = settings.ownerId,
+                classSectionsMap = plan.discoveredClassSections,
+                customSections = settings.effectiveSections
+            )
+
+            val (movedCount, _) = batchRes.getOrDefault(0 to 0)
+            val auditDetails = buildString {
+                append("Bulk Student Move -> Class $cleanClass-$cleanSection | Moved: $movedCount students in-place | ")
+                append("Preserved IDs: $movedCount, Attendance links: ${plan.report.preservedAttendanceLinksCount}, Exam marks links: ${plan.report.preservedExamMarksLinksCount}")
+                if (snapshotMeta != null) append(" | Backup: ${snapshotMeta.fileName}")
+            }
+            repository.writeAuditEntry(
+                ownerId = settings.ownerId,
+                action = AuditLogAction.STUDENT_RECONCILIATION,
+                actorRole = effectiveRole.value,
+                targetUid = settings.ownerId,
+                targetName = "Bulk Move -> Class $cleanClass-$cleanSection",
+                details = auditDetails
+            )
+
+            val finalReport = plan.report.copy(
+                backupSnapshotFileName = snapshotMeta?.fileName.orEmpty(),
+                studentsCorrectedCount = movedCount,
+                classOrSectionCorrectedCount = movedCount,
+                preservedStudentIdsCount = movedCount
+            )
+            _lastStudentVerificationReport.value = finalReport
+            _isBusy.value = false
+            _statusMessage.value =
+                "बल्क मूव पूर्ण: $movedCount विद्यार्थी कक्षा $cleanClass-$cleanSection में सुरक्षित ट्रांसफर हुए (सभी ID, उपस्थिति व परीक्षा अंक सुरक्षित)।"
+            onComplete(finalReport)
+        }
+    }
+
+    /**
+     * Restores matched existing students from a previously captured backup snapshot file
+     * without deleting any records.
+     */
+    fun restoreStudentsFromBackup(
+        context: android.content.Context,
+        snapshotFileName: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            if (!effectivePermissions.value.actingAsPrincipal) {
+                _statusMessage.value = "बैकअप रीस्टोर केवल प्राचार्य / एडमिन कर सकते हैं।"
+                onComplete(false)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            val currentStudents = (studentsState.value as? UiState.Success)?.data.orEmpty()
+            val backupRes = com.example.util.StudentBackupSnapshotStore.readSnapshotStudents(context, snapshotFileName)
+            if (backupRes.isFailure) {
+                _statusMessage.value = backupRes.exceptionOrNull()?.localizedMessage ?: "बैकअप पढ़ने में त्रुटि।"
+                onComplete(false)
+                return@launch
+            }
+            val backupStudents = backupRes.getOrDefault(emptyList())
+            val currentById = currentStudents.associateBy { it.id }
+            val restoreUpdates = backupStudents.mapNotNull { snapStu ->
+                val cur = currentById[snapStu.id] ?: return@mapNotNull null
+                cur to cur.copy(
+                    className = snapStu.className,
+                    section = snapStu.section,
+                    name = snapStu.name,
+                    rollNo = snapStu.rollNo,
+                    scholarNo = snapStu.scholarNo,
+                    fatherName = snapStu.fatherName,
+                    motherName = snapStu.motherName,
+                    mobileNumber = snapStu.mobileNumber
+                )
+            }
+            _isBusy.value = true
+            val res = repository.reconcileStudentsBatch(
+                updates = restoreUpdates,
+                additions = emptyList(),
+                ownerId = settings.ownerId,
+                authorizedUids = settings.authorizedUids,
+                effectiveRoleOverride = _previewRoleOverride.value
+            )
+            _isBusy.value = false
+            res.onSuccess { (restoredCount, _) ->
+                repository.writeAuditEntry(
+                    ownerId = settings.ownerId,
+                    action = AuditLogAction.STUDENT_RECONCILIATION,
+                    actorRole = effectiveRole.value,
+                    targetUid = settings.ownerId,
+                    targetName = snapshotFileName,
+                    details = "Restored $restoredCount student records from backup snapshot $snapshotFileName"
+                )
+                _statusMessage.value = "बैकअप '$snapshotFileName' से $restoredCount विद्यार्थी रिकॉर्ड पुनः स्थापित किए गए।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = "रीस्टोर विफल: ${err.localizedMessage ?: "त्रुटि"}"
                 onComplete(false)
             }
         }
+    }
+
+    /**
+     * Adds a missing section (e.g., Section E) specifically to [className] in `school_settings.classSectionsMap`,
+     * keeping each class's sections independent (Class 6-E vs Class 7-E).
+     */
+    fun addSectionToClass(
+        className: String,
+        newSectionRaw: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            if (!effectivePermissions.value.actingAsPrincipal) {
+                _statusMessage.value = "सेक्शन जोड़ने का अधिकार केवल प्राचार्य / एडमिन को है।"
+                onComplete(false)
+                return@launch
+            }
+            val cleanClass = className.trim()
+            val cleanSection = com.example.util.StudentImportHelper.normalizeSection(newSectionRaw, "")
+            if (cleanClass.isBlank() || cleanSection.isBlank()) {
+                _statusMessage.value = "मान्य कक्षा और सेक्शन दर्ज करें (उदा. E)।"
+                onComplete(false)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            val currentStudents = (studentsState.value as? UiState.Success)?.data.orEmpty()
+            val existingForClass = settings.effectiveSectionsForClass(cleanClass, currentStudents)
+            val updatedMap = settings.classSectionsMap.toMutableMap()
+            updatedMap[cleanClass] = (existingForClass + cleanSection).distinct().sorted()
+            _isBusy.value = true
+            val res = repository.saveClassSectionsMap(
+                ownerId = settings.ownerId,
+                classSectionsMap = updatedMap,
+                customSections = (settings.effectiveSections + cleanSection).distinct()
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "कक्षा $cleanClass में सेक्शन '$cleanSection' सफलतापूर्वक जोड़ा गया।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = "सेक्शन जोड़ने में त्रुटि: ${err.localizedMessage ?: "अज्ञात"}"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun clearStudentVerificationReport() {
+        _lastStudentVerificationReport.value = null
     }
 
     fun deleteStudent(student: Student, onComplete: (Boolean) -> Unit = {}) {
@@ -1390,6 +2012,45 @@ class SchoolViewModel(
             }.onFailure { err ->
                 _statusMessage.value = err.localizedMessage ?: "पंजीकरण विफल रहा।"
                 onComplete(false, null)
+            }
+        }
+    }
+
+    fun bulkRegisterSchoolUsers(
+        candidates: List<com.example.util.ImportedStaffCandidate>,
+        onComplete: (com.example.util.BulkStaffImportOutcome?) -> Unit = {}
+    ) {
+        if (!isActualPrincipal.value) {
+            _statusMessage.value = "केवल प्राचार्य / एडमिन शिक्षक एवं स्टाफ बल्क इम्पोर्ट कर सकते हैं।"
+            onComplete(null)
+            return
+        }
+        if (candidates.isEmpty()) {
+            _statusMessage.value = "इम्पोर्ट करने के लिए कोई शिक्षक/स्टाफ चयनित नहीं है।"
+            onComplete(null)
+            return
+        }
+        val settings = (settingsState.value as? UiState.Success)?.data
+            ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+        viewModelScope.launch {
+            _isBusy.value = true
+            val result = repository.userRegistrationRepository.bulkRegisterUsers(
+                ownerId = settings.ownerId.ifBlank { currentUserId },
+                candidates = candidates,
+                existingRoleByEmail = settings.roleByEmail
+            )
+            _isBusy.value = false
+            result.onSuccess { outcome ->
+                val msg = buildString {
+                    append("${outcome.importedCandidates.size} शिक्षक/स्टाफ सफलतापूर्वक इम्पोर्ट हुए")
+                    if (outcome.skippedDuplicatesCount > 0) append(" • ${outcome.skippedDuplicatesCount} डुप्लिकेट छोड़े गए")
+                    if (outcome.failedRows.isNotEmpty()) append(" • ${outcome.failedRows.size} त्रुटियाँ")
+                }
+                _statusMessage.value = msg
+                onComplete(outcome)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "स्टाफ बल्क इम्पोर्ट विफल रहा।"
+                onComplete(null)
             }
         }
     }

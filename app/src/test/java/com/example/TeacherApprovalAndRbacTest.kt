@@ -5,6 +5,7 @@ import com.example.auth.LoginPortalChoice
 import com.example.data.model.AccountStatus
 import com.example.data.model.AppNotification
 import com.example.data.model.ApprovalCredentialsDispatch
+import com.example.data.model.ClassTeacherAssignment
 import com.example.data.model.DEFAULT_SCHOOL_ID
 import com.example.data.model.EffectivePermissions
 import com.example.data.model.RegistrationMessages
@@ -324,12 +325,29 @@ class TeacherApprovalAndRbacTest {
         assertEquals(listOf("CLASS_7", "CLASS_8"), assignmentFromIds.resolvedClassIds)
         assertEquals(listOf("SEC_A", "SEC_C"), assignmentFromIds.resolvedSectionIds)
 
-        // Hydrating TeacherIdentitySnapshot from class_ids/section_ids restricts student access accurately
+        // Hydrating TeacherIdentitySnapshot from class_ids/section_ids with unambiguous single-section or explicit CT assignment
+        // restricts student access strictly without Cartesian cross-class leakage
         val centralStudents = listOf(
             Student(id = "st7a", ownerId = "central", name = "कबीर", className = "7", section = "A"),
             Student(id = "st8c", ownerId = "central", name = "मीरा", className = "8", section = "C"),
             Student(id = "st8b", ownerId = "central", name = "रोहन", className = "8", section = "B"),
             Student(id = "st11a", ownerId = "central", name = "अर्जुन", className = "11", section = "A")
+        )
+        val explicitAssignments = listOf(
+            ClassTeacherAssignment(
+                id = "ct_7a",
+                className = "7",
+                section = "A",
+                teacherAuthUid = "teacher_mapped_ids",
+                active = true
+            ),
+            ClassTeacherAssignment(
+                id = "ct_8c",
+                className = "8",
+                section = "C",
+                teacherAuthUid = "teacher_mapped_ids",
+                active = true
+            )
         )
         val scope = ClassAccessAndTimetableHelper.resolveTeacherClassAccess(
             effectiveRole = StaffRole.TEACHER,
@@ -339,7 +357,7 @@ class TeacherApprovalAndRbacTest {
                 approvedAssignedSections = TeacherClassIdMapper.fromSectionIds(assignmentFromIds.resolvedSectionIds)
             ),
             dateIso = "2026-11-26",
-            assignments = emptyList(),
+            assignments = explicitAssignments,
             delegations = emptyList()
         )
         assertEquals(listOf("st7a", "st8c"), scope.filterAccessibleStudents(centralStudents).map { it.id })

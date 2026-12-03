@@ -62,10 +62,14 @@ fun StudentAvatar(
     name: String,
     photoBase64: String,
     size: Dp = 48.dp,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    thumbnailBase64: String = ""
 ) {
-    val bitmap = remember(photoBase64) {
-        MediaStorageHelper.decodeBase64ToImageBitmap(photoBase64)
+    val effectiveSource = remember(thumbnailBase64, photoBase64) {
+        thumbnailBase64.ifBlank { photoBase64 }
+    }
+    val bitmap = remember(effectiveSource) {
+        MediaStorageHelper.decodeBase64ToImageBitmap(effectiveSource)
     }
     if (bitmap != null) {
         Image(

@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Book
@@ -110,7 +111,9 @@ fun TeacherDashboardScreen(
     onSignOut: () -> Unit,
     onOpenQrAttendanceScanner: (() -> Unit)? = null,
     onOpenMonthlyAttendancePdfExport: (() -> Unit)? = null,
-    todayTimetableSnapshot: DailyScheduleSnapshot? = null
+    todayTimetableSnapshot: DailyScheduleSnapshot? = null,
+    onOpenDakshataExamSystem: () -> Unit = {},
+    onOpenUserManual: () -> Unit = {}
 ) {
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showAssignedClassesDialog by remember { mutableStateOf(false) }
@@ -346,6 +349,17 @@ fun TeacherDashboardScreen(
                             Text("QR कोड से उपस्थिति स्कैन करें (Scan ID Card QR)")
                         }
                     }
+                    Button(
+                        onClick = onOpenDakshataExamSystem,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("teacher_dash_dakshata_cta"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Assessment, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("दक्षता ट्रैकर एवं परीक्षा अंक प्रविष्टि (Classes 1–8)")
+                    }
                 }
             }
         }
@@ -446,6 +460,7 @@ fun TeacherDashboardScreen(
                 TeacherMenuTile("मेरे आवंटित विषय", "My Assigned Subjects", Icons.Default.Book, Color(0xFF0E7490), "tmenu_subjects") { showSubjectsDialog = true },
                 TeacherMenuTile("मेरी जिम्मेदारियां", "My Responsibilities", Icons.Default.TaskAlt, Color(0xFF4F46E5), "tmenu_responsibilities") { showResponsibilitiesDialog = true },
                 TeacherMenuTile("कक्षा WhatsApp ग्रुप", "Class WhatsApp Groups", Icons.Default.Share, Color(0xFF16A34A), "tmenu_whatsapp", onOpenWhatsAppGroups),
+                TeacherMenuTile("ऐप उपयोग गाइड", "User Manual (हिन्दी/Eng)", Icons.AutoMirrored.Filled.MenuBook, Color(0xFF0284C7), "tmenu_user_manual", onOpenUserManual),
                 TeacherMenuTile("पासवर्ड बदलें", "Change Password", Icons.Default.LockReset, Color(0xFF475569), "tmenu_change_pwd") { showChangePasswordDialog = true },
                 TeacherMenuTile("लॉगआउट", "Logout", Icons.AutoMirrored.Filled.Logout, Color(0xFFB91C1C), "tmenu_logout", onSignOut)
             )

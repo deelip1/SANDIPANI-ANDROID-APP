@@ -514,10 +514,19 @@ class FirebaseAuthRoleService(
             if (classTeacherClass.isNotBlank()) {
                 out.add(normalizeClassSectionKey(classTeacherClass, classTeacherSection))
             }
-            val secs = assignedSections.filter { it.isNotBlank() }.ifEmpty { listOf("A") }
-            assignedClasses.filter { it.isNotBlank() }.forEach { cls ->
-                secs.forEach { sec ->
-                    out.add(normalizeClassSectionKey(cls, sec))
+            // Only expand separate class/section arrays when no explicit pair keys were provided
+            // and the combination is unambiguous (avoids Cartesian product cross-class leakage).
+            if (out.isEmpty()) {
+                val cleanClasses = assignedClasses.map { it.trim() }.filter { it.isNotBlank() }
+                val cleanSecs = assignedSections.map { it.trim() }.filter { it.isNotBlank() }
+                when {
+                    cleanClasses.size == 1 -> {
+                        val secs = cleanSecs.ifEmpty { listOf("A") }
+                        secs.forEach { sec -> out.add(normalizeClassSectionKey(cleanClasses.first(), sec)) }
+                    }
+                    cleanClasses.isNotEmpty() && cleanSecs.size == 1 -> {
+                        cleanClasses.forEach { cls -> out.add(normalizeClassSectionKey(cls, cleanSecs.first())) }
+                    }
                 }
             }
             return out.toList().take(60)

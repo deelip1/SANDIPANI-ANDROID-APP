@@ -76,6 +76,7 @@ fun NotificationsCenterScreen(
     onQuickApproveRegistration: (TeacherRegistration) -> Unit,
     onQuickRejectRegistration: (TeacherRegistration) -> Unit,
     onQuickDeleteRegistration: (TeacherRegistration) -> Unit,
+    onDeleteNotification: (AppNotification) -> Unit = {},
     onOpenAnnouncements: () -> Unit,
     onBack: () -> Unit
 ) {
@@ -83,6 +84,9 @@ fun NotificationsCenterScreen(
     val context = LocalContext.current
     val dateFmt = SimpleDateFormat("dd MMM yyyy, hh:mm a", Locale.getDefault())
     val regByUid = registrations.associateBy { it.resolvedUid }
+    val regByEmail = registrations
+        .filter { it.email.isNotBlank() }
+        .associateBy { it.email.trim().lowercase(Locale.ROOT) }
 
     Scaffold(
         topBar = {
@@ -204,7 +208,10 @@ fun NotificationsCenterScreen(
                 items(notifications, key = { it.id }) { notif ->
                     val isUnread = !notif.isReadBy(currentUserUid)
                     val matchedReg = regByUid[notif.relatedRegistrationUid]
-                    val statusEnum = AccountStatus.safeValueOf(notif.approvalStatus)
+                        ?: notif.applicantEmail.trim().lowercase(Locale.ROOT)
+                            .takeIf { it.isNotBlank() }
+                            ?.let { regByEmail[it] }
+                    val statusEnum = matchedReg?.statusEnum ?: AccountStatus.safeValueOf(notif.approvalStatus)
                     val badgeColor = when (statusEnum) {
                         AccountStatus.PENDING_APPROVAL -> Color(0xFFD97706)
                         AccountStatus.APPROVED -> Color(0xFF15803D)
@@ -252,17 +259,37 @@ fun NotificationsCenterScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = badgeColor.copy(alpha = 0.14f)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Text(
-                                        text = statusEnum.englishLabel.uppercase(),
-                                        color = badgeColor,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = badgeColor.copy(alpha = 0.14f)
+                                    ) {
+                                        Text(
+                                            text = statusEnum.englishLabel.uppercase(),
+                                            color = badgeColor,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    if (isAdminOrPrincipal && notif.id.isNotBlank()) {
+                                        IconButton(
+                                            onClick = { onDeleteNotification(notif) },
+                                            modifier = Modifier
+                                                .size(48.dp)
+                                                .testTag("delete_notification_${notif.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = "नोटिफिकेशन हटाएं",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
 

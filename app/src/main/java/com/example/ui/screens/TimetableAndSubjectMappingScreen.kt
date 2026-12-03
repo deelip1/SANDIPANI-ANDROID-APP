@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -64,14 +65,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.DEFAULT_PERIOD_TIMINGS
 import com.example.data.model.DEFAULT_SCHOOL_SUBJECTS
+import com.example.data.model.NotificationExpiryPreset
 import com.example.data.model.PeriodTiming
 import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.SCHOOL_SECTIONS
 import com.example.data.model.SchoolDayOfWeek
 import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
+import com.example.data.model.TeacherArrangement
 import com.example.data.model.TeacherSubjectMapping
 import com.example.data.model.TimetableEntry
+import com.example.ui.components.AutoPrepareTimetableFromMappingsCard
+import com.example.ui.components.DailyTeacherArrangementTab
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.theme.AmberLeave
 import com.example.ui.theme.AmberLeaveContainer
@@ -80,7 +85,9 @@ import com.example.ui.theme.CrimsonAbsentContainer
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
 import com.example.ui.theme.OnEmeraldPresentContainer
+import com.example.ui.viewmodel.SchoolViewModel
 import com.example.util.ClassAccessAndTimetableHelper
+import com.example.util.UnifiedTeacherRecord
 
 /**
  * Admin/Principal Timetable & Teacher-Subject-Class Mapping module.
@@ -123,7 +130,32 @@ fun TimetableAndSubjectMappingScreen(
         roomNo: String,
         onDone: (Boolean) -> Unit
     ) -> Unit,
-    onDeleteTimetableSlot: (TimetableEntry) -> Unit
+    onDeleteTimetableSlot: (TimetableEntry) -> Unit,
+    approvedTeachers: List<UnifiedTeacherRecord> = emptyList(),
+    teacherArrangements: List<TeacherArrangement> = emptyList(),
+    selectedDateIso: String = SchoolViewModel.todayIso(),
+    onGenerateTimetableFromMappings: (
+        preserveExisting: Boolean,
+        notificationExpiry: NotificationExpiryPreset,
+        onDone: (Boolean, String) -> Unit
+    ) -> Unit = { _, _, _ -> },
+    onSaveDailyArrangement: (
+        dateIso: String,
+        dayOfWeek: SchoolDayOfWeek,
+        periodNumber: Int,
+        startTime: String,
+        endTime: String,
+        className: String,
+        section: String,
+        subjectName: String,
+        absentTeacher: UnifiedTeacherRecord,
+        substituteTeacher: UnifiedTeacherRecord,
+        reason: String,
+        absentTeachersForDate: List<UnifiedTeacherRecord>,
+        notificationExpiry: NotificationExpiryPreset,
+        onDone: (Boolean, String) -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _, _, _, _, _ -> },
+    onDeleteDailyArrangement: (TeacherArrangement) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -137,6 +169,9 @@ fun TimetableAndSubjectMappingScreen(
             r == StaffRole.TEACHER || r == StaffRole.PRINCIPAL || r == StaffRole.ADMIN
         }.sortedBy { it.displayName.lowercase() }
     }
+    val todayArrangementsCount = remember(teacherArrangements, selectedDateIso) {
+        teacherArrangements.count { it.active && it.dateIso.equals(selectedDateIso.trim(), ignoreCase = true) }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -146,15 +181,15 @@ fun TimetableAndSubjectMappingScreen(
                 title = {
                     Column {
                         Text(
-                            text = "समय सारिणी एवं शिक्षक–विषय मैपिंग",
+                            text = "समय सारिणी एवं दैनिक अरेंजमेंट",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (isPrincipalOrAdmin) "Timetable & Subject-Teacher Mapping Console"
-                            else "मेरी समय सारिणी एवं आवंटित विषय (Read-Only)",
+                            text = if (isPrincipalOrAdmin) "आवंटन सूची • टाइम-टेबल • खाली शिक्षक अरेंजमेंट"
+                            else "मेरी समय सारिणी एवं दैनिक अरेंजमेंट (Read-Only)",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -182,21 +217,28 @@ fun TimetableAndSubjectMappingScreen(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("विषय मैपिंग (${mappings.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = { Text("आवंटन (${mappings.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     icon = { Icon(Icons.Default.MenuBook, contentDescription = null) },
                     modifier = Modifier.testTag("tab_subject_mapping")
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("समय सारिणी (${timetableEntries.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = { Text("सारिणी (${timetableEntries.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     icon = { Icon(Icons.Default.CalendarMonth, contentDescription = null) },
                     modifier = Modifier.testTag("tab_school_timetable")
                 )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    text = { Text("अरेंजमेंट ($todayArrangementsCount)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    icon = { Icon(Icons.Default.SwapHoriz, contentDescription = null) },
+                    modifier = Modifier.testTag("tab_daily_arrangements")
+                )
             }
 
-            if (selectedTab == 0) {
-                TeacherSubjectMappingTab(
+            when (selectedTab) {
+                0 -> TeacherSubjectMappingTab(
                     classes = effectiveClasses,
                     sections = effectiveSections,
                     teacherCandidates = teacherCandidates,
@@ -205,10 +247,11 @@ fun TimetableAndSubjectMappingScreen(
                     isPrincipalOrAdmin = isPrincipalOrAdmin,
                     isBusy = isBusy,
                     onSaveMapping = onSaveMapping,
-                    onDeleteMapping = onDeleteMapping
+                    onDeleteMapping = onDeleteMapping,
+                    onGenerateTimetableFromMappings = onGenerateTimetableFromMappings,
+                    onOpenArrangementsTab = { selectedTab = 2 }
                 )
-            } else {
-                SchoolTimetableTab(
+                1 -> SchoolTimetableTab(
                     classes = effectiveClasses,
                     sections = effectiveSections,
                     teacherCandidates = teacherCandidates,
@@ -219,6 +262,16 @@ fun TimetableAndSubjectMappingScreen(
                     isBusy = isBusy,
                     onSaveSlot = onSaveTimetableSlot,
                     onDeleteSlot = onDeleteTimetableSlot
+                )
+                else -> DailyTeacherArrangementTab(
+                    initialDateIso = selectedDateIso,
+                    approvedTeachers = approvedTeachers,
+                    timetableEntries = timetableEntries,
+                    arrangements = teacherArrangements,
+                    isPrincipalOrAdmin = isPrincipalOrAdmin,
+                    isBusy = isBusy,
+                    onSaveDailyArrangement = onSaveDailyArrangement,
+                    onDeleteDailyArrangement = onDeleteDailyArrangement
                 )
             }
         }
@@ -235,7 +288,9 @@ private fun TeacherSubjectMappingTab(
     isPrincipalOrAdmin: Boolean,
     isBusy: Boolean,
     onSaveMapping: (StaffProfile, String, String, String, Int, (Boolean) -> Unit) -> Unit,
-    onDeleteMapping: (TeacherSubjectMapping) -> Unit
+    onDeleteMapping: (TeacherSubjectMapping) -> Unit,
+    onGenerateTimetableFromMappings: (Boolean, NotificationExpiryPreset, (Boolean, String) -> Unit) -> Unit,
+    onOpenArrangementsTab: () -> Unit
 ) {
     var selectedTeacherId by remember(teacherCandidates) {
         mutableStateOf(teacherCandidates.firstOrNull()?.resolvedUniqueId.orEmpty())
@@ -261,6 +316,18 @@ private fun TeacherSubjectMappingTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (isPrincipalOrAdmin) {
+            item {
+                AutoPrepareTimetableFromMappingsCard(
+                    mappingsCount = mappings.size,
+                    timetableEntriesCount = timetableEntries.size,
+                    isBusy = isBusy,
+                    selectedExpiry = NotificationExpiryPreset.SEVEN_DAYS,
+                    onPrepareTimetableFromMappings = { preserveExisting ->
+                        onGenerateTimetableFromMappings(preserveExisting, NotificationExpiryPreset.SEVEN_DAYS) { _, _ -> }
+                    },
+                    onOpenTimetableAndArrangements = onOpenArrangementsTab
+                )
+            }
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),

@@ -24,10 +24,14 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.PersonPin
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -44,6 +48,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -233,6 +238,8 @@ private fun ClassTeacherAssignmentTab(
         mutableStateOf(teacherCandidates.firstOrNull()?.resolvedUniqueId.orEmpty())
     }
     var teacherSearch by remember { mutableStateOf("") }
+    var pendingReplaceConfirm by remember { mutableStateOf<Pair<ClassTeacherAssignment, StaffProfile>?>(null) }
+    var keepExistingInfoBanner by remember { mutableStateOf<String?>(null) }
 
     val filteredTeachers = remember(teacherCandidates, teacherSearch) {
         val q = teacherSearch.trim().lowercase()
@@ -246,6 +253,22 @@ private fun ClassTeacherAssignmentTab(
     val selectedTeacher = teacherCandidates.firstOrNull {
         it.resolvedUniqueId.equals(selectedTeacherId, ignoreCase = true)
     } ?: filteredTeachers.firstOrNull()
+
+    // Authoritative saved assignment for the currently selected Class & Section
+    val currentAssignmentForSelection = remember(assignments, selectedClass, selectedSection) {
+        assignments.firstOrNull {
+            it.active &&
+                it.className.equals(selectedClass, ignoreCase = true) &&
+                it.section.equals(selectedSection, ignoreCase = true)
+        }
+    }
+    val isSelectedTeacherAlreadyCt = remember(currentAssignmentForSelection, selectedTeacher) {
+        val existing = currentAssignmentForSelection ?: return@remember false
+        val teacher = selectedTeacher ?: return@remember false
+        (existing.teacherAuthUid.isNotBlank() && existing.teacherAuthUid == teacher.userId) ||
+            existing.teacherUserId.equals(teacher.resolvedUniqueId, ignoreCase = true) ||
+            (existing.teacherEmail.isNotBlank() && existing.teacherEmail.equals(teacher.email, ignoreCase = true))
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -340,24 +363,138 @@ private fun ClassTeacherAssignmentTab(
                             }
                         }
 
-                        Button(
-                            onClick = {
-                                val chosen = selectedTeacher ?: return@Button
-                                onAssign(selectedClass, selectedSection, chosen) {}
-                            },
-                            enabled = !isBusy && selectedTeacher != null,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("save_class_teacher_assignment_button")
-                        ) {
-                            Icon(Icons.Default.HowToReg, contentDescription = null)
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "कक्षा $selectedClass-$selectedSection हेतु कक्षा शिक्षक सेव करें",
-                                style = MaterialTheme.typography.labelLarge
-                            )
+                        if (keepExistingInfoBanner != null) {
+                            Surface(
+                                color = EmeraldPresentContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = keepExistingInfoBanner.orEmpty(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = OnEmeraldPresentContainer,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                        if (isSelectedTeacherAlreadyCt && currentAssignmentForSelection != null) {
+                            Surface(
+                                color = EmeraldPresentContainer,
+                                border = BorderStroke(1.dp, EmeraldPresent.copy(alpha = 0.5f)),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("ct_currently_assigned_status_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.CheckCircle,
+                                            contentDescription = null,
+                                            tint = EmeraldPresent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = "Currently Assigned as Class Teacher — कक्षा $selectedClass-$selectedSection",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = OnEmeraldPresentContainer
+                                        )
+                                    }
+                                    Text(
+                                        text = "${currentAssignmentForSelection.teacherName} (${currentAssignmentForSelection.teacherUserId}) पहले से इस कक्षा-सेक्शन के सक्रिय कक्षा शिक्षक हैं।",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = OnEmeraldPresentContainer
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        keepExistingInfoBanner = "कक्षा $selectedClass-$selectedSection के वर्तमान कक्षा शिक्षक (${currentAssignmentForSelection.teacherName}) सुरक्षित रखे गए हैं।"
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("keep_class_teacher_assignment_button")
+                                ) {
+                                    Text("Keep Existing", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        keepExistingInfoBanner = null
+                                        onRemove(currentAssignmentForSelection)
+                                    },
+                                    enabled = !isBusy,
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = CrimsonAbsent),
+                                    border = BorderStroke(1.dp, CrimsonAbsent),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("remove_class_teacher_assignment_button")
+                                ) {
+                                    Text("Remove CT", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        } else {
+                            if (currentAssignmentForSelection != null) {
+                                Surface(
+                                    color = AmberLeaveContainer.copy(alpha = 0.7f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "वर्तमान कक्षा शिक्षक (कक्षा $selectedClass-$selectedSection): ${currentAssignmentForSelection.teacherName} (${currentAssignmentForSelection.teacherUserId}) — बदलने हेतु पुष्टि आवश्यक होगी।",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = AmberLeave,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    keepExistingInfoBanner = null
+                                    val chosen = selectedTeacher ?: return@Button
+                                    if (currentAssignmentForSelection != null) {
+                                        pendingReplaceConfirm = currentAssignmentForSelection to chosen
+                                    } else {
+                                        onAssign(selectedClass, selectedSection, chosen) {}
+                                    }
+                                },
+                                enabled = !isBusy && selectedTeacher != null,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("save_class_teacher_assignment_button")
+                            ) {
+                                Icon(Icons.Default.HowToReg, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = if (currentAssignmentForSelection != null) {
+                                        "कक्षा $selectedClass-$selectedSection का कक्षा शिक्षक बदलें (Change CT)"
+                                    } else {
+                                        "कक्षा $selectedClass-$selectedSection हेतु कक्षा शिक्षक सेव करें"
+                                    },
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
                         }
                     }
                 }
@@ -427,22 +564,76 @@ private fun ClassTeacherAssignmentTab(
                             }
                         }
                         if (isPrincipalOrAdmin) {
-                            IconButton(
-                                onClick = { onRemove(assignment) },
-                                enabled = !isBusy,
-                                modifier = Modifier.testTag("delete_assignment_${assignment.classSectionKey}")
-                            ) {
-                                Icon(
-                                    Icons.Default.DeleteOutline,
-                                    contentDescription = "आवंटन हटाएं",
-                                    tint = CrimsonAbsent
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        keepExistingInfoBanner = null
+                                        selectedClass = assignment.className
+                                        selectedSection = assignment.section
+                                        val matched = teacherCandidates.firstOrNull { cand ->
+                                            (assignment.teacherAuthUid.isNotBlank() && cand.userId == assignment.teacherAuthUid) ||
+                                                cand.resolvedUniqueId.equals(assignment.teacherUserId, ignoreCase = true) ||
+                                                (assignment.teacherEmail.isNotBlank() && cand.email.equals(assignment.teacherEmail, ignoreCase = true))
+                                        }
+                                        if (matched != null) {
+                                            selectedTeacherId = matched.resolvedUniqueId
+                                        }
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("edit_assignment_${assignment.classSectionKey}")
+                                ) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = "आवंटन संपादित करें",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onRemove(assignment) },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("delete_assignment_${assignment.classSectionKey}")
+                                ) {
+                                    Icon(
+                                        Icons.Default.DeleteOutline,
+                                        contentDescription = "आवंटन हटाएं",
+                                        tint = CrimsonAbsent
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    pendingReplaceConfirm?.let { (existing, replacement) ->
+        AlertDialog(
+            onDismissRequest = { pendingReplaceConfirm = null },
+            icon = { Icon(Icons.Default.WarningAmber, contentDescription = null, tint = AmberLeave) },
+            title = { Text("कक्षा शिक्षक बदलने की पुष्टि (Replace Class Teacher?)") },
+            text = {
+                Text(
+                    text = "कक्षा ${existing.className}-${existing.section} के वर्तमान कक्षा शिक्षक ${existing.teacherName} (${existing.teacherUserId}) हैं। क्या आप उन्हें बदलकर ${replacement.displayName} (${replacement.resolvedUniqueId}) को कक्षा शिक्षक बनाना चाहते हैं? पुराने शिक्षक के अन्य विषय आवंटन सुरक्षित रहेंगे।"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingReplaceConfirm = null
+                        onAssign(existing.className, existing.section, replacement) {}
+                    },
+                    modifier = Modifier.testTag("confirm_ct_replace_button")
+                ) {
+                    Text("हाँ, बदलें (Replace)")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingReplaceConfirm = null }) {
+                    Text("रद्द करें")
+                }
+            }
+        )
     }
 }
 

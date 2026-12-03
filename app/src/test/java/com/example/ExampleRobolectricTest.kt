@@ -252,4 +252,56 @@ class ExampleRobolectricTest {
         composeTestRule.onNodeWithTag("consolidated_row_class_10").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("consolidated_grand_total_row").performScrollTo().assertIsDisplayed()
     }
+
+    @Test
+    fun `all AndroidViewModel subclasses expose public Application constructor to prevent startup crash`() {
+        val dakshataCtor = com.example.ui.viewmodel.DakshataViewModel::class.java
+            .getConstructor(android.app.Application::class.java)
+        val staffCtor = com.example.ui.viewmodel.StaffManagementViewModel::class.java
+            .getConstructor(android.app.Application::class.java)
+        val advCtor = com.example.ui.viewmodel.AdvancedAttendanceViewModel::class.java
+            .getConstructor(android.app.Application::class.java)
+        assertTrue(dakshataCtor != null && staffCtor != null && advCtor != null)
+    }
+
+    @Test
+    fun `staff management screen renders directory and switches to bulk import tab`() {
+        val sampleStaff = listOf(
+            com.example.data.model.StaffRecord(
+                id = "stf_1",
+                employeeCode = "TCH-1001",
+                fullName = "सुनीता वर्मा",
+                staffCategory = com.example.data.model.StaffCategory.TEACHING.name,
+                role = com.example.data.model.StaffRole.TEACHER.name,
+                designation = "माध्यमिक शिक्षक",
+                assignedClass = "6",
+                assignedSection = "A",
+                assignedSubjects = listOf("Mathematics", "Science")
+            )
+        )
+        composeTestRule.setContent {
+            SandipaniSchoolTheme {
+                com.example.ui.screens.StaffManagementScreen(
+                    staffRecords = sampleStaff,
+                    canManageStaff = true,
+                    isBusy = false,
+                    snackbarHostState = androidx.compose.material3.SnackbarHostState(),
+                    onBack = {},
+                    onAddStaffClick = {},
+                    onEditStaffClick = {},
+                    onDeleteStaff = {},
+                    onBulkImportStaff = { _, _ -> },
+                    onSaveCsvArtifact = {},
+                    onShareCsvArtifact = {},
+                    onShowMessage = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("staff_card_TCH-1001").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("staff_hub_tab_import").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("staff_import_upload_file_btn").assertIsDisplayed()
+    }
 }
+

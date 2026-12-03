@@ -23,10 +23,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DirectionsBus
@@ -167,7 +169,12 @@ fun AdminPanelScreen(
     onOpenStudentIdCards: () -> Unit = {},
     latestAppRelease: AppReleaseInfo? = null,
     onOpenAppReleaseManager: () -> Unit = {},
-    onOpenAppPresentation: () -> Unit = {}
+    onOpenAppPresentation: () -> Unit = {},
+    onOpenDakshataExamSystem: () -> Unit = {},
+    onOpenStaffBatchImport: () -> Unit = {},
+    staffDirectoryCount: Int = 0,
+    onOpenStaffDirectory: () -> Unit = {},
+    onOpenTeacherClassMapping: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var newMemberUid by remember { mutableStateOf("") }
@@ -766,11 +773,98 @@ fun AdminPanelScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("शिक्षक / यूज़र पंजीकृत करें (Add Teacher ID & Password)")
                         }
+                        OutlinedButton(
+                            onClick = onOpenStaffBatchImport,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_staff_batch_import_button")
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("शिक्षक व स्टाफ Excel / CSV बल्क इम्पोर्ट करें")
+                        }
+                        Button(
+                            onClick = onOpenStaffDirectory,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_open_staff_directory_button")
+                        ) {
+                            Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("स्टाफ / शिक्षक मास्टर डायरेक्टरी व बल्क इम्पोर्ट ($staffDirectoryCount)")
+                        }
+                        Button(
+                            onClick = onOpenDakshataExamSystem,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_open_dakshata_exam_button")
+                        ) {
+                            Icon(Icons.Default.Assessment, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("दक्षता ट्रैकर एवं परीक्षा प्रबंधन (Classes 1–8)")
+                        }
                     }
                 }
             }
 
             // Class Teacher Assignment & Substitute Attendance Delegation Card (Principal/Admin Only)
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_teacher_class_mapping_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PersonPin,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "शिक्षक–कक्षा–विषय मैपिंग एवं कक्षा शिक्षक (Teacher Mapping)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "$classAssignmentsCount कक्षा शिक्षक • $subjectMappingsCount विषय मैपिंग • Classes 1–8 व Section A–E प्रबंधन",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.86f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenTeacherClassMapping,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("open_teacher_class_mapping_button")
+                        ) {
+                            Icon(Icons.Default.PersonPin, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("शिक्षक असाइन व कक्षा शिक्षक सेट करें (Assign Teachers)")
+                        }
+                    }
+                }
+            }
             item {
                 Card(
                     modifier = Modifier

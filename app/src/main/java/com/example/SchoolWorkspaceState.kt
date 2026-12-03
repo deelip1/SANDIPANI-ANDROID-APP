@@ -1,0 +1,295 @@
+package com.example
+
+import android.content.Context
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.credentials.CredentialManager
+import com.example.auth.LoginPortalChoice
+import com.example.data.model.AppNotification
+import com.example.data.model.AppReleaseInfo
+import com.example.data.model.ApprovalCredentialsDispatch
+import com.example.data.model.AttendanceDelegation
+import com.example.data.model.AttendanceModificationAudit
+import com.example.data.model.AttendanceRecord
+import com.example.data.model.AuditLog
+import com.example.data.model.BusLiveLocation
+import com.example.data.model.BusRoute
+import com.example.data.model.ClassTeacherAssignment
+import com.example.data.model.ClassTeacherBusConfirmation
+import com.example.data.model.ClassWhatsAppGroupLink
+import com.example.data.model.DakshataCompetency
+import com.example.data.model.DakshataCompetencyRecord
+import com.example.data.model.DakshataExam
+import com.example.data.model.DakshataExamConfig
+import com.example.data.model.DakshataMarksSheet
+import com.example.data.model.DakshataRemedialPlan
+import com.example.data.model.EffectivePermissions
+import com.example.data.model.LocationCheckIn
+import com.example.data.model.MissingInfoScanReport
+import com.example.data.model.NotificationDeliveryLog
+import com.example.data.model.NotificationTemplateConfig
+import com.example.data.model.OverallAttendanceSummary
+import com.example.data.model.PrincipalDashboardAnalytics
+import com.example.data.model.RegisteredUser
+import com.example.data.model.SchoolAnnouncement
+import com.example.data.model.SchoolSettings
+import com.example.data.model.StaffProfile
+import com.example.data.model.StaffRecord
+import com.example.data.model.StaffRole
+import com.example.data.model.Student
+import com.example.data.model.StudentDocument
+import com.example.data.model.TeacherApprovalSummary
+import com.example.data.model.TeacherPermissionGrant
+import com.example.data.model.TeacherRegistration
+import com.example.data.model.TeacherSubjectMapping
+import com.example.data.model.TimetableEntry
+import com.example.data.model.TransportAttendanceRecord
+import com.example.data.model.WorkspaceAccessState
+import com.example.ui.navigation.MainTab
+import com.example.ui.screens.ExportFormat
+import com.example.ui.viewmodel.AcademicManagementViewModel
+import com.example.ui.viewmodel.AdvancedAttendanceViewModel
+import com.example.ui.viewmodel.AttendanceViewModel
+import com.example.ui.viewmodel.CommunicationViewModel
+import com.example.ui.viewmodel.DakshataViewModel
+import com.example.ui.viewmodel.SchoolAiChatViewModel
+import com.example.ui.viewmodel.SchoolViewModel
+import com.example.ui.viewmodel.StaffManagementViewModel
+import com.example.ui.viewmodel.TeacherApprovalViewModel
+import com.example.ui.viewmodel.UiState
+import com.example.util.AppFontSizeOption
+import com.example.util.AttendancePrintScope
+import com.example.util.BirthdayCelebrant
+import com.example.util.ClassSectionKey
+import com.example.util.DailyScheduleSnapshot
+import com.example.util.ExportedArtifact
+import com.example.util.MonthlyPdfExportAction
+import com.example.util.MonthlyPdfReportData
+import com.example.util.PrintableAttendanceReportData
+import com.example.util.PrintableOutputAction
+import com.example.util.StudentVerificationReport
+import com.example.util.TeacherClassAccessScope
+import com.example.util.TeacherIdentitySnapshot
+import com.example.util.UnifiedTeacherRecord
+import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.CoroutineScope
+
+internal sealed interface SubScreen {
+    data object None : SubScreen
+    data object AddStudent : SubScreen
+    data object BatchImport : SubScreen
+    data object SectionEAuditAndFix : SubScreen
+    data object RecordSingleAttendance : SubScreen
+    data object QrAttendanceScanner : SubScreen
+    data object AiChat : SubScreen
+    data object LocationTracker : SubScreen
+    data object RoleAndDocumentAccess : SubScreen
+    data object AdminBusRoutes : SubScreen
+    data object BusRouteMap : SubScreen
+    data object UserRegistration : SubScreen
+    data object ClassTeacherAndDelegation : SubScreen
+    data object TimetableAndSubjectMapping : SubScreen
+    data class DailyTimetable(
+        val initialClass: String? = null,
+        val initialSection: String? = null,
+        val initialSubject: String? = null
+    ) : SubScreen
+    data object ClassWhatsAppGroups : SubScreen
+    data object SchoolAnnouncements : SubScreen
+    data object TeacherApprovalManagement : SubScreen
+    data class TeacherClassSubjectMapping(val preselectedTeacherKey: String? = null) : SubScreen
+    data object NotificationsCenter : SubScreen
+    data object TeacherPermissions : SubScreen
+    data object PrincipalAttendanceControl : SubScreen
+    data object NotificationDeliveryCenter : SubScreen
+    data object DakshataExamSystem : SubScreen
+    data object StaffBatchImport : SubScreen
+    data object StaffDirectory : SubScreen
+    data class StaffRecordForm(val editingStaffId: String?) : SubScreen
+    data class StudentDetail(val studentId: String) : SubScreen
+    data class StudentForm(val editingStudentId: String?) : SubScreen
+    data class StudentIdCard(val studentId: String? = null) : SubScreen
+    data class UserManual(val isFirstLoginPrompt: Boolean = false) : SubScreen
+}
+
+internal data class WhatsAppGroupDialogState(
+    val initialClass: String,
+    val initialSection: String,
+    val defaultMessage: String
+)
+
+internal data class AttendancePrintDialogRequest(
+    val dateIso: String,
+    val className: String?,
+    val section: String?,
+    val scope: AttendancePrintScope
+)
+
+internal data class MonthlyAttendancePdfDialogRequest(
+    val year: Int,
+    val monthZeroBased: Int,
+    val className: String?,
+    val section: String?
+)
+
+@Stable
+internal class SchoolUiNavState(initialTab: MainTab) {
+    var currentTab by mutableStateOf(initialTab)
+    var subScreen by mutableStateOf<SubScreen>(SubScreen.None)
+    var targetAttendanceClass by mutableStateOf<String?>(null)
+    var targetAttendanceSection by mutableStateOf<String?>(null)
+    var showSignOutDialog by mutableStateOf(false)
+    var showCredentialSwitchDialog by mutableStateOf(false)
+    var showFontSizeDialog by mutableStateOf(false)
+    var showAppReleaseManagerDialog by mutableStateOf(false)
+    var showAppPresentationDialog by mutableStateOf(false)
+    var reRegisterOverride by mutableStateOf(false)
+    var whatsAppGroupDialogState by mutableStateOf<WhatsAppGroupDialogState?>(null)
+    var attendancePrintDialogRequest by mutableStateOf<AttendancePrintDialogRequest?>(null)
+    var monthlyPdfDialogRequest by mutableStateOf<MonthlyAttendancePdfDialogRequest?>(null)
+    var incomingEmergencyAlert by mutableStateOf<SchoolAnnouncement?>(null)
+}
+
+internal fun initialTabForPortal(portal: LoginPortalChoice): MainTab = when (portal) {
+    LoginPortalChoice.ADMIN_PRINCIPAL -> MainTab.DASHBOARD
+    LoginPortalChoice.TEACHER -> MainTab.DASHBOARD
+    LoginPortalChoice.STUDENT_PARENT -> MainTab.ATTENDANCE
+    LoginPortalChoice.TRANSPORT_CREW -> MainTab.TRANSPORT
+}
+
+internal data class SchoolWorkspaceSession(
+    val context: Context,
+    val scope: CoroutineScope,
+    val credentialManager: CredentialManager,
+    val snackbarHostState: SnackbarHostState,
+    val currentUserId: String,
+    val authUser: FirebaseUser?,
+    val fontSizeOption: AppFontSizeOption,
+    val onSelectFontSize: (AppFontSizeOption) -> Unit,
+    val onSignedOut: () -> Unit,
+    val performSignOut: () -> Unit,
+    val viewModel: SchoolViewModel,
+    val attendanceViewModel: AttendanceViewModel,
+    val academicViewModel: AcademicManagementViewModel,
+    val communicationViewModel: CommunicationViewModel,
+    val teacherApprovalViewModel: TeacherApprovalViewModel,
+    val advancedAttendanceViewModel: AdvancedAttendanceViewModel,
+    val dakshataViewModel: DakshataViewModel,
+    val staffManagementViewModel: StaffManagementViewModel,
+    val aiChatViewModel: SchoolAiChatViewModel,
+    val workspaceAccessState: WorkspaceAccessState,
+    val centralSchoolOwnerId: String?,
+    val workspaceReady: Boolean,
+    val settings: SchoolSettings,
+    val staffProfile: StaffProfile?,
+    val students: List<Student>,
+    val scopedStudents: List<Student>,
+    val scopedFilteredStudents: List<Student>,
+    val attendanceRecords: List<AttendanceRecord>,
+    val scopedAttendanceRecords: List<AttendanceRecord>,
+    val transportAttendanceRecords: List<TransportAttendanceRecord>,
+    val busLiveLocations: List<BusLiveLocation>,
+    val allDocuments: List<StudentDocument>,
+    val locationCheckIns: List<LocationCheckIn>,
+    val schoolStaffProfiles: List<StaffProfile>,
+    val combinedStaffDirectory: List<StaffProfile>,
+    val registeredUsers: List<RegisteredUser>,
+    val activeRegisteredSession: RegisteredUser?,
+    val birthdayCelebrants: List<BirthdayCelebrant>,
+    val selectedDateIso: String,
+    val scopedOverallSummary: OverallAttendanceSummary,
+    val principalAnalytics: PrincipalDashboardAnalytics,
+    val missingInfoReport: MissingInfoScanReport,
+    val isScanningMissingInfo: Boolean,
+    val currentStaffRole: StaffRole,
+    val effectiveRole: StaffRole,
+    val previewRoleOverride: StaffRole?,
+    val permissions: EffectivePermissions,
+    val isActualPrincipal: Boolean,
+    val previewTeacherMode: Boolean,
+    val roleAccessNotice: String?,
+    val isBusy: Boolean,
+    val attendanceIsSaving: Boolean,
+    val academicIsBusy: Boolean,
+    val commIsBusy: Boolean,
+    val approvalIsBusy: Boolean,
+    val advIsBusy: Boolean,
+    val dakshataIsBusy: Boolean,
+    val staffDirIsBusy: Boolean,
+    val studentSearchQuery: String,
+    val selectedStudentClassFilter: String,
+    val selectedStudentSectionFilter: String,
+    val accessibleBusRoutes: List<BusRoute>,
+    val classTeacherAssignments: List<ClassTeacherAssignment>,
+    val attendanceDelegations: List<AttendanceDelegation>,
+    val teacherSubjectMappings: List<TeacherSubjectMapping>,
+    val timetableEntries: List<TimetableEntry>,
+    val officialWhatsAppGroups: List<ClassWhatsAppGroupLink>,
+    val schoolAnnouncements: List<SchoolAnnouncement>,
+    val roleScopedAnnouncements: List<SchoolAnnouncement>,
+    val activeEmergencyAlertExists: Boolean,
+    val dismissedAlertBannerIds: Set<String>,
+    val ownRegistration: TeacherRegistration?,
+    val allRegistrations: List<TeacherRegistration>,
+    val pendingRegistrationsState: UiState<List<TeacherRegistration>>,
+    val pendingRegistrations: List<TeacherRegistration>,
+    val approvedRegistrations: List<TeacherRegistration>,
+    val rejectedRegistrations: List<TeacherRegistration>,
+    val approvalSummary: TeacherApprovalSummary,
+    val allRelevantNotifications: List<AppNotification>,
+    val unreadApprovalNotificationsCount: Int,
+    val auditLogs: List<AuditLog>,
+    val approvalStatusMessage: String?,
+    val approvalErrorMessage: String?,
+    val pendingCredentialsDispatch: ApprovalCredentialsDispatch?,
+    val allTeacherGrants: List<TeacherPermissionGrant>,
+    val ownPermissionGrant: TeacherPermissionGrant?,
+    val classTeacherConfirmations: List<ClassTeacherBusConfirmation>,
+    val modificationAudits: List<AttendanceModificationAudit>,
+    val deliveryLogs: List<NotificationDeliveryLog>,
+    val notificationTemplateConfig: NotificationTemplateConfig,
+    val advStatusBanner: String?,
+    val advErrorMessage: String?,
+    val latestAppRelease: AppReleaseInfo?,
+    val dismissedUpdateVersionCode: Int?,
+    val dakshataConfig: DakshataExamConfig,
+    val dakshataExams: List<DakshataExam>,
+    val dakshataMarksSheets: List<DakshataMarksSheet>,
+    val dakshataCompetencies: List<DakshataCompetency>,
+    val dakshataCompetencyRecords: List<DakshataCompetencyRecord>,
+    val dakshataRemedialPlans: List<DakshataRemedialPlan>,
+    val dakshataStatusMessage: String?,
+    val dakshataErrorMessage: String?,
+    val staffDirectoryRecords: List<StaffRecord>,
+    val currentTeacherIdentity: TeacherIdentitySnapshot,
+    val teacherAccessScope: TeacherClassAccessScope,
+    val assignedGradeForUser: ClassSectionKey?,
+    val assignedSubjectsForTeacher: List<String>,
+    val timetableTeacherDisplayName: String,
+    val todayTimetableSnapshot: DailyScheduleSnapshot,
+    val sessionDisplayName: String,
+    val sessionEmail: String,
+    val liveSchoolContext: String,
+    val visibleTabs: List<MainTab>,
+    val onExportAttendancePdf: (Boolean) -> Unit,
+    val onExportWeeklyAttendancePdf: (Boolean) -> Unit = {},
+    val onExportIndividualStudentPdf: (Student, Boolean) -> Unit = { _, _ -> },
+    val onOpenMonthlyPdfDialog: (Int?, Int?, String?, String?) -> Unit,
+    val onExecuteMonthlyPdfAction: (MonthlyPdfReportData, MonthlyPdfExportAction) -> Unit,
+    val onExecutePrintableAttendanceAction: (PrintableAttendanceReportData, PrintableOutputAction) -> Unit,
+    val onExportStudents: (ExportFormat, String, String, List<Student>, Boolean) -> Unit,
+    val onExportBusRoute: (BusRoute, List<Student>, TransportAttendanceRecord?, TransportAttendanceRecord?, Boolean) -> Unit,
+    val onSaveArtifactPdf: (ExportedArtifact) -> Unit,
+    val onSaveArtifactCsv: (ExportedArtifact) -> Unit,
+    val onSaveArtifactPptx: (ExportedArtifact) -> Unit,
+    val duplicateStaffCount: Int = 0,
+    val unifiedTeachers: List<UnifiedTeacherRecord> = emptyList(),
+    val lastStudentVerificationReport: StudentVerificationReport? = null,
+    val isOnline: Boolean = true,
+    val pendingOfflineSyncCount: Int = 0,
+    val isAutoSyncingOffline: Boolean = false,
+    val onTriggerOfflineSyncNow: () -> Unit = {}
+)

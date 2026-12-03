@@ -87,9 +87,11 @@ data class TeacherClassAccessScope(
     val isRestrictedToAssignedClasses: Boolean,
     val primaryAssignedClasses: List<ClassSectionKey>,
     val delegatedClasses: List<ClassSectionKey>,
-    val activeDelegationsForTeacher: List<AttendanceDelegation>
+    val activeDelegationsForTeacher: List<AttendanceDelegation>,
+    val classTeacherClasses: List<ClassSectionKey> = primaryAssignedClasses,
+    val periodViewOnlyClasses: List<ClassSectionKey> = emptyList()
 ) {
-    val allowedClasses: Set<ClassSectionKey> = (primaryAssignedClasses + delegatedClasses).toSet()
+    val allowedClasses: Set<ClassSectionKey> = (primaryAssignedClasses + delegatedClasses + periodViewOnlyClasses).toSet()
     val hasAnyAccess: Boolean = !isRestrictedToAssignedClasses || allowedClasses.isNotEmpty()
 
     fun canAccessClass(className: String, section: String): Boolean {
@@ -97,9 +99,20 @@ data class TeacherClassAccessScope(
         return allowedClasses.any { it.matches(className, section) }
     }
 
+    fun isClassTeacherFor(className: String, section: String): Boolean {
+        if (!isRestrictedToAssignedClasses) return true
+        return classTeacherClasses.any { it.matches(className, section) }
+    }
+
+    fun isPeriodViewOnlyFor(className: String, section: String): Boolean {
+        if (!isRestrictedToAssignedClasses) return false
+        return !isClassTeacherFor(className, section) &&
+            periodViewOnlyClasses.any { it.matches(className, section) }
+    }
+
     fun isDelegatedClass(className: String, section: String): Boolean =
         delegatedClasses.any { it.matches(className, section) } &&
-            primaryAssignedClasses.none { it.matches(className, section) }
+            classTeacherClasses.none { it.matches(className, section) }
 
     fun delegationFor(className: String, section: String): AttendanceDelegation? =
         activeDelegationsForTeacher.firstOrNull {
@@ -124,7 +137,9 @@ data class TeacherClassAccessScope(
             isRestrictedToAssignedClasses = false,
             primaryAssignedClasses = emptyList(),
             delegatedClasses = emptyList(),
-            activeDelegationsForTeacher = emptyList()
+            activeDelegationsForTeacher = emptyList(),
+            classTeacherClasses = emptyList(),
+            periodViewOnlyClasses = emptyList()
         )
     }
 }
@@ -148,9 +163,6 @@ object ClassAccessAndTimetableHelper {
         if (effectiveRole.isAdminOrPrincipal || effectiveRole.isTransportCrew) {
             return TeacherClassAccessScope.UNRESTRICTED
         }
-        if (effectiveRole != StaffRole.TEACHER) {
-            return TeacherClassAccessScope.UNRESTRICTED
-        }
 
         val activeAssignments = assignments.filter { it.active }
         val primary = LinkedHashSet<ClassSectionKey>()
@@ -159,14 +171,20 @@ object ClassAccessAndTimetableHelper {
             .filter { identity.matches(it.teacherUserId, it.teacherAuthUid, it.teacherEmail) }
             .forEach { primary.add(ClassSectionKey(it.className, it.section)) }
 
-        // Include explicit multi-class/section assignments granted during Principal/Admin approval
-        val cleanApprovedClasses = identity.approvedAssignedClasses.map { it.trim() }.filter { it.isNotBlank() }
-        val cleanApprovedSections = identity.approvedAssignedSections.map { it.trim() }.filter { it.isNotBlank() }
-        if (cleanApprovedClasses.isNotEmpty()) {
-            val sectionsToUse = cleanApprovedSections.ifEmpty { listOf("A") }
-            cleanApprovedClasses.forEach { cls ->
-                sectionsToUse.forEach { sec ->
-                    primary.add(ClassSectionKey(cls, sec))
+        // Only expand approvedAssignedClasses when unambiguous (1 class or 1 section) and no explicit assignments exist;
+        // NEVER create Cartesian product (e.g., [6, 7] x [A, E] leaking 6-A and 7-E).
+        if (primary.isEmpty()) {
+            val cleanApprovedClasses = identity.approvedAssignedClasses.map { it.trim() }.filter { it.isNotBlank() }
+            val cleanApprovedSections = identity.approvedAssignedSections.map { it.trim() }.filter { it.isNotBlank() }
+            when {
+                cleanApprovedClasses.size == 1 -> {
+                    val onlyClass = cleanApprovedClasses.first()
+                    val sectionsToUse = cleanApprovedSections.ifEmpty { listOf("A") }
+                    sectionsToUse.forEach { sec -> primary.add(ClassSectionKey(onlyClass, sec)) }
+                }
+                cleanApprovedClasses.isNotEmpty() && cleanApprovedSections.size == 1 -> {
+                    val onlySec = cleanApprovedSections.first()
+                    cleanApprovedClasses.forEach { cls -> primary.add(ClassSectionKey(cls, onlySec)) }
                 }
             }
         }

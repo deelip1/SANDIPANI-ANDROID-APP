@@ -171,7 +171,10 @@ enum class AuditLogAction(val hindiLabel: String, val englishLabel: String) {
     ATTENDANCE_LOCKED("उपस्थिति लॉक की गई", "Attendance Locked"),
     ATTENDANCE_ADMIN_EDITED("एडमिन उपस्थिति संशोधन", "Admin Attendance Modified"),
     CLASS_TEACHER_CONFIRMED_BUS("कक्षा शिक्षक बस पुष्टि", "Class Teacher Confirmed Bus Attendance"),
-    TEACHER_PERMISSION_GRANTED("विशेष कक्षा अनुमति प्रदान", "Class-Specific Permission Updated");
+    TEACHER_PERMISSION_GRANTED("विशेष कक्षा अनुमति प्रदान", "Class-Specific Permission Updated"),
+    STUDENT_RECONCILIATION("विद्यार्थी डेटा सुधार व मिलान", "Student Data Reconciliation"),
+    CLASS_TEACHER_CHANGED("कक्षा शिक्षक परिवर्तन", "Class Teacher Changed"),
+    TEACHER_ACCOUNT_ACTIVATED("इम्पोर्टेड शिक्षक खाता सक्रिय", "Imported Teacher Account Activated");
 
     companion object {
         fun safeValueOf(raw: String?): AuditLogAction =
@@ -250,6 +253,28 @@ sealed interface WorkspaceAccessState {
         val schoolName: String,
         val schoolNameEn: String,
         val academicSession: String
+    ) : WorkspaceAccessState
+
+    /**
+     * Signed-in teacher's normalized email matches an existing approved staff record imported
+     * from the official Teacher Import Staff File, but their Auth UID has not yet been activated/linked.
+     * Prevents misrouting imported teachers to a fresh registration form or creating duplicate records.
+     */
+    data class NeedsImportedTeacherActivation(
+        val centralOwnerId: String,
+        val schoolName: String,
+        val schoolNameEn: String,
+        val fullName: String,
+        val email: String,
+        val employeeCode: String,
+        val designation: String,
+        val mobileNumber: String,
+        val role: StaffRole,
+        val assignedClass: String = "",
+        val assignedSection: String = "",
+        val assignedSubjects: List<String> = emptyList(),
+        val staffRecordId: String = "",
+        val registeredUserId: String = ""
     ) : WorkspaceAccessState
 
     /** Newly self-registered teacher awaiting Principal/Admin approval. Zero access to school data. */

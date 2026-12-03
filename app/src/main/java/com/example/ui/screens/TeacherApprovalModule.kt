@@ -40,9 +40,12 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -56,6 +59,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -95,6 +99,9 @@ import com.example.ui.theme.OnSaffronContainer
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
 import com.example.ui.viewmodel.UiState
+import com.example.util.TeacherActivationStatus
+import com.example.util.TeacherRecordSource
+import com.example.util.UnifiedTeacherRecord
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -127,15 +134,21 @@ fun TeacherApprovalModule(
     onApproveWithAssignment: (TeacherRegistration, TeacherApprovalAssignment) -> Unit,
     onRejectWithReason: (TeacherRegistration, String) -> Unit,
     onToggleActive: (TeacherRegistration, Boolean) -> Unit,
+    onToggleAttendancePermission: (TeacherRegistration, Boolean) -> Unit = { _, _ -> },
     onDeleteRegistration: (TeacherRegistration) -> Unit,
     onSaveNotificationEmails: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    unifiedTeachers: List<UnifiedTeacherRecord> = emptyList(),
+    onOpenAssignClasses: (UnifiedTeacherRecord) -> Unit = {},
+    onToggleImportedTeacherActive: (UnifiedTeacherRecord, Boolean) -> Unit = { _, _ -> },
+    onEditImportedTeacher: (UnifiedTeacherRecord) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
-    var selectedTab by remember { mutableIntStateOf(0) }
+    var selectedTab by remember { mutableIntStateOf(if (pendingRegistrations.isNotEmpty()) 1 else 2) }
     var searchQuery by remember { mutableStateOf("") }
     var viewingProfile by remember { mutableStateOf<TeacherRegistration?>(null) }
+    var viewingUnifiedProfile by remember { mutableStateOf<UnifiedTeacherRecord?>(null) }
     var advancedApproveTarget by remember { mutableStateOf<Triple<TeacherRegistration, Set<String>, Set<String>>?>(null) }
     var rejectingTarget by remember { mutableStateOf<TeacherRegistration?>(null) }
     var deletingTarget by remember { mutableStateOf<TeacherRegistration?>(null) }
@@ -162,15 +175,53 @@ fun TeacherApprovalModule(
         }
     }
 
+    val filterUnified: (List<UnifiedTeacherRecord>) -> List<UnifiedTeacherRecord> = { items ->
+        val q = searchQuery.trim().lowercase(Locale.ROOT)
+        if (q.isBlank()) {
+            items
+        } else {
+            items.filter { rec ->
+                rec.fullName.lowercase(Locale.ROOT).contains(q) ||
+                    rec.normalizedEmail.contains(q) ||
+                    rec.mobileNumber.contains(q) ||
+                    rec.displayTeacherId.lowercase(Locale.ROOT).contains(q) ||
+                    rec.designation.lowercase(Locale.ROOT).contains(q) ||
+                    rec.assignedClasses.any { it.lowercase(Locale.ROOT).contains(q) } ||
+                    rec.assignedSubjects.any { it.lowercase(Locale.ROOT).contains(q) }
+            }
+        }
+    }
+
     val livePendingList = remember(pendingRegistrationsState, pendingRegistrations) {
         val fromQuery = (pendingRegistrationsState as? UiState.Success)?.data.orEmpty()
         (fromQuery + pendingRegistrations)
             .distinctBy { it.resolvedUid.ifBlank { it.id } }
             .sortedByDescending { it.registeredAtMillis }
     }
+    val allUnifiedTeachers = remember(unifiedTeachers, searchQuery) { filterUnified(unifiedTeachers) }
+    val approvedUnifiedTeachers = remember(unifiedTeachers, searchQuery) {
+        filterUnified(unifiedTeachers.filter { it.approvalStatus == AccountStatus.APPROVED && it.isActive })
+    }
+    val inactiveOrRejectedUnified = remember(unifiedTeachers, searchQuery) {
+        filterUnified(unifiedTeachers.filter { it.approvalStatus == AccountStatus.REJECTED || !it.isActive })
+    }
     val filteredPending = remember(livePendingList, searchQuery) { filterList(livePendingList) }
     val filteredApproved = remember(approvedRegistrations, searchQuery) { filterList(approvedRegistrations) }
     val filteredRejected = remember(rejectedRegistrations, searchQuery) { filterList(rejectedRegistrations) }
+    val totalApprovedDisplayCount = remember(unifiedTeachers, approvedRegistrations) {
+        if (unifiedTeachers.isNotEmpty()) {
+            unifiedTeachers.count { it.approvalStatus == AccountStatus.APPROVED && it.isActive }
+        } else {
+            approvedRegistrations.size
+        }
+    }
+    val totalRejectedOrInactiveCount = remember(unifiedTeachers, rejectedRegistrations) {
+        if (unifiedTeachers.isNotEmpty()) {
+            unifiedTeachers.count { it.approvalStatus == AccountStatus.REJECTED || !it.isActive }
+        } else {
+            rejectedRegistrations.size
+        }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -331,24 +382,33 @@ fun TeacherApprovalModule(
                 }
             }
 
-            // Three Tabs: Pending Approval / Approved / Rejected
-            PrimaryTabRow(selectedTabIndex = selectedTab) {
+            // Four Tabs: All Teachers / Pending Approval / Approved Teachers / Rejected-Inactive
+            PrimaryScrollableTabRow(
+                selectedTabIndex = selectedTab,
+                edgePadding = 8.dp
+            ) {
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("Pending (${livePendingList.size})", maxLines = 1) },
-                    modifier = Modifier.testTag("tab_pending_registrations")
+                    text = { Text("All (${unifiedTeachers.size.takeIf { it > 0 } ?: summary.totalTeachers})", maxLines = 1) },
+                    modifier = Modifier.testTag("tab_all_teachers")
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("Approved (${approvedRegistrations.size})", maxLines = 1) },
-                    modifier = Modifier.testTag("tab_approved_teachers")
+                    text = { Text("Pending (${livePendingList.size})", maxLines = 1) },
+                    modifier = Modifier.testTag("tab_pending_registrations")
                 )
                 Tab(
                     selected = selectedTab == 2,
                     onClick = { selectedTab = 2 },
-                    text = { Text("Rejected (${rejectedRegistrations.size})", maxLines = 1) },
+                    text = { Text("Approved ($totalApprovedDisplayCount)", maxLines = 1) },
+                    modifier = Modifier.testTag("tab_approved_teachers")
+                )
+                Tab(
+                    selected = selectedTab == 3,
+                    onClick = { selectedTab = 3 },
+                    text = { Text("Rejected/Inactive ($totalRejectedOrInactiveCount)", maxLines = 1) },
                     modifier = Modifier.testTag("tab_rejected_registrations")
                 )
             }
@@ -383,6 +443,49 @@ fun TeacherApprovalModule(
             ) {
                 when (selectedTab) {
                     0 -> {
+                        if (allUnifiedTeachers.isEmpty()) {
+                            item {
+                                EmptyApprovalTabCard(
+                                    title = "कोई शिक्षक रिकॉर्ड नहीं मिला",
+                                    subtitle = "Imported teachers from Staff Master File and manually registered teachers appear here."
+                                )
+                            }
+                        } else {
+                            itemsIndexed(allUnifiedTeachers, key = { _, it -> "all_${it.canonicalKey}" }) { _, teacher ->
+                                UnifiedTeacherDirectoryCard(
+                                    teacher = teacher,
+                                    isBusy = isBusy,
+                                    onViewProfile = {
+                                        if (teacher.teacherRegistration != null) {
+                                            viewingProfile = teacher.teacherRegistration
+                                        } else {
+                                            viewingUnifiedProfile = teacher
+                                        }
+                                    },
+                                    onEdit = {
+                                        if (teacher.staffRecord != null) {
+                                            onEditImportedTeacher(teacher)
+                                        } else if (teacher.teacherRegistration != null) {
+                                            val reg = teacher.teacherRegistration
+                                            advancedApproveTarget = Triple(
+                                                reg,
+                                                reg.assignedClasses.ifEmpty { TeacherClassIdMapper.fromClassIds(reg.classIds) }.toSet(),
+                                                reg.assignedSections.ifEmpty { TeacherClassIdMapper.fromSectionIds(reg.sectionIds) }.toSet()
+                                            )
+                                        } else {
+                                            onEditImportedTeacher(teacher)
+                                        }
+                                    },
+                                    onAssignClasses = { onOpenAssignClasses(teacher) },
+                                    onToggleActive = { enable ->
+                                        onToggleImportedTeacherActive(teacher, enable)
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    1 -> {
                         when (pendingRegistrationsState) {
                             is UiState.Loading -> {
                                 item {
@@ -477,6 +580,9 @@ fun TeacherApprovalModule(
                                             onQuickApprove = { assignment ->
                                                 onApproveWithAssignment(reg, assignment)
                                             },
+                                            onToggleApproved = { approved ->
+                                                onToggleActive(reg, approved)
+                                            },
                                             onOpenAdvancedDialog = { pickedClasses, pickedSections ->
                                                 advancedApproveTarget = Triple(reg, pickedClasses, pickedSections)
                                             },
@@ -490,8 +596,49 @@ fun TeacherApprovalModule(
                         }
                     }
 
-                    1 -> {
-                        if (filteredApproved.isEmpty()) {
+                    2 -> {
+                        if (unifiedTeachers.isNotEmpty()) {
+                            if (approvedUnifiedTeachers.isEmpty()) {
+                                item {
+                                    EmptyApprovalTabCard(
+                                        title = "कोई स्वीकृत शिक्षक नहीं है",
+                                        subtitle = "All approved imported staff and approved registered teachers appear here, even before first login activation."
+                                    )
+                                }
+                            } else {
+                                itemsIndexed(approvedUnifiedTeachers, key = { _, it -> "approved_${it.canonicalKey}" }) { _, teacher ->
+                                    UnifiedTeacherDirectoryCard(
+                                        teacher = teacher,
+                                        isBusy = isBusy,
+                                        onViewProfile = {
+                                            if (teacher.teacherRegistration != null) {
+                                                viewingProfile = teacher.teacherRegistration
+                                            } else {
+                                                viewingUnifiedProfile = teacher
+                                            }
+                                        },
+                                        onEdit = {
+                                            if (teacher.staffRecord != null) {
+                                                onEditImportedTeacher(teacher)
+                                            } else if (teacher.teacherRegistration != null) {
+                                                val reg = teacher.teacherRegistration
+                                                advancedApproveTarget = Triple(
+                                                    reg,
+                                                    reg.assignedClasses.ifEmpty { TeacherClassIdMapper.fromClassIds(reg.classIds) }.toSet(),
+                                                    reg.assignedSections.ifEmpty { TeacherClassIdMapper.fromSectionIds(reg.sectionIds) }.toSet()
+                                                )
+                                            } else {
+                                                onEditImportedTeacher(teacher)
+                                            }
+                                        },
+                                        onAssignClasses = { onOpenAssignClasses(teacher) },
+                                        onToggleActive = { enable ->
+                                            onToggleImportedTeacherActive(teacher, enable)
+                                        }
+                                    )
+                                }
+                            }
+                        } else if (filteredApproved.isEmpty()) {
                             item {
                                 EmptyApprovalTabCard(
                                     title = "कोई स्वीकृत शिक्षक नहीं है",
@@ -512,6 +659,9 @@ fun TeacherApprovalModule(
                                         )
                                     },
                                     onToggleActive = { active -> onToggleActive(reg, active) },
+                                    onToggleAttendancePermission = { canMark ->
+                                        onToggleAttendancePermission(reg, canMark)
+                                    },
                                     onDelete = { deletingTarget = reg }
                                 )
                             }
@@ -519,7 +669,41 @@ fun TeacherApprovalModule(
                     }
 
                     else -> {
-                        if (filteredRejected.isEmpty()) {
+                        if (unifiedTeachers.isNotEmpty()) {
+                            if (inactiveOrRejectedUnified.isEmpty() && filteredRejected.isEmpty()) {
+                                item {
+                                    EmptyApprovalTabCard(
+                                        title = "कोई अस्वीकृत या निष्क्रिय शिक्षक नहीं है",
+                                        subtitle = "Rejected teacher applications or disabled staff accounts appear here."
+                                    )
+                                }
+                            } else {
+                                itemsIndexed(inactiveOrRejectedUnified, key = { _, it -> "inact_${it.canonicalKey}" }) { _, teacher ->
+                                    UnifiedTeacherDirectoryCard(
+                                        teacher = teacher,
+                                        isBusy = isBusy,
+                                        onViewProfile = {
+                                            if (teacher.teacherRegistration != null) {
+                                                viewingProfile = teacher.teacherRegistration
+                                            } else {
+                                                viewingUnifiedProfile = teacher
+                                            }
+                                        },
+                                        onEdit = {
+                                            if (teacher.staffRecord != null) {
+                                                onEditImportedTeacher(teacher)
+                                            } else if (teacher.teacherRegistration != null) {
+                                                advancedApproveTarget = Triple(teacher.teacherRegistration, emptySet(), setOf("A"))
+                                            }
+                                        },
+                                        onAssignClasses = { onOpenAssignClasses(teacher) },
+                                        onToggleActive = { enable ->
+                                            onToggleImportedTeacherActive(teacher, enable)
+                                        }
+                                    )
+                                }
+                            }
+                        } else if (filteredRejected.isEmpty()) {
                             item {
                                 EmptyApprovalTabCard(
                                     title = "कोई अस्वीकृत पंजीयन नहीं है",
@@ -536,6 +720,9 @@ fun TeacherApprovalModule(
                                         advancedApproveTarget = Triple(reg, emptySet(), setOf("A"))
                                     },
                                     onToggleActive = { active -> onToggleActive(reg, active) },
+                                    onToggleAttendancePermission = { canMark ->
+                                        onToggleAttendancePermission(reg, canMark)
+                                    },
                                     onDelete = { deletingTarget = reg }
                                 )
                             }
@@ -618,6 +805,21 @@ fun TeacherApprovalModule(
             onDismiss = { showAuditLogsDialog = false }
         )
     }
+
+    viewingUnifiedProfile?.let { teacher ->
+        UnifiedTeacherProfileDialog(
+            teacher = teacher,
+            onAssignClasses = {
+                viewingUnifiedProfile = null
+                onOpenAssignClasses(teacher)
+            },
+            onEdit = {
+                viewingUnifiedProfile = null
+                onEditImportedTeacher(teacher)
+            },
+            onDismiss = { viewingUnifiedProfile = null }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -629,6 +831,7 @@ private fun PendingTeacherApprovalCard(
     defaultExpanded: Boolean,
     isBusy: Boolean,
     onQuickApprove: (TeacherApprovalAssignment) -> Unit,
+    onToggleApproved: (Boolean) -> Unit,
     onOpenAdvancedDialog: (Set<String>, Set<String>) -> Unit,
     onReject: () -> Unit,
     onViewProfile: () -> Unit,
@@ -738,6 +941,41 @@ private fun PendingTeacherApprovalCard(
                         fontWeight = FontWeight.Bold,
                         color = OnSaffronContainer,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Dynamic One-Tap Approved Status Switch (syncs Firestore immediately)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = EmeraldPresentContainer.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "तुरंत स्वीकृत करें (Approved Toggle)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = EmeraldPresent
+                        )
+                        Text(
+                            text = "ऑन करते ही Firestore में खाता स्वीकृत व उपस्थिति अनुमति सक्रिय होगी",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = registration.statusEnum == AccountStatus.APPROVED,
+                        enabled = !isBusy,
+                        onCheckedChange = { checked -> onToggleApproved(checked) },
+                        modifier = Modifier.testTag("pending_approved_switch_${registration.resolvedUid}")
                     )
                 }
             }
@@ -1066,6 +1304,7 @@ private fun ProcessedTeacherCard(
     onViewProfile: () -> Unit,
     onEditMapping: () -> Unit,
     onToggleActive: (Boolean) -> Unit,
+    onToggleAttendancePermission: (Boolean) -> Unit,
     onDelete: () -> Unit
 ) {
     val status = registration.statusEnum
@@ -1178,6 +1417,85 @@ private fun ProcessedTeacherCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )
+            }
+
+            // Dynamic Principal Permission Switches (Approved Status + Mark Attendance)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "स्वीकृत स्थिति (Approved)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = if (status == AccountStatus.APPROVED) {
+                                    "सक्रिय — विद्यालय डेटा व लॉगिन अनुमत"
+                                } else {
+                                    "निष्क्रिय/अस्वीकृत — स्विच ऑन कर तुरंत स्वीकृत करें"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = status == AccountStatus.APPROVED,
+                            enabled = !isBusy,
+                            onCheckedChange = { checked -> onToggleActive(checked) },
+                            modifier = Modifier.testTag("approved_status_switch_${registration.resolvedUid}")
+                        )
+                    }
+
+                    if (status == AccountStatus.APPROVED) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "उपस्थिति दर्ज करने की अनुमति (Mark Attendance)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = if (registration.canMarkAttendance) {
+                                        if (registration.assignedClasses.isEmpty()) {
+                                            "सक्रिय • सभी विद्यालय कक्षाओं में उपस्थिति की अनुमति"
+                                        } else {
+                                            "सक्रिय • आवंटित कक्षाएं: ${registration.assignedClasses.joinToString(", ")}"
+                                        }
+                                    } else {
+                                        "बंद • केवल देखने की अनुमति (सेव प्रतिबंधित)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (registration.canMarkAttendance) EmeraldPresent else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = registration.canMarkAttendance,
+                                enabled = !isBusy,
+                                onCheckedChange = { enabled -> onToggleAttendancePermission(enabled) },
+                                modifier = Modifier.testTag("attendance_perm_switch_${registration.resolvedUid}")
+                            )
+                        }
+                    }
+                }
             }
 
             HorizontalDivider()
@@ -1334,4 +1652,262 @@ private fun ModuleMetricTile(
             )
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UnifiedTeacherDirectoryCard(
+    teacher: UnifiedTeacherRecord,
+    isBusy: Boolean,
+    onViewProfile: () -> Unit,
+    onEdit: () -> Unit,
+    onAssignClasses: () -> Unit,
+    onToggleActive: (Boolean) -> Unit
+) {
+    val approvalBg = when {
+        !teacher.isActive -> MaterialTheme.colorScheme.errorContainer
+        teacher.approvalStatus == AccountStatus.APPROVED -> EmeraldPresentContainer
+        teacher.approvalStatus == AccountStatus.PENDING_APPROVAL -> SaffronContainer
+        else -> MaterialTheme.colorScheme.errorContainer
+    }
+    val approvalFg = when {
+        !teacher.isActive -> MaterialTheme.colorScheme.onErrorContainer
+        teacher.approvalStatus == AccountStatus.APPROVED -> EmeraldPresent
+        teacher.approvalStatus == AccountStatus.PENDING_APPROVAL -> OnSaffronContainer
+        else -> MaterialTheme.colorScheme.onErrorContainer
+    }
+    val approvalText = when {
+        !teacher.isActive -> "निष्क्रिय (Disabled)"
+        teacher.approvalStatus == AccountStatus.APPROVED -> "स्वीकृत (Approved)"
+        teacher.approvalStatus == AccountStatus.PENDING_APPROVAL -> "लंबित (Pending)"
+        else -> "अस्वीकृत (Rejected)"
+    }
+    val isActivated = teacher.activationStatus == TeacherActivationStatus.ACTIVATED
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("unified_teacher_card_${teacher.canonicalKey}")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = teacher.fullName,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = listOfNotNull(
+                            teacher.designation.takeIf { it.isNotBlank() },
+                            teacher.displayTeacherId.takeIf { it.isNotBlank() }?.let { "ID: $it" }
+                        ).joinToString(" • ").ifBlank { teacher.role.hindiLabel },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (teacher.normalizedEmail.isNotBlank()) {
+                        Text(
+                            text = teacher.normalizedEmail,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (teacher.mobileNumber.isNotBlank()) {
+                        Text(
+                            text = "मोबाइल: ${teacher.mobileNumber}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Surface(shape = RoundedCornerShape(999.dp), color = approvalBg) {
+                    Text(
+                        text = approvalText,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = approvalFg,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Separate Badges: Source + Login Activation Status
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Text(
+                        text = teacher.source.englishLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isActivated) EmeraldPresentContainer else SaffronContainer
+                ) {
+                    Text(
+                        text = if (isActivated) "Login: Activated" else "Login: Pending Activation",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isActivated) EmeraldPresent else OnSaffronContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            // Assigned Classes & Subjects
+            val classSummary = buildString {
+                if (teacher.classTeacherSections.isNotEmpty()) {
+                    append("कक्षा शिक्षक: ${teacher.classTeacherSections.joinToString(", ")}")
+                }
+                val otherClasses = teacher.assignedClasses.filter { it !in teacher.classTeacherSections }
+                if (otherClasses.isNotEmpty()) {
+                    if (isNotEmpty()) append(" • ")
+                    append("कक्षाएं: ${otherClasses.joinToString(", ")}")
+                }
+            }.ifBlank { "अभी कक्षा आवंटित नहीं (No classes assigned)" }
+
+            Text(
+                text = classSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (teacher.assignedSubjects.isNotEmpty()) {
+                Text(
+                    text = "विषय: ${teacher.assignedSubjects.joinToString(", ")}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            HorizontalDivider()
+
+            // Actions: View Profile, Edit, Assign Classes, Disable/Enable
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                OutlinedButton(
+                    onClick = onViewProfile,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Profile", style = MaterialTheme.typography.labelMedium)
+                }
+                OutlinedButton(
+                    onClick = onEdit,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Edit", style = MaterialTheme.typography.labelMedium)
+                }
+                Button(
+                    onClick = onAssignClasses,
+                    enabled = !isBusy && teacher.isApprovedAndActive,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("assign_classes_btn_${teacher.canonicalKey}")
+                ) {
+                    Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Assign Classes", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = { onToggleActive(!teacher.isActive) },
+                    enabled = !isBusy,
+                    border = BorderStroke(
+                        1.dp,
+                        if (teacher.isActive) MaterialTheme.colorScheme.error else EmeraldPresent
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PowerSettingsNew,
+                        contentDescription = null,
+                        tint = if (teacher.isActive) MaterialTheme.colorScheme.error else EmeraldPresent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = if (teacher.isActive) "Disable" else "Enable",
+                        color = if (teacher.isActive) MaterialTheme.colorScheme.error else EmeraldPresent,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnifiedTeacherProfileDialog(
+    teacher: UnifiedTeacherRecord,
+    onAssignClasses: () -> Unit,
+    onEdit: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+        title = { Text(teacher.fullName, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("ईमेल (Email): ${teacher.normalizedEmail.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
+                Text("मोबाइल (Mobile): ${teacher.mobileNumber.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
+                Text("स्टाफ आईडी (Staff ID): ${teacher.displayTeacherId.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
+                Text("पद (Designation): ${teacher.designation.ifBlank { teacher.role.hindiLabel }}", style = MaterialTheme.typography.bodySmall)
+                Text("स्रोत (Source): ${teacher.source.hindiLabel} (${teacher.source.englishLabel})", style = MaterialTheme.typography.bodySmall)
+                Text("अनुमोदन (Approval): ${teacher.approvalStatus.name}", style = MaterialTheme.typography.bodySmall)
+                Text("लॉगिन सक्रियण (Activation): ${teacher.activationStatus.hindiLabel}", style = MaterialTheme.typography.bodySmall)
+                if (teacher.classTeacherSections.isNotEmpty()) {
+                    Text("कक्षा शिक्षक: ${teacher.classTeacherSections.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                }
+                if (teacher.assignedClasses.isNotEmpty()) {
+                    Text("आवंटित कक्षाएं: ${teacher.assignedClasses.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
+                }
+                if (teacher.assignedSubjects.isNotEmpty()) {
+                    Text("आवंटित विषय: ${teacher.assignedSubjects.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            if (teacher.isApprovedAndActive) {
+                Button(onClick = onAssignClasses) {
+                    Text("Assign Classes")
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = onEdit) { Text("Edit") }
+                TextButton(onClick = onDismiss) { Text("बंद करें") }
+            }
+        }
+    )
 }

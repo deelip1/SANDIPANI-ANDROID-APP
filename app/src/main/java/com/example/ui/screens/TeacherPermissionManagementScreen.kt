@@ -48,14 +48,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ClassPermissionFlags
+import com.example.data.model.ClassTeacherAssignment
 import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.SCHOOL_SECTIONS
+import com.example.data.model.SchoolSettings
 import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
 import com.example.data.model.TeacherPermissionGrant
+import com.example.ui.theme.EmeraldPresent
+import com.example.ui.theme.EmeraldPresentContainer
+import com.example.util.CentralizedPermissionService
 
 /**
  * Principal / Admin Granular Teacher Permission Panel.
@@ -74,18 +80,23 @@ fun TeacherPermissionManagementScreen(
     isBusy: Boolean,
     statusBanner: String?,
     onSaveGrant: (TeacherPermissionGrant) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    classTeacherAssignments: List<ClassTeacherAssignment> = emptyList(),
+    settings: SchoolSettings = SchoolSettings()
 ) {
     BackHandler(onBack = onBack)
 
     val classes = availableClasses.ifEmpty { SCHOOL_CLASSES }
     val sections = availableSections.ifEmpty { SCHOOL_SECTIONS }
     val grantByUid = remember(existingGrants) { existingGrants.associateBy { it.teacherUid } }
+    val attendanceMatrix = remember(settings) {
+        CentralizedPermissionService.buildAttendancePermissionMatrix(settings)
+    }
 
     val teacherCandidates = remember(teachers) {
         teachers.filter {
             val r = StaffRole.safeValueOf(it.role)
-            r == StaffRole.TEACHER || r == StaffRole.COMPUTER_OPERATOR
+            r == StaffRole.TEACHER || r == StaffRole.COMPUTER_OPERATOR || r == StaffRole.REPORT_VIEWER
         }
     }
 
@@ -94,23 +105,54 @@ fun TeacherPermissionManagementScreen(
     }
     val selectedTeacher = teacherCandidates.firstOrNull { it.userId == selectedTeacherUid }
 
-    var draftGrant by remember(selectedTeacherUid, grantByUid[selectedTeacherUid]) {
+    val activeCtForSelectedTeacher = remember(selectedTeacher, classTeacherAssignments) {
+        val t = selectedTeacher ?: return@remember emptyList()
+        classTeacherAssignments.filter { ct ->
+            ct.active && (
+                (ct.teacherAuthUid.isNotBlank() && ct.teacherAuthUid == t.userId) ||
+                    ct.teacherUserId.equals(t.resolvedUniqueId, ignoreCase = true) ||
+                    (ct.teacherEmail.isNotBlank() && ct.teacherEmail.equals(t.email, ignoreCase = true))
+                )
+        }
+    }
+
+    var draftGrant by remember(selectedTeacherUid, grantByUid[selectedTeacherUid], activeCtForSelectedTeacher) {
         val existing = grantByUid[selectedTeacherUid]
-        val base = existing ?: TeacherPermissionGrant(
-            ownerId = ownerId,
-            teacherUid = selectedTeacher?.userId.orEmpty(),
-            teacherUserId = selectedTeacher?.resolvedUniqueId.orEmpty(),
-            teacherName = selectedTeacher?.displayName.orEmpty(),
-            teacherEmail = selectedTeacher?.email.orEmpty(),
-            isClassTeacher = !selectedTeacher?.assignedClass.isNullOrBlank(),
-            classTeacherClass = selectedTeacher?.assignedClass.orEmpty(),
-            classTeacherSection = selectedTeacher?.assignedSection.orEmpty()
-        )
+        val primaryLiveCt = activeCtForSelectedTeacher.firstOrNull()
+        val liveExtraCt = activeCtForSelectedTeacher.drop(1).map { "${it.className}-${it.section}" }
+        val base = if (existing != null) {
+            if (primaryLiveCt != null && !existing.isClassTeacher) {
+                existing.copy(
+                    isClassTeacher = true,
+                    classTeacherClass = existing.classTeacherClass.ifBlank { primaryLiveCt.className },
+                    classTeacherSection = existing.classTeacherSection.ifBlank { primaryLiveCt.section },
+                    additionalClassTeacherSections = (existing.additionalClassTeacherSections + liveExtraCt).distinct()
+                )
+            } else {
+                existing
+            }
+        } else {
+            TeacherPermissionGrant(
+                ownerId = ownerId,
+                teacherUid = selectedTeacher?.userId.orEmpty(),
+                teacherUserId = selectedTeacher?.resolvedUniqueId.orEmpty(),
+                teacherName = selectedTeacher?.displayName.orEmpty(),
+                teacherEmail = selectedTeacher?.email.orEmpty(),
+                isClassTeacher = primaryLiveCt != null || !selectedTeacher?.assignedClass.isNullOrBlank(),
+                classTeacherClass = primaryLiveCt?.className ?: selectedTeacher?.assignedClass.orEmpty(),
+                classTeacherSection = primaryLiveCt?.section ?: selectedTeacher?.assignedSection.orEmpty(),
+                additionalClassTeacherSections = liveExtraCt
+            )
+        }
         mutableStateOf(base)
     }
 
-    var targetClass by remember { mutableStateOf(classes.firstOrNull() ?: "8") }
-    var targetSection by remember { mutableStateOf(sections.firstOrNull() ?: "A") }
+    var targetClass by remember(activeCtForSelectedTeacher) {
+        mutableStateOf(activeCtForSelectedTeacher.firstOrNull()?.className ?: classes.firstOrNull() ?: "8")
+    }
+    var targetSection by remember(activeCtForSelectedTeacher) {
+        mutableStateOf(activeCtForSelectedTeacher.firstOrNull()?.section ?: sections.firstOrNull() ?: "A")
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -159,6 +201,61 @@ fun TeacherPermissionManagementScreen(
                             Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                             Spacer(Modifier.width(8.dp))
                             Text(statusBanner, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+
+            // Live Configurable Attendance Permission Matrix Summary
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    modifier = Modifier.testTag("attendance_permission_matrix_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "उपस्थिति अनुमति मैट्रिक्स (Attendance Permission Matrix)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        attendanceMatrix.forEach { row ->
+                            val markLabel = when {
+                                row.tier == com.example.util.AttendancePermissionTier.SUPER_ADMIN -> "All"
+                                row.tier == com.example.util.AttendancePermissionTier.PRINCIPAL -> "Authorized"
+                                row.tier == com.example.util.AttendancePermissionTier.CLASS_TEACHER ->
+                                    if (row.canMarkAttendance) "Permitted" else "By Grant"
+                                row.tier == com.example.util.AttendancePermissionTier.SUBJECT_TEACHER -> "If Granted"
+                                else -> "No"
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = row.tier.labelEn,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1.2f)
+                                )
+                                Text(
+                                    text = "View: ${row.viewScope}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1.3f)
+                                )
+                                Text(
+                                    text = "Mark/Edit: $markLabel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (markLabel == "No") MaterialTheme.colorScheme.error else EmeraldPresent
+                                )
+                            }
                         }
                     }
                 }
@@ -219,6 +316,25 @@ fun TeacherPermissionManagementScreen(
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold
                                 )
+                            }
+                            if (activeCtForSelectedTeacher.isNotEmpty()) {
+                                Surface(
+                                    color = EmeraldPresentContainer,
+                                    border = BorderStroke(1.dp, EmeraldPresent.copy(alpha = 0.5f)),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("perm_currently_assigned_ct_banner")
+                                ) {
+                                    Text(
+                                        text = "Currently Assigned as Class Teacher: " +
+                                            activeCtForSelectedTeacher.joinToString(", ") { "Class ${it.className}-${it.section}" },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = EmeraldPresent,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
                             }
                             PermissionToggleRow(
                                 title = "कक्षा शिक्षक हैं (Is Class Teacher)",

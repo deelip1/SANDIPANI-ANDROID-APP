@@ -12,6 +12,8 @@ import com.example.data.model.TeacherApprovalAssignment
 import com.example.data.model.TeacherApprovalSummary
 import com.example.data.model.TeacherRegistration
 import com.example.data.repository.TeacherApprovalRepository
+import com.example.util.ApprovalNotificationReconciler
+import com.example.util.RegistrationsSnapshotState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -82,15 +84,20 @@ class TeacherApprovalViewModel(
         repository.observeOwnRegistration(currentUserUid)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
-    // Live all registrations for Principal/Admin approval panel
+    // Live all registrations with server-confirmation metadata for Principal/Admin approval panel
     @OptIn(ExperimentalCoroutinesApi::class)
-    val allRegistrations: StateFlow<List<TeacherRegistration>> =
+    private val registrationsSnapshotState: StateFlow<RegistrationsSnapshotState> =
         combine(_centralOwnerId, _isAdminOrPrincipal) { owner, isAdmin ->
             if (isAdmin && owner.isNotBlank()) owner else ""
         }.flatMapLatest { owner ->
-            if (owner.isBlank()) flowOf(emptyList())
-            else repository.observeAllRegistrations(owner)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+            if (owner.isBlank()) flowOf(RegistrationsSnapshotState())
+            else repository.observeAllRegistrationsState(owner)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), RegistrationsSnapshotState())
+
+    val allRegistrations: StateFlow<List<TeacherRegistration>> =
+        registrationsSnapshotState
+            .map { it.registrations }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     /**
      * Authoritative real-time state from Firestore query:
@@ -184,18 +191,35 @@ class TeacherApprovalViewModel(
             else repository.observeStaffBroadcastNotifications(owner)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
-    // Unified notifications relevant to the signed-in user
+    private val purgedOrphanNotificationIds = mutableSetOf<String>()
+    private val syncedStaleNotificationKeys = mutableSetOf<String>()
+
+    // Unified notifications relevant to the signed-in user, reconciled against live teacher_registrations
+    // so deleted teachers' orphaned "Pending Approval" notifications are immediately hidden and purged.
     val allRelevantNotifications: StateFlow<List<AppNotification>> =
         combine(
             adminNotifications,
             userNotifications,
             staffBroadcastNotifications,
-            _isAdminOrPrincipal
-        ) { adminList, userList, staffList, isAdmin ->
-            if (isAdmin) {
+            _isAdminOrPrincipal,
+            registrationsSnapshotState
+        ) { adminList, userList, staffList, isAdmin, regSnapshot ->
+            val combined = if (isAdmin) {
                 (adminList + userList + staffList).distinctBy { it.id }.sortedByDescending { it.createdAtMillis }
             } else {
                 (userList + staffList).distinctBy { it.id }.sortedByDescending { it.createdAtMillis }
+            }
+            if (!isAdmin) {
+                combined
+            } else {
+                val reconciled = ApprovalNotificationReconciler.reconcile(combined, regSnapshot)
+                if (reconciled.orphanedNotificationIds.isNotEmpty() || reconciled.staleStatusUpdates.isNotEmpty()) {
+                    purgeOrSyncReconciledNotifications(
+                        orphanedIds = reconciled.orphanedNotificationIds,
+                        staleUpdates = reconciled.staleStatusUpdates
+                    )
+                }
+                reconciled.activeNotifications
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
@@ -203,6 +227,34 @@ class TeacherApprovalViewModel(
         allRelevantNotifications
             .map { list -> list.count { !it.isReadBy(currentUserUid) } }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), 0)
+
+    private fun purgeOrSyncReconciledNotifications(
+        orphanedIds: List<String>,
+        staleUpdates: List<Pair<String, AccountStatus>>
+    ) {
+        val toDelete = orphanedIds.filter { it.isNotBlank() && purgedOrphanNotificationIds.add(it) }
+        val toSync = staleUpdates.filter { (id, status) ->
+            id.isNotBlank() && syncedStaleNotificationKeys.add("$id|${status.name}")
+        }
+        if (toDelete.isEmpty() && toSync.isEmpty()) return
+
+        viewModelScope.launch {
+            for (notifId in toDelete) {
+                repository.deleteNotification(notifId).onFailure {
+                    purgedOrphanNotificationIds.remove(notifId)
+                }
+            }
+            for ((notifId, liveStatus) in toSync) {
+                repository.syncNotificationStatusById(
+                    notificationId = notifId,
+                    newStatus = liveStatus,
+                    markReadByUid = if (liveStatus != AccountStatus.PENDING_APPROVAL) currentUserUid else null
+                ).onFailure {
+                    syncedStaleNotificationKeys.remove("$notifId|${liveStatus.name}")
+                }
+            }
+        }
+    }
 
     // Immutable Audit Logs for Principal/Admin
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -351,12 +403,39 @@ class TeacherApprovalViewModel(
                 actorRole = actorRole
             ).onSuccess {
                 _statusMessage.value = if (active) {
-                    "खाता '${registration.fullName}' पुनः सक्रिय कर दिया गया।"
+                    "खाता '${registration.fullName}' स्वीकृत व सक्रिय (Approved) कर दिया गया।"
                 } else {
-                    "खाता '${registration.fullName}' निष्क्रिय (Deactivate) कर दिया गया।"
+                    "खाता '${registration.fullName}' निष्क्रिय (Deactivated) कर दिया गया।"
                 }
             }.onFailure { err ->
                 _errorMessage.value = err.localizedMessage ?: "खाता स्थिति अपडेट करने में त्रुटि हुई।"
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun toggleTeacherAttendancePermission(
+        registration: TeacherRegistration,
+        canMarkAttendance: Boolean,
+        actorName: String,
+        actorRole: StaffRole
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.toggleTeacherAttendancePermission(
+                registration = registration,
+                canMarkAttendance = canMarkAttendance,
+                actorName = actorName,
+                actorRole = actorRole
+            ).onSuccess {
+                _statusMessage.value = if (canMarkAttendance) {
+                    "'${registration.fullName}' को उपस्थिति दर्ज करने की अनुमति दे दी गई।"
+                } else {
+                    "'${registration.fullName}' की उपस्थिति अनुमति हटा दी गई।"
+                }
+            }.onFailure { err ->
+                _errorMessage.value = err.localizedMessage ?: "उपस्थिति अनुमति अपडेट करने में त्रुटि हुई।"
             }
             _isBusy.value = false
         }
@@ -395,6 +474,19 @@ class TeacherApprovalViewModel(
         viewModelScope.launch {
             val unread = allRelevantNotifications.value.filter { !it.isReadBy(currentUserUid) }
             unread.forEach { repository.markNotificationRead(it, currentUserUid) }
+        }
+    }
+
+    fun deleteNotification(notification: AppNotification) {
+        if (!_isAdminOrPrincipal.value || notification.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteNotification(notification.id)
+                .onSuccess {
+                    _statusMessage.value = "नोटिफिकेशन हटाया गया। (Notification dismissed.)"
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.localizedMessage ?: "नोटिफिकेशन हटाने में त्रुटि हुई।"
+                }
         }
     }
 

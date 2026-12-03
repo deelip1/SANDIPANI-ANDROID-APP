@@ -1,0 +1,268 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.model.StaffRecord
+import com.example.data.repository.BulkStaffRecordImportResult
+import com.example.data.repository.OfflineSchoolCacheRepository
+import com.example.data.repository.StaffManagementRepository
+import com.example.util.NetworkConnectivityMonitor
+import com.example.util.OfflineSyncNotificationHelper
+import com.example.util.isLikelyOfflineError
+import com.example.util.mergeCloudAndPendingOfflineTeachers
+import com.example.util.newOfflineTeacherId
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * ViewModel for the `/staff_records` Staff & Teacher Master Directory & Bulk Import module.
+ * Exposes a clean 1-arg `(Application)` constructor so AndroidViewModelFactory never fails.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class StaffManagementViewModel(
+    application: Application,
+    private val repository: StaffManagementRepository
+) : AndroidViewModel(application) {
+
+    constructor(application: Application) : this(application, StaffManagementRepository(application))
+
+    private val offlineCacheRepository = OfflineSchoolCacheRepository(application)
+
+    private val _centralOwnerId = MutableStateFlow("")
+    val centralOwnerId: StateFlow<String> = _centralOwnerId.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
+    private val cloudStaffWithDuplicates = _centralOwnerId
+        .flatMapLatest { ownerId ->
+            if (ownerId.isBlank()) flowOf(emptyList<StaffRecord>() to 0)
+            else repository.observeStaffRecordsWithDuplicateCount(ownerId)
+                .catch { emit(emptyList<StaffRecord>() to 0) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList<StaffRecord>() to 0)
+
+    val duplicateStaffCount: StateFlow<Int> = cloudStaffWithDuplicates
+        .combine(flowOf(Unit)) { pair, _ -> pair.second }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), 0)
+
+    val staffRecords: StateFlow<List<StaffRecord>> = _centralOwnerId
+        .flatMapLatest { ownerId ->
+            if (ownerId.isBlank()) flowOf(emptyList())
+            else combine(
+                cloudStaffWithDuplicates,
+                offlineCacheRepository.allTeachers.catch { emit(emptyList()) },
+                offlineCacheRepository.pendingSyncTeachers.catch { emit(emptyList()) }
+            ) { cloudPair, cachedAll, pendingLocal ->
+                val cloudList = cloudPair.first
+                val base = if (cloudList.isNotEmpty() || NetworkConnectivityMonitor.isOnlineNow(getApplication())) {
+                    cloudList
+                } else {
+                    cachedAll
+                }
+                mergeCloudAndPendingOfflineTeachers(base, pendingLocal)
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
+    fun bindCentralOwnerId(ownerId: String) {
+        val clean = ownerId.trim()
+        if (clean.isNotBlank() && _centralOwnerId.value != clean) {
+            _centralOwnerId.value = clean
+        }
+    }
+
+    fun clearFeedback() {
+        _statusMessage.value = null
+        _errorMessage.value = null
+    }
+
+    fun saveStaffRecord(
+        record: StaffRecord,
+        actorName: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank()) {
+            _errorMessage.value = "विद्यालय डेटाबेस अभी जुड़ा नहीं है। कृपया प्रतीक्षा करें।"
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+
+            val appContext = getApplication<Application>()
+            if (!NetworkConnectivityMonitor.isOnlineNow(appContext)) {
+                val localRecord = record.copy(
+                    id = record.id.ifBlank { newOfflineTeacherId() },
+                    ownerId = ownerId,
+                    updatedByName = actorName
+                )
+                offlineCacheRepository.upsertTeacherLocally(localRecord, syncPending = true)
+                OfflineSyncNotificationHelper.postOfflineSavedNotificationIfPermitted(
+                    appContext,
+                    "शिक्षक/स्टाफ '${record.fullName}'"
+                )
+                _statusMessage.value =
+                    "आप ऑफ़लाइन हैं — '${record.fullName}' लोकल सेव किया गया। ऑनलाइन आते ही ऑटो-सिंक और नोटिफिकेशन मिलेगा।"
+                _isBusy.value = false
+                onComplete(true)
+                return@launch
+            }
+
+            val res = withTimeoutOrNull(12_000L) {
+                repository.saveStaffRecord(ownerId, record, actorName)
+            }
+            if (res == null) {
+                val localRecord = record.copy(
+                    id = record.id.ifBlank { newOfflineTeacherId() },
+                    ownerId = ownerId,
+                    updatedByName = actorName
+                )
+                offlineCacheRepository.upsertTeacherLocally(localRecord, syncPending = true)
+                OfflineSyncNotificationHelper.postOfflineSavedNotificationIfPermitted(
+                    appContext,
+                    "शिक्षक/स्टाफ '${record.fullName}'"
+                )
+                _statusMessage.value =
+                    "नेटवर्क अनुपलब्ध — '${record.fullName}' लोकल सेव हुआ। इंटरनेट आते ही ऑटो-सिंक होगा।"
+                _isBusy.value = false
+                onComplete(true)
+                return@launch
+            }
+
+            res.onSuccess { savedId ->
+                offlineCacheRepository.upsertTeacherLocally(
+                    record.copy(id = savedId, ownerId = ownerId, updatedByName = actorName),
+                    syncPending = false
+                )
+                _statusMessage.value = if (record.id.isBlank()) {
+                    "${record.fullName} (${record.employeeCode}) का स्टाफ रिकॉर्ड सफलतापूर्वक जोड़ा गया।"
+                } else {
+                    "${record.fullName} का स्टाफ रिकॉर्ड सफलतापूर्वक अपडेट किया गया।"
+                }
+                onComplete(true)
+            }.onFailure { err ->
+                if (isLikelyOfflineError(err)) {
+                    val localRecord = record.copy(
+                        id = record.id.ifBlank { newOfflineTeacherId() },
+                        ownerId = ownerId,
+                        updatedByName = actorName
+                    )
+                    offlineCacheRepository.upsertTeacherLocally(localRecord, syncPending = true)
+                    OfflineSyncNotificationHelper.postOfflineSavedNotificationIfPermitted(
+                        appContext,
+                        "शिक्षक/स्टाफ '${record.fullName}'"
+                    )
+                    _statusMessage.value =
+                        "ऑफ़लाइन लोकल सेव: '${record.fullName}' सुरक्षित सेव है। ऑनलाइन आते ही ऑटो-सिंक होगा।"
+                    onComplete(true)
+                } else {
+                    _errorMessage.value = err.message ?: "स्टाफ रिकॉर्ड सेव करने में त्रुटि हुई।"
+                    onComplete(false)
+                }
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun deleteStaffRecord(
+        record: StaffRecord,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.deleteStaffRecord(record.id)
+                .onSuccess {
+                    _statusMessage.value = "${record.fullName} का रिकॉर्ड हटाया गया।"
+                    onComplete(true)
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.message ?: "स्टाफ रिकॉर्ड हटाने में त्रुटि हुई।"
+                    onComplete(false)
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun bulkImportStaffRecords(
+        candidates: List<StaffRecord>,
+        actorName: String,
+        onComplete: (BulkStaffRecordImportResult?) -> Unit = {}
+    ) {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank()) {
+            _errorMessage.value = "विद्यालय डेटाबेस अभी जुड़ा नहीं है।"
+            onComplete(null)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.bulkImportStaffRecords(
+                ownerId = ownerId,
+                candidates = candidates,
+                existingRecords = staffRecords.value,
+                actorName = actorName
+            )
+                .onSuccess { outcome ->
+                    _statusMessage.value =
+                        "${outcome.importedCount} स्टाफ/शिक्षक रिकॉर्ड सफलतापूर्वक इम्पोर्ट हुए" +
+                            if (outcome.skippedDuplicatesCount > 0) " (${outcome.skippedDuplicatesCount} डुप्लिकेट छोड़े गए)।" else "।"
+                    onComplete(outcome)
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.message ?: "बल्क इम्पोर्ट में त्रुटि हुई।"
+                    onComplete(null)
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun deduplicateStaffDirectory(onComplete: (Int) -> Unit = {}) {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank()) {
+            onComplete(0)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.deduplicateStaffRecordsInFirestore(ownerId)
+                .onSuccess { res ->
+                    if (res.removedDuplicatesCount > 0) {
+                        _statusMessage.value =
+                            "${res.removedDuplicatesCount} डुप्लिकेट शिक्षक/स्टाफ एंट्री हटाई गईं — अब ${res.uniqueRemaining} यूनिक रिकॉर्ड शेष हैं।"
+                    } else {
+                        _statusMessage.value =
+                            "सभी ${res.uniqueRemaining} शिक्षक/स्टाफ रिकॉर्ड पहले से यूनिक हैं।"
+                    }
+                    onComplete(res.removedDuplicatesCount)
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.message ?: "डुप्लिकेट सफाई में त्रुटि हुई।"
+                    onComplete(0)
+                }
+            _isBusy.value = false
+        }
+    }
+}

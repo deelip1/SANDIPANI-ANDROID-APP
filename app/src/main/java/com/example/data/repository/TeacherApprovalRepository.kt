@@ -21,7 +21,9 @@ import com.example.data.model.StaffRole
 import com.example.data.model.TeacherApprovalAssignment
 import com.example.data.model.TeacherClassIdMapper
 import com.example.data.model.TeacherRegistration
+import com.example.util.ApprovalNotificationReconciler
 import com.example.util.PasswordSecurityHelper
+import com.example.util.RegistrationsSnapshotState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -64,6 +66,7 @@ class TeacherApprovalRepository(context: Context) {
     private val settingsCol get() = db.collection("school_settings")
     private val staffProfilesCol get() = db.collection("staff_profiles")
     private val classTeacherCol get() = db.collection("class_teacher_assignments")
+    private val teacherGrantsCol get() = db.collection("teacher_permission_grants")
     private val registeredUsersCol get() = db.collection(UserRegistrationRepository.COLLECTION)
     private val authRoleService = FirebaseAuthRoleService(db, auth)
 
@@ -175,10 +178,13 @@ class TeacherApprovalRepository(context: Context) {
         }
     }
 
-    fun observeAllRegistrations(centralOwnerId: String): Flow<List<TeacherRegistration>> = flow {
+    fun observeAllRegistrations(centralOwnerId: String): Flow<List<TeacherRegistration>> =
+        observeAllRegistrationsState(centralOwnerId).map { it.registrations }
+
+    fun observeAllRegistrationsState(centralOwnerId: String): Flow<RegistrationsSnapshotState> = flow {
         val cleanOwner = centralOwnerId.trim()
         if (cleanOwner.isBlank()) {
-            emit(emptyList())
+            emit(RegistrationsSnapshotState())
             return@flow
         }
         emitAll(
@@ -186,12 +192,17 @@ class TeacherApprovalRepository(context: Context) {
                 .whereEqualTo("ownerId", cleanOwner)
                 .snapshots()
                 .map { snap ->
-                    snap.toObjects(
+                    val list = snap.toObjects(
                         TeacherRegistration::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedByDescending { it.registeredAtMillis }
+                    RegistrationsSnapshotState(
+                        registrations = list,
+                        hasSnapshot = true,
+                        isServerConfirmed = !snap.metadata.isFromCache
+                    )
                 }
-                .catch { emit(emptyList()) }
+                .catch { emit(RegistrationsSnapshotState()) }
         )
     }
 
@@ -626,6 +637,8 @@ class TeacherApprovalRepository(context: Context) {
         }
 
         // 3.2) Sync authoritative /users/{targetUid} role & assignment doc for backend Firestore Security Rules
+        val effectiveCanMarkAttendance =
+            assignment.canMarkAttendance || assignment.isClassTeacher || cleanRole.isAdminOrPrincipal
         runCatching {
             authRoleService.assignUserRoleAndAssignments(
                 ownerId = ownerId,
@@ -640,11 +653,30 @@ class TeacherApprovalRepository(context: Context) {
                     classTeacherSection = if (assignment.isClassTeacher) primarySection else "",
                     assignedClasses = cleanClasses,
                     assignedSections = cleanSections,
-                    canMarkClassAttendance = assignment.canMarkAttendance || assignment.isClassTeacher || cleanRole.isAdminOrPrincipal,
+                    canMarkClassAttendance = effectiveCanMarkAttendance,
                     canMarkBusAttendance = cleanRole.isAdminOrPrincipal || cleanRole.isTransportCrew
                 )
             )
         }
+
+        // 3.3) Sync granular `teacher_permission_grants/{ownerId}_{targetUid}` so Principal-approved
+        // attendance & student permissions take effect immediately in Firestore rules without mismatch.
+        syncTeacherPermissionGrant(
+            ownerId = ownerId,
+            targetUid = targetUid,
+            teacherUserId = uniqueId,
+            teacherName = registration.fullName,
+            teacherEmail = registration.email,
+            isClassTeacher = assignment.isClassTeacher,
+            classTeacherClass = if (assignment.isClassTeacher) primaryClass else "",
+            classTeacherSection = if (assignment.isClassTeacher) primarySection else "",
+            assignedClasses = cleanClasses,
+            assignedSections = cleanSections,
+            canMarkAttendance = effectiveCanMarkAttendance,
+            canAccessStudents = assignment.canAccessStudents || cleanRole.isAdminOrPrincipal,
+            actorUid = approverUid,
+            actorName = cleanApproverName
+        )
 
         // 3.5) Provision/sync login credentials in `registered_users/{uniqueId}` so the teacher
         // can log in immediately using the emailed User ID + temporary password (stored hashed only).
@@ -744,7 +776,13 @@ class TeacherApprovalRepository(context: Context) {
         runCatching { notificationsCol.document("apr_${targetUid}_${nowMillis}").set(notifPayload).await() }
 
         // 6) Mark pending admin registration notification(s) updated with APPROVED status
-        syncAdminNotificationsStatus(ownerId, targetUid, AccountStatus.APPROVED.name)
+        syncAdminNotificationsStatus(
+            ownerId = ownerId,
+            registrationUid = targetUid,
+            newStatus = AccountStatus.APPROVED.name,
+            applicantEmail = registration.email,
+            markReadByUid = approverUid
+        )
 
         // 7) Write immutable audit log (NEVER log plaintext password!)
         appendAuditLog(
@@ -831,7 +869,13 @@ class TeacherApprovalRepository(context: Context) {
         )
         runCatching { notificationsCol.document("rej_${targetUid}_${nowMillis}").set(notifPayload).await() }
 
-        syncAdminNotificationsStatus(ownerId, targetUid, AccountStatus.REJECTED.name)
+        syncAdminNotificationsStatus(
+            ownerId = ownerId,
+            registrationUid = targetUid,
+            newStatus = AccountStatus.REJECTED.name,
+            applicantEmail = registration.email,
+            markReadByUid = reviewerUid
+        )
 
         appendAuditLog(
             ownerId = ownerId,
@@ -859,22 +903,52 @@ class TeacherApprovalRepository(context: Context) {
         val newStatus = if (active) AccountStatus.APPROVED else AccountStatus.INACTIVE
 
         if (active) {
-            // Re-approve with existing assignments
+            val defaultClasses = registration.assignedClasses.ifEmpty {
+                registration.requestedClasses.ifEmpty {
+                    listOfNotNull(registration.requestedClass.takeIf { it.isNotBlank() })
+                }
+            }
+            val defaultSections = registration.assignedSections.ifEmpty {
+                registration.requestedSections.ifEmpty {
+                    listOfNotNull(registration.requestedSection.takeIf { it.isNotBlank() })
+                }
+            }
+            val defaultSubjects = registration.assignedSubjects.ifEmpty {
+                registration.requestedSubjects.ifEmpty {
+                    listOfNotNull(registration.requestedSubject.takeIf { it.isNotBlank() })
+                }
+            }
+            val targetRole = if (registration.statusEnum == AccountStatus.PENDING_APPROVAL) {
+                registration.resolvedRequestedRole
+            } else {
+                registration.staffRole
+            }
+            val enableAttendance = if (registration.statusEnum == AccountStatus.PENDING_APPROVAL) {
+                true
+            } else {
+                registration.canMarkAttendance || registration.isClassTeacher
+            }
+            val enableStudents = if (registration.statusEnum == AccountStatus.PENDING_APPROVAL) {
+                true
+            } else {
+                registration.canAccessStudents || true
+            }
+            // Approve or re-activate with preserved/requested assignments and synced permission grants
             approveTeacherRegistration(
                 registration = registration,
                 assignment = TeacherApprovalAssignment(
-                    role = registration.staffRole,
-                    assignedClasses = registration.assignedClasses,
-                    assignedSections = registration.assignedSections,
-                    classIds = registration.resolvedClassIds,
-                    sectionIds = registration.resolvedSectionIds,
-                    assignedSubjects = registration.assignedSubjects,
-                    isClassTeacher = registration.isClassTeacher,
-                    classTeacherClass = registration.classTeacherClass,
-                    classTeacherSection = registration.classTeacherSection,
+                    role = targetRole,
+                    assignedClasses = defaultClasses,
+                    assignedSections = defaultSections,
+                    classIds = TeacherClassIdMapper.toClassIds(defaultClasses),
+                    sectionIds = TeacherClassIdMapper.toSectionIds(defaultSections),
+                    assignedSubjects = defaultSubjects,
+                    isClassTeacher = registration.isClassTeacher || registration.requestedIsClassTeacher,
+                    classTeacherClass = registration.classTeacherClass.ifBlank { registration.requestedClassTeacherClass },
+                    classTeacherSection = registration.classTeacherSection.ifBlank { registration.requestedClassTeacherSection },
                     responsibilities = registration.responsibilities,
-                    canMarkAttendance = registration.canMarkAttendance,
-                    canAccessStudents = registration.canAccessStudents
+                    canMarkAttendance = enableAttendance,
+                    canAccessStudents = enableStudents
                 ),
                 approverName = actorName,
                 approverRole = actorRole
@@ -888,16 +962,24 @@ class TeacherApprovalRepository(context: Context) {
                 targetUid = targetUid,
                 targetName = registration.fullName,
                 targetEmail = registration.email,
-                details = "Account reactivated"
+                details = "Account approved/reactivated via dynamic toggle"
             )
         } else {
             registrationsCol.document(targetUid).update(
                 mapOf(
                     "accountStatus" to newStatus.name,
+                    "canMarkAttendance" to false,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
             revokeSchoolAccess(ownerId, targetUid, registration.email, AccountStatus.INACTIVE)
+            syncAdminNotificationsStatus(
+                ownerId = ownerId,
+                registrationUid = targetUid,
+                newStatus = AccountStatus.INACTIVE.name,
+                applicantEmail = registration.email,
+                markReadByUid = actorUid
+            )
             appendAuditLog(
                 ownerId = ownerId,
                 action = AuditLogAction.TEACHER_DEACTIVATED,
@@ -910,6 +992,183 @@ class TeacherApprovalRepository(context: Context) {
                 details = "Account deactivated by Principal/Admin"
             )
         }
+    }
+
+    /**
+     * Dynamically grants or revokes attendance-marking permission for an approved teacher across
+     * `teacher_registrations`, `staff_profiles`, `/users/{uid}`, and `teacher_permission_grants`.
+     */
+    suspend fun toggleTeacherAttendancePermission(
+        registration: TeacherRegistration,
+        canMarkAttendance: Boolean,
+        actorName: String,
+        actorRole: StaffRole
+    ): Result<Unit> = runCatching {
+        val actorUid = requireUserId()
+        require(actorRole.isAdminOrPrincipal) {
+            "केवल प्राचार्य या एडमिन उपस्थिति अनुमति बदल सकते हैं।"
+        }
+        val targetUid = registration.resolvedUid
+        val ownerId = registration.ownerId.trim()
+        val cleanActor = actorName.trim().ifBlank { actorRole.englishLabel }.take(100)
+        val cleanClasses = registration.assignedClasses
+            .ifEmpty { TeacherClassIdMapper.fromClassIds(registration.classIds) }
+            .map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val cleanSections = registration.assignedSections
+            .ifEmpty { TeacherClassIdMapper.fromSectionIds(registration.sectionIds) }
+            .map { it.trim().uppercase(Locale.ROOT) }.filter { it.isNotBlank() }.distinct()
+
+        registrationsCol.document(targetUid).update(
+            mapOf(
+                "canMarkAttendance" to canMarkAttendance,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+        ).await()
+
+        runCatching {
+            val staffSnap = staffProfilesCol.document(targetUid).get().await()
+            if (staffSnap.exists()) {
+                staffProfilesCol.document(targetUid).update(
+                    mapOf(
+                        "canMarkAttendance" to canMarkAttendance,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+
+        runCatching {
+            authRoleService.assignUserRoleAndAssignments(
+                ownerId = ownerId,
+                targetUid = targetUid,
+                targetEmail = registration.email,
+                targetDisplayName = registration.fullName,
+                spec = RoleAssignmentSpec(
+                    role = registration.staffRole,
+                    accountStatus = registration.statusEnum,
+                    isClassTeacher = registration.isClassTeacher,
+                    classTeacherClass = registration.classTeacherClass,
+                    classTeacherSection = registration.classTeacherSection,
+                    assignedClasses = cleanClasses,
+                    assignedSections = cleanSections,
+                    canMarkClassAttendance = canMarkAttendance,
+                    canMarkBusAttendance = registration.staffRole.isAdminOrPrincipal || registration.staffRole.isTransportCrew
+                )
+            )
+        }
+
+        syncTeacherPermissionGrant(
+            ownerId = ownerId,
+            targetUid = targetUid,
+            teacherUserId = registration.employeeId,
+            teacherName = registration.fullName,
+            teacherEmail = registration.email,
+            isClassTeacher = registration.isClassTeacher,
+            classTeacherClass = registration.classTeacherClass,
+            classTeacherSection = registration.classTeacherSection,
+            assignedClasses = cleanClasses,
+            assignedSections = cleanSections,
+            canMarkAttendance = canMarkAttendance,
+            canAccessStudents = registration.canAccessStudents,
+            actorUid = actorUid,
+            actorName = cleanActor
+        )
+
+        appendAuditLog(
+            ownerId = ownerId,
+            action = AuditLogAction.PERMISSIONS_UPDATED,
+            actorUid = actorUid,
+            actorName = cleanActor,
+            actorRole = actorRole,
+            targetUid = targetUid,
+            targetName = registration.fullName,
+            targetEmail = registration.email,
+            details = "Attendance permission toggled to canMarkAttendance=$canMarkAttendance"
+        )
+    }
+
+    private suspend fun syncTeacherPermissionGrant(
+        ownerId: String,
+        targetUid: String,
+        teacherUserId: String,
+        teacherName: String,
+        teacherEmail: String,
+        isClassTeacher: Boolean,
+        classTeacherClass: String,
+        classTeacherSection: String,
+        assignedClasses: List<String>,
+        assignedSections: List<String>,
+        canMarkAttendance: Boolean,
+        canAccessStudents: Boolean,
+        actorUid: String,
+        actorName: String
+    ) {
+        val cleanOwner = ownerId.trim()
+        val cleanUid = targetUid.trim()
+        if (cleanOwner.isBlank() || cleanUid.isBlank()) return
+        val grantDocId = "${cleanOwner}_${cleanUid}"
+        val grantRef = teacherGrantsCol.document(grantDocId)
+        val existingGrant = runCatching { grantRef.get().await() }.getOrNull()
+        val nowMillis = System.currentTimeMillis()
+        val cleanClasses = assignedClasses.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        val cleanSections = assignedSections.map { it.trim().uppercase(Locale.ROOT) }.filter { it.isNotBlank() }.distinct()
+        val classSpecificMap = linkedMapOf<String, Map<String, Any>>()
+        if (isClassTeacher && classTeacherClass.isNotBlank()) {
+            val ctKey = "${classTeacherClass.trim().uppercase(Locale.ROOT)}_${classTeacherSection.trim().ifBlank { "A" }.uppercase(Locale.ROOT)}"
+            classSpecificMap[ctKey] = mapOf(
+                "canViewStudents" to canAccessStudents,
+                "canViewAttendance" to true,
+                "canMarkAttendance" to canMarkAttendance,
+                "canEditAttendanceBeforeLock" to canMarkAttendance
+            )
+        }
+        // Only expand class x section when unambiguous (single class OR single section) to prevent cross-class leakage
+        if (cleanClasses.size == 1) {
+            val secs = cleanSections.ifEmpty { listOf("A") }
+            for (sec in secs) {
+                if (classSpecificMap.size >= 40) break
+                val key = "${cleanClasses.first().uppercase(Locale.ROOT)}_$sec"
+                classSpecificMap[key] = mapOf(
+                    "canViewStudents" to canAccessStudents,
+                    "canViewAttendance" to true,
+                    "canMarkAttendance" to canMarkAttendance,
+                    "canEditAttendanceBeforeLock" to canMarkAttendance
+                )
+            }
+        } else if (cleanClasses.isNotEmpty() && cleanSections.size == 1) {
+            val onlySec = cleanSections.first()
+            for (cls in cleanClasses) {
+                if (classSpecificMap.size >= 40) break
+                val key = "${cls.uppercase(Locale.ROOT)}_$onlySec"
+                classSpecificMap[key] = mapOf(
+                    "canViewStudents" to canAccessStudents,
+                    "canViewAttendance" to true,
+                    "canMarkAttendance" to canMarkAttendance,
+                    "canEditAttendanceBeforeLock" to canMarkAttendance
+                )
+            }
+        }
+        val grantPayload = hashMapOf<String, Any>(
+            "ownerId" to cleanOwner,
+            "teacherUid" to cleanUid,
+            "teacherUserId" to teacherUserId.trim().take(40),
+            "teacherName" to teacherName.trim().take(120),
+            "teacherEmail" to teacherEmail.trim().lowercase(Locale.ROOT).take(150),
+            "isClassTeacher" to isClassTeacher,
+            "classTeacherClass" to classTeacherClass.trim().take(20),
+            "classTeacherSection" to classTeacherSection.trim().take(10),
+            "globalViewStudents" to canAccessStudents,
+            "globalViewAttendance" to true,
+            "globalMarkAttendance" to (canMarkAttendance && classSpecificMap.isEmpty() && !isClassTeacher),
+            "globalEditAttendanceBeforeLock" to canMarkAttendance,
+            "classSpecificGrants" to classSpecificMap,
+            "updatedByUid" to actorUid,
+            "updatedByName" to actorName.trim().take(100),
+            "updatedAtMillis" to nowMillis,
+            "createdAt" to (existingGrant?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        runCatching { grantRef.set(grantPayload).await() }
     }
 
     suspend fun deleteTeacherRegistration(
@@ -925,6 +1184,14 @@ class TeacherApprovalRepository(context: Context) {
         revokeSchoolAccess(ownerId, targetUid, registration.email, AccountStatus.INACTIVE)
         registrationsCol.document(targetUid).delete().await()
 
+        // Permanently delete all persistent app_notifications belonging to this deleted applicant
+        // (matching by UID or email) so no orphaned "Pending Approval" alerts remain.
+        deleteNotificationsForApplicant(
+            ownerId = ownerId,
+            applicantUids = listOf(targetUid),
+            applicantEmail = registration.email
+        )
+
         appendAuditLog(
             ownerId = ownerId,
             action = AuditLogAction.TEACHER_DELETED,
@@ -934,7 +1201,7 @@ class TeacherApprovalRepository(context: Context) {
             targetUid = targetUid,
             targetName = registration.fullName,
             targetEmail = registration.email,
-            details = "Registration record deleted"
+            details = "Registration record & notifications deleted"
         )
     }
 
@@ -1123,6 +1390,60 @@ class TeacherApprovalRepository(context: Context) {
         notificationsCol.document(notificationId).delete().await()
     }
 
+    suspend fun syncNotificationStatusById(
+        notificationId: String,
+        newStatus: AccountStatus,
+        markReadByUid: String? = null
+    ): Result<Unit> = runCatching {
+        val cleanId = notificationId.trim()
+        if (cleanId.isBlank()) return@runCatching
+        val updates = mutableMapOf<String, Any>(
+            "registrationStatus" to newStatus.name,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        val reader = markReadByUid?.trim().orEmpty()
+        if (reader.isNotBlank() && newStatus != AccountStatus.PENDING_APPROVAL) {
+            updates["readByUids"] = FieldValue.arrayUnion(reader)
+        }
+        notificationsCol.document(cleanId).update(updates).await()
+    }
+
+    suspend fun deleteNotificationsForApplicant(
+        ownerId: String,
+        applicantUids: Collection<String>,
+        applicantEmail: String
+    ): Int {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return 0
+        val uidSet = applicantUids.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        val emailLower = applicantEmail.trim().lowercase(Locale.ROOT)
+        if (uidSet.isEmpty() && emailLower.isBlank()) return 0
+
+        return runCatching {
+            val snap = notificationsCol
+                .whereEqualTo("ownerId", cleanOwner)
+                .get()
+                .await()
+            var deletedCount = 0
+            for (doc in snap.documents) {
+                val matches = ApprovalNotificationReconciler.matchesApplicant(
+                    applicantUid = doc.getString("applicantUid"),
+                    targetUid = doc.getString("targetUid"),
+                    applicantEmail = doc.getString("applicantEmail"),
+                    matchUids = uidSet,
+                    matchEmailLower = emailLower
+                )
+                if (matches) {
+                    runCatching {
+                        doc.reference.delete().await()
+                        deletedCount++
+                    }
+                }
+            }
+            deletedCount
+        }.getOrDefault(0)
+    }
+
     fun observeAuditLogs(centralOwnerId: String): Flow<List<AuditLog>> = flow {
         val cleanOwner = centralOwnerId.trim()
         if (cleanOwner.isBlank()) {
@@ -1201,6 +1522,24 @@ class TeacherApprovalRepository(context: Context) {
         runCatching {
             authRoleService.updateUserAccountStatus(ownerId, targetUid, newStatus)
         }
+        // Revoke any existing teacher_permission_grants so revoked users cannot mark attendance
+        runCatching {
+            val grantRef = teacherGrantsCol.document("${ownerId}_${targetUid}")
+            val grantSnap = grantRef.get().await()
+            if (grantSnap.exists()) {
+                grantRef.update(
+                    mapOf(
+                        "globalMarkAttendance" to false,
+                        "globalEditAttendanceBeforeLock" to false,
+                        "isClassTeacher" to false,
+                        "classSpecificGrants" to emptyMap<String, Any>(),
+                        "updatedByUid" to requireUserId(),
+                        "updatedAtMillis" to System.currentTimeMillis(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
         // Deactivate any linked registered_users credential record (match by linkedAuthUid OR email)
         runCatching {
             val linkedRegUsers = registeredUsersCol
@@ -1233,23 +1572,42 @@ class TeacherApprovalRepository(context: Context) {
     private suspend fun syncAdminNotificationsStatus(
         ownerId: String,
         registrationUid: String,
-        newStatus: String
+        newStatus: String,
+        applicantEmail: String = "",
+        markReadByUid: String? = null
     ) {
+        val cleanOwner = ownerId.trim()
+        val cleanUid = registrationUid.trim()
+        val emailLower = applicantEmail.trim().lowercase(Locale.ROOT)
+        if (cleanOwner.isBlank()) return
+        val matchUids = if (cleanUid.isNotBlank()) setOf(cleanUid) else emptySet()
+        val reader = markReadByUid?.trim().orEmpty()
+
         runCatching {
             val snap = notificationsCol
-                .whereEqualTo("ownerId", ownerId)
-                .whereEqualTo("applicantUid", registrationUid)
+                .whereEqualTo("ownerId", cleanOwner)
                 .get()
                 .await()
             for (doc in snap.documents) {
                 val audience = doc.getString("targetAudience")
-                if (audience == "ADMIN_PRINCIPAL" || audience == "ADMINS") {
-                    doc.reference.update(
-                        mapOf(
-                            "registrationStatus" to newStatus,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
+                val isAdminNotif = audience == "ADMIN_PRINCIPAL" || audience == "ADMINS"
+                if (!isAdminNotif) continue
+                val matches = ApprovalNotificationReconciler.matchesApplicant(
+                    applicantUid = doc.getString("applicantUid"),
+                    targetUid = doc.getString("targetUid"),
+                    applicantEmail = doc.getString("applicantEmail"),
+                    matchUids = matchUids,
+                    matchEmailLower = emailLower
+                )
+                if (matches) {
+                    val updates = mutableMapOf<String, Any>(
+                        "registrationStatus" to newStatus,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (reader.isNotBlank() && newStatus != AccountStatus.PENDING_APPROVAL.name) {
+                        updates["readByUids"] = FieldValue.arrayUnion(reader)
+                    }
+                    runCatching { doc.reference.update(updates).await() }
                 }
             }
         }

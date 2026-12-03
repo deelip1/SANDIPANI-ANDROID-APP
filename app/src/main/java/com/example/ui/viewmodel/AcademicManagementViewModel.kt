@@ -308,6 +308,64 @@ class AcademicManagementViewModel(
         }
     }
 
+    fun saveTeacherClassSubjectAssignmentsBatch(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        actorRole: com.example.data.model.StaffRole,
+        teacherUserId: String,
+        teacherAuthUid: String,
+        teacherName: String,
+        teacherEmail: String,
+        teacherMobile: String,
+        staffRecordId: String,
+        classTeacherPairs: List<Pair<String, String>>,
+        subjectPairs: List<Pair<String, String>>,
+        subjects: List<String>,
+        periodsPerWeek: Int = 6,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन शिक्षक–कक्षा–विषय आवंटन सेव कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.saveTeacherClassSubjectAssignmentsBatch(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                actorRole = actorRole,
+                teacherUserId = teacherUserId,
+                teacherAuthUid = teacherAuthUid,
+                teacherName = teacherName,
+                teacherEmail = teacherEmail,
+                teacherMobile = teacherMobile,
+                staffRecordId = staffRecordId,
+                classTeacherPairs = classTeacherPairs,
+                subjectPairs = subjectPairs,
+                subjects = subjects,
+                periodsPerWeek = periodsPerWeek,
+                existingClassTeacherAssignments = classTeacherAssignments.value
+            )
+            _isBusy.value = false
+            res.onSuccess { (ctSaved, subSaved) ->
+                val parts = buildList {
+                    if (ctSaved > 0) add("$ctSaved कक्षा शिक्षक")
+                    if (subSaved > 0) add("$subSaved विषय-कक्षा मैपिंग")
+                }.joinToString(" व ")
+                val msg = "$teacherName के लिए $parts सफलतापूर्वक सेव किया गया। (Assignments saved successfully.)"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "शिक्षक आवंटन सेव करने में त्रुटि।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
     fun saveTimetableSlot(
         ownerId: String,
         authorizedUids: List<String>,

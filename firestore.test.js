@@ -1051,13 +1051,38 @@ test("Teacher self-registration locks role=TEACHER & status=PENDING_APPROVAL, bl
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+  // Mirror assigned Class 6-A onto /users/{uid} (exact production TeacherApprovalRepository flow)
+  await assertSucceeds(
+    principalDb.collection("users").doc(newTeacherUid).set(
+      validUserRolePayload(newTeacherUid, "TEACHER", now, {
+        email: newTeacherEmail,
+        displayName: "Kavita Verma",
+        isClassTeacher: true,
+        classTeacherClass: "6",
+        classTeacherSection: "A",
+        assignedClasses: ["6"],
+        assignedSections: ["A"],
+        assignedClassSections: ["6_A"],
+        canMarkClassAttendance: true,
+      })
+    )
+  );
 
-  // 8. APPROVED teacher IMMEDIATELY sees existing students in the SAME CENTRAL SCHOOL DATABASE without migrating old student docs!
-  const studentsSnap = await assertSucceeds(
+  // 8. APPROVED teacher IMMEDIATELY sees ONLY assigned Class 6-A students in the central DB,
+  //    while whole-school unfiltered queries are strictly BLOCKED at the database level!
+  await assertFails(
     newTeacherDb.collection("students").where("ownerId", "==", OWNER_UID).get()
   );
+  const studentsSnap = await assertSucceeds(
+    newTeacherDb
+      .collection("students")
+      .where("ownerId", "==", OWNER_UID)
+      .where("className", "==", "6")
+      .where("section", "==", "A")
+      .get()
+  );
   if (studentsSnap.size !== 1) {
-    throw new Error(`Expected approved teacher to see 1 existing central student, got ${studentsSnap.size}`);
+    throw new Error(`Expected approved teacher to see 1 existing central student in Class 6-A, got ${studentsSnap.size}`);
   }
 
   // 9. Approved teacher still CANNOT modify school_settings, approve other teachers, or delete audit_logs
@@ -2422,6 +2447,1025 @@ test("App version update notifications (app_releases) are readable by all signed
   await assertFails(unauthDb.collection("app_releases").doc("current").get());
   await assertFails(unauthDb.collection("app_releases").doc("current").set(makeRelease()));
 });
+
+test("18. Dakshata Tracker & Exam Management: role-scoped marks entry, approval lock workflow, competency assessments, and remedial plans", async () => {
+  const now = new Date(Date.now() - 2000);
+  const teacherAssignedUid = "dakshata_teacher_6a";
+  const outsiderUid = "dakshata_outsider";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("school_settings").doc(OWNER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      authorizedUids: [OWNER_UID, teacherAssignedUid],
+      roleByUid: { [OWNER_UID]: "PRINCIPAL", [teacherAssignedUid]: "TEACHER" },
+    });
+    await adminDb.collection("users").doc(teacherAssignedUid).set({
+      uid: teacherAssignedUid,
+      ownerId: OWNER_UID,
+      displayName: "Sunita Verma",
+      email: "sunita@school.in",
+      role: "TEACHER",
+      accountStatus: "APPROVED",
+      isClassTeacher: true,
+      classTeacherClass: "6",
+      classTeacherSection: "A",
+      assignedClasses: ["6"],
+      assignedSections: ["A"],
+      assignedClassSections: ["6_A"],
+      assignedBusRouteIds: [],
+      assignedBusRouteNos: [],
+      canMarkClassAttendance: true,
+      canMarkBusAttendance: false,
+      updatedByUid: OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID, { email: "jaiswaldilip8@gmail.com", email_verified: true }).firestore();
+  const teacherDb = testEnv.authenticatedContext(teacherAssignedUid, { email: "sunita@school.in", email_verified: true }).firestore();
+  const outsiderDb = testEnv.authenticatedContext(outsiderUid, { email: "outsider@example.com", email_verified: true }).firestore();
+
+  // 1. Config: Principal can save exam config; Teacher CANNOT overwrite config; Outsider CANNOT read
+  const configPayload = {
+    ownerId: OWNER_UID,
+    academicSession: "2026-27",
+    competencyScaleMode: "LEVEL_1_4",
+    enforcePassFail: false,
+    enableClassRank: true,
+    remedialThresholdPercent: 40,
+    allowNegativeMarks: false,
+    subjects: [{ name: "Mathematics", hindiName: "गणित", active: true }],
+    gradeBands: [{ minPercent: 90, maxPercent: 100, grade: "A+", remark: "Outstanding" }],
+    classPolicies: { "1-2": "COMPETENCY_FIRST", "3-5": "HYBRID", "6-8": "MARKS_AND_COMPETENCY" },
+    updatedByUid: OWNER_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(principalDb.collection("dakshata_exam_configs").doc(OWNER_UID).set(configPayload));
+  await assertFails(teacherDb.collection("dakshata_exam_configs").doc(OWNER_UID).set({ ...configPayload, updatedByUid: teacherAssignedUid }));
+  await assertSucceeds(teacherDb.collection("dakshata_exam_configs").doc(OWNER_UID).get());
+  await assertFails(outsiderDb.collection("dakshata_exam_configs").doc(OWNER_UID).get());
+
+  // 2. Exam Creation: Principal creates Quarterly Exam; Teacher can create Unit Test ONLY for assigned Class 6-A
+  const makeExam = (overrides = {}) => ({
+    ownerId: OWNER_UID,
+    academicSession: "2026-27",
+    examName: "Quarterly Exam 2026",
+    examType: "QUARTERLY",
+    unitTestNumber: 0,
+    className: "6",
+    section: "A",
+    subjectName: "Mathematics",
+    topicOrChapter: "Fractions & Decimals",
+    examDateDdMmYyyy: "15-09-2026",
+    maxMarks: 50,
+    passingMarks: 17,
+    assessmentCategory: "Summative",
+    durationMinutes: 90,
+    marksDeadlineDdMmYyyy: "25-09-2026",
+    resultPublishDateDdMmYyyy: "30-09-2026",
+    competenciesTested: ["Fractions", "Problem solving"],
+    status: "MARKS_ENTRY",
+    createdByUid: OWNER_UID,
+    createdByName: "Principal",
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  });
+  await assertSucceeds(principalDb.collection("dakshata_exams").doc("exam_q1_6a").set(makeExam()));
+  // Teacher can create Unit Test for assigned 6-A
+  await assertSucceeds(
+    teacherDb.collection("dakshata_exams").doc("exam_ut1_6a").set(
+      makeExam({ examName: "Unit Test 1", examType: "UNIT_TEST", unitTestNumber: 1, maxMarks: 20, passingMarks: 7, createdByUid: teacherAssignedUid, createdByName: "Sunita Verma" })
+    )
+  );
+  // Teacher CANNOT create Unit Test for unassigned Class 7-A
+  await assertFails(
+    teacherDb.collection("dakshata_exams").doc("exam_ut1_7a").set(
+      makeExam({ examName: "Unit Test 1", examType: "UNIT_TEST", unitTestNumber: 1, className: "7", createdByUid: teacherAssignedUid, createdByName: "Sunita Verma" })
+    )
+  );
+
+  // 3. Marks Sheet: Teacher enters DRAFT & SUBMITS for assigned 6-A; blocked on unassigned 7-A; blocked once SUBMITTED/LOCKED
+  const makeSheet = (overrides = {}) => ({
+    ownerId: OWNER_UID,
+    academicSession: "2026-27",
+    examId: "exam_q1_6a",
+    examName: "Quarterly Exam 2026",
+    examType: "QUARTERLY",
+    className: "6",
+    section: "A",
+    subjectName: "Mathematics",
+    maxMarks: 50,
+    passingMarks: 17,
+    status: "DRAFT",
+    submittedByUid: "",
+    submittedByName: "",
+    submittedAtMillis: 0,
+    reviewedByUid: "",
+    reviewedByName: "",
+    reviewRemarks: "",
+    lockedByUid: "",
+    lockedAtMillis: 0,
+    entries: { stu_1: { status: "PRESENT", marks: 42, remark: "Very Good" }, stu_2: { status: "AB", remark: "Absent" } },
+    auditHistory: [],
+    updatedByUid: teacherAssignedUid,
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  });
+  await assertSucceeds(teacherDb.collection("dakshata_marks_sheets").doc("ms_6a_math").set(makeSheet()));
+  // Unassigned class 7-A must be denied
+  await assertFails(teacherDb.collection("dakshata_marks_sheets").doc("ms_7a_math").set(makeSheet({ className: "7" })));
+  // Teacher submits marks for approval
+  await assertSucceeds(
+    teacherDb.collection("dakshata_marks_sheets").doc("ms_6a_math").update({
+      status: "SUBMITTED",
+      submittedByUid: teacherAssignedUid,
+      submittedByName: "Sunita Verma",
+      submittedAtMillis: Date.now(),
+      updatedByUid: teacherAssignedUid,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  // Once SUBMITTED, Teacher CANNOT edit marks!
+  await assertFails(
+    teacherDb.collection("dakshata_marks_sheets").doc("ms_6a_math").update({
+      entries: { stu_1: { status: "PRESENT", marks: 50, remark: "Tampered" } },
+      updatedByUid: teacherAssignedUid,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  // Principal returns marks for correction -> Teacher CAN edit again!
+  await assertSucceeds(
+    principalDb.collection("dakshata_marks_sheets").doc("ms_6a_math").update({
+      status: "RETURNED",
+      reviewedByUid: OWNER_UID,
+      reviewedByName: "Principal",
+      reviewRemarks: "Recheck Roll 2",
+      updatedByUid: OWNER_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    teacherDb.collection("dakshata_marks_sheets").doc("ms_6a_math").update({
+      status: "SUBMITTED",
+      entries: { stu_1: { status: "PRESENT", marks: 44, remark: "Verified" } },
+      updatedByUid: teacherAssignedUid,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  // Principal approves & locks
+  await assertSucceeds(
+    principalDb.collection("dakshata_marks_sheets").doc("ms_6a_math").update({
+      status: "LOCKED",
+      lockedByUid: OWNER_UID,
+      lockedAtMillis: Date.now(),
+      updatedByUid: OWNER_UID,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  // Teacher CANNOT edit locked marks
+  await assertFails(
+    teacherDb.collection("dakshata_marks_sheets").doc("ms_6a_math").update({
+      status: "DRAFT",
+      updatedByUid: teacherAssignedUid,
+      updatedAt: new Date(Date.now() - 200),
+    })
+  );
+
+  // 4. Competency Records & Remedial Plans: Teacher allowed on 6-A, denied on 7-A
+  const makeCompRec = (overrides = {}) => ({
+    ownerId: OWNER_UID,
+    academicSession: "2026-27",
+    studentId: "stu_1",
+    studentName: "Aarav Sharma",
+    className: "6",
+    section: "A",
+    subjectName: "Mathematics",
+    competencyId: "comp_math_fractions",
+    competencyTitle: "Fractions",
+    assessmentDateDdMmYyyy: "18-09-2026",
+    assessmentMethod: "Worksheet",
+    level: 3,
+    remarks: "Good conceptual clarity",
+    evidenceNote: "Solved 8/10 fraction problems",
+    assessedByUid: teacherAssignedUid,
+    assessedByName: "Sunita Verma",
+    assessedAtMillis: Date.now(),
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  });
+  await assertSucceeds(teacherDb.collection("dakshata_competency_records").doc("cr_1").set(makeCompRec()));
+  await assertFails(teacherDb.collection("dakshata_competency_records").doc("cr_2").set(makeCompRec({ className: "7" })));
+
+  const makeRemedial = (overrides = {}) => ({
+    ownerId: OWNER_UID,
+    academicSession: "2026-27",
+    studentId: "stu_2",
+    studentName: "Rohan Verma",
+    className: "6",
+    section: "A",
+    subjectName: "Mathematics",
+    triggerReason: "Below 40% in Quarterly Exam",
+    activityType: "WORKSHEET",
+    activityDescription: "Daily 15-min basic multiplication & fractions worksheet",
+    assignedDateDdMmYyyy: "20-09-2026",
+    teacherUid: teacherAssignedUid,
+    teacherName: "Sunita Verma",
+    completionStatus: "ASSIGNED",
+    initialCompetencyLevel: 1,
+    reassessmentCompetencyLevel: 0,
+    reassessmentMarksPercent: 0,
+    improvementNote: "",
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  });
+  await assertSucceeds(teacherDb.collection("dakshata_remedial_plans").doc("rem_1").set(makeRemedial()));
+  await assertFails(teacherDb.collection("dakshata_remedial_plans").doc("rem_2").set(makeRemedial({ className: "7" })));
+  await assertFails(outsiderDb.collection("dakshata_remedial_plans").doc("rem_1").get());
+});
+
+test("19. Staff & Teacher Master Directory (/staff_records): Principal CRUD & bulk import, Teacher read-only, Outsider denied, schema enforced", async () => {
+  const teacherUid = "staff_dir_teacher_1";
+  const outsiderUid = "staff_dir_outsider_1";
+  const now = new Date(Date.now() - 2000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(OWNER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      authorizedUids: [OWNER_UID, teacherUid],
+      roleByUid: { [OWNER_UID]: "PRINCIPAL", [teacherUid]: "TEACHER" },
+    });
+    await db.collection("users").doc(teacherUid).set({
+      uid: teacherUid,
+      ownerId: OWNER_UID,
+      displayName: "Sunita Verma",
+      email: "sunita@school.edu",
+      role: "TEACHER",
+      accountStatus: "APPROVED",
+      isClassTeacher: true,
+      classTeacherClass: "6",
+      classTeacherSection: "A",
+      assignedClasses: ["6"],
+      assignedSections: ["A"],
+      assignedClassSections: ["6_A"],
+      assignedBusRouteIds: [],
+      assignedBusRouteNos: [],
+      canMarkClassAttendance: true,
+      canMarkBusAttendance: false,
+      updatedByUid: OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID, { email: "jaiswaldilip8@gmail.com", email_verified: true }).firestore();
+  const teacherDb = testEnv.authenticatedContext(teacherUid, { email: "sunita@school.edu", email_verified: true }).firestore();
+  const outsiderDb = testEnv.authenticatedContext(outsiderUid, { email: "outsider@example.com", email_verified: true }).firestore();
+
+  const makeStaffDoc = (overrides = {}) => ({
+    ownerId: OWNER_UID,
+    employeeCode: "TCH-1001",
+    fullName: "सुनीता वर्मा",
+    fatherOrSpouseName: "श्री राजेश वर्मा",
+    gender: "FEMALE",
+    dateOfBirth: "14-05-1989",
+    bloodGroup: "B+",
+    socialCategory: "OBC",
+    staffCategory: "TEACHING",
+    role: "TEACHER",
+    designation: "उच्च माध्यमिक शिक्षक (Maths)",
+    department: "Middle Wing (Classes 6–8)",
+    qualification: "M.Sc. Mathematics, B.Ed.",
+    experienceYears: 8,
+    employmentType: "REGULAR",
+    joiningDate: "01-07-2018",
+    status: "ACTIVE",
+    isClassTeacher: true,
+    assignedClass: "6",
+    assignedSection: "A",
+    assignedSubjects: ["Mathematics", "Science"],
+    busRouteNo: "",
+    mobileNumber: "9826012345",
+    alternateMobile: "",
+    email: "sunita@school.edu",
+    address: "एबी रोड, शाजापुर (म.प्र.)",
+    teacherPortalCode: "TCH-1001",
+    aadhaarLast4: "4321",
+    samagraId: "123456789",
+    remarks: "Class Teacher 6-A",
+    updatedByUid: OWNER_UID,
+    updatedByName: "Principal",
+    createdAt: now,
+    updatedAt: now,
+    ...overrides,
+  });
+
+  await assertSucceeds(principalDb.collection("staff_records").doc("staff_1").set(makeStaffDoc()));
+
+  const batch = principalDb.batch();
+  batch.set(
+    principalDb.collection("staff_records").doc("staff_2"),
+    makeStaffDoc({
+      employeeCode: "TRN-2001",
+      fullName: "रमेश पाटीदार",
+      gender: "MALE",
+      staffCategory: "TRANSPORT",
+      role: "DRIVER",
+      designation: "School Bus Driver",
+      department: "Transport & Bus Fleet",
+      isClassTeacher: false,
+      assignedClass: "",
+      assignedSection: "",
+      assignedSubjects: [],
+      busRouteNo: "R-01",
+    })
+  );
+  batch.set(
+    principalDb.collection("staff_records").doc("staff_3"),
+    makeStaffDoc({
+      employeeCode: "ADM-3001",
+      fullName: "अमित जोशी",
+      gender: "MALE",
+      staffCategory: "ADMINISTRATION",
+      role: "COMPUTER_OPERATOR",
+      designation: "Office Computer Operator",
+      department: "Administration & Office",
+      isClassTeacher: false,
+      assignedClass: "",
+      assignedSection: "",
+      assignedSubjects: [],
+    })
+  );
+  await assertSucceeds(batch.commit());
+
+  await assertSucceeds(
+    principalDb.collection("staff_records").doc("staff_1").update({
+      designation: "वरिष्ठ शिक्षक (Maths & Science)",
+      experienceYears: 9,
+      assignedSubjects: ["Mathematics", "Science", "Computer"],
+      updatedByUid: OWNER_UID,
+      updatedByName: "Principal",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  await assertSucceeds(teacherDb.collection("staff_records").doc("staff_1").get());
+  await assertSucceeds(teacherDb.collection("staff_records").where("ownerId", "==", OWNER_UID).get());
+  await assertFails(
+    teacherDb.collection("staff_records").doc("staff_4").set(makeStaffDoc({ employeeCode: "TCH-9999", updatedByUid: teacherUid }))
+  );
+  await assertFails(
+    teacherDb.collection("staff_records").doc("staff_1").update({
+      designation: "Hacked",
+      updatedByUid: teacherUid,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+  await assertFails(teacherDb.collection("staff_records").doc("staff_1").delete());
+
+  await assertFails(outsiderDb.collection("staff_records").doc("staff_1").get());
+  await assertFails(outsiderDb.collection("staff_records").where("ownerId", "==", OWNER_UID).get());
+  await assertFails(
+    outsiderDb.collection("staff_records").doc("staff_out").set(makeStaffDoc({ updatedByUid: OUTSIDER_UID }))
+  );
+
+  await assertFails(
+    principalDb.collection("staff_records").doc("bad_extra").set(makeStaffDoc({ hackedField: true }))
+  );
+  await assertFails(
+    principalDb.collection("staff_records").doc("bad_cat").set(makeStaffDoc({ staffCategory: "INVALID" }))
+  );
+  await assertFails(
+    principalDb.collection("staff_records").doc("bad_exp").set(makeStaffDoc({ experienceYears: -2 }))
+  );
+  await assertFails(
+    principalDb.collection("staff_records").doc("bad_uid").set(makeStaffDoc({ updatedByUid: teacherUid }))
+  );
+  await assertFails(
+    principalDb.collection("staff_records").doc("staff_1").update({
+      createdAt: new Date(Date.now() - 100),
+      updatedByUid: OWNER_UID,
+      updatedAt: new Date(Date.now() - 100),
+    })
+  );
+
+  await assertSucceeds(principalDb.collection("staff_records").doc("staff_3").delete());
+});
+
+test("20. Approved General Teacher (Reena Jaiswal scenario) can save Class 9-A attendance, Principal dynamic approval & attendance toggles take effect immediately", async () => {
+  const now = new Date(Date.now() - 4000);
+  const reenaUid = "teacher_reena_jaiswal_uid";
+  const reenaEmail = "reena.jaiswal@school.edu";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(OWNER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      authorizedUids: [OWNER_UID, reenaUid],
+      authorizedEmails: [reenaEmail],
+      roleByUid: { [OWNER_UID]: "PRINCIPAL", [reenaUid]: "TEACHER" },
+      roleByEmail: { [reenaEmail]: "TEACHER" },
+    });
+    await db.collection("users").doc(reenaUid).set(
+      validUserRolePayload(reenaUid, "TEACHER", now, {
+        email: reenaEmail,
+        displayName: "Reena Jaiswal",
+        accountStatus: "APPROVED",
+        isClassTeacher: false,
+        assignedClasses: [],
+        assignedSections: [],
+        assignedClassSections: [],
+        canMarkClassAttendance: true,
+      })
+    );
+    await db.collection("staff_profiles").doc(reenaUid).set({
+      userId: reenaUid,
+      ownerId: OWNER_UID,
+      staffUniqueId: "TCH-9001",
+      displayName: "Reena Jaiswal",
+      email: reenaEmail,
+      role: "TEACHER",
+      designation: "Teacher",
+      assignedClass: "",
+      assignedSection: "",
+      accountStatus: "APPROVED",
+      assignedClasses: [],
+      assignedSections: [],
+      canMarkAttendance: true,
+      canAccessStudents: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID, {
+    email: "jaiswaldilip8@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const reenaDb = testEnv.authenticatedContext(reenaUid, {
+    email: reenaEmail,
+    email_verified: true,
+  }).firestore();
+
+  const doc9A = `${OWNER_UID}_2026-11-30_9_A`;
+  const make9APayload = (presentCount, absentCount) => ({
+    ownerId: OWNER_UID,
+    authorizedUids: [OWNER_UID, reenaUid],
+    dateIso: "2026-11-30",
+    className: "9",
+    section: "A",
+    totalStudents: 2,
+    presentCount,
+    absentCount,
+    leaveCount: 0,
+    entries: { stu_1: "PRESENT", stu_2: absentCount > 0 ? "ABSENT" : "PRESENT" },
+    markedByUid: reenaUid,
+    markedByName: "Reena Jaiswal",
+    markedByRole: "TEACHER",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  // 1. Approved teacher with canMarkAttendance=true & no restrictive class list CAN create & update Class 9-A attendance!
+  await assertSucceeds(
+    reenaDb.collection("attendance_records").doc(doc9A).set(make9APayload(1, 1))
+  );
+  await assertSucceeds(
+    reenaDb.collection("attendance_records").doc(doc9A).update({
+      totalStudents: 2,
+      presentCount: 2,
+      absentCount: 0,
+      leaveCount: 0,
+      entries: { stu_1: "PRESENT", stu_2: "PRESENT" },
+      markedByUid: reenaUid,
+      markedByName: "Reena Jaiswal",
+      markedByRole: "TEACHER",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 2. Principal toggles her attendance permission OFF dynamically -> immediately DENIED!
+  await assertSucceeds(
+    principalDb.collection("users").doc(reenaUid).update({
+      canMarkClassAttendance: false,
+      updatedByUid: OWNER_UID,
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+  await assertFails(
+    reenaDb.collection("attendance_records").doc(doc9A).update({
+      presentCount: 1,
+      absentCount: 1,
+      entries: { stu_1: "PRESENT", stu_2: "ABSENT" },
+      markedByUid: reenaUid,
+      markedByName: "Reena Jaiswal",
+      markedByRole: "TEACHER",
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // 3. Principal grants explicit teacher_permission_grants with globalMarkAttendance=true -> works even if school-wide teacherCanMarkAttendance is false!
+  await assertSucceeds(
+    principalDb.collection("school_settings").doc(OWNER_UID).update({
+      teacherCanMarkAttendance: false,
+      updatedAt: new Date(Date.now() - 750),
+    })
+  );
+  await assertSucceeds(
+    principalDb
+      .collection("teacher_permission_grants")
+      .doc(`${OWNER_UID}_${reenaUid}`)
+      .set({
+        ownerId: OWNER_UID,
+        teacherUid: reenaUid,
+        teacherName: "Reena Jaiswal",
+        globalMarkAttendance: true,
+        updatedByUid: OWNER_UID,
+        updatedByName: "Principal",
+        updatedAtMillis: Date.now(),
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+  await assertSucceeds(
+    reenaDb.collection("attendance_records").doc(doc9A).update({
+      presentCount: 1,
+      absentCount: 1,
+      entries: { stu_1: "PRESENT", stu_2: "ABSENT" },
+      markedByUid: reenaUid,
+      markedByName: "Reena Jaiswal",
+      markedByRole: "TEACHER",
+      updatedAt: new Date(Date.now() - 600),
+    })
+  );
+
+  // 4. Principal toggles her approved status OFF (INACTIVE + removes from school_settings) -> immediately DENIED even with prior grant!
+  await assertSucceeds(
+    principalDb.collection("school_settings").doc(OWNER_UID).update({
+      authorizedUids: [OWNER_UID],
+      authorizedEmails: [],
+      roleByUid: { [OWNER_UID]: "PRINCIPAL" },
+      roleByEmail: {},
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(
+    principalDb.collection("users").doc(reenaUid).update({
+      accountStatus: "INACTIVE",
+      canMarkClassAttendance: false,
+      updatedByUid: OWNER_UID,
+      updatedAt: new Date(Date.now() - 450),
+    })
+  );
+  await assertFails(
+    reenaDb.collection("attendance_records").doc(doc9A).update({
+      presentCount: 2,
+      absentCount: 0,
+      entries: { stu_1: "PRESENT", stu_2: "PRESENT" },
+      markedByUid: reenaUid,
+      markedByName: "Reena Jaiswal",
+      markedByRole: "TEACHER",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+});
+
+test("22. Section E classSectionsMap, imported teacher verified-email staff_records self-read, and reconciliation/class-teacher audit logs", async () => {
+  const now = new Date(Date.now() - 2000);
+  const importedTeacherUid = "imported_teacher_uid_1";
+  const otherUserUid = "outsider_teacher_uid_2";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(OWNER_UID).set(validSchoolSettingsPayload(now));
+    await db.collection("staff_records").doc("staff_emp_101").set({
+      ownerId: OWNER_UID,
+      employeeCode: "EMP-101",
+      fullName: "Rajesh Sharma",
+      fatherOrSpouseName: "",
+      gender: "MALE",
+      dateOfBirth: "1985-05-10",
+      bloodGroup: "",
+      socialCategory: "GEN",
+      staffCategory: "TEACHING",
+      role: "TEACHER",
+      designation: "Senior Teacher",
+      department: "Middle Wing (Classes 6–8)",
+      qualification: "M.Sc., B.Ed.",
+      experienceYears: 10,
+      employmentType: "REGULAR",
+      joiningDate: "2018-07-01",
+      status: "ACTIVE",
+      isClassTeacher: false,
+      assignedClass: "6",
+      assignedSection: "E",
+      assignedSubjects: ["Mathematics"],
+      busRouteNo: "",
+      mobileNumber: "9876543210",
+      alternateMobile: "",
+      email: "rajesh.sharma@school.edu",
+      address: "Shajapur",
+      teacherPortalCode: "",
+      aadhaarLast4: "",
+      samagraId: "",
+      remarks: "",
+      updatedByUid: OWNER_UID,
+      updatedByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const principalDb = testEnv
+    .authenticatedContext(OWNER_UID, { email: "jaiswaldilip8@gmail.com", email_verified: true })
+    .firestore();
+  const teacherDb = testEnv
+    .authenticatedContext(TEACHER1_UID, { email: "teacher1@school.edu", email_verified: true })
+    .firestore();
+  const importedTeacherDb = testEnv
+    .authenticatedContext(importedTeacherUid, { email: "rajesh.sharma@school.edu", email_verified: true })
+    .firestore();
+  const outsiderDb = testEnv
+    .authenticatedContext(otherUserUid, { email: "stranger@other.edu", email_verified: true })
+    .firestore();
+
+  // 1. Principal can persist independent classSectionsMap (Class 6-E, Class 7-E); Teacher CANNOT
+  await assertSucceeds(
+    principalDb.collection("school_settings").doc(OWNER_UID).update({
+      classSectionsMap: {
+        "6": ["A", "B", "C", "D", "E"],
+        "7": ["A", "B", "C", "D", "E"],
+      },
+      customSections: ["A", "B", "C", "D", "E"],
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    teacherDb.collection("school_settings").doc(OWNER_UID).update({
+      classSectionsMap: { "6": ["A", "E"] },
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+
+  // 2. Imported teacher with verified email CAN read their own staff_records doc for activation; stranger CANNOT
+  await assertSucceeds(importedTeacherDb.collection("staff_records").doc("staff_emp_101").get());
+  await assertFails(outsiderDb.collection("staff_records").doc("staff_emp_101").get());
+
+  // 3. New immutable audit_logs actions: STUDENT_RECONCILIATION, CLASS_TEACHER_CHANGED, TEACHER_ACCOUNT_ACTIVATED
+  await assertSucceeds(
+    principalDb.collection("audit_logs").doc("audit_reconcile_1").set({
+      ownerId: OWNER_UID,
+      action: "STUDENT_RECONCILIATION",
+      actorUid: OWNER_UID,
+      actorName: "Principal",
+      actorRole: "PRINCIPAL",
+      targetUid: OWNER_UID,
+      targetName: "students_master.xlsx",
+      details: "Reconciled Section E for Classes 6 and 7",
+      timestampMillis: Date.now(),
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    principalDb.collection("audit_logs").doc("audit_ct_change_1").set({
+      ownerId: OWNER_UID,
+      action: "CLASS_TEACHER_CHANGED",
+      actorUid: OWNER_UID,
+      actorName: "Principal",
+      actorRole: "PRINCIPAL",
+      targetUid: "EMP-101",
+      targetName: "Rajesh Sharma",
+      details: "Class 7-E Class Teacher replaced Teacher A -> Rajesh Sharma",
+      timestampMillis: Date.now(),
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    importedTeacherDb.collection("audit_logs").doc("audit_activate_1").set({
+      ownerId: OWNER_UID,
+      action: "TEACHER_ACCOUNT_ACTIVATED",
+      actorUid: importedTeacherUid,
+      actorName: "Rajesh Sharma",
+      actorRole: "TEACHER",
+      targetUid: importedTeacherUid,
+      targetName: "Rajesh Sharma",
+      targetEmail: "rajesh.sharma@school.edu",
+      details: "First-time Google Auth activation linked to EMP-101",
+      timestampMillis: Date.now(),
+      createdAt: now,
+    })
+  );
+  // Audit logs remain strictly immutable
+  await assertFails(
+    principalDb.collection("audit_logs").doc("audit_reconcile_1").update({ details: "tampered" })
+  );
+  await assertFails(
+    principalDb.collection("audit_logs").doc("audit_reconcile_1").delete()
+  );
+});
+
+test("23. Database-level student class-section scoping, imported Class Teacher attendance, and immediate Admin revocation", async () => {
+  const now = new Date(Date.now() - 4000);
+  const importedCtUid = "imported_ct_6e_uid";
+  const importedCtEmail = "imported.ct6e@school.edu";
+  const unassignedTeacherUid = "unassigned_teacher_uid";
+  const unassignedTeacherEmail = "unassigned@school.edu";
+  const ctDocId = `${OWNER_UID}_6_E`;
+
+  const makeStudent = (name, className, section, rollNo) => ({
+    ownerId: OWNER_UID,
+    authorizedUids: [OWNER_UID, importedCtUid, unassignedTeacherUid],
+    scholarNo: `SCH-${className}-${section}-${rollNo}`,
+    rollNo,
+    name,
+    fatherName: "Father Name",
+    motherName: "Mother Name",
+    dateOfBirth: "2014-05-10",
+    gender: "MALE",
+    category: "GEN",
+    bloodGroup: "O+",
+    className,
+    section,
+    busRouteNo: "",
+    transportMode: "WALKING",
+    previousSchool: "",
+    mobileNumber: "9876543210",
+    alternateMobile: "",
+    email: "",
+    villageName: "Shajapur",
+    address: "Shajapur",
+    aadhaarNumber: "",
+    penNumber: "",
+    samagraId: "",
+    apaarId: "",
+    udiseStatus: "COMPLETED",
+    eduPortalStatus: "MAPPED",
+    photoBase64: "",
+    photoThumbnailBase64: "",
+    parentsPhotoBase64: "",
+    documentCount: 0,
+    updatedByUid: OWNER_UID,
+    updatedByName: "Principal",
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(OWNER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      teacherCanMarkAttendance: false, // Even when global toggle is OFF, active Class Teacher must work
+      authorizedUids: [OWNER_UID, importedCtUid, unassignedTeacherUid],
+      authorizedEmails: [importedCtEmail, unassignedTeacherEmail],
+      roleByUid: {
+        [OWNER_UID]: "PRINCIPAL",
+        [importedCtUid]: "TEACHER",
+        [unassignedTeacherUid]: "TEACHER",
+      },
+      roleByEmail: {
+        [importedCtEmail]: "TEACHER",
+        [unassignedTeacherEmail]: "TEACHER",
+      },
+    });
+    await db.collection("users").doc(importedCtUid).set(
+      validUserRolePayload(importedCtUid, "TEACHER", now, {
+        email: importedCtEmail,
+        displayName: "Imported Class Teacher 6E",
+        accountStatus: "APPROVED",
+        isClassTeacher: true,
+        classTeacherClass: "6",
+        classTeacherSection: "E",
+        assignedClassSections: ["6_E"],
+        assignedClasses: ["6"],
+        assignedSections: ["E"],
+        canMarkClassAttendance: true,
+      })
+    );
+    await db.collection("staff_profiles").doc(importedCtUid).set({
+      userId: importedCtUid,
+      ownerId: OWNER_UID,
+      staffUniqueId: "EMP-6E",
+      displayName: "Imported Class Teacher 6E",
+      email: importedCtEmail,
+      role: "TEACHER",
+      designation: "Class Teacher",
+      assignedClass: "6",
+      assignedSection: "E",
+      accountStatus: "APPROVED",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(unassignedTeacherUid).set(
+      validUserRolePayload(unassignedTeacherUid, "TEACHER", now, {
+        email: unassignedTeacherEmail,
+        displayName: "Unassigned Teacher",
+        accountStatus: "APPROVED",
+        isClassTeacher: false,
+        assignedClassSections: [],
+        assignedClasses: [],
+        assignedSections: [],
+        canMarkClassAttendance: false,
+      })
+    );
+    // Pre-imported Class Teacher assignment with blank teacherAuthUid (matched by verified email)
+    await db.collection("class_teacher_assignments").doc(ctDocId).set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, importedCtUid],
+      className: "6",
+      section: "E",
+      teacherUserId: "EMP-6E",
+      teacherAuthUid: "",
+      teacherName: "Imported Class Teacher 6E",
+      teacherEmail: importedCtEmail,
+      teacherMobile: "9876543210",
+      academicSession: "2026-27",
+      assignmentType: "CLASS_TEACHER",
+      active: true,
+      assignedByUid: OWNER_UID,
+      assignedByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("students").doc("stu_6e_1").set(makeStudent("Aarav Verma", "6", "E", "1"));
+    await db.collection("students").doc("stu_6a_1").set(makeStudent("Diya Joshi", "6", "A", "1"));
+    await db.collection("students").doc("stu_7e_1").set(makeStudent("Kabir Singh", "7", "E", "1"));
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID, {
+    email: "jaiswaldilip8@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const importedCtDb = testEnv.authenticatedContext(importedCtUid, {
+    email: importedCtEmail,
+    email_verified: true,
+  }).firestore();
+  const unassignedDb = testEnv.authenticatedContext(unassignedTeacherUid, {
+    email: unassignedTeacherEmail,
+    email_verified: true,
+  }).firestore();
+
+  // 1) Database-level student visibility enforcement:
+  // Principal can read all school students
+  await assertSucceeds(
+    principalDb.collection("students").where("ownerId", "==", OWNER_UID).get()
+  );
+
+  // Teacher assigned ONLY to Class 6-E CAN query Class 6-E and get stu_6e_1
+  await assertSucceeds(
+    importedCtDb.collection("students")
+      .where("ownerId", "==", OWNER_UID)
+      .where("className", "==", "6")
+      .where("section", "==", "E")
+      .get()
+  );
+  await assertSucceeds(importedCtDb.collection("students").doc("stu_6e_1").get());
+
+  // Teacher assigned ONLY to Class 6-E CANNOT query whole school, Class 6-A, or get Class 7-E
+  await assertFails(
+    importedCtDb.collection("students").where("ownerId", "==", OWNER_UID).get()
+  );
+  await assertFails(
+    importedCtDb.collection("students")
+      .where("ownerId", "==", OWNER_UID)
+      .where("className", "==", "6")
+      .where("section", "==", "A")
+      .get()
+  );
+  await assertFails(importedCtDb.collection("students").doc("stu_6a_1").get());
+  await assertFails(importedCtDb.collection("students").doc("stu_7e_1").get());
+
+  // Unassigned teacher CANNOT read any students
+  await assertFails(
+    unassignedDb.collection("students")
+      .where("ownerId", "==", OWNER_UID)
+      .where("className", "==", "6")
+      .where("section", "==", "E")
+      .get()
+  );
+  await assertFails(unassignedDb.collection("students").doc("stu_6e_1").get());
+
+  // 2) Imported Class Teacher can mark attendance for Class 6-E EVEN BEFORE self-linking UID and with global toggle OFF
+  await assertSucceeds(
+    importedCtDb.collection("attendance_records").doc(`${OWNER_UID}_2026-12-02_6_E`).set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, importedCtUid],
+      dateIso: "2026-12-02",
+      className: "6",
+      section: "E",
+      totalStudents: 1,
+      presentCount: 1,
+      absentCount: 0,
+      leaveCount: 0,
+      entries: { stu_6e_1: "PRESENT" },
+      markedByUid: importedCtUid,
+      markedByName: "Imported Class Teacher 6E",
+      markedByRole: "TEACHER",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  // Cannot mark attendance for another class-section (Class 6-A)
+  await assertFails(
+    importedCtDb.collection("attendance_records").doc(`${OWNER_UID}_2026-12-02_6_A`).set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, importedCtUid],
+      dateIso: "2026-12-02",
+      className: "6",
+      section: "A",
+      totalStudents: 1,
+      presentCount: 1,
+      absentCount: 0,
+      leaveCount: 0,
+      entries: { stu_6a_1: "PRESENT" },
+      markedByUid: importedCtUid,
+      markedByName: "Imported Class Teacher 6E",
+      markedByRole: "TEACHER",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3) Imported Class Teacher can self-link ONLY teacherAuthUid once (cannot tamper with className/section/active)
+  await assertFails(
+    importedCtDb.collection("class_teacher_assignments").doc(ctDocId).update({
+      teacherAuthUid: importedCtUid,
+      className: "7",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    importedCtDb.collection("class_teacher_assignments").doc(ctDocId).update({
+      teacherAuthUid: importedCtUid,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 4) Immediate Admin Revocation: Principal revokes mark permission for Class 6-E via teacher_permission_grants
+  await assertSucceeds(
+    principalDb.collection("teacher_permission_grants").doc(`${OWNER_UID}_${importedCtUid}`).set({
+      ownerId: OWNER_UID,
+      teacherUid: importedCtUid,
+      teacherUserId: "EMP-6E",
+      teacherName: "Imported Class Teacher 6E",
+      teacherEmail: importedCtEmail,
+      isClassTeacher: true,
+      classTeacherClass: "6",
+      classTeacherSection: "E",
+      classSpecificGrants: {
+        "6_E": {
+          canViewStudents: true,
+          canViewAttendance: true,
+          canMarkAttendance: false,
+          canEditAttendanceBeforeLock: false,
+        },
+      },
+      updatedByUid: OWNER_UID,
+      updatedByName: "Principal",
+      updatedAtMillis: Date.now(),
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  // Immediately blocked from marking attendance for Class 6-E
+  await assertFails(
+    importedCtDb.collection("attendance_records").doc(`${OWNER_UID}_2026-12-03_6_E`).set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, importedCtUid],
+      dateIso: "2026-12-03",
+      className: "6",
+      section: "E",
+      totalStudents: 1,
+      presentCount: 1,
+      absentCount: 0,
+      leaveCount: 0,
+      entries: { stu_6e_1: "PRESENT" },
+      markedByUid: importedCtUid,
+      markedByName: "Imported Class Teacher 6E",
+      markedByRole: "TEACHER",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5) Principal can store optimized photoBase64 + photoThumbnailBase64 on student record
+  await assertSucceeds(
+    principalDb.collection("students").doc("stu_6e_1").update({
+      photoBase64: "A".repeat(220000),
+      photoThumbnailBase64: "B".repeat(12000),
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+});
+
+
+
+
 
 
 

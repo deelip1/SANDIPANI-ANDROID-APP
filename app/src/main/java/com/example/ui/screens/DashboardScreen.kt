@@ -24,10 +24,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.EditCalendar
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -91,6 +94,7 @@ import com.example.ui.components.RecentAttendanceStatsCard
 import com.example.ui.components.SchoolNoticeBoardHomeCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StudentCountSummaryGrid
+import com.example.ui.components.WeeklyAttendanceVicoBarChartCard
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.CrimsonAbsentContainer
 import com.example.ui.theme.EmeraldPresent
@@ -158,7 +162,14 @@ fun DashboardScreen(
     onOpenTimetable: (() -> Unit)? = null,
     announcements: List<SchoolAnnouncement> = emptyList(),
     canPostNotices: Boolean = false,
-    onOpenAnnouncements: () -> Unit = {}
+    onOpenAnnouncements: () -> Unit = {},
+    onOpenDakshataExamSystem: () -> Unit = {},
+    staffDirectoryCount: Int = 0,
+    onOpenStaffDirectory: () -> Unit = {},
+    classAssignmentsCount: Int = 0,
+    subjectMappingsCount: Int = 0,
+    onOpenTeacherClassMapping: () -> Unit = {},
+    onOpenSectionEAudit: () -> Unit = {}
 ) {
     val todayIso = remember { SchoolViewModel.todayIso() }
     val isToday = summary.dateIso == todayIso
@@ -224,6 +235,236 @@ fun DashboardScreen(
                 onOpenStudentsTab = onOpenStudentsTab,
                 onOpenAttendanceTab = onOpenAttendanceTab
             )
+        }
+
+        // 1.55 Quick Access: Dakshata Tracker & Student Examination Management System (Classes 1–8)
+        item {
+            Card(
+                onClick = onOpenDakshataExamSystem,
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_dakshata_exam_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = RoyalIndigo,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Assessment,
+                                contentDescription = "दक्षता ट्रैकर एवं परीक्षा प्रबंधन",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "दक्षता ट्रैकर एवं परीक्षा प्रणाली (Classes 1–8)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "यूनिट टेस्ट, त्रैमासिक/वार्षिक अंक, दक्षता स्तर, A4 अंकसूची PDF व उपचारात्मक शिक्षण",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenDakshataExamSystem,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_dakshata_button")
+                    ) {
+                        Text("खोलें", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 1.58 Quick Access: Staff & Teacher Master Directory & Bulk Import
+        item {
+            Card(
+                onClick = onOpenStaffDirectory,
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_staff_directory_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = EmeraldPresent,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Groups,
+                                contentDescription = "स्टाफ एवं शिक्षक डायरेक्टरी",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "स्टाफ एवं शिक्षक डायरेक्टरी ($staffDirectoryCount)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Text(
+                            text = "शिक्षक/स्टाफ फॉर्म, विषय-कक्षा आवंटन व Excel/CSV बल्क इम्पोर्ट",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenStaffDirectory,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_staff_directory_button")
+                    ) {
+                        Text("खोलें", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 1.59 Quick Access: Teacher-Class-Subject Mapping & Class Teacher Assignment (Principal/Admin)
+        if (permissions.actingAsPrincipal) {
+            item {
+                Card(
+                    onClick = onOpenTeacherClassMapping,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_teacher_class_mapping_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.School,
+                                    contentDescription = "शिक्षक–कक्षा–विषय मैपिंग",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "शिक्षक–कक्षा–विषय मैपिंग एवं कक्षा शिक्षक",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "$classAssignmentsCount कक्षा शिक्षक • $subjectMappingsCount विषय मैपिंग • Classes 1–8 (Section A–E)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenTeacherClassMapping,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_teacher_class_mapping_button")
+                        ) {
+                            Text("असाइन करें", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+
+            // 1.595 Quick Access: Section E Database Audit, Safe Correction & Class 1–8 Verification Report
+            item {
+                Card(
+                    onClick = onOpenSectionEAudit,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = EmeraldPresentContainer.copy(alpha = 0.72f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_section_e_audit_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = EmeraldPresent,
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = "Section E डेटाबेस जांच व सुधार",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Section E डेटाबेस जांच व सत्यापन (Classes 1–8)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "ID, उपस्थिति व परीक्षा अंक सुरक्षित रखकर Section E सुधार एवं रिपोर्ट",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenSectionEAudit,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_section_e_audit_button")
+                        ) {
+                            Text("जांचें", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
         }
 
         // 1.6 Quick Access: Official Student ID Card Generator (Logo + Photo + Code-128B Barcode)
@@ -460,6 +701,15 @@ fun DashboardScreen(
                     summary = summary,
                     canExportReports = permissions.canExportReports,
                     onExportAttendancePdf = onExportAttendancePdf
+                )
+            }
+
+            // Weekly Attendance Summary Bar Chart (Vico Compose M3 7-Day Bar Chart)
+            item {
+                WeeklyAttendanceVicoBarChartCard(
+                    anchorDateIso = summary.dateIso,
+                    attendanceRecords = attendanceRecords,
+                    students = students
                 )
             }
 

@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Login
@@ -64,6 +65,7 @@ import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
 import com.example.ui.theme.SaffronGold
+import com.example.util.BundledTeacherStaffProvisioner
 import com.example.util.CommunicationAndLocationHelper
 import com.example.util.PasswordSecurityHelper
 import com.example.util.PasswordStrengthLevel
@@ -192,6 +194,33 @@ fun CredentialSlipDialog(
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("WhatsApp")
+                    }
+                }
+                if (slip.email.isNotBlank()) {
+                    Button(
+                        onClick = {
+                            BundledTeacherStaffProvisioner.openRegistrationEmailForSlip(
+                                context = context,
+                                fullName = slip.fullName,
+                                email = slip.email,
+                                userId = slip.userId,
+                                plainPassword = slip.plainPassword,
+                                roleLabel = slip.roleLabel,
+                                isPasswordReset = slip.isPasswordReset,
+                                schoolNameHi = schoolName
+                            ).onSuccess {
+                                onShowMessage("${slip.email} पर पंजीकरण ईमेल तैयार किया गया।")
+                            }.onFailure { err ->
+                                onShowMessage(err.localizedMessage ?: "ईमेल ऐप खुलने में त्रुटि हुई।")
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("send_credentials_email_button")
+                    ) {
+                        Icon(Icons.Default.Email, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("पंजीकरण ईमेल भेजें (Send Email)")
                     }
                 }
             }

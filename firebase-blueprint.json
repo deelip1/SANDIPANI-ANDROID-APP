@@ -66,7 +66,7 @@
         "staffUniqueId": { "type": "string", "description": "Human-readable unique staff/teacher ID (e.g., TCH-4821, DRV-2190)." },
         "displayName": { "type": "string", "description": "Full name of member." },
         "email": { "type": "string", "description": "Verified Google email address." },
-        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR", "STUDENT", "PARENT"], "description": "Role in school." },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "BUS_STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR", "STUDENT", "PARENT"], "description": "Role in school." },
         "designation": { "type": "string", "description": "Designation title e.g. Principal, Class Teacher, Bus In-Charge, Driver, Conductor, Student." },
         "assignedClass": { "type": "string", "description": "Primary assigned class." },
         "assignedSection": { "type": "string", "description": "Primary assigned section." },
@@ -225,7 +225,9 @@
         "entries": { "type": "object", "description": "Map of studentId to PRESENT, ABSENT, or LEAVE." },
         "markedByUid": { "type": "string", "description": "UID of teacher or principal who marked attendance." },
         "markedByName": { "type": "string", "description": "Name of teacher or principal who marked attendance." },
-        "markedByRole": { "type": "string", "enum": ["PRINCIPAL", "TEACHER"], "description": "Role of the marker." },
+        "markedByRole": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "COMPUTER_OPERATOR"], "description": "Granular role of the marker." },
+        "markedBy": { "type": "string", "description": "Firebase Auth UID of the user who marked attendance." },
+        "role": { "type": "string", "enum": ["Teacher", "Bus Staff"], "description": "High-level attendance source role ('Teacher' or 'Bus Staff') displayed on the Class Teacher dashboard." },
         "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." },
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp set via FieldValue.serverTimestamp()." }
       },
@@ -301,7 +303,9 @@
         "entryTimestamps": { "type": "object" },
         "markedByUid": { "type": "string" },
         "markedByName": { "type": "string" },
-        "markedByRole": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "BUS_INCHARGE", "DRIVER", "CONDUCTOR"] },
+        "markedByRole": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "BUS_STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR"] },
+        "markedBy": { "type": "string", "description": "Firebase Auth UID of the bus staff or teacher who marked bus attendance." },
+        "role": { "type": "string", "enum": ["Teacher", "Bus Staff"], "description": "Attendance source role ('Bus Staff' for transport attendance) displayed on the Class Teacher dashboard." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -326,7 +330,7 @@
         "statusNote": { "type": "string" },
         "updatedByUid": { "type": "string" },
         "updatedByName": { "type": "string" },
-        "updatedByRole": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "BUS_INCHARGE", "DRIVER", "CONDUCTOR"] },
+        "updatedByRole": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "BUS_STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR"] },
         "capturedAtMillis": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -343,7 +347,7 @@
         "fullName": { "type": "string", "description": "Full display name of the registered user." },
         "email": { "type": "string", "description": "Normalized lowercased login email address." },
         "mobileNumber": { "type": "string", "description": "Contact mobile number." },
-        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR", "STUDENT", "PARENT"] },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "BUS_STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR", "STUDENT", "PARENT"] },
         "designation": { "type": "string", "description": "Designation or subject title." },
         "assignedClass": { "type": "string", "description": "Primary assigned class." },
         "assignedSection": { "type": "string", "description": "Primary assigned section." },
@@ -530,7 +534,7 @@
         "requestedSubject": { "type": "string" },
         "requestedClass": { "type": "string" },
         "requestedSection": { "type": "string" },
-        "requestedRole": { "type": "string", "enum": ["TEACHER", "BUS_INCHARGE", "DRIVER", "CONDUCTOR", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "STUDENT", "PARENT"], "description": "Non-privileged role requested by the applicant during public self-registration." },
+        "requestedRole": { "type": "string", "enum": ["TEACHER", "BUS_STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "STUDENT", "PARENT"], "description": "Non-privileged role requested by the applicant during public self-registration." },
         "role": { "type": "string" },
         "accountStatus": { "type": "string", "enum": ["PENDING_APPROVAL", "APPROVED", "REJECTED", "INACTIVE"] },
         "assignedClasses": { "type": "array", "items": { "type": "string" } },
@@ -609,7 +613,7 @@
         "ownerId": { "type": "string", "description": "School workspace Principal UID." },
         "email": { "type": "string", "description": "Verified lowercased email address." },
         "displayName": { "type": "string", "description": "User full display name." },
-        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR", "STUDENT", "PARENT"], "description": "Authoritative role defining attendance and module permissions." },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER", "COMPUTER_OPERATOR", "REPORT_VIEWER", "STAFF", "BUS_STAFF", "BUS_INCHARGE", "DRIVER", "CONDUCTOR", "STUDENT", "PARENT"], "description": "Authoritative role defining attendance and module permissions." },
         "accountStatus": { "type": "string", "enum": ["PENDING_APPROVAL", "APPROVED", "REJECTED", "INACTIVE"], "description": "Account approval status enforced in Firestore Security Rules." },
         "isClassTeacher": { "type": "boolean", "description": "Whether this user is a designated Class Teacher." },
         "classTeacherClass": { "type": "string", "description": "Assigned class name for Class Teacher attendance marking." },
@@ -969,6 +973,26 @@
     "/staff_records/{staffId}": {
       "schema": { "$ref": "#/entities/StaffRecord" },
       "description": "School Staff and Teacher master directory with HR, qualification, teaching assignment, transport duty, and bulk import support."
+    },
+    "/lesson_plans/{planId}": {
+      "schema": { "type": "object" },
+      "description": "AI-generated and teacher-edited Daily Lesson Plans (Brief Teacher Diary & 19-point Detailed Plan) for Classes 1-8 with teacher-scoped read/write and Principal monitoring."
+    },
+    "/lesson_syllabus_chapters/{chapterId}": {
+      "schema": { "type": "object" },
+      "description": "Editable MP Board / NCERT Classes 1-8 chapter and topic syllabus catalog maintained by Principal/Admin for syllabus-aligned lesson planning."
+    },
+    "/fln_frameworks/{frameworkId}": {
+      "schema": { "type": "object" },
+      "description": "School FLN metadata (Jan Shiksha Kendra, Jan Shikshak, assessment periods) and Super Admin-configurable Class 4 & Class 5 FLN competency frameworks."
+    },
+    "/fln_assessments/{assessmentId}": {
+      "schema": { "type": "object" },
+      "description": "Persistent student-wise FLN competency assessments (Classes 1-5, Hindi & Math, H1/M1/H2/M2/H3/M3 and configurable Class 4-5) with Not Assessed vs Level 0 enforcement, reassessment history, and immutable audit logs."
+    },
+    "/fln_support_records/{recordId}": {
+      "schema": { "type": "object" },
+      "description": "Persistent FLN learning groups, AI-generated Hindi remedial teaching plans, reusable AI assessment worksheets, and FLN reminders."
     }
   }
 }

@@ -27,6 +27,7 @@ import com.example.ui.navigation.MainTab
 import com.example.ui.navigation.SchoolNavigationScaffold
 import com.example.ui.screens.AdminPanelScreen
 import com.example.ui.screens.AttendanceScreen
+import com.example.ui.screens.BirthdayWishesScreen
 import com.example.ui.screens.BusCrewDashboardScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.ReportsExportScreen
@@ -35,6 +36,7 @@ import com.example.ui.screens.TeacherDashboardScreen
 import com.example.ui.screens.TimetableScreen
 import com.example.ui.screens.TransportManagementScreen
 import com.example.util.AttendancePrintScope
+import com.example.util.BirthdayHelper
 import com.example.util.CentralizedPermissionService
 import com.example.util.CommunicationAndLocationHelper
 import com.example.util.WhatsAppShareOutcome
@@ -85,6 +87,7 @@ internal fun SchoolMainTabsHost(
                 MainTab.TIMETABLE -> RenderTimetableTab(session, nav)
                 MainTab.ATTENDANCE -> RenderAttendanceTab(session, nav)
                 MainTab.STUDENTS -> RenderStudentsTab(session, nav)
+                MainTab.BIRTHDAYS -> RenderBirthdaysTab(session, nav)
                 MainTab.TRANSPORT -> RenderTransportTab(session, nav)
                 MainTab.REPORTS -> RenderReportsTab(session, nav)
                 MainTab.ADMIN -> RenderAdminTab(session, nav)
@@ -145,8 +148,15 @@ private fun WorkspaceTopBanners(
     }
 
     var failedShareInfo by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+    var birthdayBannerDismissed by remember(session.context) {
+        mutableStateOf(BirthdayHelper.isBirthdayBannerDismissedToday(session.context))
+    }
 
-    if (!session.permissions.isTransportOnlyUser && session.birthdayCelebrants.isNotEmpty() && isPrimaryTab) {
+    if (!birthdayBannerDismissed &&
+        effectiveTab != MainTab.BIRTHDAYS &&
+        session.birthdayCelebrants.isNotEmpty() &&
+        isPrimaryTab
+    ) {
         BirthdayCelebrationCard(
             celebrants = session.birthdayCelebrants,
             schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
@@ -172,11 +182,75 @@ private fun WorkspaceTopBanners(
                         failedShareInfo = Triple("", wish, it.localizedMessage ?: "WhatsApp शेयर करने में समस्या आई। कृपया नीचे दिए गए विकल्प उपयोग करें।")
                     }
             },
+            onDismissBanner = {
+                BirthdayHelper.dismissBirthdayBannerForToday(session.context)
+                birthdayBannerDismissed = true
+                session.viewModel.showMessage("आज की जन्मदिन सूचना खारिज की गई। आप 'जन्मदिन' टैब से कभी भी शुभकामना भेज सकते हैं।")
+            },
+            onOpenBirthdayTab = {
+                if (MainTab.BIRTHDAYS in session.visibleTabs) {
+                    nav.currentTab = MainTab.BIRTHDAYS
+                }
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         )
     }
+
+    val pendingFallback = failedShareInfo
+    if (pendingFallback != null) {
+        val (phone, message, reason) = pendingFallback
+        WhatsAppShareFallbackDialog(
+            recipientPhone = phone,
+            messageText = message,
+            errorReason = reason,
+            onDismiss = { failedShareInfo = null },
+            onShowMessage = { session.viewModel.showMessage(it) }
+        )
+    }
+}
+
+@Composable
+private fun RenderBirthdaysTab(
+    session: SchoolWorkspaceSession,
+    nav: SchoolUiNavState
+) {
+    var failedShareInfo by remember { mutableStateOf<Triple<String, String, String>?>(null) }
+
+    BirthdayWishesScreen(
+        celebrants = session.birthdayCelebrants,
+        allStudents = session.scopedStudents,
+        allStaffProfiles = session.schoolStaffProfiles,
+        allStaffRecords = session.staffDirectoryRecords,
+        schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+        onSendDirectWhatsAppText = { person, wish ->
+            when (val outcome = CommunicationAndLocationHelper.shareToWhatsAppWithOutcome(session.context, person.mobileNumber, wish)) {
+                is WhatsAppShareOutcome.OpenedWhatsApp,
+                is WhatsAppShareOutcome.OpenedBrowserClickToChat,
+                is WhatsAppShareOutcome.OpenedSystemShareSheet -> Unit
+                is WhatsAppShareOutcome.InvalidPhoneNumber -> {
+                    failedShareInfo = Triple("", wish, outcome.message)
+                }
+                is WhatsAppShareOutcome.EmptyMessage -> {
+                    failedShareInfo = Triple(person.mobileNumber, wish, outcome.message)
+                }
+                is WhatsAppShareOutcome.Failed -> {
+                    failedShareInfo = Triple(person.mobileNumber, wish, outcome.message)
+                }
+            }
+        },
+        onShareTextToGroup = { _, wish ->
+            CommunicationAndLocationHelper.shareTextToWhatsAppGroup(session.context, wish)
+                .onFailure {
+                    failedShareInfo = Triple("", wish, it.localizedMessage ?: "WhatsApp शेयर करने में समस्या आई।")
+                }
+        },
+        onSavePosterToDevice = { artifact ->
+            session.onSaveArtifactPng(artifact)
+        },
+        onShowMessage = { session.viewModel.showMessage(it) }
+    )
 
     val pendingFallback = failedShareInfo
     if (pendingFallback != null) {
@@ -213,6 +287,9 @@ private fun RenderDashboardTab(
         val todayScopedRecords = remember(session.scopedAttendanceRecords, session.selectedDateIso) {
             session.scopedAttendanceRecords.filter { it.dateIso == session.selectedDateIso }
         }
+        val todayTransportRecords = remember(session.transportAttendanceRecords, session.selectedDateIso) {
+            session.transportAttendanceRecords.filter { it.dateIso == session.selectedDateIso }
+        }
         TeacherDashboardScreen(
             schoolName = session.settings.schoolName,
             academicSession = session.settings.academicSession,
@@ -231,8 +308,16 @@ private fun RenderDashboardTab(
                 nav.currentTab = MainTab.STUDENTS
             },
             onOpenStudentSearch = { nav.currentTab = MainTab.STUDENTS },
-            onOpenDailyAttendance = { nav.currentTab = MainTab.ATTENDANCE },
-            onOpenQrAttendanceScanner = { nav.subScreen = SubScreen.QrAttendanceScanner },
+            onOpenDailyAttendance = {
+                if (session.canMarkAnyClassAttendance && MainTab.ATTENDANCE in session.visibleTabs) {
+                    nav.currentTab = MainTab.ATTENDANCE
+                } else {
+                    session.viewModel.showMessage("उपस्थिति दर्ज करने का अधिकार केवल कक्षा शिक्षक या अधिकृत शिक्षक के पास है।")
+                }
+            },
+            onOpenQrAttendanceScanner = if (session.canMarkAnyClassAttendance) {
+                { nav.subScreen = SubScreen.QrAttendanceScanner }
+            } else null,
             onOpenMonthlyAttendancePdfExport = {
                 val primary = session.teacherAccessScope.primaryAssignedClasses.firstOrNull()
                 session.onOpenMonthlyPdfDialog(null, null, primary?.normalizedClass, primary?.normalizedSection)
@@ -248,7 +333,14 @@ private fun RenderDashboardTab(
             onSignOut = { nav.showSignOutDialog = true },
             todayTimetableSnapshot = session.todayTimetableSnapshot,
             onOpenDakshataExamSystem = { nav.subScreen = SubScreen.DakshataExamSystem },
-            onOpenUserManual = { nav.subScreen = SubScreen.UserManual(isFirstLoginPrompt = false) }
+            onOpenPratibhaParv = { nav.subScreen = SubScreen.PratibhaParvModule },
+            onOpenCompetencyAssessment = { nav.subScreen = SubScreen.CompetencyAssessmentModule },
+            onOpenAiLessonPlan = { nav.subScreen = SubScreen.AiLessonPlanGenerator },
+            onOpenFlnModule = { nav.subScreen = SubScreen.FlnModule },
+            onOpenUserManual = { nav.subScreen = SubScreen.UserManual(isFirstLoginPrompt = false) },
+            todayTransportRecords = todayTransportRecords,
+            selectedDateIso = session.selectedDateIso,
+            canMarkAnyClassAttendance = session.canMarkAnyClassAttendance
         )
     } else {
         DashboardScreen(
@@ -318,12 +410,50 @@ private fun RenderDashboardTab(
             canPostNotices = session.permissions.actingAsPrincipal || session.effectiveRole == StaffRole.TEACHER,
             onOpenAnnouncements = { nav.subScreen = SubScreen.SchoolAnnouncements },
             onOpenDakshataExamSystem = { nav.subScreen = SubScreen.DakshataExamSystem },
-            staffDirectoryCount = session.staffDirectoryRecords.size,
+            staffDirectoryCount = session.unifiedTeacherTotalCount,
             onOpenStaffDirectory = { nav.subScreen = SubScreen.StaffDirectory },
             classAssignmentsCount = session.classTeacherAssignments.count { it.active },
             subjectMappingsCount = session.teacherSubjectMappings.count { it.active },
             onOpenTeacherClassMapping = { nav.subScreen = SubScreen.TeacherClassSubjectMapping() },
-            onOpenSectionEAudit = { nav.subScreen = SubScreen.SectionEAuditAndFix }
+            onOpenSectionEAudit = { nav.subScreen = SubScreen.SectionEAuditAndFix },
+            unreadNotificationsCount = session.unreadApprovalNotificationsCount,
+            todayArrangementsCount = session.teacherArrangements.count {
+                it.active && it.dateIso == session.selectedDateIso
+            },
+            onOpenDailyArrangements = { nav.subScreen = SubScreen.TimetableAndSubjectMapping },
+            onOpenNotifications = { nav.subScreen = SubScreen.NotificationsCenter },
+            onOpenTransportTab = {
+                if (MainTab.TRANSPORT in session.visibleTabs) nav.currentTab = MainTab.TRANSPORT
+            },
+            onOpenReportsTab = {
+                if (MainTab.REPORTS in session.visibleTabs) nav.currentTab = MainTab.REPORTS
+            },
+            onOpenEnrollmentReport = { nav.subScreen = SubScreen.StudentEnrollmentReport },
+            onOpenAppPresentation = if (session.permissions.actingAsPrincipal) {
+                { nav.showAppPresentationDialog = true }
+            } else null,
+            lowAttendanceStudentsCount = remember(session.scopedStudents, session.scopedAttendanceRecords, session.attendanceNotices, session.settings) {
+                val policy = com.example.data.model.AttendancePolicyConfig.fromSettings(session.settings)
+                com.example.util.LowAttendanceAnalyticsEngine.buildAnalysisRows(
+                    students = session.scopedStudents,
+                    attendanceRecords = session.scopedAttendanceRecords,
+                    notices = session.attendanceNotices,
+                    policy = policy
+                ).count {
+                    it.band == com.example.data.model.AttendanceBand.LOW_NOTICE_REQUIRED &&
+                        !it.isTransferredOrWithdrawn
+                }
+            },
+            activeAttendanceNoticesCount = session.attendanceNotices.count {
+                it.statusEnum != com.example.data.model.AttendanceNoticeStatus.RESOLVED
+            },
+            onOpenLowAttendanceAnalysis = { nav.subScreen = SubScreen.LowAttendanceAnalysis },
+            onOpenAttendanceNotices = { nav.subScreen = SubScreen.AttendanceNoticeManagement(null) },
+            onOpenTimetableStudio = { nav.subScreen = SubScreen.SchoolTimetableStudio },
+            onOpenPratibhaParv = { nav.subScreen = SubScreen.PratibhaParvModule },
+            onOpenCompetencyAssessment = { nav.subScreen = SubScreen.CompetencyAssessmentModule },
+            onOpenAiLessonPlan = { nav.subScreen = SubScreen.AiLessonPlanGenerator },
+            onOpenFlnModule = { nav.subScreen = SubScreen.FlnModule }
         )
     }
 }
@@ -346,8 +476,14 @@ private fun RenderTimetableTab(
         assignedSubjectsForTeacher = session.assignedSubjectsForTeacher,
         isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
         onOpenAdminTimetableEditor = if (session.permissions.actingAsPrincipal) {
-            { nav.subScreen = SubScreen.TimetableAndSubjectMapping }
-        } else null
+            { nav.subScreen = SubScreen.SchoolTimetableStudio }
+        } else null,
+        teacherArrangements = session.teacherArrangements,
+        selectedDateIso = session.selectedDateIso,
+        schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+        timetableConfig = session.timetableConfig,
+        onDownloadPdf = session.onSaveArtifactPdf,
+        onShowMessage = { session.viewModel.showMessage(it) }
     )
 }
 
@@ -594,6 +730,21 @@ private fun RenderStudentsTab(
                 dakshataRemedialPlans = session.dakshataRemedialPlans,
                 onComplete = { report -> onDone(report != null) }
             )
+        },
+        attendanceNotices = session.attendanceNotices,
+        studentAttendancePctById = remember(session.scopedStudents, session.scopedAttendanceRecords, session.attendanceNotices, session.settings) {
+            val policy = com.example.data.model.AttendancePolicyConfig.fromSettings(session.settings)
+            com.example.util.LowAttendanceAnalyticsEngine.buildAnalysisRows(
+                students = session.scopedStudents,
+                attendanceRecords = session.scopedAttendanceRecords,
+                notices = session.attendanceNotices,
+                policy = policy
+            ).filter { it.workingDays > 0 }
+                .associate { it.student.id to it.attendancePercentage }
+        },
+        lowAttendanceThresholdPct = session.settings.lowAttendanceThresholdPercent,
+        onOpenStudentNotices = { stuId ->
+            nav.subScreen = SubScreen.AttendanceNoticeManagement(studentIdFilter = stuId)
         }
     )
 }
@@ -708,7 +859,13 @@ private fun RenderReportsTab(
         },
         onOpenMonthlyAttendancePdfExport = { session.onOpenMonthlyPdfDialog(null, null, null, null) },
         onOpenAppPresentation = { nav.showAppPresentationDialog = true },
-        onOpenDakshataExamSystem = { nav.subScreen = SubScreen.DakshataExamSystem }
+        onOpenDakshataExamSystem = { nav.subScreen = SubScreen.DakshataExamSystem },
+        onOpenEnrollmentReport = { nav.subScreen = SubScreen.StudentEnrollmentReport },
+        onOpenLowAttendanceAnalysis = { nav.subScreen = SubScreen.LowAttendanceAnalysis },
+        onOpenAttendanceNotices = { nav.subScreen = SubScreen.AttendanceNoticeManagement(null) },
+        showAttendanceOptions = session.permissions.actingAsPrincipal ||
+            session.canMarkAnyClassAttendance ||
+            session.effectiveRole == StaffRole.REPORT_VIEWER
     )
 }
 
@@ -766,7 +923,7 @@ private fun RenderAdminTab(
         officialWhatsAppGroupsCount = session.officialWhatsAppGroups.count { it.active },
         onOpenSchoolAnnouncements = { nav.subScreen = SubScreen.SchoolAnnouncements },
         pendingTeacherRegistrationsCount = session.approvalSummary.pendingApproval,
-        totalTeacherRegistrationsCount = session.approvalSummary.totalTeachers,
+        totalTeacherRegistrationsCount = session.unifiedTeacherTotalCount,
         onOpenTeacherApproval = { nav.subScreen = SubScreen.TeacherApprovalManagement },
         teacherGrantsCount = session.allTeacherGrants.size,
         onOpenTeacherPermissions = { nav.subScreen = SubScreen.TeacherPermissions },
@@ -784,8 +941,11 @@ private fun RenderAdminTab(
         onOpenAppPresentation = { nav.showAppPresentationDialog = true },
         onOpenDakshataExamSystem = { nav.subScreen = SubScreen.DakshataExamSystem },
         onOpenStaffBatchImport = { nav.subScreen = SubScreen.StaffBatchImport },
-        staffDirectoryCount = session.staffDirectoryRecords.size,
+        staffDirectoryCount = session.unifiedTeacherTotalCount,
         onOpenStaffDirectory = { nav.subScreen = SubScreen.StaffDirectory },
-        onOpenTeacherClassMapping = { nav.subScreen = SubScreen.TeacherClassSubjectMapping() }
+        onOpenTeacherClassMapping = { nav.subScreen = SubScreen.TeacherClassSubjectMapping() },
+        todayArrangementsCount = session.teacherArrangements.count {
+            it.active && it.dateIso == session.selectedDateIso
+        }
     )
 }

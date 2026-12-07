@@ -214,7 +214,7 @@ class FirestoreStudentRepository(
      * (least privilege) when no privileged role is found.
      */
     private suspend fun resolveAuthoritativeUserRole(uid: String): StaffRole {
-        if (isBootstrapPrincipal()) return StaffRole.PRINCIPAL
+        if (isBootstrapPrincipal()) return StaffRole.SUPER_ADMIN
         val profileSnap = db.collection(COLLECTION_STAFF_PROFILES).document(uid).get().await()
         if (profileSnap.exists()) {
             return StaffRole.safeValueOf(profileSnap.getString("role"))
@@ -758,6 +758,7 @@ class FirestoreStudentRepository(
                     StaffRole.COMPUTER_OPERATOR -> 4
                     StaffRole.REPORT_VIEWER -> 3
                     StaffRole.STAFF -> 3
+                    StaffRole.BUS_STAFF -> 2
                     StaffRole.BUS_INCHARGE -> 2
                     StaffRole.DRIVER -> 2
                     StaffRole.CONDUCTOR -> 2

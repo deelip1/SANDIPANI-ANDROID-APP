@@ -519,7 +519,7 @@ fun AuthScreenContent(
                                         LoginPortalChoice.ADMIN_PRINCIPAL -> "Sign in as Admin / Principal (Google Email)"
                                         LoginPortalChoice.TEACHER -> "Sign in as Teacher / Staff (Google Email)"
                                         LoginPortalChoice.STUDENT_PARENT -> "Sign in as Student / Parent (Google Email)"
-                                        LoginPortalChoice.TRANSPORT_CREW -> "Sign in as Driver / Conductor (Google Email)"
+                                        LoginPortalChoice.TRANSPORT_CREW -> "Sign in as Bus Staff / Driver / Conductor (Google Email)"
                                     }
                                 },
                                 style = MaterialTheme.typography.labelLarge,
@@ -683,7 +683,7 @@ private fun RoleCapabilitiesCard(portal: LoginPortalChoice) {
         LoginPortalChoice.ADMIN_PRINCIPAL -> "Admin / Principal पोर्टल सुविधाएँ:"
         LoginPortalChoice.TEACHER -> "Teacher / Staff पोर्टल सुविधाएँ:"
         LoginPortalChoice.STUDENT_PARENT -> "Student / Parent पोर्टल सुविधाएँ:"
-        LoginPortalChoice.TRANSPORT_CREW -> "Driver / Conductor (केवल परिवहन) सुविधाएँ:"
+        LoginPortalChoice.TRANSPORT_CREW -> "Bus Staff / Driver / Conductor (केवल परिवहन) सुविधाएँ:"
     }
 
     Surface(

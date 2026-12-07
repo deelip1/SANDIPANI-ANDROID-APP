@@ -1,0 +1,1345 @@
+package com.example.util
+
+import androidx.annotation.DrawableRes
+import com.example.R
+import com.example.data.model.SCHOOL_FULL_NAME_HI
+
+enum class PresentationExportAction {
+    DOWNLOAD_PPTX,
+    SHARE_PPTX,
+    PREVIEW_PDF,
+    DOWNLOAD_PDF
+}
+
+/**
+ * Language variant for the Application Master Presentation (.pptx & .pdf).
+ */
+enum class PresentationLanguage(
+    val hindiLabel: String,
+    val englishLabel: String,
+    val fileSuffix: String
+) {
+    BILINGUAL("हिंदी + English", "Bilingual", "Hindi_English"),
+    HINDI("केवल हिंदी", "Hindi Only", "Hindi"),
+    ENGLISH("English Only", "English", "English")
+}
+
+data class PresentationDeckContext(
+    val schoolNameHi: String = SCHOOL_FULL_NAME_HI,
+    val schoolNameEn: String = "Sardar Vallabhbhai Patel Sandipani Vidyalaya, Shajapur",
+    val academicSession: String = "2026-27",
+    val totalStudents: Int = 0,
+    val totalClasses: Int = 12,
+    val totalTeachers: Int = 0,
+    val totalBusRoutes: Int = 0,
+    val activeNoticesCount: Int = 0,
+    val timetableSlotsCount: Int = 0,
+    val language: PresentationLanguage = PresentationLanguage.BILINGUAL
+)
+
+data class PresentationWorkflowNode(
+    val stepNumber: Int,
+    val title: String,
+    val detail: String,
+    val accentHex: String
+)
+
+data class PresentationSlide(
+    val slideNumber: Int,
+    val badge: String,
+    val title: String,
+    val subtitle: String,
+    val bullets: List<String>,
+    val accentHex: String,
+    val highlightStrip: String = "",
+    @DrawableRes val moduleDrawableRes: Int? = null,
+    val screenshotCaption: String = "",
+    val workflowNodes: List<PresentationWorkflowNode> = emptyList(),
+    val isCoverSlide: Boolean = false,
+    val isCreditsSlide: Boolean = false,
+    val subModules: List<String> = emptyList(),
+    val moduleWorkflowSteps: List<String> = emptyList(),
+    val screenshotTemplateKey: String = ""
+) {
+    val bulletPoints: List<String> get() = bullets
+    val audienceTag: String get() = badge
+    val hasVisualScreenshot: Boolean get() = screenshotTemplateKey.isNotBlank() || moduleDrawableRes != null
+}
+
+/**
+ * Complete 20-Slide Bilingual (Hindi + English) Master Deck Catalog covering EVERY module,
+ * sub-module, facility, per-module workflow, high-resolution UI screenshot, stakeholder benefit,
+ * and creator credit for SVBP Sandipani Vidyalaya, Shajapur.
+ */
+object AppPresentationSlideContent {
+
+    const val CREATOR_NAME_EN = "Deelip Jaiswal"
+    const val CREATOR_ROLE_EN = "Madhyamik Shikshak (English)"
+    const val CREATOR_SCHOOL_EN = "Sandipani Vidyalaya, Shajapur"
+    const val CREATOR_MOBILE = "9993697276"
+
+    const val CREATOR_CREDIT_EN =
+        "Made by: Deelip Jaiswal, Madhyamik Shikshak (English), Sandipani Vidyalaya, Shajapur • Mob: 9993697276"
+
+    const val CREATOR_CREDIT_HI =
+        "निर्माता: दिलीप जायसवाल, माध्यमिक शिक्षक (अंग्रेज़ी), सांदीपनि विद्यालय शाजापुर • मो.: 9993697276"
+
+    fun creatorFooter(language: PresentationLanguage): String = when (language) {
+        PresentationLanguage.HINDI -> CREATOR_CREDIT_HI
+        PresentationLanguage.ENGLISH -> CREATOR_CREDIT_EN
+        PresentationLanguage.BILINGUAL ->
+            "Made by: Deelip Jaiswal, Madhyamik Shikshak (English), Sandipani Vidyalaya, Shajapur | Mob: 9993697276"
+    }
+
+    private fun pick(lang: PresentationLanguage, hi: String, en: String): String = when (lang) {
+        PresentationLanguage.HINDI -> hi
+        PresentationLanguage.ENGLISH -> en
+        PresentationLanguage.BILINGUAL -> "$hi | $en"
+    }
+
+    fun buildSlides(ctx: PresentationDeckContext): List<PresentationSlide> {
+        val lang = ctx.language
+        val studentsLabel = if (ctx.totalStudents > 0) "${ctx.totalStudents}+" else "All"
+        val teachersLabel = if (ctx.totalTeachers > 0) "${ctx.totalTeachers}+" else "Staff"
+        val routesLabel = if (ctx.totalBusRoutes > 0) "${ctx.totalBusRoutes}" else "Active"
+
+        val masterWorkflowNodes = listOf(
+            PresentationWorkflowNode(
+                stepNumber = 1,
+                title = pick(lang, "लॉगिन व RBAC", "Login & RBAC"),
+                detail = pick(lang, "ऑफ़लाइन-फ़र्स्ट + Google रोल लॉगिन", "Instant cache & 6-role auth"),
+                accentHex = "1E3A8A"
+            ),
+            PresentationWorkflowNode(
+                stepNumber = 2,
+                title = pick(lang, "शिक्षक व विषय हब", "Teacher & Subject Hub"),
+                detail = pick(lang, "कक्षा, बहु-विषय व समय-सारणी", "Multi-subject & auto-timetable"),
+                accentHex = "7C3AED"
+            ),
+            PresentationWorkflowNode(
+                stepNumber = 3,
+                title = pick(lang, "बस आगमन/GPS", "Bus Pickup & GPS"),
+                detail = pick(lang, "प्रातः पिकअप + कक्षा को सिंक", "Morning boarding -> Class sync"),
+                accentHex = "D97706"
+            ),
+            PresentationWorkflowNode(
+                stepNumber = 4,
+                title = pick(lang, "उपस्थिति व <70%", "Attendance & <70%"),
+                detail = pick(lang, "दैनिक उपस्थिति + कम उपस्थिति नोटिस", "Daily roll call + low-att notices"),
+                accentHex = "15803D"
+            ),
+            PresentationWorkflowNode(
+                stepNumber = 5,
+                title = pick(lang, "प्रतिभा पर्व + AI", "Pratibha Parv + AI"),
+                detail = pick(lang, "पेपर फोटो स्कैन -> LO व 26-Q अंक", "Paper photo AI -> LO & 26-Q grid"),
+                accentHex = "0E7490"
+            ),
+            PresentationWorkflowNode(
+                stepNumber = 6,
+                title = pick(lang, "दक्षता व HPC (1–8)", "Competency & HPC"),
+                detail = pick(lang, "मौखिक/लिखित/पठन व प्रगति कार्ड", "6-mode rubric & holistic PDF"),
+                accentHex = "0F766E"
+            ),
+            PresentationWorkflowNode(
+                stepNumber = 7,
+                title = pick(lang, "जन्मदिन व नोटिस", "Birthday & Notices"),
+                detail = pick(lang, "बधाई पोस्टर, गृहकार्य व AI चैट", "Posters, circulars & Gemini AI"),
+                accentHex = "DB2777"
+            ),
+            PresentationWorkflowNode(
+                stepNumber = 8,
+                title = pick(lang, "PDF/PPTX व प्रस्थान", "PDF/PPTX & Drop"),
+                detail = pick(lang, "आधिकारिक लोगो PDF + बस ड्रॉप अलर्ट", "Official logo reports & safe drop"),
+                accentHex = "BE123C"
+            )
+        )
+
+        return listOf(
+            // Slide 1: Cover Slide
+            PresentationSlide(
+                slideNumber = 1,
+                badge = pick(lang, "आधिकारिक संपूर्ण ऐप प्रस्तुति • सत्र ${ctx.academicSession}", "OFFICIAL COMPLETE APP DECK • SESSION ${ctx.academicSession}"),
+                title = pick(lang, ctx.schoolNameHi, ctx.schoolNameEn),
+                subtitle = pick(
+                    lang,
+                    "सभी 15 मॉड्यूल, 60+ उप-मॉड्यूल, AI सुविधाएँ, कार्यप्रणाली (Workflow) एवं लाइव स्क्रीनशॉट — हिंदी व English संपूर्ण गाइड",
+                    "All 15 Modules, 60+ Sub-Modules, AI Tools, Workflows & UI Screenshots — Complete Bilingual Guide"
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "संपूर्ण डिजिटल विद्यालय इकोसिस्टम: उपस्थिति, <70% नोटिस, बहु-विषय समय-सारणी, प्रतिभा पर्व AI, दक्षता HPC, AI FLN (1–5), AI दैनिक पाठ योजना, स्टाफ/छात्र ID कार्ड व बस GPS।",
+                        "Complete School Ecosystem: Attendance, <70% Notices, Multi-Subject Timetable, Pratibha Parv AI, Competency HPC, AI FLN (1–5), AI Lesson Plans, Staff/Student IDs & Bus GPS."
+                    ),
+                    pick(
+                        lang,
+                        "लाइव विद्यालय आँकड़े: विद्यार्थी $studentsLabel • शिक्षक/स्टाफ $teachersLabel • कक्षाएँ ${ctx.totalClasses} • बस रूट $routesLabel • सक्रिय नोटिस ${ctx.activeNoticesCount}",
+                        "Live School Metrics: $studentsLabel Students • $teachersLabel Staff • ${ctx.totalClasses} Classes • $routesLabel Bus Routes • ${ctx.activeNoticesCount} Active Notices"
+                    ),
+                    pick(
+                        lang,
+                        "हर मॉड्यूल के साथ शामिल: उप-मॉड्यूल सूची, 4-चरणीय कार्यप्रणाली, प्रमुख सुविधाएँ और उच्च-रिज़ॉल्यूशन ग्राफ़िकल स्क्रीनशॉट।",
+                        "Every Module Includes: Sub-Modules List, 4-Step Workflow Diagram, Key Facilities & High-Res Graphical UI Screenshot."
+                    ),
+                    pick(lang, CREATOR_CREDIT_HI, CREATOR_CREDIT_EN)
+                ),
+                accentHex = "1E3A8A",
+                highlightStrip = pick(
+                    lang,
+                    "24-स्लाइड संपूर्ण ग्राफ़िकल मास्टर डेक • PowerPoint (.pptx) + प्रिंट-रेडी PDF (.pdf) • हिंदी एवं English",
+                    "24-Slide Graphical Master Presentation Deck • PowerPoint (.pptx) + Print-Ready PDF (.pdf) • Bilingual"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_MODULES_OVERVIEW,
+                screenshotCaption = pick(lang, "सांदीपनि स्मार्ट स्कूल • 15-मॉड्यूल संपूर्ण इकोसिस्टम", "Sandipani Smart School • 15-Module Complete Ecosystem"),
+                isCoverSlide = true
+            ),
+
+            // Slide 2: Master 8-Step Application Workflow
+            PresentationSlide(
+                slideNumber = 2,
+                badge = pick(lang, "संपूर्ण कार्यप्रणाली (MASTER WORKFLOW)", "MASTER APPLICATION WORKFLOW"),
+                title = pick(lang, "संपूर्ण ऐप कैसे कार्य करता है? — 8-चरणीय दैनिक विद्यालय चक्र", "How the Entire App Works — 8-Step School Lifecycle"),
+                subtitle = pick(
+                    lang,
+                    "ऑफ़लाइन लॉगिन से प्रातः बस पिकअप, उपस्थिति, प्रतिभा पर्व AI स्कैन, दक्षता HPC व आधिकारिक PDF रिपोर्ट्स तक",
+                    "Seamless digital flow from Offline Login & Bus Pickup to Attendance, Pratibha Parv AI, HPC & Reports"
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "चरण 1–2: त्वरित ऑफ़लाइन-फ़र्स्ट लॉन्च + 6-रोल RBAC सुरक्षा; प्राचार्य एक केंद्रीकृत हब से कक्षा, बहु-विषय व समय-सारणी नियंत्रित करते हैं।",
+                        "Steps 1–2: Instant offline-first launch + 6-role RBAC; Principal configures classes, multi-subject teachers & auto-timetable from one hub."
+                    ),
+                    pick(
+                        lang,
+                        "चरण 3–4: बस पिकअप स्वतः कक्षा उपस्थिति में सिंक होता है; <70% कम उपस्थिति छात्र स्वतः फ़िल्टर होकर अभिभावक नोटिस तैयार करते हैं।",
+                        "Steps 3–4: Morning bus boarding auto-syncs into class attendance; <70% low-attendance students auto-filter for parent warning notices."
+                    ),
+                    pick(
+                        lang,
+                        "चरण 5–6: शिक्षक परीक्षा पेपर की फोटो खींचते हैं — Gemini AI प्रश्न व NCERT LO स्वतः भरता है; कक्षा 1–8 दक्षता से HPC PDF तैयार होता है।",
+                        "Steps 5–6: Teachers click exam paper photos — Gemini AI auto-fills questions & NCERT LOs; Classes 1–8 competencies generate HPC PDFs."
+                    ),
+                    pick(
+                        lang,
+                        "चरण 7–8: जन्मदिन बधाई पोस्टर, डिजिटल नोटिस, Gemini AI चैट, दोपहर बस ड्रॉप अलर्ट व आधिकारिक लोगो PDF/PPTX एक्सपोर्ट।",
+                        "Steps 7–8: Birthday posters, timed circulars, Gemini AI chat, afternoon bus drop alerts & official single-logo PDF/PPTX exports."
+                    )
+                ),
+                accentHex = "0F766E",
+                highlightStrip = pick(
+                    lang,
+                    "शून्य डेटा दोहराव (Zero Duplication) • 100% रीयल-टाइम Firebase क्लाउड + ऑफ़लाइन कैश",
+                    "Zero Data Duplication • 100% Real-Time Firebase Cloud Sync + Offline Cache"
+                ),
+                workflowNodes = masterWorkflowNodes
+            ),
+
+            // Slide 3: Complete Modules & Sub-Modules Architecture Matrix
+            PresentationSlide(
+                slideNumber = 3,
+                badge = pick(lang, "मॉड्यूल आर्किटेक्चर • 15 मॉड्यूल व 60+ उप-मॉड्यूल", "SYSTEM ARCHITECTURE • 15 MODULES & 60+ SUB-MODULES"),
+                title = pick(lang, "सभी 15 मॉड्यूल एवं 60+ उप-मॉड्यूल का संपूर्ण मानचित्र", "Complete Map of All 15 Modules & 60+ Sub-Modules"),
+                subtitle = pick(
+                    lang,
+                    "एक ही एकीकृत Android ऐप में प्रशासन, शिक्षण, FLN, AI पाठ योजना, मूल्यांकन, ID कार्ड, परिवहन व संवाद की सभी सुविधाएँ",
+                    "All Governance, Teaching, FLN, AI Lesson Plans, Assessment, Official ID Cards, Transport & Communication in One App"
+                ),
+                subModules = listOf(
+                    pick(lang, "प्रशासन व आवंटन", "Admin & Timetable"),
+                    pick(lang, "उपस्थिति व <70%", "Attendance & <70%"),
+                    pick(lang, "प्रतिभा पर्व + AI", "Pratibha + AI Scan"),
+                    pick(lang, "FLN 1–5 व AI डायरी", "FLN 1–5 & AI Diary"),
+                    pick(lang, "स्टाफ ID, बस व पोस्टर", "Staff ID, Bus & Poster")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "कोर संचालन (मॉड्यूल 1–4): स्मार्ट डैशबोर्ड व QR उपस्थिति, कम उपस्थिति (<70%) नोटिस हब, विद्यार्थी 360°/CSV/नामांकन, बहु-विषय शिक्षक आवंटन व संघर्ष-मुक्त समय-सारणी।",
+                        "Core Operations (Modules 1–4): Smart Dashboard & QR Attendance, Low Attendance (<70%) Notices, Student 360°/CSV/Enrollment, Multi-Subject Allocation & Conflict-Free Timetable."
+                    ),
+                    pick(
+                        lang,
+                        "AI अकादमिक व मूल्यांकन (मॉड्यूल 5–9): प्रतिभा पर्व 2026 (7 टैब), AI प्रश्नपत्र फोटो स्कैनर, दक्षता व HPC (कक्षा 1–8), AI FLN मॉड्यूल (कक्षा 1–5 प्रपत्र H1–M3) और AI दैनिक पाठ योजना (शिक्षक डायरी)।",
+                        "AI Academics & Assessment (Modules 5–9): Pratibha Parv 2026 (7 tabs), AI Exam Paper Scanner, Competency HPC (1–8), AI FLN Module (Classes 1–5 H1–M3) & AI Daily Lesson Plan Generator."
+                    ),
+                    pick(
+                        lang,
+                        "पहचान, परिवहन व संवाद (मॉड्यूल 10–13): फुल-स्पेस शिक्षक/स्टाफ व छात्र ID कार्ड (लोगो + पता), स्कूल बस GPS, जन्मदिन पोस्टर स्टूडियो, गृहकार्य/नोटिस व Gemini AI चैट।",
+                        "Identity, Transport & Connect (Modules 10–13): Full-Space Staff & Student ID Cards (Logo + Address), School Bus GPS, Birthday Poster Studio, Homework/Notices & Gemini AI Chat."
+                    ),
+                    pick(
+                        lang,
+                        "रिपोर्ट्स व सुरक्षा (मॉड्यूल 14–15): मासिक 1–31 PDF रजिस्टर, नामांकन, H1–M3 FLN PDF, 24-स्लाइड PPTX स्टूडियो, सुपर एडमिन व ज़ीरो-ट्रस्ट सुरक्षा।",
+                        "Reports & Security (Modules 14–15): Monthly 1–31 PDF Registers, Enrollment, Original H1–M3 FLN PDF, 24-Slide PPTX Studio, Super Admin & Zero-Trust Security."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. रोल चयन व लॉगिन", "1. Role Sign-In"),
+                    pick(lang, "2. 15-मॉड्यूल हब खोलें", "2. Open Module Hub"),
+                    pick(lang, "3. लाइव डेटा व AI क्रिया", "3. Live Entry & AI"),
+                    pick(lang, "4. क्लाउड सिंक व PDF", "4. Cloud Sync & PDF")
+                ),
+                accentHex = "1E3A8A",
+                highlightStrip = pick(
+                    lang,
+                    "15 मुख्य मॉड्यूल • 60+ उप-मॉड्यूल • 100% एकसमान छात्र व शिक्षक डेटाबेस",
+                    "15 Core Modules • 60+ Sub-Modules • Single Source of Truth Student & Staff Database"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_MODULES_OVERVIEW,
+                screenshotCaption = pick(lang, "संपूर्ण 15-मॉड्यूल इकोसिस्टम स्क्रीनशॉट", "Complete 15-Module App Ecosystem Screen")
+            ),
+
+            // Slide 4: Module 1 — Smart Dashboard, Daily Attendance & QR Scanner
+            PresentationSlide(
+                slideNumber = 4,
+                badge = pick(lang, "मॉड्यूल 1 • डैशबोर्ड एवं दैनिक उपस्थिति", "MODULE 1 • DASHBOARD & DAILY ATTENDANCE"),
+                title = pick(lang, "स्मार्ट डैशबोर्ड, कक्षा उपस्थिति, QR स्कैनर व लॉक सुरक्षा", "Smart Dashboard, Class Attendance, QR Scanner & Lock"),
+                subtitle = pick(
+                    lang,
+                    "कक्षा शिक्षक द्वारा सुरक्षित उपस्थिति प्रविष्टि, बस पिकअप ऑटो-सिंक और प्राचार्य ऑडिट लॉक",
+                    "Permission-verified class roll call, bus pickup auto-attribution & Principal audit lock"
+                ),
+                subModules = listOf(
+                    pick(lang, "लाइव KPI डैशबोर्ड", "Live KPI Dashboard"),
+                    pick(lang, "P/A/L उपस्थिति ग्रिड", "P/A/L Roll Call"),
+                    pick(lang, "QR कोड स्कैनर", "QR Code Scanner"),
+                    pick(lang, "बस पिकअप सिंक", "Bus Pickup Sync"),
+                    pick(lang, "सबमिट व ऑडिट लॉक", "Submit & Audit Lock")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "मुख्य डैशबोर्ड: आज के कुल उपस्थित, अनुपस्थित, अवकाश, प्रतिशत व कक्षावार पूर्णता स्थिति रियल-टाइम में।",
+                        "Main Dashboard: Real-time Present, Absent, Leave counts, percentages & class-wise completion progress."
+                    ),
+                    pick(
+                        lang,
+                        "कक्षा शिक्षक अनुमति सुरक्षा: प्राचार्य/एडमिन द्वारा कक्षा आवंटित होते ही कक्षा शिक्षक बिना त्रुटि तुरंत उपस्थिति दर्ज कर सकते हैं।",
+                        "Verified Class Teacher Permissions: Assigned class teachers mark attendance seamlessly with profile class-ID checks."
+                    ),
+                    pick(
+                        lang,
+                        "बस क्रॉस-चेक बैज: बस कंडक्टर/चालक द्वारा पिकअप छात्र कक्षा सूची में नाम व पद सहित स्वतः 'उपस्थित' दिखते हैं।",
+                        "Bus Attribution Badge: Bus-picked students auto-display as 'Present — Marked by <User> (<Role>)' inside class roll call."
+                    ),
+                    pick(
+                        lang,
+                        "सबमिट-व-लॉक सुरक्षा: लॉक के बाद केवल प्राचार्य अनिवार्य कारण (Audit Trail) के साथ संशोधन कर सकते हैं + तत्काल अलर्ट।",
+                        "Submit & Lock Security: Tamper-proof lock editable only by Principal with mandatory reason + instant date-time alerts."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. कक्षा-सेक्शन चुनें", "1. Select Class-Sec"),
+                    pick(lang, "2. QR या 1-टैप P/A/L", "2. QR / 1-Tap P/A/L"),
+                    pick(lang, "3. बस पिकअप मिलान", "3. Bus Cross-Check"),
+                    pick(lang, "4. सबमिट व लॉक अलर्ट", "4. Lock & Notify")
+                ),
+                accentHex = "15803D",
+                highlightStrip = pick(
+                    lang,
+                    "30 सेकंड में पूरी कक्षा उपस्थिति • छेड़छाड़-रहित लॉक • प्राचार्य को लाइव नोटिफिकेशन",
+                    "30-Second Roll Call • Tamper-Proof Lock • Live Principal Notification"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
+                screenshotCaption = pick(lang, "मॉड्यूल 1 स्क्रीनशॉट: डैशबोर्ड व दैनिक उपस्थिति", "Module 1 Screenshot: Dashboard & Daily Attendance")
+            ),
+
+            // Slide 5: Module 2 — Low Attendance Analysis (<70%) & Student Notice System
+            PresentationSlide(
+                slideNumber = 5,
+                badge = pick(lang, "मॉड्यूल 2 • कम उपस्थिति विश्लेषण (<70%) व नोटिस", "MODULE 2 • LOW ATTENDANCE (<70%) & NOTICES"),
+                title = pick(lang, "कम उपस्थिति निगरानी (<70%), श्रेणी वर्गीकरण व स्वचालित अभिभावक नोटिस", "Low Attendance Monitoring (<70%), Categories & Parent Notices"),
+                subtitle = pick(
+                    lang,
+                    "अवकाश व प्रवेश पूर्व दिन स्वतः हटाकर सटीक प्रतिशत गणना, नोटिस PDF/WhatsApp एवं एस्केलेशन ट्रैकिंग",
+                    "Policy-accurate attendance calculation, automated categories, parent warning PDFs & escalation log"
+                ),
+                subModules = listOf(
+                    pick(lang, "<70% स्मार्ट फ़िल्टर", "<70% Smart Filter"),
+                    pick(lang, "4-स्तरीय श्रेणी", "4-Tier Categories"),
+                    pick(lang, "अभिभावक नोटिस PDF", "Parent Notice PDF"),
+                    pick(lang, "WhatsApp प्रेषण", "WhatsApp Dispatch"),
+                    pick(lang, "एस्केलेशन इतिहास", "Escalation History")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "सटीक नीति गणना: (उपस्थित दिन ÷ लागू कार्यदिवस) × 100 — छुट्टियाँ, प्रवेश से पहले के दिन, स्थानांतरण व दर्ज न हुए दिन स्वतः बाहर।",
+                        "Policy-Accurate Formula: Excludes holidays, pre-admission dates, transfers & unmarked days; Admin configures approved leave rule."
+                    ),
+                    pick(
+                        lang,
+                        "4 स्वचालित श्रेणियाँ (सुपर एडमिन द्वारा कॉन्फ़िगर योग्य): 90%+ उत्कृष्ट, 80–89.9% अच्छा, 70–79.9% निगरानी, <70% कम उपस्थिति नोटिस आवश्यक।",
+                        "4 Auto Categories (Super Admin configurable): 90%+ Excellent, 80–89.9% Good, 70–79.9% Watch, Below 70% Notice Required."
+                    ),
+                    pick(
+                        lang,
+                        "उन्नत फ़िल्टर: शैक्षणिक सत्र, कक्षा, सेक्शन, जेंडर, दिनांक सीमा, नाम/रोल नंबर व नोटिस स्थिति द्वारा तुरंत खोज।",
+                        "Multi-Filter Console: Filter by Session, Class, Section, Gender, Date Range, Name/Roll No & Notice Status."
+                    ),
+                    pick(
+                        lang,
+                        "आधिकारिक नोटिस व एस्केलेशन: 1st Warning -> 2nd Notice -> PTM Summons PDF (स्कूल लोगो सहित) + WhatsApp शेयर + पूरा इतिहास।",
+                        "Official Notices & Escalation: Generate branded Warning/PTM Notice PDFs, share via WhatsApp & track delivery history."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. सत्र व <70% फ़िल्टर", "1. Filter <70%"),
+                    pick(lang, "2. छात्र श्रेणी जाँचें", "2. Review Status"),
+                    pick(lang, "3. नोटिस PDF/WhatsApp", "3. Generate Notice"),
+                    pick(lang, "4. एस्केलेशन लॉग ट्रैक", "4. Track Follow-Up")
+                ),
+                accentHex = "BE123C",
+                highlightStrip = pick(
+                    lang,
+                    "समय पर हस्तक्षेप द्वारा ड्रॉपआउट रोकथाम • 100% सटीक कार्यदिवस गणना",
+                    "Prevent Dropouts with Timely Action • 100% Accurate Working-Day Calculation"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_LOW_ATTENDANCE,
+                screenshotCaption = pick(lang, "मॉड्यूल 2 स्क्रीनशॉट: <70% कम उपस्थिति व नोटिस हब", "Module 2 Screenshot: <70% Low Attendance & Notice Hub")
+            ),
+
+            // Slide 6: Module 3 — Student 360°, CSV Import, Enrollment Reports & QR ID Cards
+            PresentationSlide(
+                slideNumber = 6,
+                badge = pick(lang, "मॉड्यूल 3 • विद्यार्थी 360°, CSV इम्पोर्ट व ID कार्ड", "MODULE 3 • STUDENTS, ENROLLMENT & QR ID CARDS"),
+                title = pick(lang, "विद्यार्थी 360°, CSV बल्क इम्पोर्ट, सेक्शन/जेंडर नामांकन रिपोर्ट व QR ID कार्ड", "Student 360°, CSV Bulk Import, Gender Enrollment Reports & QR IDs"),
+                subtitle = pick(
+                    lang,
+                    "जेंडर, सेक्शन, जन्मतिथि व समग्र ID सहित पूर्ण प्रोफ़ाइल, कक्षा-सेक्शन-जेंडर नामांकन व आधिकारिक लोगो ID कार्ड",
+                    "Full student profiles with Gender/Section/DOB/Samagra, enrollment analytics & branded QR ID cards"
+                ),
+                subModules = listOf(
+                    pick(lang, "360° छात्र प्रोफ़ाइल", "360° Student Profile"),
+                    pick(lang, "CSV/Excel बल्क इम्पोर्ट", "CSV/Excel Import"),
+                    pick(lang, "कक्षा-सेक्शन-जेंडर रिपोर्ट", "Class-Sec-Gender Report"),
+                    pick(lang, "आधिकारिक लोगो ID कार्ड", "Official Logo ID Card"),
+                    pick(lang, "1-टैप कॉल/WhatsApp", "1-Tap Parent Connect")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "पूर्ण CSV/Excel बल्क इम्पोर्ट व अपडेट: नाम, कक्षा, सेक्शन, जेंडर (Male/Female), जन्मतिथि, पिता/माता नाम, मोबाइल, समग्र ID व बस रूट स्वतः अपडेट।",
+                        "Smart CSV/Excel Import & Upsert: Updates existing students and adds new ones with Gender, Section, DOB, Parent Mobile & Samagra ID."
+                    ),
+                    pick(
+                        lang,
+                        "सेक्शन-वार, कक्षा-वार एवं जेंडर-वार नामांकन रिपोर्ट: हर कक्षा व सेक्शन में कुल बालक, बालिका व समग्र संख्या का लाइव चार्ट व PDF।",
+                        "Section-Wise, Class-Wise & Gender-Wise Enrollment Report: Live Boys/Girls/Total breakdown table & printable PDF."
+                    ),
+                    pick(
+                        lang,
+                        "आधिकारिक SVBP सांदीपनि लोगो युक्त QR डिजिटल ID कार्ड: कक्षा व बस उपस्थिति स्कैन हेतु प्रिंट-रेडी बैच PDF जनरेशन।",
+                        "Official SVBP Sandipani Branded QR ID Cards: Print-ready batch PDF with student photo, blood group, bus route & QR code."
+                    ),
+                    pick(
+                        lang,
+                        "तत्काल खोज व संपर्क: नाम, रोल नंबर, स्कॉलर नं. या अभिभावक मोबाइल से 1 सेकंड में खोज और सीधा कॉल/WhatsApp।",
+                        "Instant Search & Connect: Search by name, roll no, scholar no or mobile with direct 1-tap Call & WhatsApp."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. CSV अपलोड / प्रविष्टि", "1. CSV Import / Add"),
+                    pick(lang, "2. सेक्शन-जेंडर सत्यापन", "2. Verify Roster"),
+                    pick(lang, "3. नामांकन रिपोर्ट देखें", "3. Enrollment Report"),
+                    pick(lang, "4. QR ID कार्ड PDF प्रिंट", "4. Print QR ID Cards")
+                ),
+                accentHex = "1D4ED8",
+                highlightStrip = pick(
+                    lang,
+                    "सभी रिपोर्ट्स व ID कार्ड में आधिकारिक SVBP सांदीपनि लोगो • जेंडर व सेक्शन सटीकता",
+                    "Official SVBP Sandipani Logo on All IDs & Reports • Accurate Gender & Section Data"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_students_idcards_1796386933713,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_ENROLLMENT_REPORTS,
+                screenshotCaption = pick(lang, "मॉड्यूल 3 स्क्रीनशॉट: कक्षा-सेक्शन-जेंडर नामांकन व QR ID कार्ड", "Module 3 Screenshot: Enrollment Analytics & QR ID Card")
+            ),
+
+            // Slide 7: Module 4 — Multi-Subject Teacher–Class Allocation & Conflict-Free Timetable Studio
+            PresentationSlide(
+                slideNumber = 7,
+                badge = pick(lang, "मॉड्यूल 4 • शिक्षक–विषय–कक्षा आवंटन व समय-सारणी", "MODULE 4 • TEACHER ALLOCATION & CONFLICT-FREE TIMETABLE"),
+                title = pick(lang, "पुनर्निर्मित शिक्षक–विषय–कक्षा आवंटन, संघर्ष-मुक्त समय-सारणी व फ्री व्यवस्था", "Redesigned Teacher–Subject–Class Allocation, Timetable & Cover"),
+                subtitle = pick(
+                    lang,
+                    "एक ही कक्षा-सेक्शन में एक शिक्षक को एकाधिक विषय आवंटन, लाइव टकराव रोकथाम, कार्यभार संतुलन व ऑटो-जनरेटर",
+                    "Multi-subject same-class teacher mapping, live double-booking prevention, workload caps & auto-generator"
+                ),
+                subModules = listOf(
+                    pick(lang, "6-चरण आवंटन विज़ार्ड", "6-Step Allocation"),
+                    pick(lang, "बहु-विषय / बहु-कक्षा", "Multi-Subject Map"),
+                    pick(lang, "लाइव क्लैश गार्ड", "Zero Clash Guard"),
+                    pick(lang, "ऑटो-समय-सारणी", "1-Class / All Auto"),
+                    pick(lang, "फ्री-पीरियड व्यवस्था", "Free-Teacher Cover")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "एक शिक्षक = एकाधिक विषय व कक्षाएँ: एक ही कक्षा-सेक्शन (जैसे 6-A में English P1 व Science P3) और अन्य कक्षाओं में बिना डुप्लिकेट सटीक आवंटन।",
+                        "One Teacher, Multiple Subjects & Classes: Seamlessly assign multiple subjects in the same section (e.g., 6-A English + Science) with zero duplicates."
+                    ),
+                    pick(
+                        lang,
+                        "सख्त आवंटन-आधारित समय-सारणी: समय-सारणी में केवल उस विषय व कक्षा हेतु आवंटित शिक्षक ही चुने जा सकते हैं + डबल-बुकिंग पर सटीक चेतावनी।",
+                        "Allocation-Backed Timetable Validation: Only mapped teachers appear for a subject-class; instant double-booking rejection with free-slot suggestions."
+                    ),
+                    pick(
+                        lang,
+                        "कक्षा शिक्षक बनाम विषय शिक्षक पृथक्करण: विषय आवंटन बदलने पर कक्षा शिक्षक का दर्जा सुरक्षित रहता है; प्रभावित स्लॉट 'समीक्षा आवश्यक' दिखते हैं।",
+                        "Class Teacher vs Subject Teacher Separation: Subject updates never overwrite Class Teacher rights; impacted slots are flagged for safe review."
+                    ),
+                    pick(
+                        lang,
+                        "ऑटो-जनरेटर व फ्री पीरियड ग्रिड: 1 कक्षा या पूरे विद्यालय हेतु दैनिक/साप्ताहिक कार्यभार सीमा सहित समय-सारणी + अनुपस्थिति पर फ्री-शिक्षक व्यवस्था।",
+                        "Smart Auto-Generator & Free Grid: Single-class or full-school scheduling respecting daily/weekly workload limits + free-teacher cover."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. शिक्षक व कक्षाएँ चुनें", "1. Pick Staff & Class"),
+                    pick(lang, "2. विषय व पीरियड सेट", "2. Set Subjects/Week"),
+                    pick(lang, "3. संघर्ष-मुक्त ग्रिड", "3. Clash-Free Grid"),
+                    pick(lang, "4. सिंक व फ्री व्यवस्था", "4. Sync & Cover")
+                ),
+                accentHex = "7C3AED",
+                highlightStrip = pick(
+                    lang,
+                    "शून्य शिक्षक टकराव • बहु-विषय एक ही कक्षा में • सुरक्षित सिंक व ऑडिट लॉग",
+                    "Zero Teacher Double-Booking • Multi-Subject Same Section • Safe Sync & Audit Trail"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_teacher_timetable_1796386935507,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_TEACHER_ALLOCATION_TIMETABLE,
+                screenshotCaption = pick(lang, "मॉड्यूल 4 स्क्रीनशॉट: बहु-विषय आवंटन व संघर्ष-मुक्त समय-सारणी", "Module 4 Screenshot: Multi-Subject Allocation & Timetable")
+            ),
+
+            // Slide 8: Module 5 — Pratibha Parv 2026 (Classes 3–8) Complete 7-Tab Module
+            PresentationSlide(
+                slideNumber = 8,
+                badge = pick(lang, "मॉड्यूल 5 • प्रतिभा पर्व 2026 (कक्षा 3 से 8)", "MODULE 5 • PRATIBHA PARV 2026 (CLASSES 3–8)"),
+                title = pick(lang, "प्रतिभा पर्व – अर्धवार्षिक परीक्षा एवं विद्यार्थीवार–प्रश्नवार विश्लेषण", "Pratibha Parv — Half-Yearly Exam & Question-Wise Analysis"),
+                subtitle = pick(
+                    lang,
+                    "म.प्र. शासन व सांदीपनि विद्यालय के मूल 3-पेज पत्रक प्रारूप का 100% डिजिटल रूपांतरण (7 उप-मॉड्यूल)",
+                    "100% faithful digitization of MP Government School 3-page Pratibha Parv analysis format (7 tabs)"
+                ),
+                subModules = listOf(
+                    pick(lang, "1. समेकित डैशबोर्ड", "1. Dashboard"),
+                    pick(lang, "2. परीक्षा व 26-Q प्रारूप", "2. 26-Q Paper"),
+                    pick(lang, "3. अंक पत्रक + Excel", "3. Marks Grid"),
+                    pick(lang, "4. प्रश्न एवं LO", "4. Q & LO Graph"),
+                    pick(lang, "5. सारांश शीट 2", "5. Sheet 2 & Top-10"),
+                    pick(lang, "6. उपचारात्मक", "6. Remedial Plan"),
+                    pick(lang, "7. 3-पेज PDF", "7. Official PDF")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "मूल 26-प्रश्न / 60-अंक संरचना: प्र.1–10 (1 अंक), प्र.11–16 (2 अंक), प्र.17–22 (3 अंक), प्र.23–26 (5 अंक) + कस्टम संशोधन व ग्रेड सीमा (A+ से E)।",
+                        "Official 26-Question / 60-Mark Pattern: Q1–10 (1m), Q11–16 (2m), Q17–22 (3m), Q23–26 (5m) + customizable A+ to E grade bands."
+                    ),
+                    pick(
+                        lang,
+                        "सटीक अंक प्रविष्टि नियम: 0 = गलत, — = प्रयास नहीं, रिक्त = अपूर्ण (कभी 0 नहीं बनता), AB = अनुपस्थित + Excel कॉपी-पेस्ट व ऑटो-सेव।",
+                        "Exact Scoring Rules: 0 = Wrong, — = Not Attempted, Blank = Incomplete (never zero), AB = Absent + Excel paste & auto-save."
+                    ),
+                    pick(
+                        lang,
+                        "प्रश्नवार व LO विश्लेषण + सारांश शीट 2: रंग-कोडित ग्राफ (<50% लाल, 50–74% नारंगी, 75%+ हरा), शीर्ष 10 कठिन प्रश्न व कारण/सुधार योजना।",
+                        "Question/LO & Sheet 2 Analytics: Color-coded bars, auto-ranked Top 10 weakest questions, grade distribution & teacher remarks."
+                    ),
+                    pick(
+                        lang,
+                        "अनुमोदन व आधिकारिक PDF: ड्राफ्ट -> प्रस्तुत -> प्राचार्य अनुमोदन -> प्रकाशित + उपचारात्मक ट्रैकिंग व सिंगल-लोगो 3-पेज PDF।",
+                        "Approval Workflow & Official PDF: Draft -> Submitted -> Principal Approved -> Published + Remedial Plans & Single-Logo 3-Page PDF."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. प्रश्नपत्र व LO सेट", "1. Setup Paper & LO"),
+                    pick(lang, "2. प्रश्नवार अंक प्रविष्टि", "2. Enter Q-Marks"),
+                    pick(lang, "3. शीट 2 व उपचारात्मक", "3. Sheet 2 & Remedial"),
+                    pick(lang, "4. प्राचार्य अनुमोदन PDF", "4. Approve & PDF")
+                ),
+                accentHex = "1E3A8A",
+                highlightStrip = pick(
+                    lang,
+                    "50+ विद्यार्थियों हेतु निरंतर क्रमांकन • विषय पृथक्करण • सिंगल-लोगो आधिकारिक PDF",
+                    "Continuous Numbering for 50+ Students • Strict Subject Separation • Single-Logo PDF"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dakshata_reports_1796386937471,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_PRATIBHA_PARV,
+                screenshotCaption = pick(lang, "मॉड्यूल 5 स्क्रीनशॉट: प्रतिभा पर्व 7-टैब अंक ग्रिड व शीट 2", "Module 5 Screenshot: Pratibha Parv 7-Tab Grid & Sheet 2")
+            ),
+
+            // Slide 9: Module 6 — AI Exam Paper Photo Scanner & NCERT LO Auto-Filler
+            PresentationSlide(
+                slideNumber = 9,
+                badge = pick(lang, "मॉड्यूल 6 • AI प्रश्नपत्र फोटो स्कैनर (MP Board / NCERT)", "MODULE 6 • AI EXAM PAPER SCANNER (GEMINI VISION)"),
+                title = pick(lang, "फोटो खींचकर AI द्वारा प्रश्न एवं NCERT LO विवरण स्वतः भरें", "Click Paper Photo -> AI Auto-Fills Questions & NCERT LOs"),
+                subtitle = pick(
+                    lang,
+                    "म.प्र. बोर्ड / RSK MP / NCERT कक्षा 6 से 8 (एवं 3–8) परीक्षा प्रश्नपत्र का मल्टी-पेज Gemini AI विश्लेषण",
+                    "Multi-page Gemini AI analysis of MP Board / RSK MP / NCERT Class 6–8 (and 3–8) exam papers"
+                ),
+                subModules = listOf(
+                    pick(lang, "मल्टी-पेज कैमरा स्कैन", "Multi-Page Camera"),
+                    pick(lang, "गैलरी फोटो पिकर", "Zero-Perm Picker"),
+                    pick(lang, "Gemini AI विज़न", "Gemini AI Vision"),
+                    pick(lang, "समीक्षा व संपादन", "Review & Edit"),
+                    pick(lang, "1-टैप LO ऑटो-फ़िल", "1-Tap Auto-Fill")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "मल्टी-पेज फोटो कैप्चर: 'प्रश्न एवं LO' या 'परीक्षा एवं प्रश्नपत्र' टैब से प्रश्नपत्र के 1 से 8 पृष्ठ कैमरे से खींचें या गैलरी से चुनें।",
+                        "Multi-Page Capture: Launch right from 'Questions & LO' or 'Exam Config' to capture 1–8 exam pages via Camera or Photo Picker."
+                    ),
+                    pick(
+                        lang,
+                        "MP Board / NCERT स्मार्ट विश्लेषण: Gemini AI हर प्रश्न का क्रमांक, पूर्णांक, प्रश्न पाठ, प्रकार (MCQ/VSA/SA/LA) व NCERT अध्याय स्वतः पहचानता है।",
+                        "MP Board / NCERT Intelligence: Gemini Vision extracts question numbers, marks, question text, type & NCERT chapter accurately."
+                    ),
+                    pick(
+                        lang,
+                        "आधिकारिक NCERT LO कोड व द्विभाषी विवरण: M601–M820, SCI601–815, H601–814, E601–816, SST601–814 आदि हिंदी व English विवरण सहित स्वतः मैप।",
+                        "Official NCERT LO Mapping: Maps official codes (M601–M820, SCI601–815, H/E/SST/SKT) with full Hindi & English descriptions."
+                    ),
+                    pick(
+                        lang,
+                        "सत्यापन व 1-टैप सेव: शिक्षक हर प्रश्न की समीक्षा/संपादन कर 1 टैप में प्रश्नपत्र व LO मास्टर (बिना डुप्लिकेट) में सहेज सकते हैं।",
+                        "Review & 1-Tap Save: Teachers review/edit extracted items and auto-fill the exam sheet & deduplicated LO Master safely."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. पेपर की फोटो खींचें", "1. Click Paper Photo"),
+                    pick(lang, "2. Gemini AI विश्लेषण", "2. Gemini AI Scan"),
+                    pick(lang, "3. प्रश्न व LO जाँचें", "3. Review & Edit"),
+                    pick(lang, "4. 1-टैप स्वतः भरें", "4. 1-Tap Auto-Fill")
+                ),
+                accentHex = "0E7490",
+                highlightStrip = pick(
+                    lang,
+                    "Firebase AI Logic + App Check द्वारा सुरक्षित • 26 प्रश्नों का मैनुअल टाइपिंग समय 95% कम",
+                    "Secured by Firebase AI Logic + App Check • Cuts 26-Question Manual Entry Time by 95%"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dakshata_reports_1796386937471,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_AI_PAPER_SCANNER,
+                screenshotCaption = pick(lang, "मॉड्यूल 6 स्क्रीनशॉट: कैमरा फोटो -> AI प्रश्न व NCERT LO स्वतः भरण", "Module 6 Screenshot: Paper Photo -> AI NCERT LO Auto-Fill")
+            ),
+
+            // Slide 10: Module 7 — Student Competency Assessment & Holistic Progress Report (Classes 1–8)
+            PresentationSlide(
+                slideNumber = 10,
+                badge = pick(lang, "मॉड्यूल 7 • दक्षता मूल्यांकन व समग्र प्रगति (कक्षा 1–8)", "MODULE 7 • COMPETENCY & HOLISTIC PROGRESS (1–8)"),
+                title = pick(lang, "विद्यार्थी दक्षता मूल्यांकन, 6-आयामी परीक्षण एवं समग्र प्रगति रिपोर्ट (HPC)", "Student Competency Assessment, 6-Mode Tests & Holistic Progress Card"),
+                subtitle = pick(
+                    lang,
+                    "अंकों से आगे बढ़कर मौखिक, लिखित, पठन, श्रवण, प्रायोगिक व कक्षा अवलोकन द्वारा वास्तविक दक्षता मूल्यांकन",
+                    "Beyond exam marks: Individual oral, written, reading, listening, practical & classroom observation rubrics"
+                ),
+                subModules = listOf(
+                    pick(lang, "दक्षता डैशबोर्ड", "Competency Dashboard"),
+                    pick(lang, "विषय शिक्षक मूल्यांकन", "Teacher Evaluation"),
+                    pick(lang, "6 परीक्षण माध्यम", "6 Assessment Modes"),
+                    pick(lang, "समग्र प्रगति कार्ड (HPC)", "Holistic Card PDF"),
+                    pick(lang, "विशेष सहयोग सूची", "Special Support List")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "6 समग्र मूल्यांकन विधाएँ: मौखिक परीक्षा (Oral), लिखित परीक्षा (Written), पठन गतिविधि (Reading), श्रवण (Listening), प्रायोगिक (Practical) व अवलोकन।",
+                        "6 Holistic Modes: Oral Test, Written Test, Reading Activity, Listening Activity, Practical Activity & Classroom Observation."
+                    ),
+                    pick(
+                        lang,
+                        "विषय शिक्षक व कक्षावार स्कोप: प्रत्येक विषय शिक्षक केवल अपने आवंटित विषय व कक्षा (1–8) में प्रत्येक विद्यार्थी का व्यक्तिगत मूल्यांकन करते हैं।",
+                        "Subject-Teacher Individual Entry: Teachers assess each student in their assigned subjects/classes (Classes 1–8) with evidence notes."
+                    ),
+                    pick(
+                        lang,
+                        "स्पष्ट दक्षता स्तर व ग्राफ: प्राप्त (Achieved), आंशिक प्राप्त (Partial), सुधार आवश्यक (Needs Support) + मौखिक बनाम लिखित तुलना ग्राफ।",
+                        "Clear Rubrics & Visual Charts: Achieved / Partially Achieved / Requires Improvement + Oral vs Written & Subject comparison charts."
+                    ),
+                    pick(
+                        lang,
+                        "विद्यार्थीवार समग्र प्रगति रिपोर्ट PDF (HPC): वास्तविक शिक्षक-दर्ज डेटा से 1-क्लिक द्विभाषी प्रगति कार्ड व विशेष सहयोग सूची तैयार।",
+                        "Student-Wise Holistic Progress Card PDF: 1-click official bilingual HPC PDF built strictly from verified teacher records."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. कक्षा-विषय व दक्षता चुनें", "1. Pick Class & Skill"),
+                    pick(lang, "2. 6 विधाओं में मूल्यांकन", "2. Assess 6 Modes"),
+                    pick(lang, "3. ग्राफ व अंतर विश्लेषण", "3. Analyze Gaps"),
+                    pick(lang, "4. HPC प्रगति कार्ड PDF", "4. Export HPC PDF")
+                ),
+                accentHex = "0F766E",
+                highlightStrip = pick(
+                    lang,
+                    "NEP 2020 एवं समग्र प्रगति कार्ड (HPC) अनुरूप • 100% वास्तविक शिक्षक मूल्यांकन",
+                    "Aligned with NEP 2020 Holistic Progress Card • 100% Authentic Teacher Data"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dakshata_reports_1796386937471,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_COMPETENCY_HPC,
+                screenshotCaption = pick(lang, "मॉड्यूल 7 स्क्रीनशॉट: 6-विधा दक्षता मूल्यांकन व समग्र प्रगति कार्ड", "Module 7 Screenshot: 6-Mode Competency & HPC")
+            ),
+
+            // Slide 11: Module 8 — AI-Powered FLN Module (Classes 1–5 | Original H1–M3 Trackers)
+            PresentationSlide(
+                slideNumber = 11,
+                badge = pick(lang, "मॉड्यूल 8 • AI-सक्षम FLN मॉड्यूल (कक्षा 1–5 | H1–M3)", "MODULE 8 • AI-POWERED FLN MODULE (CLASSES 1–5)"),
+                title = pick(lang, "बुनियादी साक्षरता एवं संख्याज्ञान (FLN) — मूल प्रपत्र H1–M3 व AI सुधार योजना", "Foundational Literacy & Numeracy (FLN) — Original H1–M3 & AI Plans"),
+                subtitle = pick(
+                    lang,
+                    "म.प्र. शासन के मूल 6 ट्रैकर प्रपत्रों (H1, M1, H2, M2, H3, M3) व कक्षा 4–5 ब्रिज का 100% प्रामाणिक डिजिटलीकरण",
+                    "100% faithful digitization of original MP Govt H1–M3 trackers + Classes 4–5 bridge & Gemini AI plans"
+                ),
+                subModules = listOf(
+                    pick(lang, "प्रपत्र H1–H3 (हिंदी)", "H1–H3 Hindi"),
+                    pick(lang, "प्रपत्र M1–M3 (गणित)", "M1–M3 Maths"),
+                    pick(lang, "कक्षा 4–5 ब्रिज FLN", "Class 4–5 Bridge"),
+                    pick(lang, "AI साप्ताहिक समूह", "AI 3-Group Plan"),
+                    pick(lang, "मूल प्रारूप PDF/Excel", "Original PDF/Excel")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "6 मूल शासकीय प्रपत्र 100% यथावत: कक्षा 1–3 हिंदी (H1, H2, H3) व गणित (M1, M2, M3) के सभी वास्तविक कॉलम, दक्षताएँ व स्तर।",
+                        "All 6 Original Tracker Formats Preserved: Classes 1–3 Hindi (H1–H3) & Maths (M1–M3) with exact columns, criteria & levels."
+                    ),
+                    pick(
+                        lang,
+                        "सटीक मूल्यांकन शुद्धता: 'अमूल्यांकित (Not Assessed)' कभी शून्य (Level 0) नहीं बनता — बेसलाइन, मिडलाइन व एंडलाइन प्रगति का वास्तविक तुलनात्मक चार्ट।",
+                        "Strict Assessment Integrity: 'Not Assessed' is never treated as Level 0 — genuine Baseline, Midline & Endline growth analytics."
+                    ),
+                    pick(
+                        lang,
+                        "Gemini AI 3-समूह उपचारात्मक योजना: विद्यार्थियों के वास्तविक FLN स्तर के अनुसार सघन सहयोग, मध्यम अभ्यास व समृद्धि समूहों हेतु साप्ताहिक गतिविधियाँ।",
+                        "Gemini AI 3-Group Remedial Engine: Auto-generates weekly classroom activities for Intensive, Moderate & Enrichment groups."
+                    ),
+                    pick(
+                        lang,
+                        "मूल प्रपत्र A4 PDF व Excel एक्सपोर्ट: ब्लॉक/जिला निरीक्षण (BRCC/DEO) हेतु मूल शासकीय तालिका प्रारूप में 1-क्लिक प्रिंट-रेडी PDF व CSV/Excel।",
+                        "Original Format A4 PDF & Excel Export: 1-click official inspection-ready PDF & spreadsheet matching the printed tracker sheets."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. प्रपत्र H1–M3 चुनें", "1. Pick H1–M3 Form"),
+                    pick(lang, "2. स्तर L0–L4 दर्ज करें", "2. Record L0–L4"),
+                    pick(lang, "3. AI समूह व योजना", "3. AI Remedial Plan"),
+                    pick(lang, "4. मूल PDF / Excel", "4. Export PDF/Excel")
+                ),
+                accentHex = "D97706",
+                highlightStrip = pick(
+                    lang,
+                    "निपुण भारत / मिशन अंकुर अनुरूप • 6 मूल शासकीय प्रपत्र • Not Assessed ≠ Level 0",
+                    "NIPUN Bharat / Mission Ankur Aligned • 6 Authentic Formats • Not Assessed ≠ Level 0"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dakshata_reports_1796386937471,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_FLN_MODULE,
+                screenshotCaption = pick(lang, "मॉड्यूल 8 स्क्रीनशॉट: AI FLN (कक्षा 1–5) मूल H1–M3 ट्रैकर", "Module 8 Screenshot: AI FLN Original H1–M3 Trackers")
+            ),
+
+            // Slide 12: Module 9 — AI Daily Lesson Plan Generator (Classes 1–8 | Teacher Diary)
+            PresentationSlide(
+                slideNumber = 12,
+                badge = pick(lang, "मॉड्यूल 9 • AI दैनिक पाठ योजना निर्माता (कक्षा 1–8)", "MODULE 9 • AI DAILY LESSON PLAN GENERATOR (1–8)"),
+                title = pick(lang, "AI दैनिक पाठ योजना निर्माता — सरल हिंदी शिक्षक डायरी (MP Board / NCERT)", "AI Daily Lesson Plan Generator — Practical Hindi Teacher Diary"),
+                subtitle = pick(
+                    lang,
+                    "मैनुअल प्रविष्टि, अध्याय PDF या पाठ्यपुस्तक पेज की फोटो से 40 मिनट की व्यावहारिक गतिविधि-आधारित पाठ योजना",
+                    "Generate realistic 40-min child-centred Hindi lesson plans via Manual Input, Chapter PDF or Textbook Photo"
+                ),
+                subModules = listOf(
+                    pick(lang, "मैनुअल पाठ चयन", "Manual Builder"),
+                    pick(lang, "पाठ्यपुस्तक PDF अपलोड", "Chapter PDF Input"),
+                    pick(lang, "पेज फोटो AI स्कैन", "Book Photo Scan"),
+                    pick(lang, "शिक्षक डायरी प्रारूप", "Teacher Diary View"),
+                    pick(lang, "डायरी PDF व इतिहास", "Diary PDF & Archive")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "3 आसान इनपुट विकल्प: कक्षा (1–8), विषय व अध्याय मैनुअल चुनें, या NCERT अध्याय PDF अपलोड करें, या पुस्तक के पन्ने की फोटो खींचें।",
+                        "3 Flexible Input Modes: Select Class (1–8), Subject & Chapter manually, upload Chapter PDF, or click a Textbook Page photo."
+                    ),
+                    pick(
+                        lang,
+                        "सरल, व्यावहारिक शिक्षक डायरी प्रारूप: सीखने के प्रतिफल (LO), TLM, पूर्व ज्ञान, 40-मिनट गतिविधि-आधारित शिक्षण प्रवाह, श्यामपट्ट कार्य व मूल्यांकन।",
+                        "Ready-to-Write Teacher Diary Format: Learning Outcomes, TLM, Prior Knowledge, 40-min Activity Flow, Board Work & Assessment."
+                    ),
+                    pick(
+                        lang,
+                        "शासकीय विद्यालय परिस्थितियों के अनुकूल: सरल हिंदी भाषा, बाल-केंद्रित गतिविधि, कमज़ोर विद्यार्थियों हेतु उपचारात्मक अभ्यास व गृहकार्य शामिल।",
+                        "Built for Govt School Classrooms: Clear Hindi language, zero-cost TLM activities, remedial tips & concise homework."
+                    ),
+                    pick(
+                        lang,
+                        "क्लाउड सेव, प्रिंट-रेडी PDF व प्राचार्य निगरानी: हर पाठ योजना तारीख व पीरियड सहित सेव होती है और 1 क्लिक में डायरी PDF/WhatsApp में शेयर।",
+                        "Cloud Archive, PDF & Principal Oversight: Saves by date/period in Firestore with 1-click printable Teacher Diary PDF."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. मैनुअल/PDF/फोटो दें", "1. Pick Input Mode"),
+                    pick(lang, "2. Gemini AI निर्माण", "2. AI Generates Plan"),
+                    pick(lang, "3. संपादन व क्लाउड सेव", "3. Edit & Cloud Save"),
+                    pick(lang, "4. डायरी PDF प्रिंट", "4. Print Diary PDF")
+                ),
+                accentHex = "4338CA",
+                highlightStrip = pick(
+                    lang,
+                    "MP Board & NCERT कक्षा 1–8 • 10 सेकंड में शिक्षक डायरी पाठ योजना तैयार",
+                    "MP Board & NCERT Classes 1–8 • Complete Teacher Diary Lesson Plan in 10 Seconds"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dakshata_reports_1796386937471,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_LESSON_PLAN_AI,
+                screenshotCaption = pick(lang, "मॉड्यूल 9 स्क्रीनशॉट: AI दैनिक पाठ योजना व शिक्षक डायरी PDF", "Module 9 Screenshot: AI Daily Lesson Plan & Diary PDF")
+            ),
+
+            // Slide 13: Module 10 — Official Teacher, Staff & Student Full-Space ID Card Studio
+            PresentationSlide(
+                slideNumber = 13,
+                badge = pick(lang, "मॉड्यूल 10 • आधिकारिक शिक्षक, स्टाफ व विद्यार्थी ID कार्ड", "MODULE 10 • OFFICIAL STAFF & STUDENT ID CARD STUDIO"),
+                title = pick(lang, "फुल-स्पेस आकर्षक शिक्षक/स्टाफ एवं विद्यार्थी ID कार्ड (लोगो, फोटो व स्कूल पता)", "Full-Space Teacher/Staff & Student ID Cards (Big Font, Logo & Address)"),
+                subtitle = pick(
+                    lang,
+                    "बड़े स्पष्ट फ़ॉन्ट, 100% स्पेस उपयोग, फोटो अपलोड, आधिकारिक SVBP लोगो एवं विद्यालय के पूर्ण पते सहित प्रिंट-रेडी कार्ड",
+                    "Edge-to-edge attractive layout with bold large typography, photo picker, official school logo & full school address"
+                ),
+                subModules = listOf(
+                    pick(lang, "शिक्षक व स्टाफ ID", "Teacher & Staff ID"),
+                    pick(lang, "विद्यार्थी QR ID", "Student QR ID"),
+                    pick(lang, "फोटो पिकर (Zero-Perm)", "Photo Picker"),
+                    pick(lang, "लोगो व स्कूल पता", "Logo & Full Address"),
+                    pick(lang, "A4 2×2 बैच प्रिंट", "A4 2×2 Batch PDF")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "फुल-स्पेस प्रीमियम शिक्षक व स्टाफ ID कार्ड: बड़े व स्पष्ट फ़ॉन्ट में नाम, पदनाम, Emp ID, विषय/कक्षा प्रभार, मोबाइल, ब्लड ग्रुप, फोटो, लोगो व पूर्ण स्कूल पता।",
+                        "Full-Space Teacher & Staff ID Cards: Big bold typography showing Name, Designation, Emp ID, Subjects/Class, Mobile, Blood Group, Photo, Logo & School Address."
+                    ),
+                    pick(
+                        lang,
+                        "आधिकारिक स्कूल लोगो व पूर्ण पता हर कार्ड पर: शिक्षक, स्टाफ एवं विद्यार्थी — सभी ID कार्ड्स में SVBP सांदीपनि लोगो और 'ए.बी. रोड, शाजापुर (म.प्र.)' स्पष्ट अंकित।",
+                        "Official Logo & Full School Address on Every Card: Unified SVBP Sandipani emblem and complete campus address on both Staff & Student IDs."
+                    ),
+                    pick(
+                        lang,
+                        "तत्काल फोटो अपलोड व सुरक्षित स्टोरेज: बिना स्टोरेज अनुमति के Android Photo Picker से स्टाफ/छात्र फोटो लगाएँ और क्लाउड में सहेजें।",
+                        "Zero-Permission Photo Upload: Attach crisp staff or student photos via Android Photo Picker directly from the ID Card Studio."
+                    ),
+                    pick(
+                        lang,
+                        "सिंगल HD PNG, PDF, प्रिंट व A4 2×2 बैच एक्सपोर्ट: QR सत्यापन, बारकोड व प्राचार्य हस्ताक्षर सहित तुरंत प्रिंट या WhatsApp पर साझा करें।",
+                        "Single HD PNG/PDF, Direct Print & A4 2×2 Batch PDF: Includes scannable QR, Code-128 barcode & Principal signature."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. स्टाफ/छात्र चुनें", "1. Select Member"),
+                    pick(lang, "2. फोटो व पता जाँचें", "2. Photo & Address"),
+                    pick(lang, "3. लाइव कार्ड प्रीव्यू", "3. Live Card Preview"),
+                    pick(lang, "4. PDF / PNG / प्रिंट", "4. Export / Print")
+                ),
+                accentHex = "B45309",
+                highlightStrip = pick(
+                    lang,
+                    "100% स्पेस उपयोग • बड़े बोल्ड फ़ॉन्ट • आधिकारिक SVBP लोगो + पूर्ण विद्यालय पता",
+                    "Full-Space Layout • Big Bold Typography • Official School Logo + Full Campus Address"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_students_idcards_1796386933713,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_STAFF_ID_CARDS,
+                screenshotCaption = pick(lang, "मॉड्यूल 10 स्क्रीनशॉट: फुल-स्पेस शिक्षक/स्टाफ व विद्यार्थी ID कार्ड", "Module 10 Screenshot: Full-Space Staff & Student ID Studio")
+            ),
+
+            // Slide 14: Module 11 — School Bus Transport, Dual Tracking & GPS Map
+            PresentationSlide(
+                slideNumber = 14,
+                badge = pick(lang, "मॉड्यूल 11 • स्कूल बस परिवहन व लाइव GPS", "MODULE 11 • SCHOOL BUS TRANSPORT & LIVE GPS"),
+                title = pick(lang, "बस आगमन/प्रस्थान दोहरी उपस्थिति, पिकअप विश्लेषण व रूट GPS मैप", "Bus Arrival/Departure Dual Attendance, Pickup Sync & GPS Map"),
+                subtitle = pick(
+                    lang,
+                    "कंडक्टर, चालक और बस प्रभारी शिक्षक हेतु प्रातः पिकअप व दोपहर सुरक्षित ड्रॉप ट्रैकिंग",
+                    "Two-event Morning Pickup & Afternoon Drop tracking for Conductor, Driver & Bus In-Charge"
+                ),
+                subModules = listOf(
+                    pick(lang, "प्रातः बस आगमन", "Morning Pickup"),
+                    pick(lang, "दोपहर बस प्रस्थान", "Afternoon Drop"),
+                    pick(lang, "लाइव GPS रूट मैप", "Live GPS Route Map"),
+                    pick(lang, "कक्षा क्रॉस-चेक", "Class Cross-Check"),
+                    pick(lang, "दिनांक-समय अलर्ट", "Date-Time Alerts")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "दोहरी बस उपस्थिति: प्रातः आगमन (Pickup) व दोपहर प्रस्थान (Departure) के लिए अलग-अलग समय-मुहर युक्त लॉक्ड रिकॉर्ड।",
+                        "Dual Trip Tracking: Separate timestamped & locked records for Morning Pickup and Afternoon Departure."
+                    ),
+                    pick(
+                        lang,
+                        "कक्षा उपस्थिति से सीधा समन्वय: बस में चढ़े छात्र कक्षा शिक्षक स्क्रीन पर नाम, रोल व समय सहित 'उपस्थित' बैज के साथ दिखते हैं।",
+                        "Auto Class Attribution: Bus-boarded students appear immediately inside Class Teacher attendance with marker name & role."
+                    ),
+                    pick(
+                        lang,
+                        "रूट व स्टॉप प्रबंधन: हर बस का नंबर, चालक/कंडक्टर संपर्क, स्टॉप सूची, आवंटित छात्र व लाइव GPS मानचित्र।",
+                        "Route & Stop Management: Manage bus numbers, crew contacts, stops, assigned rosters & live OSM/GPS map."
+                    ),
+                    pick(
+                        lang,
+                        "तत्काल सुरक्षा सूचना: आगमन व प्रस्थान दोनों समय प्राचार्य और संबंधित कक्षा शिक्षक को लाइव अलर्ट।",
+                        "Instant Safety Alerts: Notifies Principal and Class Teacher immediately upon arrival & departure completion."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. बस रूट व ट्रिप चुनें", "1. Pick Route & Trip"),
+                    pick(lang, "2. बोर्डिंग QR/टैप मार्क", "2. Mark Boarding"),
+                    pick(lang, "3. कक्षा सूची ऑटो-सिंक", "3. Auto-Sync Class"),
+                    pick(lang, "4. सुरक्षित ड्रॉप अलर्ट", "4. Safe Drop Alert")
+                ),
+                accentHex = "D97706",
+                highlightStrip = pick(
+                    lang,
+                    "आगमन + प्रस्थान पूर्ण सुरक्षा चक्र • शून्य लापता छात्र जोखिम",
+                    "Complete Arrival + Departure Safety Loop • Zero Unaccounted Student Risk"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_bus_transport_1796386968971,
+                screenshotCaption = pick(lang, "मॉड्यूल 8 स्क्रीनशॉट: बस आगमन/प्रस्थान एवं GPS रूट मैप", "Module 8 Screenshot: Bus Attendance & GPS Map")
+            ),
+
+            // Slide 12: Module 9 — Birthday Wishes Hub, Bilingual Pre-Messages & Poster Studio
+            PresentationSlide(
+                slideNumber = 12,
+                badge = pick(lang, "मॉड्यूल 9 • जन्मदिन बधाई हब एवं पोस्टर स्टूडियो", "MODULE 9 • BIRTHDAY WISHES & POSTER STUDIO"),
+                title = pick(lang, "विद्यार्थी व स्टाफ जन्मदिन टैब, हिंदी/English संदेश व ब्रांडेड पोस्टर मेकर", "Student & Staff Birthday Hub, Bilingual Wishes & Poster Studio"),
+                subtitle = pick(
+                    lang,
+                    "अलग जन्मदिन बधाई टैब, खारिज करने योग्य (Dismissible) सूचनाएँ, प्री-लिखित संदेश व वैकल्पिक स्कूल-लोगो पोस्टर",
+                    "Dedicated birthday wish tab, dismissible alerts, Hindi/English templates & optional branded posters"
+                ),
+                subModules = listOf(
+                    pick(lang, "आज के जन्मदिन टैब", "Today's Birthdays Tab"),
+                    pick(lang, "हिंदी/English प्री-मैसेज", "Hindi/Eng Templates"),
+                    pick(lang, "खारिज योग्य अलर्ट", "Dismissible Alerts"),
+                    pick(lang, "जन्मदिन पोस्टर मेकर", "Birthday Poster Maker"),
+                    pick(lang, "1-टैप WhatsApp शेयर", "1-Tap WhatsApp Share")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "समर्पित जन्मदिन टैब: आज व आगामी जन्मदिन वाले सभी विद्यार्थियों और शिक्षक/स्टाफ की स्वतः पहचान (DOB के आधार पर)।",
+                        "Dedicated Birthday Tab: Automatically detects today's & upcoming birthdays for both Students and Teachers/Staff from DOB."
+                    ),
+                    pick(
+                        lang,
+                        "प्री-लिखित हिंदी एवं English बधाई संदेश: एक क्लिक में औपचारिक या स्नेहपूर्ण संदेश चुनें, संपादित करें व सीधे WhatsApp/SMS से भेजें।",
+                        "Ready Hindi & English Pre-Messages: Choose warm Hindi or English greetings, customize instantly & send via WhatsApp/SMS."
+                    ),
+                    pick(
+                        lang,
+                        "खारिज करने योग्य सूचना (Dismissible): बधाई भेजने या देखने के बाद जन्मदिन अलर्ट बैनर को साफ़ तरीके से Dismiss करें।",
+                        "Dismissible Notification Banner: Cleanly dismiss birthday alerts once wished so the dashboard stays clutter-free."
+                    ),
+                    pick(
+                        lang,
+                        "वैकल्पिक ब्रांडेड जन्मदिन पोस्टर: आधिकारिक SVBP सांदीपनि लोगो, छात्र/स्टाफ नाम व शुभकामना संदेश सहित सुंदर PNG पोस्टर डाउनलोड व शेयर करें।",
+                        "Optional Branded Birthday Poster: Generate high-res PNG birthday posters with official school logo & share on WhatsApp."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. जन्मदिन टैब खोलें", "1. Open Birthday Tab"),
+                    pick(lang, "2. हिंदी/Eng संदेश चुनें", "2. Pick Hi/En Wish"),
+                    pick(lang, "3. वैकल्पिक पोस्टर बनाएँ", "3. Optional Poster"),
+                    pick(lang, "4. WhatsApp व Dismiss", "4. Share & Dismiss")
+                ),
+                accentHex = "DB2777",
+                highlightStrip = pick(
+                    lang,
+                    "हर विद्यार्थी व शिक्षक का विशेष दिन यादगार • 1-क्लिक ब्रांडेड पोस्टर व बधाई",
+                    "Celebrate Every Student & Staff Member • 1-Click Branded Poster & Wishes"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_students_idcards_1796386933713,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_BIRTHDAY_STUDIO,
+                screenshotCaption = pick(lang, "मॉड्यूल 9 स्क्रीनशॉट: जन्मदिन बधाई टैब व पोस्टर स्टूडियो", "Module 9 Screenshot: Birthday Wishes & Poster Studio")
+            ),
+
+            // Slide 13: Module 10 — Academic Hub, Digital Notice Board & Gemini AI Assistant
+            PresentationSlide(
+                slideNumber = 13,
+                badge = pick(lang, "मॉड्यूल 10 • शैक्षणिक हब, नोटिस बोर्ड व Gemini AI", "MODULE 10 • ACADEMICS, NOTICES & GEMINI AI"),
+                title = pick(lang, "गृहकार्य, डिजिटल नोटिस बोर्ड (एक्सपायरी नियंत्रण) एवं Gemini AI सहायक", "Homework Hub, Timed Digital Notices & Gemini AI Assistant"),
+                subtitle = pick(
+                    lang,
+                    "कक्षावार गृहकार्य व असाइनमेंट, समयबद्ध स्कूल परिपत्र और स्मार्ट Gemini AI चैट सहायक",
+                    "Class-wise homework & assignments, expiry-controlled circulars & Gemini AI school assistant"
+                ),
+                subModules = listOf(
+                    pick(lang, "गृहकार्य व असाइनमेंट", "Homework & Tasks"),
+                    pick(lang, "डिजिटल नोटिस बोर्ड", "Digital Notice Board"),
+                    pick(lang, "एक्सपायरी / पिन नियंत्रण", "Expiry / Pin Control"),
+                    pick(lang, "Gemini AI स्कूल चैट", "Gemini AI Assistant"),
+                    pick(lang, "WhatsApp ड्राफ्टर", "WhatsApp Drafter")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "गृहकार्य व शैक्षणिक ट्रैकर: विषय शिक्षक कक्षावार गृहकार्य, अध्ययन सामग्री व नियत तिथि सीधे विद्यार्थियों व अभिभावकों को भेजें।",
+                        "Homework & Assignment Hub: Subject teachers post class-wise homework, study tasks & due dates for students and parents."
+                    ),
+                    pick(
+                        lang,
+                        "स्मार्ट नोटिस बोर्ड: प्राचार्य द्वारा नियंत्रित परिपत्र — कस्टम एक्सपायरी तिथि (जैसे 7 दिन) या स्थायी पिन (Infinite) विकल्प।",
+                        "Timed Notice Board: Principal publishes circulars with custom Expiry Dates or Infinite pinning for key school orders."
+                    ),
+                    pick(
+                        lang,
+                        "Gemini AI स्मार्ट स्कूल सहायक: हिंदी व English में अभिभावक WhatsApp नोटिस, PTM संदेश, अवकाश सूचना व लाइव उपस्थिति सारांश लिखें।",
+                        "Gemini AI Smart Assistant: Drafts polite Hindi/English WhatsApp parent messages, PTM notices & summarizes live metrics."
+                    ),
+                    pick(
+                        lang,
+                        "शाजापुर स्थानीय बस रूट व मैप मार्गदर्शन: एबी रोड, मक्सी, बेरछा, आगर रोड, शुजालपुर व लालघाटी आदि रूट नियोजन सहायता।",
+                        "Local Shajapur Bus Route Help: Practical route planning & Google Maps guidance around Shajapur campus."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. नोटिस/गृहकार्य चुनें", "1. Open Hub / AI"),
+                    pick(lang, "2. AI से ड्राफ्ट तैयार", "2. Draft with AI"),
+                    pick(lang, "3. अवधि / कक्षा चुनें", "3. Set Target/Expiry"),
+                    pick(lang, "4. प्रकाशित व शेयर करें", "4. Publish & Share")
+                ),
+                accentHex = "4338CA",
+                highlightStrip = pick(
+                    lang,
+                    "तुरंत अभिभावक संवाद • Firebase AI Logic (Gemini) से स्मार्ट लेखन सहायता",
+                    "Instant School-Parent Communication • Powered by Firebase AI Logic (Gemini)"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_ACADEMIC_AI_CHAT,
+                screenshotCaption = pick(lang, "मॉड्यूल 10 स्क्रीनशॉट: नोटिस बोर्ड व Gemini AI सहायक", "Module 10 Screenshot: Notices & Gemini AI Chat")
+            ),
+
+            // Slide 14: Module 11 — Consolidated Reports, Official Logo PDFs & PPTX Studio
+            PresentationSlide(
+                slideNumber = 14,
+                badge = pick(lang, "मॉड्यूल 11 • रिपोर्ट्स, PDF/Excel व PPTX स्टूडियो", "MODULE 11 • REPORTS, OFFICIAL PDF & PPTX STUDIO"),
+                title = pick(lang, "आधिकारिक रिपोर्ट सेंटर: मासिक 1–31 रजिस्टर, नामांकन, HPC, प्रतिभा पर्व व PPTX", "Official Reports Center: Monthly Register, Enrollment, HPC, Pratibha & PPTX"),
+                subtitle = pick(
+                    lang,
+                    "सभी रिपोर्ट्स व ID कार्ड में एकसमान SVBP सांदीपनि लोगो मानक — DEO / BEO निरीक्षण हेतु 1-क्लिक तैयार",
+                    "Unified official SVBP Sandipani logo on all PDFs & ID cards — 1-click ready for DEO / BEO reviews"
+                ),
+                subModules = listOf(
+                    pick(lang, "मासिक 1–31 PDF रजिस्टर", "Monthly 1–31 PDF"),
+                    pick(lang, "सेक्शन/जेंडर नामांकन PDF", "Enrollment PDF"),
+                    pick(lang, "प्रतिभा पर्व 3-पेज PDF", "Pratibha 3-Page PDF"),
+                    pick(lang, "दक्षता HPC कार्ड PDF", "Holistic HPC PDF"),
+                    pick(lang, "PPTX व PDF प्रेजेंटेशन", "PPTX & PDF Studio")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "मासिक 1 से 31 उपस्थिति रजिस्टर PDF: A4 लैंडस्केप प्रारूप में दैनिक P/A/L, कुल योग, प्रतिशत व प्राचार्य/शिक्षक हस्ताक्षर ब्लॉक।",
+                        "Monthly 1–31 Attendance Register PDF: Official A4 Landscape grid with daily status, totals, percentage & signature blocks."
+                    ),
+                    pick(
+                        lang,
+                        "कक्षा-सेक्शन-जेंडर नामांकन व कम उपस्थिति रिपोर्ट: निरीक्षण हेतु सटीक बालक/बालिका संख्या और <70% नोटिस सूची PDF/CSV।",
+                        "Enrollment & Low-Attendance Exports: Inspection-ready Boys/Girls/Section counts and <70% notice tracking PDF/CSV."
+                    ),
+                    pick(
+                        lang,
+                        "प्रतिभा पर्व 3-पेज विश्लेषण व दक्षता HPC कार्ड: दोनों मॉड्यूल से सिंगल-लोगो आधिकारिक PDF तुरंत डाउनलोड, प्रिंट व शेयर करें।",
+                        "Pratibha Parv & Competency HPC PDFs: Instant download, print preview & WhatsApp share with single official logo."
+                    ),
+                    pick(
+                        lang,
+                        "इन-ऐप PowerPoint (.pptx) व PDF प्रेजेंटेशन स्टूडियो: हिंदी, English और द्विभाषी संस्करणों में 20-स्लाइड आधिकारिक डेक।",
+                        "In-App PowerPoint (.pptx) & PDF Studio: Generates complete 20-slide official presentation in Hindi, English & Bilingual."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. रिपोर्ट प्रकार चुनें", "1. Select Report Type"),
+                    pick(lang, "2. कक्षा/माह फ़िल्टर करें", "2. Choose Filters"),
+                    pick(lang, "3. इन-ऐप प्रीव्यू देखें", "3. Preview In-App"),
+                    pick(lang, "4. PDF/Excel/PPTX सेव", "4. Save or Share")
+                ),
+                accentHex = "0369A1",
+                highlightStrip = pick(
+                    lang,
+                    "100% कागज़-रहित निरीक्षण तैयारी • एकसमान आधिकारिक SVBP सांदीपनि लोगो मानक",
+                    "100% Paperless Inspection Readiness • Unified Official School Logo Standard"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dakshata_reports_1796386937471,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_REPORTS_CENTER,
+                screenshotCaption = pick(lang, "मॉड्यूल 11 स्क्रीनशॉट: आधिकारिक PDF, Excel व PPTX रिपोर्ट सेंटर", "Module 11 Screenshot: Official PDF, Excel & PPTX Center")
+            ),
+
+            // Slide 15: Module 12 — Zero-Trust RBAC, Super Admin & Offline-First Security
+            PresentationSlide(
+                slideNumber = 15,
+                badge = pick(lang, "मॉड्यूल 12 • सुपर एडमिन, RBAC व ऑफ़लाइन सुरक्षा", "MODULE 12 • SUPER ADMIN, RBAC & OFFLINE SECURITY"),
+                title = pick(lang, "सुपर एडमिन नियंत्रण, 6-रोल ज़ीरो-ट्रस्ट सुरक्षा एवं ऑफ़लाइन-फ़र्स्ट गति", "Super Admin Access, 6-Role Zero-Trust Security & Offline-First Speed"),
+                subtitle = pick(
+                    lang,
+                    "Google Sign-In, Firebase App Check, Firestore ज़ीरो-ट्रस्ट नियम व ग्रामीण नेटवर्क हेतु त्वरित कैश",
+                    "Google Sign-In, Firebase App Check, Zero-Trust Firestore rules & instant offline cache"
+                ),
+                subModules = listOf(
+                    pick(lang, "सुपर एडमिन कंसोल", "Super Admin Console"),
+                    pick(lang, "6-रोल RBAC सुरक्षा", "6-Role RBAC Rules"),
+                    pick(lang, "Google Sign-In", "Credential Manager"),
+                    pick(lang, "Firebase App Check", "App Check Shield"),
+                    pick(lang, "ऑफ़लाइन-फ़र्स्ट कैश", "Offline-First Sync")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "6 स्पष्ट भूमिकाएँ (RBAC): सुपर एडमिन, प्राचार्य/एडमिन, कक्षा शिक्षक, विषय शिक्षक, बस स्टाफ (चालक/कंडक्टर/प्रभारी) तथा विद्यार्थी/अभिभावक।",
+                        "6 Distinct Roles (RBAC): Super Admin, Principal/Admin, Class Teacher, Subject Teacher, Bus Crew & Student/Parent."
+                    ),
+                    pick(
+                        lang,
+                        "सुपर एडमिन विशेषाधिकार: कम उपस्थिति सीमा (<70%) कॉन्फ़िगरेशन, लॉक ओवरराइड, सिस्टम सेटिंग्स व पूर्ण ऑडिट लॉग निगरानी।",
+                        "Super Admin Controls: Configure low-attendance thresholds, override locked records, manage school settings & audit logs."
+                    ),
+                    pick(
+                        lang,
+                        "ऑफ़लाइन-फ़र्स्ट तेज़ लोडिंग: स्थानीय कैश से ऐप मिलीसेकंड में खुलता है; इंटरनेट आते ही Firestore क्लाउड से स्वतः सिंक होता है।",
+                        "Offline-First Instant Load: Local cache opens dashboards & rosters in milliseconds and auto-syncs when back online."
+                    ),
+                    pick(
+                        lang,
+                        "ज़ीरो-ट्रस्ट क्लाउड सुरक्षा: Google Sign-In + Firebase App Check + सत्यापित Firestore नियम सुनिश्चित करते हैं कि डेटा केवल अधिकृत उपयोगकर्ता देखें।",
+                        "Zero-Trust Cloud Security: Google Sign-In + Firebase App Check + tested Firestore rules protect every school record."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. Google Sign-In लॉगिन", "1. Google Sign-In"),
+                    pick(lang, "2. App Check व रोल जाँच", "2. Verify Role Scope"),
+                    pick(lang, "3. ऑफ़लाइन/ऑनलाइन कार्य", "3. Work Offline/Online"),
+                    pick(lang, "4. ऑडिट लॉग क्लाउड सिंक", "4. Audited Cloud Sync")
+                ),
+                accentHex = "334155",
+                highlightStrip = pick(
+                    lang,
+                    "शहरी व ग्रामीण दोनों क्षेत्रों हेतु तेज़, विश्वसनीय और बैंक-स्तरीय सुरक्षित विद्यालय डेटा",
+                    "Fast, Reliable & Enterprise-Secure Across Urban and Rural Connectivity"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_RBAC_SECURITY,
+                screenshotCaption = pick(lang, "मॉड्यूल 12 स्क्रीनशॉट: 6-रोल RBAC व ज़ीरो-ट्रस्ट सुरक्षा", "Module 12 Screenshot: 6-Role RBAC & Zero-Trust Security")
+            ),
+
+            // Slide 16: Benefits for School & Administration
+            PresentationSlide(
+                slideNumber = 16,
+                badge = pick(lang, "लाभ 1 • विद्यालय एवं प्रशासन", "BENEFITS 1 • SCHOOL & ADMINISTRATION"),
+                title = pick(lang, "विद्यालय, प्राचार्य एवं सुपर एडमिन के प्रमुख लाभ", "Key Benefits for School, Principal & Super Admin"),
+                subtitle = pick(
+                    lang,
+                    "पूर्ण पारदर्शिता, कागज़-रहित शासन और एक स्क्रीन पर पूरे विद्यालय का लाइव नियंत्रण",
+                    "Paperless governance, real-time visibility & effortless compliance for School Leadership"
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "100% लाइव निगरानी: उपस्थिति, <70% छात्र, बस आगमन/प्रस्थान, प्रतिभा पर्व, दक्षता HPC व शिक्षक व्यवस्था एक डैशबोर्ड पर।",
+                        "Real-Time Oversight: Monitor attendance, <70% alerts, bus trips, Pratibha Parv, Competency HPC & substitutions on one console."
+                    ),
+                    pick(
+                        lang,
+                        "केंद्रीकृत नियंत्रण: एक ही मॉड्यूल से स्टाफ स्वीकृति, कक्षा-विषय आवंटन, समय-सारणी, नोटिस एक्सपायरी व लॉक नियम।",
+                        "Centralized Control: Approve staff, map classes/subjects, auto-build timetables & manage timed notices from one place."
+                    ),
+                    pick(
+                        lang,
+                        "AI से समय की भारी बचत: प्रतिभा पर्व पेपर स्कैन से 26 प्रश्न व NCERT LO सेकंडों में तैयार + Gemini AI से तुरंत नोटिस लेखन।",
+                        "Massive AI Time Savings: Scan exam papers to populate 26 questions & NCERT LOs in seconds + draft parent notices with Gemini."
+                    ),
+                    pick(
+                        lang,
+                        "निरीक्षण-रेडी आधिकारिक दस्तावेज़: मासिक 1–31 रजिस्टर, जेंडर-सेक्शन नामांकन, 3-पेज प्रतिभा पर्व, HPC व 20-स्लाइड PPTX 1 क्लिक में।",
+                        "Inspection-Ready Exports: Monthly 1–31 PDFs, enrollment analytics, Pratibha Parv PDFs, HPC cards & 20-slide PPTX in 1 click."
+                    ),
+                    pick(
+                        lang,
+                        "छेड़छाड़-रहित ऑडिट ट्रेल: हर लॉक्ड उपस्थिति बदलाव, पत्रक अनुमोदन व नोटिस प्रेषण का स्थायी रिकॉर्ड।",
+                        "Tamper-Proof Audit Trail: Permanent logs of locked edits, Principal sheet approvals & parent notice escalations."
+                    )
+                ),
+                accentHex = "1E3A8A",
+                highlightStrip = pick(
+                    lang,
+                    "आधुनिक, AI-सक्षम एवं अनुशासित सांदीपनि विद्यालय प्रशासन",
+                    "Modern, AI-Enabled & Accountable Sandipani Vidyalaya Governance"
+                )
+            ),
+
+            // Slide 17: Benefits for Teachers
+            PresentationSlide(
+                slideNumber = 17,
+                badge = pick(lang, "लाभ 2 • शिक्षक वर्ग", "BENEFITS 2 • TEACHERS"),
+                title = pick(lang, "कक्षा शिक्षकों एवं विषय शिक्षकों के लिए प्रमुख लाभ", "Key Benefits for Class Teachers & Subject Teachers"),
+                subtitle = pick(
+                    lang,
+                    "दैनिक रजिस्टर व परीक्षा विश्लेषण कार्य का 85% समय बचता है — शिक्षण गुणवत्ता पर पूरा फोकस",
+                    "Saves up to 85% of clerical register & exam analysis workload so teachers focus on teaching"
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "30 सेकंड में उपस्थिति + बस सिंक: QR या 1-टैप उपस्थिति दर्ज; बस से आए छात्र स्वतः नाम व समय सहित 'उपस्थित' दिखते हैं।",
+                        "30-Second Attendance + Bus Sync: Mark via QR or 1-tap; bus-picked students auto-appear with attribution badge."
+                    ),
+                    pick(
+                        lang,
+                        "AI पेपर स्कैनर (प्रतिभा पर्व): प्रश्नपत्र की फोटो खींचें — सभी प्रश्न, अंक और NCERT LO विवरण स्वतः भर जाते हैं, मैनुअल टाइपिंग समाप्त।",
+                        "AI Paper Scanner (Pratibha Parv): Click paper photo to auto-fill all questions, marks & NCERT LOs — zero manual typing."
+                    ),
+                    pick(
+                        lang,
+                        "स्वचालित गणना व शीट 2: प्रतिभा पर्व में ग्रेड, प्रश्नवार प्रतिशत व शीर्ष 10 कठिन प्रश्न स्वतः निकलते हैं; Excel पेस्ट समर्थित।",
+                        "Zero Manual Counting: Auto-computes grades, question % & Top 10 weakest questions in Pratibha Parv + Excel bulk paste."
+                    ),
+                    pick(
+                        lang,
+                        "सरल दक्षता मूल्यांकन व समय-सारणी: मौखिक/लिखित/पठन दक्षता 1-टैप में दर्ज करें और अपनी समय-सारणी व व्यवस्था अलर्ट देखें।",
+                        "Effortless Competency & Timetable: Log 6-mode competencies easily and track personal periods & substitution alerts."
+                    ),
+                    pick(
+                        lang,
+                        "कम उपस्थिति नोटिस व जन्मदिन बधाई: <70% छात्रों को तुरंत नोटिस व विद्यार्थियों को 1-क्लिक जन्मदिन पोस्टर भेजें।",
+                        "1-Click Parent Outreach: Send <70% attendance warnings & branded Hindi/English birthday posters effortlessly."
+                    )
+                ),
+                accentHex = "15803D",
+                highlightStrip = pick(
+                    lang,
+                    "कम कागज़ी कार्य • AI सहायक मूल्यांकन • विद्यार्थियों हेतु अधिक शिक्षण समय",
+                    "Minimal Clerical Work • AI-Assisted Analysis • More Quality Teaching Time"
+                )
+            ),
+
+            // Slide 18: Benefits for Students
+            PresentationSlide(
+                slideNumber = 18,
+                badge = pick(lang, "लाभ 3 • विद्यार्थी", "BENEFITS 3 • STUDENTS"),
+                title = pick(lang, "विद्यार्थियों के लिए प्रमुख लाभ", "Key Benefits for Students"),
+                subtitle = pick(
+                    lang,
+                    "सुरक्षित बस यात्रा, दक्षता-आधारित व्यक्तिगत सहयोग, नियमित कक्षाएँ और डिजिटल पहचान",
+                    "Safer daily commute, personalized competency support, zero empty periods & smart digital identity"
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "व्यक्तिगत उपचारात्मक सहयोग: प्रतिभा पर्व व दक्षता मूल्यांकन से कठिन विषयों की समय पर पहचान और लक्षित अभ्यास।",
+                        "Personalized Remedial Support: Pratibha Parv & Competency tracking identify exact learning gaps early for targeted help."
+                    ),
+                    pick(
+                        lang,
+                        "सुरक्षित दोहरी बस ट्रैकिंग: प्रातः पिकअप से दोपहर सुरक्षित ड्रॉप तक प्रत्येक विद्यार्थी का प्रमाणित समय-लॉग।",
+                        "Safe Dual Bus Commute: Verified Morning Pickup & Afternoon Drop check-ins safeguard every student daily."
+                    ),
+                    pick(
+                        lang,
+                        "कोई पीरियड खाली नहीं: शिक्षक अनुपस्थित होने पर तुरंत फ्री-टीचर व्यवस्था से पढ़ाई निरंतर चलती है।",
+                        "Uninterrupted Learning: Instant free-teacher arrangements ensure classes never go unstaffed."
+                    ),
+                    pick(
+                        lang,
+                        "स्मार्ट QR डिजिटल ID कार्ड व जन्मदिन सम्मान: आधिकारिक लोगो युक्त ID कार्ड और जन्मदिन पर विशेष बधाई पोस्टर।",
+                        "Branded QR ID Card & Celebrations: Official school-logo QR ID card plus joyful branded birthday posters."
+                    )
+                ),
+                accentHex = "7C3AED",
+                highlightStrip = pick(
+                    lang,
+                    "सुरक्षित परिसर • दक्षता आधारित प्रगति • डिजिटल छात्र सशक्तिकरण",
+                    "Safer Campus • Competency-Driven Growth • Empowered Digital Students"
+                )
+            ),
+
+            // Slide 19: Benefits for Parents & Guardians
+            PresentationSlide(
+                slideNumber = 19,
+                badge = pick(lang, "लाभ 4 • अभिभावक", "BENEFITS 4 • PARENTS & GUARDIANS"),
+                title = pick(lang, "अभिभावकों के लिए प्रमुख लाभ", "Key Benefits for Parents & Guardians"),
+                subtitle = pick(
+                    lang,
+                    "बच्चे की सुरक्षा, नियमित उपस्थिति और समग्र शैक्षणिक प्रगति की पूर्ण पारदर्शिता",
+                    "Complete peace of mind on child safety, regular attendance & holistic academic progress"
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "बच्चे की सुरक्षा की निश्चिंतता: बस आगमन, विद्यालय उपस्थिति व दोपहर प्रस्थान का सटीक दिनांक-समय रिकॉर्ड।",
+                        "Total Safety Assurance: Verified date-and-time logs of morning bus boarding, school attendance & afternoon drop."
+                    ),
+                    pick(
+                        lang,
+                        "अनुपस्थिति व <70% पर समय पर सूचना: अनुपस्थिति या कम उपस्थिति होने पर तुरंत WhatsApp संदेश व आधिकारिक नोटिस PDF।",
+                        "Timely Absence & <70% Alerts: Prompt WhatsApp alerts and official warning notices help parents keep attendance high."
+                    ),
+                    pick(
+                        lang,
+                        "समग्र प्रगति कार्ड (HPC) व प्रतिभा पर्व रिपोर्ट: केवल अंक नहीं बल्कि पठन, मौखिक, लिखित व व्यावहारिक दक्षता की स्पष्ट रिपोर्ट।",
+                        "Holistic Progress Card (HPC) & Pratibha Reports: Clear view of oral, written, reading & practical growth during PTMs."
+                    ),
+                    pick(
+                        lang,
+                        "गृहकार्य, समय-सारणी व आधिकारिक सूचनाएँ: विद्यालय के सभी परिपत्र, अवकाश व कक्षा गृहकार्य समय पर मोबाइल पर उपलब्ध।",
+                        "Verified Homework & Circulars: Receive official notices, holiday updates, timetable & daily homework reliably."
+                    )
+                ),
+                accentHex = "D97706",
+                highlightStrip = pick(
+                    lang,
+                    "विद्यालय व अभिभावक के बीच मज़बूत विश्वास और पारदर्शी संवाद",
+                    "Stronger Trust & Transparent Partnership Between School and Parents"
+                )
+            ),
+
+            // Slide 20: Daily Role-Wise Operation Guide & Creator Credits
+            PresentationSlide(
+                slideNumber = 20,
+                badge = pick(lang, "दैनिक उपयोग व निर्माता परिचय", "DAILY GUIDE & CREATOR CREDITS"),
+                title = pick(lang, "डिजिटल सांदीपनि विद्यालय शाजापुर — निर्माता परिचय एवं धन्यवाद", "Digital Sandipani Vidyalaya Shajapur — Application Credits"),
+                subtitle = pick(
+                    lang,
+                    "प्राचार्य • कक्षा/विषय शिक्षक • बस स्टाफ • अभिभावक हेतु समर्पित स्मार्ट विद्यालय पहल",
+                    "Dedicated digital initiative empowering Principals, Teachers, Bus Crew, Students & Parents"
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "ऐप निर्माता (Made By): दिलीप जायसवाल (Deelip Jaiswal) — माध्यमिक शिक्षक, अंग्रेज़ी (Madhyamik Shikshak, English)",
+                        "Application Made By: Deelip Jaiswal — Madhyamik Shikshak (English)"
+                    ),
+                    pick(
+                        lang,
+                        "संस्था (Institution): सरदार वल्लभभाई पटेल सांदीपनि विद्यालय, शाजापुर (म.प्र.) • संपर्क मोबाइल: 9993697276",
+                        "Institution: Sardar Vallabhbhai Patel Sandipani Vidyalaya, Shajapur (M.P.) • Mobile: 9993697276"
+                    ),
+                    pick(
+                        lang,
+                        "दैनिक भूमिका सार: प्राचार्य (निगरानी/अनुमोदन/PPTX) • शिक्षक (उपस्थिति/प्रतिभा पर्व AI/दक्षता) • बस स्टाफ (आगमन/प्रस्थान) • अभिभावक (प्रगति/नोटिस)।",
+                        "Daily Roles: Principal (Oversight/Approvals/PPTX) • Teachers (Attendance/Pratibha AI/HPC) • Bus Crew (Pickup/Drop) • Parents (Progress/Notices)."
+                    ),
+                    pick(
+                        lang,
+                        "धन्यवाद! यह संपूर्ण 23-स्लाइड ग्राफ़िकल प्रस्तुति (सभी 15 मॉड्यूल सहित) हिंदी, English एवं द्विभाषी रूपों (PowerPoint .pptx + Print PDF) में उपलब्ध है।",
+                        "Thank You! This complete 23-slide graphical deck (all 15 modules) is available in Hindi, English & Bilingual formats (PowerPoint .pptx + Print PDF)."
+                    )
+                ),
+                accentHex = "1E3A8A",
+                highlightStrip = pick(lang, CREATOR_CREDIT_HI, CREATOR_CREDIT_EN),
+                isCreditsSlide = true
+            )
+        ).mapIndexed { index, slide ->
+            slide.copy(slideNumber = index + 1)
+        }
+    }
+}

@@ -1,16 +1,15 @@
 package com.example.util
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
-import android.text.Layout
-import android.text.StaticLayout
-import android.text.TextPaint
-import com.example.data.model.SCHOOL_FULL_NAME_EN
-import com.example.data.model.SCHOOL_FULL_NAME_HI
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -21,474 +20,735 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * Metadata passed from the live Firestore workspace so the generated PowerPoint (.pptx)
- * and PDF Slide Deck reflect real up-to-date school metrics when presenting to
- * School Education Officers (DEO / BEO), Principals, and Teachers.
- */
-data class PresentationDeckContext(
-    val schoolNameHi: String = SCHOOL_FULL_NAME_HI,
-    val schoolNameEn: String = SCHOOL_FULL_NAME_EN,
-    val academicSession: String = "2026-27",
-    val totalStudents: Int = 0,
-    val totalClasses: Int = 0,
-    val totalTeachers: Int = 0,
-    val totalBusRoutes: Int = 0,
-    val activeNoticesCount: Int = 0,
-    val timetableSlotsCount: Int = 0
-)
-
-data class PresentationSlide(
-    val number: Int,
-    val categoryBadge: String,
-    val title: String,
-    val subtitle: String,
-    val bulletPoints: List<String>,
-    val highlightStat: String,
-    val audienceTag: String
-)
-
-enum class PresentationExportAction {
-    DOWNLOAD_PPTX,
-    SHARE_PPTX,
-    PREVIEW_PDF,
-    DOWNLOAD_PDF
-}
-
-/**
- * Pure-Kotlin Office Open XML (.pptx) and A4-Landscape PDF Presentation generator.
- * Builds a standards-compliant 16:9 widescreen PowerPoint presentation designed specifically
- * for School Education Officers (DEO/BEO), Principals, and Teachers covering:
- * - Facilities provided in the application
- * - Step-by-step usage guide per role
- * - Measurable benefits for School Administration, Teachers, and Students/Parents.
+ * Pure-Kotlin PowerPoint (.pptx OOXML) & A4 Landscape PDF Slide Deck generator (Admin-Only).
+ * Embeds real module UI screenshots into BOTH .pptx (`ppt/media/slide_img_N.jpg` + `<p:pic>`) and PDF pages,
+ * renders the 8-step visual workflow diagram, supports Hindi / English / Bilingual versions,
+ * and prominently credits Deelip Jaiswal, Madhyamik Shikshak (English), Sandipani Vidyalaya, Shajapur (9993697276).
  */
 object AppPresentationPptxGenerator {
 
-    const val MIME_PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-    const val MIME_PDF = "application/pdf"
+    const val MIME_PPTX =
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+    private const val PPTX_MIME = MIME_PPTX
 
-    fun buildSlides(ctx: PresentationDeckContext): List<PresentationSlide> {
-        val schoolHi = ctx.schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI }
-        val schoolEn = ctx.schoolNameEn.ifBlank { SCHOOL_FULL_NAME_EN }
-        val liveMetricsLine = "Live School Snapshot: ${ctx.totalStudents} Students • ${ctx.totalClasses} Classes • ${ctx.totalTeachers} Staff/Teachers • ${ctx.totalBusRoutes} Bus Routes"
+    private const val SLIDE_WIDTH_EMU = 12192000L   // 13.333 in (16:9 widescreen)
+    private const val SLIDE_HEIGHT_EMU = 6858000L   // 7.5 in
 
-        return listOf(
-            PresentationSlide(
-                number = 1,
-                categoryBadge = "OFFICIAL PRESENTATION • SESSION ${ctx.academicSession}",
-                title = "Integrated Digital School Management & Smart Attendance App",
-                subtitle = "$schoolHi ($schoolEn)",
-                bulletPoints = listOf(
-                    "Prepared for: School Education Officers (DEO / BEO), Principals & Teachers",
-                    "Unified cloud-backed Android platform powered by Firebase Authentication & Cloud Firestore",
-                    "Eliminates paper attendance duplication while ensuring 100% government portal readiness",
-                    "Real-time collaboration across Principal, Teachers, Bus Crew, Students & Parents",
-                    liveMetricsLine
-                ),
-                highlightStat = "100% Cloud-Synced & Role-Secured",
-                audienceTag = "DEO / BEO • Principal • Teachers"
-            ),
-            PresentationSlide(
-                number = 2,
-                categoryBadge = "VISION & OBJECTIVES",
-                title = "Why This Digital Platform Matters for Modern Schools",
-                subtitle = "विद्यालय डिजिटलीकरण एवं पारदर्शी प्रशासन का उद्देश्य",
-                bulletPoints = listOf(
-                    "Paperless Daily Operations: Instant attendance, digital registers, timetable & notice board on mobile",
-                    "Accountability & Audit Trail: Auto-locked attendance records with Principal-only audited corrections",
-                    "Government Compliance Ready: Tracks UDISE+, MP Education Portal 3.0, Samagra ID, Aadhaar, PEN & APAAR",
-                    "Student Safety First: Twice-daily Bus Arrival/Departure logs + live GPS route visibility + parent alerts",
-                    "Zero Data Silos: Single shared central school database accessible strictly by approved role & class"
-                ),
-                highlightStat = "UDISE+ • Portal 3.0 • APAAR Ready",
-                audienceTag = "Education Officers & Principals"
-            ),
-            PresentationSlide(
-                number = 3,
-                categoryBadge = "FACILITIES OVERVIEW",
-                title = "Complete Suite of Facilities Provided in This App",
-                subtitle = "ऐप में उपलब्ध 8 प्रमुख डिजिटल सुविधाएँ (All-in-One School Suite)",
-                bulletPoints = listOf(
-                    "1. Smart Class Attendance + Camera QR ID Card Scanner + Auto Lock & Principal Override",
-                    "2. Complete 30+ Field Student Database + Class-Wise Excel/CSV Import with Interactive Filtering",
-                    "3. Digital Student ID Card Generator (School Logo, Photo, Details, Barcode & QR Code PDF/PNG)",
-                    "4. Dynamic Firestore Timetable (Class-wise & Teacher-wise) + Subject Allocation",
-                    "5. Real-Time Notices & Announcements Board (Principal & Teachers post to all users' Home Screens)",
-                    "6. School Bus Transport Module (Arrival/Departure Attendance, Bus-Class Cross-Check & GPS Map)",
-                    "7. Analytics Dashboard (Vico Monthly Charts, Calendar Reports, 1–31 Monthly Attendance PDF & Excel)",
-                    "8. Role-Based Approval Workflow, Official Class WhatsApp Groups & One-Tap App Update Alerts"
-                ),
-                highlightStat = "8 Core Modules in 1 Mobile App",
-                audienceTag = "All Stakeholders"
-            ),
-            PresentationSlide(
-                number = 4,
-                categoryBadge = "SECURITY & ACCESS CONTROL",
-                title = "Role-Based Security & Approval Architecture",
-                subtitle = "भूमिका-आधारित सुरक्षित पहुँच (Zero-Trust Firestore Security)",
-                bulletPoints = listOf(
-                    "Verified Google Sign-In via Jetpack Credential Manager — no shared passwords or anonymous leaks",
-                    "Granular Roles: Principal, Admin, Class Teacher, Subject Teacher, Bus In-Charge, Driver, Conductor, Student & Parent",
-                    "Mandatory Approval Gate: Newly registered or re-registered teachers remain pending until Principal approves & assigns classes",
-                    "Strict Scope Enforcement: Class Teachers mark assigned classes; Subject Teachers have view-only access unless Principal grants explicit class permission",
-                    "Immutable Audit Logs: Every approval, role change, and locked-attendance edit records timestamp, actor & mandatory reason"
-                ),
-                highlightStat = "Zero-Trust Firestore Rules Verified",
-                audienceTag = "Principals & Education Officers"
-            ),
-            PresentationSlide(
-                number = 5,
-                categoryBadge = "SMART ATTENDANCE",
-                title = "Fast, Tamper-Proof Attendance & QR Code Scanning",
-                subtitle = "दैनिक उपस्थिति, QR स्कैनर एवं ऑटो-लॉक प्रणाली",
-                bulletPoints = listOf(
-                    "One-Tap Daily Roster: Mark Present / Absent / Leave with live counts & instant bus cross-verification",
-                    "Camera QR Scanner: Scan any Student ID Card QR to automatically mark them Present in Firestore",
-                    "Automatic Submission Lock: Submitted class & bus attendance locks immediately to prevent tampering",
-                    "Principal Audited Edit: Only Principal/Admin can edit locked records with confirmation + mandatory reason + preserved original history",
-                    "Substitute Delegation: Principal can grant date-bound temporary attendance permission when a Class Teacher is on leave"
-                ),
-                highlightStat = "QR Scan Attendance in < 2 Seconds",
-                audienceTag = "Teachers & Principals"
-            ),
-            PresentationSlide(
-                number = 6,
-                categoryBadge = "STUDENT DATA & ID CARDS",
-                title = "360° Student Master Database, Class-Wise Import & ID Cards",
-                subtitle = "विद्यार्थी डेटाबेस, कक्षा-वार फ़िल्टर इम्पोर्ट एवं डिजिटल पहचान पत्र",
-                bulletPoints = listOf(
-                    "Comprehensive Profile: Scholar No, Roll No, Parent details, Blood Group, Bus Route, Aadhaar, Samagra, PEN, APAAR, UDISE & Portal 3.0",
-                    "Class-Wise Excel/CSV Batch Import: Multi-sheet .xlsx/.csv support with auto column mapping, class/section/gender/bus filters & duplicate detection",
-                    "Missing-Info Compliance Radar: One-tap scan identifies students missing Aadhaar, Samagra, APAAR, Photo or UDISE mapping",
-                    "Instant Student ID Card Studio: Generates print-ready cards with School Logo, Student Photo, Details, Barcode & scannable Attendance QR",
-                    "Zero-Permission Photo Picker: Google Play compliant photo uploads for student and parent portraits"
-                ),
-                highlightStat = "${ctx.totalStudents} Active Student Profiles",
-                audienceTag = "Teachers, Operators & Principals"
-            ),
-            PresentationSlide(
-                number = 7,
-                categoryBadge = "TIMETABLE & NOTICES",
-                title = "Live Timetable, Notices Board & Parent Communication",
-                subtitle = "समय सारिणी, नोटिस बोर्ड एवं अभिभावक संवाद",
-                bulletPoints = listOf(
-                    "Firestore-Synced Timetable (${ctx.timetableSlotsCount} slots): Students view their grade schedule; Teachers view their daily teaching periods & free slots",
-                    "Notices & Announcements (${ctx.activeNoticesCount} active): Both Principals AND Teachers can publish notices with priority (Info / Urgent / Emergency)",
-                    "Instant Home Screen Visibility: Published notices appear live on every user's Home Screen with author role badge & 1-tap WhatsApp share",
-                    "Official Class WhatsApp Groups: Class Teachers publish verified chat.whatsapp.com invite links so Parents join safely in 1 tap",
-                    "Parent SMS / WhatsApp Alerts: Automated attendance alerts with delivery logging and retry support if gateway fails"
-                ),
-                highlightStat = "Instant School-Wide Reach",
-                audienceTag = "Principals, Teachers, Students & Parents"
-            ),
-            PresentationSlide(
-                number = 8,
-                categoryBadge = "TRANSPORT SAFETY",
-                title = "School Bus Attendance, Route Management & GPS Safety",
-                subtitle = "विद्यालय बस सुरक्षा, आगमन-प्रस्थान उपस्थिति एवं GPS मॉनिटरिंग",
-                bulletPoints = listOf(
-                    "Dedicated Bus Crew Portal: Drivers, Conductors & Bus In-Charge Teachers see only their assigned routes & student rosters",
-                    "Twice-Daily Logging: Separate locked attendance records for Morning Arrival and Afternoon Departure trips",
-                    "Bus-to-Class Cross-Check: Teachers review bus attendance & confirm discrepancies without altering locked transport records",
-                    "Automatic Escalation Alerts: Principal, Admin & relevant Teachers receive immediate bus attendance notifications",
-                    "Live Route Map & GPS Check-ins: Visual bus route map with assigned stops, vehicle numbers & safety contact details"
-                ),
-                highlightStat = "${ctx.totalBusRoutes} Managed Bus Routes",
-                audienceTag = "Bus Staff, Teachers & Parents"
-            ),
-            PresentationSlide(
-                number = 9,
-                categoryBadge = "ANALYTICS & REPORTS",
-                title = "Executive Analytics & Official Printable Reports",
-                subtitle = "शिक्षा अधिकारियों एवं प्राचार्य हेतु डैशबोर्ड चार्ट एवं मासिक PDF रजिस्टर",
-                bulletPoints = listOf(
-                    "Interactive Monthly Attendance Charts: Visual daily attendance % trend line & class-wise comparison bars on Dashboard",
-                    "Calendar Consolidated View: Tap any date to inspect school-wide Present / Absent / Leave summary and pending classes",
-                    "Official Monthly Attendance Register PDF: Multi-page A4 Landscape register with Day 1–31 grid, P/A/L totals, % & signature lines",
-                    "Multi-Format Exports: Download or share Student Database & Attendance in Excel (.xlsx), PDF (.pdf), CSV (.csv) & Printable HTML",
-                    "Inspection-Ready Reports: Instant data verification during DEO / BEO / Cluster Academic Coordinator school visits"
-                ),
-                highlightStat = "1-Tap A4 Landscape Monthly Register PDF",
-                audienceTag = "Education Officers & Principals"
-            ),
-            PresentationSlide(
-                number = 10,
-                categoryBadge = "HOW TO USE (STEP-BY-STEP)",
-                title = "How School Teams Use This App Daily",
-                subtitle = "उपयोग की सरल चरणबद्ध प्रक्रिया (Easy 4-Role Daily Workflow)",
-                bulletPoints = listOf(
-                    "Step 1 — Principal / Admin: Sign in with Google → Approve Teachers & assign classes/roles → Import students class-wise → Configure Bus Routes & Timetable",
-                    "Step 2 — Class & Subject Teachers: Sign in → Open Daily Attendance or Scan Student QR ID Cards → Submit & Lock → Export Monthly PDF or post Class Notices",
-                    "Step 3 — Bus Driver / Conductor / In-Charge: Open Transport tab → Mark Morning Arrival & Afternoon Departure boarding → Auto-notifies Principal & Teachers",
-                    "Step 4 — Students & Parents: View Home Screen Notices, Today's Class Timetable, Official Class WhatsApp Group & Digital ID Card",
-                    "Zero Re-Sharing for Updates: Principal publishes new version notice → All users get an in-app 1-tap Update banner automatically"
-                ),
-                highlightStat = "Onboard Any Teacher in < 2 Minutes",
-                audienceTag = "All School Users"
-            ),
-            PresentationSlide(
-                number = 11,
-                categoryBadge = "MEASURABLE IMPACT & BENEFITS",
-                title = "Key Benefits for School, Teachers & Students",
-                subtitle = "विद्यालय प्रशासन, शिक्षक एवं विद्यार्थियों के लिए प्रत्यक्ष लाभ",
-                bulletPoints = listOf(
-                    "FOR EDUCATION OFFICERS & PRINCIPALS: Real-time attendance visibility, zero register manipulation, audit trails, instant inspection PDFs & 100% UDISE/APAAR tracking",
-                    "FOR TEACHERS: Saves 45–60 minutes daily on attendance registers, 1-tap monthly 1–31 PDF calculation, instant QR scan, organized timetable & effortless parent notices",
-                    "FOR STUDENTS: Digital scannable ID cards, clear daily period schedule, timely homework/exam notices & safe verified school bus boarding",
-                    "FOR PARENTS: Instant absence & bus arrival/departure transparency, verified official class WhatsApp groups & direct school communication",
-                    "COST & RELIABILITY: Bilingual Hindi + English UI, customizable font sizes, works on standard Android phones with real-time cloud backup"
-                ),
-                highlightStat = "70% Reduction in Clerical Paperwork",
-                audienceTag = "DEO / BEO • Principal • Teachers • Parents"
-            ),
-            PresentationSlide(
-                number = 12,
-                categoryBadge = "DEPLOYMENT & SUMMARY",
-                title = "Ready for Immediate School-Wide Adoption",
-                subtitle = "$schoolHi — Digital Excellence in Education",
-                bulletPoints = listOf(
-                    "Live Production-Ready System: All core modules tested with zero-trust Firestore security rules & automated unit tests",
-                    "Existing Data Preserved: Connects seamlessly to the central shared school Firestore database without data loss",
-                    "Scalable Across Schools: Configurable classes, sections, academic sessions, bus routes & role permissions",
-                    "Recommended Next Step: Approve staff accounts, complete class-wise student import, generate QR ID cards & begin daily digital attendance",
-                    "Thank You! — Questions & Live App Demonstration"
-                ),
-                highlightStat = "Session ${ctx.academicSession} • Ready to Deploy",
-                audienceTag = "Thank You • धन्यवाद"
-            )
+    fun buildSlides(ctx: PresentationDeckContext): List<PresentationSlide> =
+        AppPresentationSlideContent.buildSlides(ctx)
+
+    fun generatePptxFile(
+        context: Context,
+        ctx: PresentationDeckContext
+    ): Result<ExportedArtifact> = runCatching {
+        val slides = buildSlides(ctx)
+        val drawableCache = HashMap<Int, ByteArray?>()
+        val templateCache = HashMap<String, ByteArray?>()
+        val bytes = buildPptxBytesWithSlideProvider(slides, ctx) { slide ->
+            if (slide.screenshotTemplateKey.isNotBlank()) {
+                templateCache.getOrPut(slide.screenshotTemplateKey) {
+                    renderTemplateToJpegBytes(context, slide.screenshotTemplateKey, slide.accentHex)
+                }
+            } else {
+                slide.moduleDrawableRes?.let { resId ->
+                    drawableCache.getOrPut(resId) { loadCompressedJpegBytes(context, resId, maxDim = 960) }
+                }
+            }
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        val fileName = "Sandipani_App_Presentation_${ctx.language.fileSuffix}_$stamp.pptx"
+        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+        val file = File(dir, fileName)
+        FileOutputStream(file).use { it.write(bytes) }
+        ExportedArtifact(
+            file = file,
+            displayName = fileName,
+            mimeType = PPTX_MIME
         )
     }
 
     /**
-     * Generates a valid Office Open XML (.pptx) presentation binary in memory.
-     * Pure JVM compatible — uses only java.util.zip.ZipOutputStream.
+     * Pure-JVM builder so unit tests can verify valid OOXML ZIP structure, embedded media XML,
+     * bilingual content, workflow nodes, sub-modules, and creator credit without Android Context.
      */
     fun buildPptxBytes(
         slides: List<PresentationSlide>,
-        ctx: PresentationDeckContext
+        ctx: PresentationDeckContext = PresentationDeckContext(),
+        imageBytesProvider: (Int) -> ByteArray? = { null }
+    ): ByteArray = buildPptxBytesWithSlideProvider(slides, ctx) { slide ->
+        slide.moduleDrawableRes?.let { resId -> imageBytesProvider(resId) }
+    }
+
+    fun buildPptxBytesWithSlideProvider(
+        slides: List<PresentationSlide>,
+        ctx: PresentationDeckContext = PresentationDeckContext(),
+        slideImageProvider: (PresentationSlide) -> ByteArray?
     ): ByteArray {
-        val safeSlides = slides.ifEmpty { buildSlides(ctx) }
         val baos = ByteArrayOutputStream()
-        ZipOutputStream(baos).use { zos ->
-            fun putText(entryName: String, content: String) {
-                zos.putNextEntry(ZipEntry(entryName))
-                zos.write(content.toByteArray(Charsets.UTF_8))
-                zos.closeEntry()
+        val slideImageMap = HashMap<Int, ByteArray>()
+        slides.forEachIndexed { idx, slide ->
+            if (slide.hasVisualScreenshot) {
+                val imgBytes = slideImageProvider(slide)
+                if (imgBytes != null && imgBytes.isNotEmpty()) {
+                    slideImageMap[idx + 1] = imgBytes
+                }
             }
+        }
 
-            putText("[Content_Types].xml", buildContentTypesXml(safeSlides.size))
-            putText("_rels/.rels", buildRootRelsXml())
-            putText("docProps/core.xml", buildCorePropsXml(ctx))
-            putText("docProps/app.xml", buildAppPropsXml(safeSlides.size, ctx))
-            putText("ppt/presentation.xml", buildPresentationXml(safeSlides.size))
-            putText("ppt/_rels/presentation.xml.rels", buildPresentationRelsXml(safeSlides.size))
-            putText("ppt/presProps.xml", buildPresPropsXml())
-            putText("ppt/viewProps.xml", buildViewPropsXml())
-            putText("ppt/tableStyles.xml", buildTableStylesXml())
-            putText("ppt/theme/theme1.xml", buildThemeXml())
-            putText("ppt/slideMasters/slideMaster1.xml", buildSlideMasterXml())
-            putText("ppt/slideMasters/_rels/slideMaster1.xml.rels", buildSlideMasterRelsXml())
-            putText("ppt/slideLayouts/slideLayout1.xml", buildSlideLayoutXml())
-            putText("ppt/slideLayouts/_rels/slideLayout1.xml.rels", buildSlideLayoutRelsXml())
+        ZipOutputStream(baos).use { zos ->
+            putTextEntry(zos, "[Content_Types].xml", contentTypesXml(slides.size, slideImageMap.isNotEmpty()))
+            putTextEntry(zos, "_rels/.rels", rootRelsXml())
+            putTextEntry(zos, "docProps/app.xml", appPropsXml(slides.size))
+            putTextEntry(zos, "docProps/core.xml", corePropsXml(ctx))
+            putTextEntry(zos, "ppt/presentation.xml", presentationXml(slides.size))
+            putTextEntry(zos, "ppt/_rels/presentation.xml.rels", presentationRelsXml(slides.size))
+            putTextEntry(zos, "ppt/theme/theme1.xml", themeXml())
+            putTextEntry(zos, "ppt/slideMasters/slideMaster1.xml", slideMasterXml())
+            putTextEntry(zos, "ppt/slideMasters/_rels/slideMaster1.xml.rels", slideMasterRelsXml())
+            putTextEntry(zos, "ppt/slideLayouts/slideLayout1.xml", slideLayoutXml())
+            putTextEntry(zos, "ppt/slideLayouts/_rels/slideLayout1.xml.rels", slideLayoutRelsXml())
 
-            safeSlides.forEachIndexed { idx, slide ->
-                val slideNo = idx + 1
-                putText(
-                    "ppt/slides/slide$slideNo.xml",
-                    buildSlideXml(slide, slideNo, safeSlides.size, ctx)
+            slides.forEachIndexed { index, slide ->
+                val num = index + 1
+                val imgBytes = slideImageMap[num]
+                if (imgBytes != null) {
+                    putBinaryEntry(zos, "ppt/media/slide_img_$num.jpg", imgBytes)
+                }
+                putTextEntry(
+                    zos,
+                    "ppt/slides/slide$num.xml",
+                    slideXml(slide, num, slides.size, ctx, hasImage = imgBytes != null)
                 )
-                putText(
-                    "ppt/slides/_rels/slide$slideNo.xml.rels",
-                    buildSlideRelsXml()
+                putTextEntry(
+                    zos,
+                    "ppt/slides/_rels/slide$num.xml.rels",
+                    slideRelsXml(num, hasImage = imgBytes != null)
                 )
             }
         }
         return baos.toByteArray()
     }
 
-    fun generatePptxFile(
-        context: Context,
-        deckContext: PresentationDeckContext
-    ): Result<ExportedArtifact> = runCatching {
-        val slides = buildSlides(deckContext)
-        val bytes = buildPptxBytes(slides, deckContext)
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-        val fileName = "Sandipani_School_App_Presentation_$stamp.pptx"
-        val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(outDir, fileName)
-        FileOutputStream(file).use { it.write(bytes) }
-        ExportedArtifact(
-            file = file,
-            mimeType = MIME_PPTX,
-            displayName = fileName
-        )
-    }
-
     /**
-     * Generates a matching A4 Landscape PDF slide deck (1 slide per page) so users on Android
-     * without PowerPoint installed can preview, share, or print the presentation immediately.
+     * Generates a magazine-grade A4 Landscape (842 x 595 pt) PDF Slide Deck with real embedded
+     * per-module UI screenshots, sub-module chips, per-module 4-step workflow diagrams,
+     * official school logo, stakeholder benefits & Deelip Jaiswal credits.
      */
     fun generateSlideDeckPdf(
         context: Context,
-        deckContext: PresentationDeckContext
+        ctx: PresentationDeckContext
     ): Result<ExportedArtifact> = runCatching {
-        val slides = buildSlides(deckContext)
+        val slides = buildSlides(ctx)
         val doc = PdfDocument()
         val pageWidth = 842
         val pageHeight = 595
-
-        val headerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E3A8A") }
-        val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F59E0B") }
-        val lightBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F8FAFC") }
-        val cardBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#CBD5E1")
-            style = Paint.Style.STROKE
-            strokeWidth = 1.2f
-        }
-        val statBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#FEF3C7") }
-        val statTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#92400E")
-            textSize = 13f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#FDE68A")
-            textSize = 11f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val titleTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 22f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        }
-        val subtitleTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#DBEAFE")
-            textSize = 13f
-        }
-        val bulletTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#1E293B")
-            textSize = 13.5f
-        }
-        val bulletDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1E3A8A") }
-        val footerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#64748B")
-            textSize = 10.5f
-        }
+        val drawableCache = HashMap<Int, Bitmap?>()
+        val templateCache = HashMap<String, Bitmap?>()
+        val schoolLogo = loadScaledBitmap(context, com.example.R.drawable.img_school_logo, maxDim = 180)
 
         try {
             slides.forEachIndexed { idx, slide ->
                 val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, idx + 1).create()
                 val page = doc.startPage(pageInfo)
-                val canvas = page.canvas
-
-                // Background
-                canvas.drawRect(0f, 0f, pageWidth.toFloat(), pageHeight.toFloat(), lightBgPaint)
-
-                // Top Header Banner
-                canvas.drawRect(0f, 0f, pageWidth.toFloat(), 138f, headerBgPaint)
-                canvas.drawRect(0f, 138f, pageWidth.toFloat(), 144f, accentPaint)
-
-                canvas.drawText(slide.categoryBadge, 36f, 34f, badgeTextPaint)
-                drawWrappedText(canvas, slide.title, titleTextPaint, 36f, 44f, pageWidth - 72)
-                drawWrappedText(canvas, slide.subtitle, subtitleTextPaint, 36f, 102f, pageWidth - 72)
-
-                // Content Card
-                val cardRect = RectF(32f, 162f, pageWidth - 32f, pageHeight - 78f)
-                canvas.drawRoundRect(cardRect, 14f, 14f, cardBgPaint)
-                canvas.drawRoundRect(cardRect, 14f, 14f, cardBorderPaint)
-
-                // Highlight Pill inside top-right of card
-                val pillWidth = (statTextPaint.measureText(slide.highlightStat) + 28f).coerceAtMost(320f)
-                val pillRect = RectF(cardRect.right - pillWidth - 16f, cardRect.top + 14f, cardRect.right - 16f, cardRect.top + 42f)
-                canvas.drawRoundRect(pillRect, 10f, 10f, statBgPaint)
-                canvas.drawText(slide.highlightStat, pillRect.left + 14f, pillRect.top + 19f, statTextPaint)
-
-                // Audience Tag on top-left of card
-                canvas.drawText("Audience: ${slide.audienceTag}", cardRect.left + 20f, cardRect.top + 32f, footerPaint)
-
-                // Bullet Points
-                var cursorY = cardRect.top + 60f
-                val maxBulletWidth = (cardRect.width() - 62f).toInt()
-                slide.bulletPoints.forEach { point ->
-                    if (cursorY < cardRect.bottom - 24f) {
-                        canvas.drawCircle(cardRect.left + 24f, cursorY + 8f, 4f, bulletDotPaint)
-                        val usedH = drawWrappedText(canvas, point, bulletTextPaint, cardRect.left + 38f, cursorY, maxBulletWidth)
-                        cursorY += usedH + 10f
+                val bitmap = if (slide.screenshotTemplateKey.isNotBlank()) {
+                    templateCache.getOrPut(slide.screenshotTemplateKey) {
+                        AppPresentationScreenshotRenderer.renderModuleScreenshot(
+                            context = context,
+                            templateKey = slide.screenshotTemplateKey,
+                            accentHex = slide.accentHex
+                        )
+                    }
+                } else {
+                    slide.moduleDrawableRes?.let { resId ->
+                        drawableCache.getOrPut(resId) { loadScaledBitmap(context, resId, maxDim = 960) }
                     }
                 }
-
-                // Footer
-                canvas.drawText(
-                    "${deckContext.schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI }} • Session ${deckContext.academicSession}",
-                    36f,
-                    pageHeight - 30f,
-                    footerPaint
-                )
-                val pageLabel = "Slide ${idx + 1} / ${slides.size}"
-                val pWidth = footerPaint.measureText(pageLabel)
-                canvas.drawText(pageLabel, pageWidth - 36f - pWidth, pageHeight - 30f, footerPaint)
-
+                drawPdfSlide(page.canvas, slide, idx + 1, slides.size, ctx, pageWidth, pageHeight, bitmap, schoolLogo)
                 doc.finishPage(page)
             }
 
             val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-            val fileName = "Sandipani_School_App_Slides_$stamp.pdf"
-            val outDir = File(context.cacheDir, "exports").apply { mkdirs() }
-            val outFile = File(outDir, fileName)
-            FileOutputStream(outFile).use { doc.writeTo(it) }
+            val fileName = "Sandipani_App_Presentation_${ctx.language.fileSuffix}_$stamp.pdf"
+            val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+            val file = File(dir, fileName)
+            FileOutputStream(file).use { out -> doc.writeTo(out) }
 
             ExportedArtifact(
-                file = outFile,
-                mimeType = MIME_PDF,
-                displayName = fileName
+                file = file,
+                displayName = fileName,
+                mimeType = "application/pdf"
             )
         } finally {
+            drawableCache.values.forEach { bmp -> if (bmp != null && !bmp.isRecycled) bmp.recycle() }
+            templateCache.values.forEach { bmp -> if (bmp != null && !bmp.isRecycled) bmp.recycle() }
+            if (schoolLogo != null && !schoolLogo.isRecycled) schoolLogo.recycle()
             doc.close()
         }
     }
 
-    private fun drawWrappedText(
-        canvas: android.graphics.Canvas,
-        text: String,
-        paint: TextPaint,
-        x: Float,
-        y: Float,
-        widthPx: Int
-    ): Float {
-        val layout = StaticLayout.Builder
-            .obtain(text, 0, text.length, paint, widthPx.coerceAtLeast(100))
-            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-            .setLineSpacing(2f, 1.05f)
-            .setIncludePad(false)
-            .build()
-        canvas.save()
-        canvas.translate(x, y)
-        layout.draw(canvas)
-        canvas.restore()
-        return layout.height.toFloat()
+    private fun renderTemplateToJpegBytes(context: Context, templateKey: String, accentHex: String): ByteArray? {
+        val bmp = runCatching {
+            AppPresentationScreenshotRenderer.renderModuleScreenshot(context, templateKey, accentHex)
+        }.getOrNull() ?: return null
+        return try {
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 86, out)
+            out.toByteArray()
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
     }
 
-    // =========================================================================
-    // OFFICE OPEN XML (.PPTX) BUILDERS (16:9 WIDESCREEN: 12192000 x 6858000 EMU)
-    // =========================================================================
+    private fun loadScaledBitmap(context: Context, resId: Int, maxDim: Int): Bitmap? {
+        return runCatching {
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeResource(context.resources, resId, boundsOpts)
+            val largest = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+            var sample = 1
+            while (largest / sample > maxDim) sample *= 2
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+            BitmapFactory.decodeResource(context.resources, resId, decodeOpts)
+        }.getOrNull()
+    }
 
-    private fun xmlEscape(raw: String): String = raw
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace("\"", "&quot;")
-        .replace("'", "&apos;")
+    private fun loadCompressedJpegBytes(context: Context, resId: Int, maxDim: Int): ByteArray? {
+        val bmp = loadScaledBitmap(context, resId, maxDim) ?: return null
+        return try {
+            val out = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            out.toByteArray()
+        } finally {
+            if (!bmp.isRecycled) bmp.recycle()
+        }
+    }
 
-    private fun buildContentTypesXml(slideCount: Int): String = buildString {
+    private fun drawPdfSlide(
+        canvas: Canvas,
+        slide: PresentationSlide,
+        slideNum: Int,
+        totalSlides: Int,
+        ctx: PresentationDeckContext,
+        w: Int,
+        h: Int,
+        moduleBitmap: Bitmap?,
+        schoolLogo: Bitmap?
+    ) {
+        val accent = parseHexColor(slide.accentHex, Color.rgb(30, 58, 138))
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(244, 247, 252) }
+        canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
+
+        // Header banner
+        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+        canvas.drawRect(0f, 0f, w.toFloat(), 112f, headerPaint)
+
+        // Saffron accent stripe
+        val goldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(245, 158, 11) }
+        canvas.drawRect(0f, 112f, w.toFloat(), 117f, goldPaint)
+
+        // Single official school emblem top-right inside header
+        val logoOffsetRight = if (schoolLogo != null) {
+            val lRect = RectF(w - 72f, 12f, w - 26f, 58f)
+            canvas.drawRoundRect(lRect, 9f, 9f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+            canvas.drawBitmap(
+                schoolLogo,
+                Rect(0, 0, schoolLogo.width, schoolLogo.height),
+                RectF(lRect.left + 3f, lRect.top + 3f, lRect.right - 3f, lRect.bottom - 3f),
+                Paint(Paint.FILTER_BITMAP_FLAG)
+            )
+            56f
+        } else 0f
+
+        // Badge pill in header
+        val badgeBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(65, 255, 255, 255) }
+        canvas.drawRoundRect(RectF(30f, 14f, 470f, 35f), 10f, 10f, badgeBg)
+
+        val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(254, 240, 138)
+            textSize = 10.2f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText(slide.badge.take(70), 40f, 28f, badgePaint)
+
+        // Slide counter pill top-right (left of logo)
+        val pageChipRight = w - 26f - logoOffsetRight
+        val pageChipBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(55, 255, 255, 255) }
+        canvas.drawRoundRect(RectF(pageChipRight - 76f, 14f, pageChipRight, 35f), 10f, 10f, pageChipBg)
+        val numPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 10.2f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        canvas.drawText("$slideNum / $totalSlides", pageChipRight - 38f, 28f, numPaint)
+
+        // Title & Subtitle
+        val titlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 19.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val titleLines = wrapText(slide.title, titlePaint, (w - 84f - logoOffsetRight), maxLines = 2)
+        var titleY = 58f
+        titleLines.forEach { line ->
+            canvas.drawText(line, 32f, titleY, titlePaint)
+            titleY += 21f
+        }
+
+        val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(226, 232, 240)
+            textSize = 11f
+        }
+        val subLine = wrapText(slide.subtitle, subPaint, (w - 64).toFloat(), maxLines = 1).firstOrNull().orEmpty()
+        canvas.drawText(subLine, 32f, 103f, subPaint)
+
+        // White content card
+        val cardRect = RectF(28f, 128f, w - 28f, h - 62f)
+        val cardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        val cardBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(203, 213, 225)
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f
+        }
+        canvas.drawRoundRect(cardRect, 14f, 14f, cardPaint)
+        canvas.drawRoundRect(cardRect, 14f, 14f, cardBorder)
+
+        // Highlight ribbon inside card top
+        var contentTop = 142f
+        if (slide.highlightStrip.isNotBlank()) {
+            val stripBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(239, 246, 255) }
+            val stripBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = accent
+                style = Paint.Style.STROKE
+                strokeWidth = 1f
+            }
+            val stripRect = RectF(44f, 138f, w - 44f, 163f)
+            canvas.drawRoundRect(stripRect, 8f, 8f, stripBg)
+            canvas.drawRoundRect(stripRect, 8f, 8f, stripBorder)
+            val stripText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = accent
+                textSize = 10.4f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText(slide.highlightStrip.take(102), 54f, 154f, stripText)
+            contentTop = 172f
+        }
+
+        // Sub-Modules Pill Strip (when present)
+        if (slide.subModules.isNotEmpty()) {
+            val subLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(51, 65, 85)
+                textSize = 9.2f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val chipTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = accent
+                textSize = 8.6f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val chipBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(241, 245, 249) }
+            val chipStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = accent
+                style = Paint.Style.STROKE
+                strokeWidth = 0.8f
+            }
+            var cx = 44f
+            canvas.drawText("Sub-Modules:", cx, contentTop + 13f, subLabelPaint)
+            cx += 66f
+            slide.subModules.take(6).forEach { sub ->
+                val shortSub = sub.take(26)
+                val tw = chipTextPaint.measureText(shortSub) + 14f
+                if (cx + tw < w - 44f) {
+                    val chipR = RectF(cx, contentTop, cx + tw, contentTop + 18f)
+                    canvas.drawRoundRect(chipR, 9f, 9f, chipBg)
+                    canvas.drawRoundRect(chipR, 9f, 9f, chipStroke)
+                    canvas.drawText(shortSub, cx + 7f, contentTop + 12.5f, chipTextPaint)
+                    cx += tw + 6f
+                }
+            }
+            contentTop += 26f
+        }
+
+        // Reserve bottom strip inside card for per-module 4-step workflow bar when present
+        val workflowBarReserve = if (slide.moduleWorkflowSteps.isNotEmpty()) 52f else 0f
+        val bodyBottomLimit = cardRect.bottom - 10f - workflowBarReserve
+
+        when {
+            slide.workflowNodes.isNotEmpty() -> {
+                drawWorkflowDiagramPdf(canvas, slide, contentTop, w, cardRect.bottom)
+            }
+            slide.isCreditsSlide -> {
+                drawCreditsCardPdf(canvas, slide, contentTop, w, cardRect.bottom, accent)
+            }
+            moduleBitmap != null -> {
+                // Split layout: left bullets (56%), right framed module screenshot (41%)
+                val leftMaxWidth = 425f
+                drawBulletsPdf(canvas, slide.bullets, 48f, contentTop, leftMaxWidth, bodyBottomLimit, accent)
+
+                // Screenshot frame on right
+                val frameLeft = 490f
+                val frameRight = w - 44f
+                val frameTop = contentTop - 2f
+                val frameW = frameRight - frameLeft
+                val maxImgH = (bodyBottomLimit - frameTop - 26f).coerceAtLeast(110f)
+                val imgH = (frameW * 0.74f).coerceAtMost(maxImgH)
+                val frameRect = RectF(frameLeft, frameTop, frameRight, frameTop + imgH + 24f)
+
+                val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(241, 245, 249) }
+                canvas.drawRoundRect(frameRect, 12f, 12f, shadowPaint)
+                canvas.drawRoundRect(frameRect, 12f, 12f, cardBorder)
+
+                val imgRect = RectF(frameLeft + 7f, frameTop + 7f, frameRight - 7f, frameTop + imgH)
+                val srcRect = Rect(0, 0, moduleBitmap.width, moduleBitmap.height)
+                canvas.drawBitmap(moduleBitmap, srcRect, imgRect, Paint(Paint.FILTER_BITMAP_FLAG))
+
+                val capPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = Color.rgb(51, 65, 85)
+                    textSize = 9.0f
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                }
+                val caption = slide.screenshotCaption.ifBlank { "Module UI Preview" }
+                canvas.drawText(caption.take(52), frameRect.centerX(), frameRect.bottom - 7f, capPaint)
+            }
+            else -> {
+                drawBulletsPdf(canvas, slide.bullets, 48f, contentTop, (w - 110).toFloat(), bodyBottomLimit, accent)
+            }
+        }
+
+        // Draw Per-Module 4-Step Workflow Flowchart Strip at bottom of module slide
+        if (slide.moduleWorkflowSteps.isNotEmpty() && slide.workflowNodes.isEmpty()) {
+            drawModuleWorkflowStripPdf(canvas, slide.moduleWorkflowSteps, 44f, bodyBottomLimit + 6f, w - 44f, cardRect.bottom - 8f, accent)
+        }
+
+        // Cover slide extra creator credit highlight bar at bottom of card
+        if (slide.isCoverSlide) {
+            val creditRect = RectF(44f, cardRect.bottom - 44f, 476f, cardRect.bottom - 10f)
+            val creditBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(254, 243, 199) }
+            val creditStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(217, 119, 6)
+                style = Paint.Style.STROKE
+                strokeWidth = 1.2f
+            }
+            canvas.drawRoundRect(creditRect, 8f, 8f, creditBg)
+            canvas.drawRoundRect(creditRect, 8f, 8f, creditStroke)
+            val cp = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(120, 53, 15)
+                textSize = 9.8f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText("Made by: Deelip Jaiswal • Madhyamik Shikshak (English)", creditRect.left + 10f, creditRect.top + 14f, cp)
+            canvas.drawText("Sandipani Vidyalaya, Shajapur • Mob: 9993697276", creditRect.left + 10f, creditRect.top + 28f, cp)
+        }
+
+        // Footer bar
+        val footerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(15, 23, 42) }
+        canvas.drawRect(0f, h - 50f, w.toFloat(), h.toFloat(), footerBg)
+        val footerLeft = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(254, 240, 138)
+            textSize = 10f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText(AppPresentationSlideContent.creatorFooter(ctx.language).take(105), 30f, h - 29f, footerLeft)
+        val footerSub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(203, 213, 225)
+            textSize = 9f
+        }
+        canvas.drawText("${ctx.schoolNameEn} • Session ${ctx.academicSession} • Admin-Only Official Deck", 30f, h - 13f, footerSub)
+    }
+
+    private fun drawBulletsPdf(
+        canvas: Canvas,
+        bullets: List<String>,
+        startX: Float,
+        startY: Float,
+        maxWidth: Float,
+        maxY: Float,
+        accentColor: Int
+    ) {
+        val bulletDot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColor }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(30, 41, 59)
+            textSize = if (bullets.size >= 5) 11.8f else 12.6f
+        }
+        var curY = startY + 11f
+        bullets.forEach { bullet ->
+            if (curY > maxY - 10f) return@forEach
+            canvas.drawCircle(startX + 4f, curY - 4f, 3.6f, bulletDot)
+            val lines = wrapText(bullet, textPaint, maxWidth - 20f, maxLines = 3)
+            lines.forEach { line ->
+                if (curY <= maxY) {
+                    canvas.drawText(line, startX + 15f, curY, textPaint)
+                    curY += 14.8f
+                }
+            }
+            curY += 6.5f
+        }
+    }
+
+    private fun drawModuleWorkflowStripPdf(
+        canvas: Canvas,
+        steps: List<String>,
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        accent: Int
+    ) {
+        val bounded = steps.take(4)
+        if (bounded.isEmpty()) return
+        val labelW = 68f
+        val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accent
+            textSize = 9.2f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawText("WORKFLOW", left, top + (bottom - top) * 0.48f, labelPaint)
+        canvas.drawText("कार्यप्रणाली", left, top + (bottom - top) * 0.80f, labelPaint)
+
+        val gap = 18f
+        val areaLeft = left + labelW
+        val boxW = (right - areaLeft - gap * (bounded.size - 1)) / bounded.size
+        val boxBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(248, 250, 252) }
+        val boxStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accent
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f
+        }
+        val stepText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(15, 23, 42)
+            textSize = 8.8f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val arrowP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = accent
+            textSize = 13f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+
+        bounded.forEachIndexed { i, step ->
+            val bx = areaLeft + i * (boxW + gap)
+            val rect = RectF(bx, top + 2f, bx + boxW, bottom - 2f)
+            canvas.drawRoundRect(rect, 8f, 8f, boxBg)
+            canvas.drawRoundRect(rect, 8f, 8f, boxStroke)
+            val lines = wrapText(step, stepText, boxW - 10f, maxLines = 2)
+            var ty = rect.centerY() - if (lines.size > 1) 3f else -3f
+            lines.forEach { ln ->
+                canvas.drawText(ln, rect.centerX(), ty, stepText)
+                ty += 11f
+            }
+            if (i < bounded.lastIndex) {
+                canvas.drawText("→", rect.right + gap / 2f, rect.centerY() + 4f, arrowP)
+            }
+        }
+    }
+
+    private fun drawWorkflowDiagramPdf(
+        canvas: Canvas,
+        slide: PresentationSlide,
+        startY: Float,
+        pageW: Int,
+        maxY: Float
+    ) {
+        val nodes = slide.workflowNodes.take(8)
+        val marginX = 46f
+        val gapX = 18f
+        val cols = 4
+        val boxW = (pageW - marginX * 2 - gapX * (cols - 1)) / cols
+        val boxH = 88f
+        val arrowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(100, 116, 139)
+            textSize = 16f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+
+        nodes.forEachIndexed { i, node ->
+            val row = i / cols
+            val col = i % cols
+            val left = marginX + col * (boxW + gapX)
+            val top = startY + row * (boxH + 22f)
+            val rect = RectF(left, top, left + boxW, top + boxH)
+            val nodeColor = parseHexColor(node.accentHex, Color.rgb(30, 58, 138))
+
+            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(248, 250, 252) }
+            val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = nodeColor
+                style = Paint.Style.STROKE
+                strokeWidth = 1.6f
+            }
+            canvas.drawRoundRect(rect, 10f, 10f, fill)
+            canvas.drawRoundRect(rect, 10f, 10f, border)
+
+            val topBar = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = nodeColor }
+            canvas.drawRoundRect(RectF(left, top, left + boxW, top + 24f), 10f, 10f, topBar)
+            canvas.drawRect(left, top + 14f, left + boxW, top + 24f, topBar)
+
+            val stepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.WHITE
+                textSize = 10f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            canvas.drawText("STEP ${node.stepNumber}", left + 8f, top + 16f, stepPaint)
+
+            val titleP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(15, 23, 42)
+                textSize = 10.5f
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            }
+            val detailP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.rgb(71, 85, 105)
+                textSize = 9.2f
+            }
+            var ty = top + 39f
+            wrapText(node.title, titleP, boxW - 14f, maxLines = 2).forEach { line ->
+                canvas.drawText(line, left + 7f, ty, titleP)
+                ty += 12.5f
+            }
+            wrapText(node.detail, detailP, boxW - 14f, maxLines = 2).forEach { line ->
+                if (ty < rect.bottom - 4f) {
+                    canvas.drawText(line, left + 7f, ty, detailP)
+                    ty += 11.5f
+                }
+            }
+
+            if (col < cols - 1) {
+                canvas.drawText("→", rect.right + gapX / 2f, rect.centerY() + 5f, arrowPaint)
+            }
+        }
+
+        // Concise summary bullets below the 2-row workflow chart
+        val summaryTop = startY + 2 * boxH + 34f
+        if (summaryTop < maxY - 24f) {
+            drawBulletsPdf(canvas, slide.bullets.take(3), 46f, summaryTop, (pageW - 96).toFloat(), maxY - 8f, Color.rgb(15, 118, 110))
+        }
+    }
+
+    private fun drawCreditsCardPdf(
+        canvas: Canvas,
+        slide: PresentationSlide,
+        startY: Float,
+        pageW: Int,
+        maxY: Float,
+        accent: Int
+    ) {
+        val box = RectF(64f, startY + 8f, pageW - 64f, startY + 178f)
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(254, 249, 195) }
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(217, 119, 6)
+            style = Paint.Style.STROKE
+            strokeWidth = 2.2f
+        }
+        canvas.drawRoundRect(box, 16f, 16f, bg)
+        canvas.drawRoundRect(box, 16f, 16f, border)
+
+        val headP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(30, 58, 138)
+            textSize = 13f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val nameP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(15, 23, 42)
+            textSize = 23f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val roleP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(180, 83, 9)
+            textSize = 14.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val schoolP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(30, 41, 59)
+            textSize = 13.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val mobP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(21, 128, 61)
+            textSize = 15f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val cx = box.centerX()
+        canvas.drawText("APPLICATION DESIGNED & MADE BY • ऐप निर्माता", cx, box.top + 30f, headP)
+        canvas.drawText("Deelip Jaiswal  |  दिलीप जायसवाल", cx, box.top + 66f, nameP)
+        canvas.drawText("Madhyamik Shikshak (English) • माध्यमिक शिक्षक (अंग्रेज़ी)", cx, box.top + 96f, roleP)
+        canvas.drawText("Sandipani Vidyalaya, Shajapur • सांदीपनि विद्यालय, शाजापुर", cx, box.top + 124f, schoolP)
+        canvas.drawText("Mobile / संपर्क: 9993697276", cx, box.top + 154f, mobP)
+
+        drawBulletsPdf(canvas, slide.bullets, 68f, box.bottom + 14f, (pageW - 136).toFloat(), maxY - 8f, accent)
+    }
+
+    private fun wrapText(text: String, paint: Paint, maxWidth: Float, maxLines: Int = 4): List<String> {
+        val words = text.trim().split(Regex("\\s+"))
+        if (words.isEmpty()) return emptyList()
+        val lines = mutableListOf<String>()
+        var current = StringBuilder()
+        for (word in words) {
+            val candidate = if (current.isEmpty()) word else "$current $word"
+            if (paint.measureText(candidate) <= maxWidth) {
+                current = StringBuilder(candidate)
+            } else {
+                if (current.isNotEmpty()) lines.add(current.toString())
+                current = StringBuilder(word)
+                if (lines.size >= maxLines) break
+            }
+        }
+        if (current.isNotEmpty() && lines.size < maxLines) {
+            lines.add(current.toString())
+        }
+        return lines
+    }
+
+    private fun parseHexColor(hex: String, fallback: Int): Int = try {
+        Color.parseColor("#${hex.removePrefix("#")}")
+    } catch (_: Exception) {
+        fallback
+    }
+
+    // -------------------------------------------------------------------------
+    // OOXML (.pptx) XML Generators with Embedded Module Screenshots (<p:pic>)
+    // -------------------------------------------------------------------------
+
+    private fun putTextEntry(zos: ZipOutputStream, path: String, content: String) {
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(content.toByteArray(Charsets.UTF_8))
+        zos.closeEntry()
+    }
+
+    private fun putBinaryEntry(zos: ZipOutputStream, path: String, bytes: ByteArray) {
+        zos.putNextEntry(ZipEntry(path))
+        zos.write(bytes)
+        zos.closeEntry()
+    }
+
+    private fun xmlEscape(raw: String): String = buildString(raw.length) {
+        raw.forEach { ch ->
+            when (ch) {
+                '&' -> append("&amp;")
+                '<' -> append("&lt;")
+                '>' -> append("&gt;")
+                '"' -> append("&quot;")
+                '\'' -> append("&apos;")
+                else -> append(ch)
+            }
+        }
+    }
+
+    private fun contentTypesXml(slideCount: Int, hasImages: Boolean): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">""")
         append("""<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>""")
         append("""<Default Extension="xml" ContentType="application/xml"/>""")
+        if (hasImages) {
+            append("""<Default Extension="jpg" ContentType="image/jpeg"/>""")
+            append("""<Default Extension="png" ContentType="image/png"/>""")
+        }
         append("""<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>""")
-        append("""<Override PartName="/ppt/presProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presProps+xml"/>""")
-        append("""<Override PartName="/ppt/viewProps.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.viewProps+xml"/>""")
-        append("""<Override PartName="/ppt/tableStyles.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.tableStyles+xml"/>""")
         append("""<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>""")
         append("""<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>""")
         append("""<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>""")
@@ -497,115 +757,60 @@ object AppPresentationPptxGenerator {
         for (i in 1..slideCount) {
             append("""<Override PartName="/ppt/slides/slide$i.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>""")
         }
-        append("</Types>")
+        append("""</Types>""")
     }
 
-    private fun buildRootRelsXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    private fun rootRelsXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties" Target="docProps/core.xml"/>
   <Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties" Target="docProps/app.xml"/>
 </Relationships>"""
 
-    private fun buildCorePropsXml(ctx: PresentationDeckContext): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:dcterms="http://purl.org/dc/terms/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-  <dc:title>${xmlEscape(ctx.schoolNameEn.ifBlank { SCHOOL_FULL_NAME_EN })} — School Management App Presentation</dc:title>
-  <dc:subject>Digital School Management, Smart Attendance &amp; Administration Suite</dc:subject>
-  <dc:creator>${xmlEscape(ctx.schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI })}</dc:creator>
-</cp:coreProperties>"""
-
-    private fun buildAppPropsXml(slideCount: Int, ctx: PresentationDeckContext): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    private fun appPropsXml(slideCount: Int): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Properties xmlns="http://schemas.openxmlformats.org/officeDocument/2006/extended-properties">
-  <Application>${xmlEscape(ctx.schoolNameEn.ifBlank { SCHOOL_FULL_NAME_EN })}</Application>
+  <Application>Sandipani Vidyalaya Smart School Admin Studio</Application>
   <Slides>$slideCount</Slides>
 </Properties>"""
 
-    private fun buildPresentationXml(slideCount: Int): String = buildString {
+    private fun corePropsXml(ctx: PresentationDeckContext): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<cp:coreProperties xmlns:cp="http://schemas.openxmlformats.org/package/2006/metadata/core-properties"
+  xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <dc:title>${xmlEscape(ctx.schoolNameEn)} — Official Admin App Presentation (${ctx.language.englishLabel})</dc:title>
+  <dc:creator>${xmlEscape(AppPresentationSlideContent.CREATOR_CREDIT_EN)}</dc:creator>
+  <dc:subject>Admin Presentation • Workflow • Module Screenshots • Stakeholder Benefits</dc:subject>
+</cp:coreProperties>"""
+
+    private fun presentationXml(slideCount: Int): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">""")
         append("""<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>""")
         append("""<p:sldIdLst>""")
         for (i in 1..slideCount) {
-            append("""<p:sldId id="${255 + i}" r:id="rId${i + 4}"/>""")
+            append("""<p:sldId id="${255 + i}" r:id="rId${i + 1}"/>""")
         }
         append("""</p:sldIdLst>""")
-        append("""<p:sldSz cx="12192000" cy="6858000"/>""")
+        append("""<p:sldSz cx="$SLIDE_WIDTH_EMU" cy="$SLIDE_HEIGHT_EMU"/>""")
         append("""<p:notesSz cx="6858000" cy="9144000"/>""")
         append("""</p:presentation>""")
     }
 
-    private fun buildPresentationRelsXml(slideCount: Int): String = buildString {
+    private fun presentationRelsXml(slideCount: Int): String = buildString {
         append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
         append("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
         append("""<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/>""")
-        append("""<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/presProps" Target="presProps.xml"/>""")
-        append("""<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/viewProps" Target="viewProps.xml"/>""")
-        append("""<Relationship Id="rId4" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/tableStyles" Target="tableStyles.xml"/>""")
         for (i in 1..slideCount) {
-            append("""<Relationship Id="rId${i + 4}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide$i.xml"/>""")
+            append("""<Relationship Id="rId${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide$i.xml"/>""")
         }
         append("""</Relationships>""")
     }
 
-    private fun buildPresPropsXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:presentationPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"""
-
-    private fun buildViewPropsXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:viewPr xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"/>"""
-
-    private fun buildTableStylesXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<a:tblStyleLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" def="{5C22544A-7EE6-4342-B048-85BDC9FD1C3A}"/>"""
-
-    private fun buildThemeXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="SandipaniSchoolTheme">
-  <a:themeElements>
-    <a:clrScheme name="Sandipani">
-      <a:dk1><a:srgbClr val="1E293B"/></a:dk1>
-      <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
-      <a:dk2><a:srgbClr val="1E3A8A"/></a:dk2>
-      <a:lt2><a:srgbClr val="F8FAFC"/></a:lt2>
-      <a:accent1><a:srgbClr val="1E3A8A"/></a:accent1>
-      <a:accent2><a:srgbClr val="F59E0B"/></a:accent2>
-      <a:accent3><a:srgbClr val="0F766E"/></a:accent3>
-      <a:accent4><a:srgbClr val="0369A1"/></a:accent4>
-      <a:accent5><a:srgbClr val="15803D"/></a:accent5>
-      <a:accent6><a:srgbClr val="DC2626"/></a:accent6>
-      <a:hlink><a:srgbClr val="1D4ED8"/></a:hlink>
-      <a:folHlink><a:srgbClr val="6D28D9"/></a:folHlink>
-    </a:clrScheme>
-    <a:fontScheme name="Modern">
-      <a:majorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface="Nirmala UI"/></a:majorFont>
-      <a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface="Nirmala UI"/></a:minorFont>
-    </a:fontScheme>
-    <a:fmtScheme name="Standard">
-      <a:fillStyleLst>
-        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
-        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
-        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
-      </a:fillStyleLst>
-      <a:lnStyleLst>
-        <a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>
-        <a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>
-        <a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln>
-      </a:lnStyleLst>
-      <a:effectStyleLst>
-        <a:effectStyle><a:effectLst/></a:effectStyle>
-        <a:effectStyle><a:effectLst/></a:effectStyle>
-        <a:effectStyle><a:effectLst/></a:effectStyle>
-      </a:effectStyleLst>
-      <a:bgFillStyleLst>
-        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
-        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
-        <a:solidFill><a:schemeClr val="phClr"/></a:solidFill>
-      </a:bgFillStyleLst>
-    </a:fmtScheme>
-  </a:themeElements>
-</a:theme>"""
-
-    private fun buildSlideMasterXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+    private fun slideMasterXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
   <p:cSld>
-    <p:bg><p:bgPr><a:solidFill><a:srgbClr val="F8FAFC"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>
+    <p:bg><p:bgPr><a:solidFill><a:srgbClr val="F4F7FC"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>
     <p:spTree>
       <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
       <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
@@ -615,237 +820,356 @@ object AppPresentationPptxGenerator {
   <p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst>
 </p:sldMaster>"""
 
-    private fun buildSlideMasterRelsXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    private fun slideMasterRelsXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
   <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/>
 </Relationships>"""
 
-    private fun buildSlideLayoutXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank">
+    private fun slideLayoutXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank">
   <p:cSld name="Blank">
     <p:spTree>
       <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
       <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
     </p:spTree>
   </p:cSld>
+  <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
 </p:sldLayout>"""
 
-    private fun buildSlideLayoutRelsXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+    private fun slideLayoutRelsXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
 </Relationships>"""
 
-    private fun buildSlideRelsXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
-</Relationships>"""
+    private fun slideRelsXml(slideNum: Int, hasImage: Boolean): String = buildString {
+        append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+        append("""<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">""")
+        append("""<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>""")
+        if (hasImage) {
+            append("""<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/slide_img_$slideNum.jpg"/>""")
+        }
+        append("""</Relationships>""")
+    }
 
-    private fun buildSlideXml(
+    private fun themeXml(): String = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="SandipaniTheme">
+  <a:themeElements>
+    <a:clrScheme name="Sandipani">
+      <a:dk1><a:srgbClr val="0F172A"/></a:dk1>
+      <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+      <a:dk2><a:srgbClr val="1E3A8A"/></a:dk2>
+      <a:lt2><a:srgbClr val="F4F7FC"/></a:lt2>
+      <a:accent1><a:srgbClr val="1E3A8A"/></a:accent1>
+      <a:accent2><a:srgbClr val="F59E0B"/></a:accent2>
+      <a:accent3><a:srgbClr val="15803D"/></a:accent3>
+      <a:accent4><a:srgbClr val="7C3AED"/></a:accent4>
+      <a:accent5><a:srgbClr val="0F766E"/></a:accent5>
+      <a:accent6><a:srgbClr val="BE123C"/></a:accent6>
+      <a:hlink><a:srgbClr val="1D4ED8"/></a:hlink>
+      <a:folHlink><a:srgbClr val="6D28D9"/></a:folHlink>
+    </a:clrScheme>
+    <a:fontScheme name="SandipaniFonts">
+      <a:majorFont><a:latin typeface="Calibri"/><a:ea typeface="Noto Sans Devanagari"/><a:cs typeface="Noto Sans Devanagari"/></a:majorFont>
+      <a:minorFont><a:latin typeface="Calibri"/><a:ea typeface="Noto Sans Devanagari"/><a:cs typeface="Noto Sans Devanagari"/></a:minorFont>
+    </a:fontScheme>
+    <a:fmtScheme name="SandipaniFmt">
+      <a:fillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:fillStyleLst>
+      <a:lnStyleLst><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln><a:ln w="9525"><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:ln></a:lnStyleLst>
+      <a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>
+      <a:bgFillStyleLst><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill><a:solidFill><a:schemeClr val="phClr"/></a:solidFill></a:bgFillStyleLst>
+    </a:fmtScheme>
+  </a:themeElements>
+</a:theme>"""
+
+    private fun slideXml(
         slide: PresentationSlide,
-        slideNo: Int,
+        slideNum: Int,
         totalSlides: Int,
-        ctx: PresentationDeckContext
+        ctx: PresentationDeckContext,
+        hasImage: Boolean
     ): String {
-        val headerColor = if (slideNo == 1 || slideNo == totalSlides) "172554" else "1E3A8A"
-        val bulletsXml = slide.bulletPoints.joinToString("\n") { point ->
-            """<a:p>
-              <a:pPr marL="285750" indent="-228600" algn="l">
-                <a:spcBef><a:spcPts val="600"/></a:spcBef>
-                <a:spcAft><a:spcPts val="600"/></a:spcAft>
-                <a:buClr><a:srgbClr val="1E3A8A"/></a:buClr>
-                <a:buChar char="•"/>
-              </a:pPr>
-              <a:r>
-                <a:rPr lang="en-IN" sz="${if (slide.bulletPoints.size >= 7) 1400 else 1600}" dirty="0">
-                  <a:solidFill><a:srgbClr val="1E293B"/></a:solidFill>
-                  <a:latin typeface="Calibri"/>
-                  <a:cs typeface="Nirmala UI"/>
-                </a:rPr>
-                <a:t>${xmlEscape(point)}</a:t>
-              </a:r>
-            </a:p>"""
+        val accent = slide.accentHex.removePrefix("#").ifBlank { "1E3A8A" }
+        val hasSubModules = slide.subModules.isNotEmpty()
+        val hasModuleWorkflow = slide.moduleWorkflowSteps.isNotEmpty() && slide.workflowNodes.isEmpty()
+
+        val bulletX = 680000L
+        val bulletCx = if (hasImage) 6150000L else 10800000L
+        val bulletY = when {
+            slide.workflowNodes.isNotEmpty() -> 4550000L
+            hasSubModules -> 2400000L
+            else -> 2100000L
+        }
+        val bulletCy = when {
+            slide.workflowNodes.isNotEmpty() -> 1550000L
+            hasModuleWorkflow -> 2880000L
+            else -> 3820000L
+        }
+        val bulletFontSz = if (hasImage || slide.bullets.size >= 5) 1320 else 1550
+
+        val bulletsXml = buildString {
+            slide.bullets.forEach { line ->
+                append("""<a:p><a:pPr marL="240000" indent="-170000"><a:spcAft><a:spcPts val="550"/></a:spcAft><a:buClr><a:srgbClr val="$accent"/></a:buClr><a:buChar char="•"/></a:pPr><a:r><a:rPr lang="en-IN" sz="$bulletFontSz"><a:solidFill><a:srgbClr val="1E293B"/></a:solidFill></a:rPr><a:t>${xmlEscape(line)}</a:t></a:r></a:p>""")
+            }
         }
 
-        val footerLeft = "${ctx.schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI }}  |  Session ${ctx.academicSession}"
-        val footerRight = "Slide $slideNo of $totalSlides  •  ${slide.audienceTag}"
+        val subModulesXml = if (hasSubModules) {
+            val joined = "Sub-Modules / उप-मॉड्यूल: " + slide.subModules.joinToString("  •  ")
+            rectBoxXml(
+                id = 25,
+                name = "SubModulesStrip",
+                x = 660000L,
+                y = 2040000L,
+                cx = 10870000L,
+                cy = 290000L,
+                fillHex = "F1F5F9",
+                borderHex = "CBD5E1",
+                text = joined,
+                textColorHex = "334155",
+                fontSize = 1000,
+                bold = true
+            )
+        } else ""
+
+        val workflowShapesXml = buildString {
+            if (slide.workflowNodes.isNotEmpty()) {
+                val nodes = slide.workflowNodes.take(8)
+                val startX = 680000L
+                val gapX = 200000L
+                val boxW = 2560000L
+                val boxH = 1040000L
+                nodes.forEachIndexed { idx, node ->
+                    val row = idx / 4
+                    val col = idx % 4
+                    val x = startX + col * (boxW + gapX)
+                    val y = 2120000L + row * (boxH + 170000L)
+                    val nodeClr = node.accentHex.removePrefix("#")
+                    append(
+                        rectBoxXml(
+                            id = 30 + idx,
+                            name = "WorkflowStep${node.stepNumber}",
+                            x = x,
+                            y = y,
+                            cx = boxW,
+                            cy = boxH,
+                            fillHex = "F8FAFC",
+                            borderHex = nodeClr,
+                            text = "STEP ${node.stepNumber}: ${node.title}\n${node.detail}",
+                            textColorHex = "0F172A",
+                            fontSize = 1100,
+                            bold = true
+                        )
+                    )
+                }
+            } else if (hasModuleWorkflow) {
+                val steps = slide.moduleWorkflowSteps.take(4)
+                val startX = 660000L
+                val gapX = 180000L
+                val boxW = (10870000L - gapX * (steps.size - 1)) / steps.size
+                val boxY = 5420000L
+                val boxH = 560000L
+                steps.forEachIndexed { idx, stepText ->
+                    val x = startX + idx * (boxW + gapX)
+                    append(
+                        rectBoxXml(
+                            id = 60 + idx,
+                            name = "ModuleWorkflow${idx + 1}",
+                            x = x,
+                            y = boxY,
+                            cx = boxW,
+                            cy = boxH,
+                            fillHex = "F8FAFC",
+                            borderHex = accent,
+                            text = stepText,
+                            textColorHex = accent,
+                            fontSize = 1020,
+                            bold = true
+                        )
+                    )
+                }
+            }
+        }
+
+        val picFrameY = if (hasSubModules) 2390000L else 2050000L
+        val picFrameH = if (hasModuleWorkflow) 2940000L else 3680000L
+        val picImgH = (picFrameH - 420000L).coerceAtLeast(2100000L)
+
+        val pictureXml = if (hasImage) {
+            """
+            <p:sp>
+              <p:nvSpPr><p:cNvPr id="50" name="ScreenshotFrame"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+              <p:spPr>
+                <a:xfrm><a:off x="7060000" y="$picFrameY"/><a:ext cx="4480000" cy="$picFrameH"/></a:xfrm>
+                <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+                <a:solidFill><a:srgbClr val="F1F5F9"/></a:solidFill>
+                <a:ln w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln>
+              </p:spPr>
+            </p:sp>
+            <p:pic>
+              <p:nvPicPr>
+                <p:cNvPr id="51" name="ModuleScreenshot$slideNum"/>
+                <p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>
+                <p:nvPr/>
+              </p:nvPicPr>
+              <p:blipFill>
+                <a:blip r:embed="rId2"/>
+                <a:stretch><a:fillRect/></a:stretch>
+              </p:blipFill>
+              <p:spPr>
+                <a:xfrm><a:off x="7160000" y="${picFrameY + 80000L}"/><a:ext cx="4280000" cy="$picImgH"/></a:xfrm>
+                <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+              </p:spPr>
+            </p:pic>
+            ${
+                textBoxXml(
+                    id = 52,
+                    name = "ScreenshotCaption",
+                    x = 7100000L,
+                    y = picFrameY + picImgH + 110000L,
+                    cx = 4400000L,
+                    cy = 250000L,
+                    text = slide.screenshotCaption.ifBlank { "Module UI Preview" },
+                    colorHex = "334155",
+                    fontSize = 980,
+                    bold = true,
+                    align = "ctr"
+                )
+            }
+            """.trimIndent()
+        } else ""
+
+        val footerText = "${AppPresentationSlideContent.creatorFooter(ctx.language)}  |  Slide $slideNum/$totalSlides"
 
         return """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
+<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+  xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+  xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
   <p:cSld>
-    <p:bg><p:bgPr><a:solidFill><a:srgbClr val="F8FAFC"/></a:solidFill><a:effectLst/></p:bgPr></p:bg>
     <p:spTree>
       <p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>
       <p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>
-
-      <!-- Header Banner -->
       <p:sp>
-        <p:nvSpPr><p:cNvPr id="2" name="HeaderBg"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:nvSpPr><p:cNvPr id="2" name="HeaderBanner"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
         <p:spPr>
-          <a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="1750000"/></a:xfrm>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="$SLIDE_WIDTH_EMU" cy="1360000"/></a:xfrm>
           <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-          <a:solidFill><a:srgbClr val="$headerColor"/></a:solidFill>
-          <a:ln><a:noFill/></a:ln>
+          <a:solidFill><a:srgbClr val="$accent"/></a:solidFill>
         </p:spPr>
       </p:sp>
-
-      <!-- Saffron Accent Strip -->
       <p:sp>
-        <p:nvSpPr><p:cNvPr id="3" name="AccentBar"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:nvSpPr><p:cNvPr id="3" name="SaffronStripe"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
         <p:spPr>
-          <a:xfrm><a:off x="0" y="1750000"/><a:ext cx="12192000" cy="75000"/></a:xfrm>
+          <a:xfrm><a:off x="0" y="1360000"/><a:ext cx="$SLIDE_WIDTH_EMU" cy="70000"/></a:xfrm>
           <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
           <a:solidFill><a:srgbClr val="F59E0B"/></a:solidFill>
-          <a:ln><a:noFill/></a:ln>
         </p:spPr>
       </p:sp>
-
-      <!-- Category Badge + Title + Subtitle -->
       <p:sp>
-        <p:nvSpPr><p:cNvPr id="4" name="TitleBox"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+        <p:nvSpPr><p:cNvPr id="4" name="ContentCard"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
         <p:spPr>
-          <a:xfrm><a:off x="480000" y="170000"/><a:ext cx="11232000" cy="1480000"/></a:xfrm>
-          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-          <a:noFill/>
-        </p:spPr>
-        <p:txBody>
-          <a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0"/>
-          <a:lstStyle/>
-          <a:p>
-            <a:r>
-              <a:rPr lang="en-IN" sz="1200" b="1" dirty="0">
-                <a:solidFill><a:srgbClr val="FDE68A"/></a:solidFill>
-                <a:latin typeface="Calibri"/>
-              </a:rPr>
-              <a:t>${xmlEscape(slide.categoryBadge)}</a:t>
-            </a:r>
-          </a:p>
-          <a:p>
-            <a:pPr><a:spcBef><a:spcPts val="400"/></a:spcBef></a:pPr>
-            <a:r>
-              <a:rPr lang="en-IN" sz="2800" b="1" dirty="0">
-                <a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>
-                <a:latin typeface="Calibri"/>
-                <a:cs typeface="Nirmala UI"/>
-              </a:rPr>
-              <a:t>${xmlEscape(slide.title)}</a:t>
-            </a:r>
-          </a:p>
-          <a:p>
-            <a:pPr><a:spcBef><a:spcPts val="300"/></a:spcBef></a:pPr>
-            <a:r>
-              <a:rPr lang="en-IN" sz="1500" dirty="0">
-                <a:solidFill><a:srgbClr val="DBEAFE"/></a:solidFill>
-                <a:latin typeface="Calibri"/>
-                <a:cs typeface="Nirmala UI"/>
-              </a:rPr>
-              <a:t>${xmlEscape(slide.subtitle)}</a:t>
-            </a:r>
-          </a:p>
-        </p:txBody>
-      </p:sp>
-
-      <!-- Main White Content Card -->
-      <p:sp>
-        <p:nvSpPr><p:cNvPr id="5" name="ContentCard"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
-        <p:spPr>
-          <a:xfrm><a:off x="460000" y="2030000"/><a:ext cx="11272000" cy="4150000"/></a:xfrm>
-          <a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 3500"/></a:avLst></a:prstGeom>
+          <a:xfrm><a:off x="460000" y="1580000"/><a:ext cx="11272000" cy="4580000"/></a:xfrm>
+          <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
           <a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill>
           <a:ln w="12700"><a:solidFill><a:srgbClr val="CBD5E1"/></a:solidFill></a:ln>
         </p:spPr>
       </p:sp>
-
-      <!-- Highlight Stat Badge -->
+      ${textBoxXml(5, "Badge", 520000L, 120000L, 9000000L, 260000L, slide.badge, "FEF08A", 1100, bold = true)}
+      ${textBoxXml(6, "SlideCounter", 10400000L, 120000L, 1320000L, 260000L, "$slideNum / $totalSlides", "FFFFFF", 1100, bold = true, align = "r")}
+      ${textBoxXml(7, "Title", 520000L, 380000L, 11150000L, 540000L, slide.title, "FFFFFF", 2100, bold = true)}
+      ${textBoxXml(8, "Subtitle", 520000L, 940000L, 11150000L, 340000L, slide.subtitle, "E2E8F0", 1200, bold = false)}
+      ${
+            if (slide.highlightStrip.isNotBlank()) {
+                rectBoxXml(
+                    id = 9,
+                    name = "HighlightStrip",
+                    x = 660000L,
+                    y = 1690000L,
+                    cx = 10870000L,
+                    cy = 290000L,
+                    fillHex = "EFF6FF",
+                    borderHex = accent,
+                    text = slide.highlightStrip,
+                    textColorHex = accent,
+                    fontSize = 1080,
+                    bold = true
+                )
+            } else ""
+        }
+      $subModulesXml
+      $workflowShapesXml
       <p:sp>
-        <p:nvSpPr><p:cNvPr id="6" name="HighlightBadge"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
-        <p:spPr>
-          <a:xfrm><a:off x="7400000" y="2170000"/><a:ext cx="4120000" cy="430000"/></a:xfrm>
-          <a:prstGeom prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 18000"/></a:avLst></a:prstGeom>
-          <a:solidFill><a:srgbClr val="FEF3C7"/></a:solidFill>
-          <a:ln w="9525"><a:solidFill><a:srgbClr val="F59E0B"/></a:solidFill></a:ln>
-        </p:spPr>
-        <p:txBody>
-          <a:bodyPr anchor="ctr" lIns="91440" rIns="91440" tIns="45720" bIns="45720"/>
-          <a:lstStyle/>
-          <a:p>
-            <a:pPr algn="ctr"/>
-            <a:r>
-              <a:rPr lang="en-IN" sz="1300" b="1" dirty="0">
-                <a:solidFill><a:srgbClr val="92400E"/></a:solidFill>
-                <a:latin typeface="Calibri"/>
-                <a:cs typeface="Nirmala UI"/>
-              </a:rPr>
-              <a:t>${xmlEscape(slide.highlightStat)}</a:t>
-            </a:r>
-          </a:p>
-        </p:txBody>
+        <p:nvSpPr><p:cNvPr id="10" name="Bullets"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="$bulletX" y="$bulletY"/><a:ext cx="$bulletCx" cy="$bulletCy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+        <p:txBody><a:bodyPr wrap="square"/><a:lstStyle/>$bulletsXml</p:txBody>
       </p:sp>
-
-      <!-- Bullet Points Text Box -->
+      $pictureXml
       <p:sp>
-        <p:nvSpPr><p:cNvPr id="7" name="BulletList"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+        <p:nvSpPr><p:cNvPr id="11" name="FooterBar"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
         <p:spPr>
-          <a:xfrm><a:off x="680000" y="2700000"/><a:ext cx="10800000" cy="3320000"/></a:xfrm>
+          <a:xfrm><a:off x="0" y="6310000"/><a:ext cx="$SLIDE_WIDTH_EMU" cy="548000"/></a:xfrm>
           <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-          <a:noFill/>
+          <a:solidFill><a:srgbClr val="0F172A"/></a:solidFill>
         </p:spPr>
-        <p:txBody>
-          <a:bodyPr wrap="square" lIns="45720" tIns="45720" rIns="45720" bIns="45720"/>
-          <a:lstStyle/>
-          $bulletsXml
-        </p:txBody>
       </p:sp>
-
-      <!-- Footer Left -->
-      <p:sp>
-        <p:nvSpPr><p:cNvPr id="8" name="FooterLeft"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
-        <p:spPr>
-          <a:xfrm><a:off x="480000" y="6350000"/><a:ext cx="7400000" cy="340000"/></a:xfrm>
-          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-          <a:noFill/>
-        </p:spPr>
-        <p:txBody>
-          <a:bodyPr/>
-          <a:lstStyle/>
-          <a:p>
-            <a:r>
-              <a:rPr lang="en-IN" sz="1100" dirty="0">
-                <a:solidFill><a:srgbClr val="64748B"/></a:solidFill>
-                <a:latin typeface="Calibri"/>
-                <a:cs typeface="Nirmala UI"/>
-              </a:rPr>
-              <a:t>${xmlEscape(footerLeft)}</a:t>
-            </a:r>
-          </a:p>
-        </p:txBody>
-      </p:sp>
-
-      <!-- Footer Right -->
-      <p:sp>
-        <p:nvSpPr><p:cNvPr id="9" name="FooterRight"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
-        <p:spPr>
-          <a:xfrm><a:off x="7900000" y="6350000"/><a:ext cx="3812000" cy="340000"/></a:xfrm>
-          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-          <a:noFill/>
-        </p:spPr>
-        <p:txBody>
-          <a:bodyPr/>
-          <a:lstStyle/>
-          <a:p>
-            <a:pPr algn="r"/>
-            <a:r>
-              <a:rPr lang="en-IN" sz="1100" b="1" dirty="0">
-                <a:solidFill><a:srgbClr val="1E3A8A"/></a:solidFill>
-                <a:latin typeface="Calibri"/>
-              </a:rPr>
-              <a:t>${xmlEscape(footerRight)}</a:t>
-            </a:r>
-          </a:p>
-        </p:txBody>
-      </p:sp>
+      ${textBoxXml(12, "FooterText", 460000L, 6420000L, 11270000L, 320000L, footerText, "FEF08A", 1050, bold = true)}
     </p:spTree>
   </p:cSld>
+  <p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>
 </p:sld>"""
+    }
+
+    private fun textBoxXml(
+        id: Int,
+        name: String,
+        x: Long,
+        y: Long,
+        cx: Long,
+        cy: Long,
+        text: String,
+        colorHex: String,
+        fontSize: Int,
+        bold: Boolean,
+        align: String = "l"
+    ): String = """
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="$id" name="$name"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="$x" y="$y"/><a:ext cx="$cx" cy="$cy"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+        <p:txBody>
+          <a:bodyPr wrap="square"/>
+          <a:lstStyle/>
+          <a:p><a:pPr algn="$align"/><a:r><a:rPr lang="en-IN" sz="$fontSize" b="${if (bold) "1" else "0"}"><a:solidFill><a:srgbClr val="$colorHex"/></a:solidFill></a:rPr><a:t>${xmlEscape(text)}</a:t></a:r></a:p>
+        </p:txBody>
+      </p:sp>"""
+
+    private fun rectBoxXml(
+        id: Int,
+        name: String,
+        x: Long,
+        y: Long,
+        cx: Long,
+        cy: Long,
+        fillHex: String,
+        borderHex: String,
+        text: String,
+        textColorHex: String,
+        fontSize: Int,
+        bold: Boolean
+    ): String {
+        val paragraphs = text.split("\n").joinToString("") { line ->
+            """<a:p><a:r><a:rPr lang="en-IN" sz="$fontSize" b="${if (bold) "1" else "0"}"><a:solidFill><a:srgbClr val="$textColorHex"/></a:solidFill></a:rPr><a:t>${xmlEscape(line)}</a:t></a:r></a:p>"""
+        }
+        return """
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="$id" name="$name"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="$x" y="$y"/><a:ext cx="$cx" cy="$cy"/></a:xfrm>
+          <a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom>
+          <a:solidFill><a:srgbClr val="$fillHex"/></a:solidFill>
+          <a:ln w="12700"><a:solidFill><a:srgbClr val="$borderHex"/></a:solidFill></a:ln>
+        </p:spPr>
+        <p:txBody><a:bodyPr wrap="square" lIns="91440" rIns="91440" tIns="45720" bIns="45720"/><a:lstStyle/>$paragraphs</p:txBody>
+      </p:sp>"""
     }
 }

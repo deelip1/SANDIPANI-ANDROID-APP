@@ -20,12 +20,13 @@ import org.junit.Test
 class FirebaseAuthRoleServiceTest {
 
     @Test
-    fun `core attendance roles include Principal, Admin, Teacher, Bus In-Charge, Driver, and Conductor`() {
+    fun `core attendance roles include Principal, Admin, Teacher, Bus Staff, Bus In-Charge, Driver, and Conductor`() {
         val core = FirebaseAuthRoleService.CORE_ATTENDANCE_ROLES
-        assertEquals(6, core.size)
+        assertEquals(7, core.size)
         assertTrue(StaffRole.PRINCIPAL in core)
         assertTrue(StaffRole.ADMIN in core)
         assertTrue(StaffRole.TEACHER in core)
+        assertTrue(StaffRole.BUS_STAFF in core)
         assertTrue(StaffRole.BUS_INCHARGE in core)
         assertTrue(StaffRole.DRIVER in core)
         assertTrue(StaffRole.CONDUCTOR in core)

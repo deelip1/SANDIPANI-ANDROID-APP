@@ -156,6 +156,7 @@ object StaffImportHelper {
         return when {
             n.contains("principal") || n.contains("प्राचार्य") || n.contains("headmaster") || n.contains("hm") -> StaffRole.PRINCIPAL
             n.contains("admin") || n.contains("एडमिन") || n.contains("coordinator") -> StaffRole.ADMIN
+            n.contains("bus staff") || n.contains("bus_staff") || n.contains("बस स्टाफ") -> StaffRole.BUS_STAFF
             n.contains("bus in") || n.contains("transport") || n.contains("बस प्रभारी") -> StaffRole.BUS_INCHARGE
             n.contains("driver") || n.contains("चालक") -> StaffRole.DRIVER
             n.contains("conductor") || n.contains("परिचालक") || n.contains("helper") -> StaffRole.CONDUCTOR
@@ -189,6 +190,7 @@ object StaffImportHelper {
                 StaffRole.PRINCIPAL -> "PRN"
                 StaffRole.ADMIN -> "ADM"
                 StaffRole.TEACHER -> "TCH"
+                StaffRole.BUS_STAFF -> "BST"
                 StaffRole.BUS_INCHARGE -> "BUS"
                 StaffRole.DRIVER -> "DRV"
                 StaffRole.CONDUCTOR -> "CND"

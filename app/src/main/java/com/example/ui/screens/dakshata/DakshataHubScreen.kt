@@ -154,6 +154,8 @@ fun DakshataHubScreen(
     onUpdateRemedialProgress: (String, RemedialCompletionStatus, Int, Double, String) -> Unit,
     onSaveArtifact: (ExportedArtifact) -> Unit,
     onShareArtifact: (ExportedArtifact) -> Unit,
+    onOpenPratibhaParv: () -> Unit = {},
+    onOpenCompetencyAssessment: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -271,6 +273,86 @@ fun DakshataHubScreen(
                         label = { Text(sec.label, fontWeight = if (selectedSection == sec) FontWeight.Bold else FontWeight.Medium) },
                         modifier = Modifier.testTag(sec.testTag)
                     )
+                }
+            }
+
+            // Dedicated Pratibha Parv 2026 (Half-Yearly Examination • Classes 3–8) Launcher Card
+            Card(
+                onClick = onOpenPratibhaParv,
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = SaffronContainer),
+                border = BorderStroke(1.dp, SaffronGold.copy(alpha = 0.6f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .testTag("dakshata_open_pratibha_parv_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.School, contentDescription = null, tint = RoyalIndigo, modifier = Modifier.size(26.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "प्रतिभा पर्व 2026 — अर्धवार्षिक परीक्षा (कक्षा 3–8)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = RoyalIndigo
+                        )
+                        Text(
+                            "26-प्रश्न (60 पूर्णांक) विद्यार्थीवार–प्रश्नवार विश्लेषण, LO मैपिंग, 3-पृष्ठ PDF व 7-शीट Excel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Button(
+                        onClick = onOpenPratibhaParv,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("dakshata_open_pratibha_parv_btn")
+                    ) {
+                        Text("खोलें", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            // Dedicated Student Competency Assessment & Holistic Progress Launcher Card (Classes 1–8)
+            Card(
+                onClick = onOpenCompetencyAssessment,
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = EmeraldPresentContainer),
+                border = BorderStroke(1.dp, EmeraldPresent.copy(alpha = 0.55f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 4.dp)
+                    .testTag("dakshata_open_competency_assessment_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.FactCheck, contentDescription = null, tint = EmeraldPresent, modifier = Modifier.size(26.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            "विद्यार्थी दक्षता मूल्यांकन एवं समग्र प्रगति (कक्षा 1–8)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = OnEmeraldPresentContainer
+                        )
+                        Text(
+                            "मौखिक परीक्षा, लिखित परीक्षा, पठन-श्रवण-वाचन-लेखन, गतिविधि, रिपोर्ट कार्ड PDF व Excel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = OnEmeraldPresentContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    Button(
+                        onClick = onOpenCompetencyAssessment,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("dakshata_open_competency_assessment_btn")
+                    ) {
+                        Text("खोलें", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
 

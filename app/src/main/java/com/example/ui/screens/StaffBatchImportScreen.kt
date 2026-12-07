@@ -153,7 +153,7 @@ fun StaffBatchImportScreen(
                 val matchesRole = when (roleFilter) {
                     StaffRoleFilterChip.ALL -> true
                     StaffRoleFilterChip.TEACHERS -> cand.role == StaffRole.TEACHER
-                    StaffRoleFilterChip.TRANSPORT -> cand.role in listOf(StaffRole.DRIVER, StaffRole.CONDUCTOR, StaffRole.BUS_INCHARGE)
+                    StaffRoleFilterChip.TRANSPORT -> cand.role in listOf(StaffRole.BUS_STAFF, StaffRole.DRIVER, StaffRole.CONDUCTOR, StaffRole.BUS_INCHARGE)
                     StaffRoleFilterChip.ADMIN -> cand.role in listOf(StaffRole.PRINCIPAL, StaffRole.ADMIN)
                 }
                 val matchesDup = !hideDuplicates || !cand.isDuplicate
@@ -374,6 +374,7 @@ fun StaffBatchImportScreen(
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 val quickRoles = listOf(
                                     StaffRole.TEACHER,
+                                    StaffRole.BUS_STAFF,
                                     StaffRole.BUS_INCHARGE,
                                     StaffRole.DRIVER,
                                     StaffRole.CONDUCTOR,

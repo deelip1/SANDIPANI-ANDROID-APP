@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="exports" path="exports/" />
+    <cache-path name="camera_scans" path="camera_scans/" />
     <files-path name="student_docs" path="student_docs/" />
 </paths>

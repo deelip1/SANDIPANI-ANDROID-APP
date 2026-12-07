@@ -1,0 +1,195 @@
+package com.example.data.repository
+
+import android.util.Log
+import com.example.data.firestore.OperationType
+import com.example.data.firestore.handleFirestoreError
+import com.example.data.model.LessonPlanRecord
+import com.example.data.model.SyllabusChapterEntry
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+/**
+ * Firestore repository for AI Daily Lesson Plans (`lesson_plans`) and
+ * Principal-editable MP Board / NCERT Syllabus catalog (`lesson_syllabus_chapters`).
+ *
+ * Strictly aligns queries with `firestore.rules`:
+ * - Principal / Admin: observes all school lesson plans (`.whereEqualTo("ownerId", ownerId)`)
+ * - Teacher: observes only their own saved lesson plans
+ *   (`.whereEqualTo("ownerId", ownerId).whereEqualTo("teacherUid", teacherUid)`)
+ */
+class LessonPlanRepository(
+    private val db: FirebaseFirestore
+) {
+    private val plansCol get() = db.collection(COL_LESSON_PLANS)
+    private val syllabusCol get() = db.collection(COL_SYLLABUS_CHAPTERS)
+
+    private fun requireUid(): String =
+        Firebase.auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("कृपया जारी रखने के लिए Google खाते से साइन इन करें।")
+
+    fun observeLessonPlans(
+        ownerId: String,
+        currentUid: String,
+        isPrincipalOrAdmin: Boolean
+    ): Flow<List<LessonPlanRecord>> {
+        if (ownerId.isBlank() || currentUid.isBlank()) return flowOf(emptyList())
+        val query = if (isPrincipalOrAdmin) {
+            plansCol.whereEqualTo("ownerId", ownerId)
+        } else {
+            plansCol
+                .whereEqualTo("ownerId", ownerId)
+                .whereEqualTo("teacherUid", currentUid)
+        }
+        return query.snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(LessonPlanRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.copy(id = doc.id)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Skipping malformed lesson_plan doc ${doc.id}", err)
+                    }.getOrNull()
+                }.sortedWith(
+                    compareByDescending<LessonPlanRecord> { it.teachingDateIso }
+                        .thenByDescending { it.updatedAt?.seconds ?: 0L }
+                )
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                Log.e(TAG, "Error observing lesson_plans", err)
+                emit(emptyList())
+            }
+    }
+
+    fun observeSyllabusChapters(ownerId: String): Flow<List<SyllabusChapterEntry>> {
+        if (ownerId.isBlank()) return flowOf(emptyList())
+        return syllabusCol
+            .whereEqualTo("ownerId", ownerId)
+            .snapshots()
+            .map { snap ->
+                snap.documents.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(SyllabusChapterEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.copy(id = doc.id)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Skipping malformed syllabus doc ${doc.id}", err)
+                    }.getOrNull()
+                }.sortedWith(
+                    compareBy<SyllabusChapterEntry> { it.className.toIntOrNull() ?: 99 }
+                        .thenBy { it.subjectName }
+                        .thenBy { it.chapterNumber }
+                )
+            }
+            .catch { err ->
+                if (err is CancellationException) throw err
+                Log.e(TAG, "Error observing lesson_syllabus_chapters", err)
+                emit(emptyList())
+            }
+    }
+
+    suspend fun saveLessonPlan(
+        ownerId: String,
+        plan: LessonPlanRecord
+    ): Result<String> {
+        val docRef = if (plan.id.isNotBlank()) plansCol.document(plan.id) else plansCol.document()
+        val path = "$COL_LESSON_PLANS/${docRef.id}"
+        return try {
+            val uid = requireUid()
+            val existing = if (plan.id.isNotBlank()) {
+                runCatching { docRef.get().await() }.getOrNull()
+            } else null
+
+            val existingCreatedAt = if (existing?.exists() == true) existing.getTimestamp("createdAt") else null
+            val existingCreatedBy = if (existing?.exists() == true) existing.getString("createdByUid") else null
+            val existingTeacherUid = if (existing?.exists() == true) existing.getString("teacherUid") else null
+
+            val normalized = plan.copy(
+                id = docRef.id,
+                ownerId = ownerId,
+                teacherUid = existingTeacherUid?.takeIf { it.isNotBlank() } ?: plan.teacherUid.ifBlank { uid }
+            )
+            val payload = normalized.toFirestoreMap(
+                ownerId = ownerId,
+                actorUid = uid,
+                existingCreatedAt = existingCreatedAt,
+                existingCreatedByUid = existingCreatedBy
+            )
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteLessonPlan(planId: String): Result<Unit> {
+        val path = "$COL_LESSON_PLANS/$planId"
+        return try {
+            requireUid()
+            plansCol.document(planId).delete().await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveSyllabusChapter(
+        ownerId: String,
+        chapter: SyllabusChapterEntry
+    ): Result<String> {
+        val isCustomDoc = chapter.id.isNotBlank() && !chapter.id.startsWith("default_")
+        val docRef = if (isCustomDoc) syllabusCol.document(chapter.id) else syllabusCol.document()
+        val path = "$COL_SYLLABUS_CHAPTERS/${docRef.id}"
+        return try {
+            val uid = requireUid()
+            val existing = if (isCustomDoc) runCatching { docRef.get().await() }.getOrNull() else null
+            val payload = chapter.toFirestoreMap(
+                ownerId = ownerId,
+                actorUid = uid,
+                existingCreatedAt = if (existing?.exists() == true) existing.getTimestamp("createdAt") else null,
+                existingCreatedByUid = if (existing?.exists() == true) existing.getString("createdByUid") else null
+            )
+            docRef.set(payload).await()
+            Result.success(docRef.id)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSyllabusChapter(chapterId: String): Result<Unit> {
+        val path = "$COL_SYLLABUS_CHAPTERS/$chapterId"
+        return try {
+            requireUid()
+            syllabusCol.document(chapterId).delete().await()
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        private const val TAG = "LessonPlanRepository"
+        const val COL_LESSON_PLANS = "lesson_plans"
+        const val COL_SYLLABUS_CHAPTERS = "lesson_syllabus_chapters"
+    }
+}

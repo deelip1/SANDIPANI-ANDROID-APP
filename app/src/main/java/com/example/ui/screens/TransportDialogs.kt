@@ -112,13 +112,13 @@ fun BusRouteEditorDialog(
     val driverCandidates = remember(staffProfiles) {
         staffProfiles.filter {
             val r = StaffRole.safeValueOf(it.role)
-            r == StaffRole.DRIVER || r == StaffRole.CONDUCTOR || r == StaffRole.STAFF
+            r == StaffRole.BUS_STAFF || r == StaffRole.DRIVER || r == StaffRole.CONDUCTOR || r == StaffRole.STAFF
         }.ifEmpty { staffProfiles }
     }
     val teacherCandidates = remember(staffProfiles) {
         staffProfiles.filter {
             val r = StaffRole.safeValueOf(it.role)
-            r == StaffRole.BUS_INCHARGE || r == StaffRole.TEACHER || r == StaffRole.PRINCIPAL || r == StaffRole.ADMIN
+            r == StaffRole.BUS_STAFF || r == StaffRole.BUS_INCHARGE || r == StaffRole.TEACHER || r == StaffRole.PRINCIPAL || r == StaffRole.ADMIN
         }.ifEmpty { staffProfiles }
     }
 

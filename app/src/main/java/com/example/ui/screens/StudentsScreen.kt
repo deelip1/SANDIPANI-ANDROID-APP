@@ -104,7 +104,9 @@ import com.example.data.model.DocumentType
 import com.example.data.model.EduPortalStatus
 import com.example.data.model.EffectivePermissions
 import com.example.data.model.SCHOOL_FULL_NAME_HI
+import com.example.data.model.AttendanceNoticeStatus
 import com.example.data.model.Student
+import com.example.data.model.StudentAttendanceNotice
 import com.example.data.model.StudentDailyTimelineEvent
 import com.example.data.model.StudentDocument
 import com.example.data.model.StudentGender
@@ -176,7 +178,11 @@ fun StudentsListScreen(
     canAddInCurrentScope: Boolean = permissions.canAddStudent,
     availableSchoolClasses: List<String> = SCHOOL_CLASSES,
     availableSchoolSections: List<String> = SCHOOL_SECTIONS,
-    onBulkMoveStudents: ((studentIds: Set<String>, targetClass: String, targetSection: String, onDone: (Boolean) -> Unit) -> Unit)? = null
+    onBulkMoveStudents: ((studentIds: Set<String>, targetClass: String, targetSection: String, onDone: (Boolean) -> Unit) -> Unit)? = null,
+    attendanceNotices: List<StudentAttendanceNotice> = emptyList(),
+    studentAttendancePctById: Map<String, Double> = emptyMap(),
+    lowAttendanceThresholdPct: Double = 70.0,
+    onOpenStudentNotices: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val availableClasses = remember(allStudents) {
@@ -793,6 +799,12 @@ fun StudentsListScreen(
                     val isSelected = selectedStudentIds.contains(student.id)
                     val studentEditable = canEditStudent(student)
                     val isPeriodReadOnly = teacherAccessScope.isRestrictedToAssignedClasses && !studentEditable
+                    val latestStudentNotice = remember(attendanceNotices, student.id) {
+                        attendanceNotices.firstOrNull {
+                            it.studentId == student.id && it.statusEnum != AttendanceNoticeStatus.RESOLVED
+                        } ?: attendanceNotices.firstOrNull { it.studentId == student.id }
+                    }
+                    val studentPct = studentAttendancePctById[student.id]
                     StudentListCard(
                         student = student,
                         isSelectMode = isAnySelectMode,
@@ -801,6 +813,10 @@ fun StudentsListScreen(
                         canQuickEdit = studentEditable,
                         canDelete = permissions.canDeleteStudent && studentEditable,
                         isPeriodViewOnly = isPeriodReadOnly,
+                        latestAttendanceNotice = latestStudentNotice,
+                        latestAttendancePct = studentPct,
+                        lowAttendanceThresholdPct = lowAttendanceThresholdPct,
+                        onOpenNoticeHistory = { onOpenStudentNotices(student.id) },
                         onToggleSelect = {
                             if (isSelected) selectedStudentIds.remove(student.id)
                             else selectedStudentIds.add(student.id)
@@ -1170,7 +1186,11 @@ private fun StudentListCard(
     onDirectWhatsApp: () -> Unit = {},
     onCallStudent: () -> Unit = {},
     onEmailStudent: () -> Unit = {},
-    onOpenLocationMap: () -> Unit = {}
+    onOpenLocationMap: () -> Unit = {},
+    latestAttendanceNotice: StudentAttendanceNotice? = null,
+    latestAttendancePct: Double? = null,
+    lowAttendanceThresholdPct: Double = 70.0,
+    onOpenNoticeHistory: () -> Unit = {}
 ) {
     val missingCount = remember(student) {
         listOf(
@@ -1291,6 +1311,49 @@ private fun StudentListCard(
                         }
                         if (missingCount > 0) {
                             MiniChip(Icons.Default.Warning, "$missingCount अपूर्ण", CrimsonAbsentContainer, CrimsonAbsent)
+                        }
+                    }
+
+                    // Red Low Attendance Notice Indicator Badge (clickable to open Notice History)
+                    val isLowAttendance = latestAttendancePct != null && latestAttendancePct < lowAttendanceThresholdPct
+                    val hasActiveNotice = latestAttendanceNotice != null &&
+                        latestAttendanceNotice.statusEnum != AttendanceNoticeStatus.RESOLVED
+                    if (hasActiveNotice || isLowAttendance) {
+                        Surface(
+                            onClick = onOpenNoticeHistory,
+                            shape = RoundedCornerShape(10.dp),
+                            color = CrimsonAbsentContainer,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .testTag("student_low_att_notice_badge_${student.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Warning,
+                                    contentDescription = "कम उपस्थिति सूचना",
+                                    tint = CrimsonAbsent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                val pctPart = latestAttendancePct?.let {
+                                    String.format(Locale.US, "%.1f%%", it)
+                                } ?: ""
+                                val statusPart = latestAttendanceNotice?.let { n ->
+                                    "नोटिस: ${n.statusEnum.labelHi} (${n.noticeDateIso})"
+                                } ?: "सूचना आवश्यक (<${lowAttendanceThresholdPct.toInt()}%)"
+                                Text(
+                                    text = listOf(pctPart, statusPart).filter { it.isNotBlank() }.joinToString(" • "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = CrimsonAbsent,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
                 }

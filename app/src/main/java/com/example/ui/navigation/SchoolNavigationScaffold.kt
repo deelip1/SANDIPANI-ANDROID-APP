@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.FactCheck
@@ -67,6 +68,7 @@ enum class MainTab(
     TIMETABLE("timetable", "सारिणी", Icons.Default.Schedule, "nav_timetable"),
     ATTENDANCE("attendance", "उपस्थिति", Icons.Default.FactCheck, "nav_attendance"),
     STUDENTS("students", "छात्र", Icons.Default.Groups, "nav_students"),
+    BIRTHDAYS("birthdays", "जन्मदिन", Icons.Default.Cake, "nav_birthdays"),
     TRANSPORT("transport", "बस", Icons.Default.DirectionsBus, "nav_transport"),
     REPORTS("reports", "रिपोर्ट", Icons.Default.Assessment, "nav_reports"),
     ADMIN("admin", "एडमिन", Icons.Default.AdminPanelSettings, "nav_admin")

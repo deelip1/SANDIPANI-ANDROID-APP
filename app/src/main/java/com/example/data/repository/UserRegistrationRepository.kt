@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
+import com.example.data.model.AccountStatus
 import com.example.data.model.RegisteredUser
 import com.example.data.model.StaffRole
 import com.example.util.PasswordSecurityHelper
@@ -394,6 +395,99 @@ class UserRegistrationRepository(
                 ownerId = existing.ownerId,
                 roleByEmail = updatedRoleMap
             )
+
+            // Real-time role & access propagation to linked Firebase Auth user documents
+            runCatching {
+                var targetUid = existing.linkedAuthUid.trim()
+                if (targetUid.isBlank() && normalizedEmail.isNotBlank()) {
+                    val matchedProfile = db.collection("staff_profiles")
+                        .whereEqualTo("ownerId", existing.ownerId)
+                        .whereEqualTo("email", normalizedEmail)
+                        .limit(1)
+                        .get().await()
+                        .documents.firstOrNull()
+                    targetUid = matchedProfile?.id.orEmpty()
+                }
+                if (targetUid.isNotBlank() && targetUid != existing.ownerId) {
+                    val settingsRef = db.collection("school_settings").document(existing.ownerId)
+                    val settingsSnap = settingsRef.get().await()
+                    if (settingsSnap.exists()) {
+                        @Suppress("UNCHECKED_CAST")
+                        val liveRoleByUid = (settingsSnap.get("roleByUid") as? Map<String, String>).orEmpty().toMutableMap()
+                        if (active) {
+                            liveRoleByUid[targetUid] = role.name
+                            settingsRef.update(
+                                mapOf(
+                                    "authorizedUids" to FieldValue.arrayUnion(targetUid),
+                                    "roleByUid" to liveRoleByUid,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        } else {
+                            liveRoleByUid.remove(targetUid)
+                            settingsRef.update(
+                                mapOf(
+                                    "roleByUid" to liveRoleByUid,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                    }
+
+                    val newAccountStatus = if (active) AccountStatus.APPROVED.name else AccountStatus.INACTIVE.name
+                    val staffRef = db.collection("staff_profiles").document(targetUid)
+                    if (staffRef.get().await().exists()) {
+                        staffRef.update(
+                            mapOf(
+                                "role" to role.name,
+                                "designation" to designationRaw.trim().ifBlank { role.hindiLabel }.take(80),
+                                "accountStatus" to newAccountStatus,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                    val userRef = db.collection(com.example.auth.FirebaseAuthRoleService.COLLECTION_USERS).document(targetUid)
+                    val userSnap = userRef.get().await()
+                    if (userSnap.exists()) {
+                        val isCt = userSnap.getBoolean("isClassTeacher") == true
+                        val canMarkClass = if (!active) false else (role.isAdminOrPrincipal || (role == StaffRole.TEACHER && isCt))
+                        userRef.update(
+                            mapOf(
+                                "role" to role.name,
+                                "accountStatus" to newAccountStatus,
+                                "canMarkClassAttendance" to canMarkClass,
+                                "canMarkBusAttendance" to (active && (role.isAdminOrPrincipal || role.isTransportCrew)),
+                                "updatedByUid" to requireUserId(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                    val regRef = db.collection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS).document(targetUid)
+                    if (regRef.get().await().exists()) {
+                        regRef.update(
+                            mapOf(
+                                "role" to role.name,
+                                "accountStatus" to newAccountStatus,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+                if (normalizedEmail.isNotBlank()) {
+                    val matchedStaffRecs = db.collection(StaffManagementRepository.COLLECTION_STAFF_RECORDS)
+                        .whereEqualTo("ownerId", existing.ownerId)
+                        .whereEqualTo("email", normalizedEmail)
+                        .get().await()
+                    matchedStaffRecs.documents.forEach { doc ->
+                        doc.reference.update(
+                            mapOf(
+                                "role" to role.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
 
             Result.success(Unit)
         } catch (e: CancellationException) {

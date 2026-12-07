@@ -2,14 +2,24 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.AppNotificationType
 import com.example.data.model.AttendanceDelegation
+import com.example.data.model.ClassSectionSubjectBatchItem
 import com.example.data.model.ClassTeacherAssignment
+import com.example.data.model.NotificationExpiryPreset
 import com.example.data.model.SchoolDayOfWeek
+import com.example.data.model.TeacherArrangement
 import com.example.data.model.TeacherSubjectMapping
+import com.example.data.model.TimetableConfig
 import com.example.data.model.TimetableEntry
 import com.example.data.repository.AcademicManagementRepository
 import com.example.util.ClassAccessAndTimetableHelper
+import com.example.util.TimetableArrangementEngine
+import com.example.util.TimetableAutoGenerator
+import com.example.util.UnifiedTeacherRecord
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -85,6 +95,24 @@ class AcademicManagementViewModel(
             }
             .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val teacherArrangements: StateFlow<List<TeacherArrangement>> =
+        _workspaceOwnerId
+            .flatMapLatest { ownerId ->
+                repository.observeTeacherArrangements(currentUserId, ownerId)
+            }
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val timetableConfig: StateFlow<TimetableConfig> =
+        _workspaceOwnerId
+            .flatMapLatest { ownerId ->
+                repository.observeTimetableConfig(ownerId)
+            }
+            .catch { emit(TimetableConfig()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), TimetableConfig())
 
     fun assignClassTeacher(
         ownerId: String,
@@ -323,6 +351,8 @@ class AcademicManagementViewModel(
         subjectPairs: List<Pair<String, String>>,
         subjects: List<String>,
         periodsPerWeek: Int = 6,
+        notificationExpiry: NotificationExpiryPreset = NotificationExpiryPreset.INFINITE,
+        customExpiresAtMillis: Long? = null,
         onComplete: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         if (!isPrincipalOrAdmin) {
@@ -357,11 +387,243 @@ class AcademicManagementViewModel(
                 }.joinToString(" व ")
                 val msg = "$teacherName के लिए $parts सफलतापूर्वक सेव किया गया। (Assignments saved successfully.)"
                 _statusMessage.value = msg
+
+                val ctText = classTeacherPairs.joinToString(", ") { "${it.first}-${it.second}" }
+                val subText = subjects.joinToString(", ")
+                val notifType = if (ctSaved > 0 && subSaved == 0) {
+                    AppNotificationType.CLASS_TEACHER_ASSIGNED
+                } else {
+                    AppNotificationType.CLASS_SUBJECT_MAPPING_UPDATED
+                }
+                val notifTitle = if (ctSaved > 0 && subSaved == 0) {
+                    "कक्षा शिक्षक आवंटन अपडेट ($ctText)"
+                } else {
+                    "शिक्षक कक्षा-विषय आवंटन अपडेट"
+                }
+                val detailMsg = buildString {
+                    append("$teacherName ($teacherUserId) को नया आवंटन: ")
+                    if (ctText.isNotBlank()) append("कक्षा शिक्षक: $ctText. ")
+                    if (subText.isNotBlank()) {
+                        val clsList = subjectPairs.joinToString(", ") { "${it.first}-${it.second}" }
+                        append("विषय: $subText ($clsList).")
+                    }
+                }
+                repository.dispatchAcademicChangeNotification(
+                    ownerId = ownerId,
+                    targetAudience = if (teacherAuthUid.isNotBlank()) "USER" else "APPROVED_STAFF",
+                    targetUid = teacherAuthUid,
+                    type = notifType,
+                    title = notifTitle,
+                    message = detailMsg,
+                    targetName = teacherName,
+                    targetEmail = teacherEmail,
+                    expiryPreset = notificationExpiry,
+                    customExpiresAtMillis = customExpiresAtMillis
+                )
                 onComplete(true, msg)
             }.onFailure { err ->
                 val msg = err.localizedMessage ?: "शिक्षक आवंटन सेव करने में त्रुटि।"
                 _statusMessage.value = msg
                 onComplete(false, msg)
+            }
+        }
+    }
+
+    fun generateAndSaveTimetableFromMappings(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        preserveExisting: Boolean = true,
+        notificationExpiry: NotificationExpiryPreset = NotificationExpiryPreset.SEVEN_DAYS,
+        customExpiresAtMillis: Long? = null,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन समय सारिणी तैयार कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        val mappings = teacherSubjectMappings.value
+        if (mappings.isEmpty()) {
+            val msg = "पहले 'शिक्षक-कक्षा-विषय आवंटन सूची' में विषय आवंटित करें।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val plan = TimetableArrangementEngine.generateTimetableFromSubjectMappings(
+                mappings = mappings,
+                existingEntries = timetableEntries.value,
+                preserveExisting = preserveExisting
+            )
+            if (plan.generatedSlots.isEmpty()) {
+                _isBusy.value = false
+                val msg = "सभी आवंटित पीरियड पहले से समय सारिणी में निर्धारित हैं।"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+                return@launch
+            }
+            val saveRes = repository.saveTimetableBatchEntries(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                slots = plan.generatedSlots
+            )
+            _isBusy.value = false
+            saveRes.onSuccess { written ->
+                val unplacedCount = plan.unplacedMappings.sumOf { it.second }
+                val summaryMsg = buildString {
+                    append("समय सारिणी तैयार: $written नए पीरियड (${plan.classesCovered} कक्षाएँ, ${plan.teachersScheduled} शिक्षक) सेव किए गए।")
+                    if (unplacedCount > 0) append(" ($unplacedCount पीरियड स्लॉट अभाव से शेष।)")
+                }
+                _statusMessage.value = summaryMsg
+                repository.dispatchAcademicChangeNotification(
+                    ownerId = ownerId,
+                    targetAudience = "APPROVED_STAFF",
+                    targetUid = "",
+                    type = AppNotificationType.TIMETABLE_UPDATED,
+                    title = "नई समय सारिणी अपडेट (Timetable Updated)",
+                    message = "शिक्षक-कक्षा-विषय आवंटन सूची से $written पीरियड (${plan.classesCovered} कक्षाएँ) समय सारिणी में अपडेट किए गए हैं। कृपया अपनी समय सारिणी देखें।",
+                    expiryPreset = notificationExpiry,
+                    customExpiresAtMillis = customExpiresAtMillis
+                )
+                onComplete(true, summaryMsg)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "समय सारिणी तैयार करने में त्रुटि।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun saveDailyTeacherArrangement(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        dateIso: String,
+        dayOfWeek: SchoolDayOfWeek,
+        periodNumber: Int,
+        startTime: String,
+        endTime: String,
+        className: String,
+        section: String,
+        subjectName: String,
+        absentTeacher: UnifiedTeacherRecord,
+        substituteTeacher: UnifiedTeacherRecord,
+        reason: String,
+        allApprovedTeachers: List<UnifiedTeacherRecord>,
+        absentTeachersForDate: List<UnifiedTeacherRecord>,
+        notificationExpiry: NotificationExpiryPreset = NotificationExpiryPreset.TODAY,
+        customExpiresAtMillis: Long? = null,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन शिक्षक अरेंजमेंट कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        // Strict Free-Teacher Enforcement: verify substituteTeacher is genuinely FREE in this period & not absent
+        val freeCandidates = TimetableArrangementEngine.findFreeTeachersForSlot(
+            dateIso = dateIso,
+            dayOfWeek = dayOfWeek,
+            periodNumber = periodNumber,
+            allApprovedTeachers = allApprovedTeachers,
+            timetableEntries = timetableEntries.value,
+            arrangementsForDate = teacherArrangements.value,
+            absentTeachersForDate = absentTeachersForDate
+        )
+        val isVerifiedFree = freeCandidates.any { it.teacher.canonicalKey == substituteTeacher.canonicalKey }
+        if (!isVerifiedFree) {
+            val msg = "अरेंजमेंट अमान्य: ${substituteTeacher.fullName} पीरियड $periodNumber ($dateIso) में व्यस्त या अनुपस्थित हैं। केवल फ्री शिक्षक चुनें।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.saveTeacherArrangement(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                dateIso = dateIso,
+                dayOfWeek = dayOfWeek,
+                periodNumber = periodNumber,
+                startTime = startTime,
+                endTime = endTime,
+                className = className,
+                section = section,
+                subjectName = subjectName,
+                absentTeacherUserId = absentTeacher.displayTeacherId,
+                absentTeacherAuthUid = absentTeacher.authUid,
+                absentTeacherName = absentTeacher.fullName,
+                substituteTeacherUserId = substituteTeacher.displayTeacherId,
+                substituteTeacherAuthUid = substituteTeacher.authUid,
+                substituteTeacherName = substituteTeacher.fullName,
+                substituteTeacherEmail = substituteTeacher.normalizedEmail,
+                reason = reason
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                val msg = "अरेंजमेंट सेव: $dateIso पीरियड $periodNumber (कक्षा $className-$section, $subjectName) → ${substituteTeacher.fullName} (अनुपस्थित: ${absentTeacher.fullName})।"
+                _statusMessage.value = msg
+
+                val notifTitle = "अरेंजमेंट ड्यूटी: पीरियड $periodNumber — कक्षा $className-$section ($dateIso)"
+                val notifMsg = "${absentTeacher.fullName} के अनुपस्थित रहने पर दिनांक $dateIso (${dayOfWeek.hindiLabel}) पीरियड $periodNumber ($startTime-$endTime) कक्षा $className-$section ($subjectName) हेतु ${substituteTeacher.fullName} को अरेंजमेंट सौंपा गया है।" +
+                    if (reason.isNotBlank()) " कारण: $reason" else ""
+
+                if (substituteTeacher.authUid.isNotBlank()) {
+                    repository.dispatchAcademicChangeNotification(
+                        ownerId = ownerId,
+                        targetAudience = "USER",
+                        targetUid = substituteTeacher.authUid,
+                        type = AppNotificationType.TEACHER_ARRANGEMENT_ASSIGNED,
+                        title = notifTitle,
+                        message = notifMsg,
+                        targetName = substituteTeacher.fullName,
+                        targetEmail = substituteTeacher.normalizedEmail,
+                        expiryPreset = notificationExpiry,
+                        customExpiresAtMillis = customExpiresAtMillis
+                    )
+                }
+                repository.dispatchAcademicChangeNotification(
+                    ownerId = ownerId,
+                    targetAudience = "APPROVED_STAFF",
+                    targetUid = "",
+                    type = AppNotificationType.TEACHER_ARRANGEMENT_ASSIGNED,
+                    title = notifTitle,
+                    message = notifMsg,
+                    targetName = substituteTeacher.fullName,
+                    targetEmail = substituteTeacher.normalizedEmail,
+                    expiryPreset = notificationExpiry,
+                    customExpiresAtMillis = customExpiresAtMillis
+                )
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "अरेंजमेंट सेव करने में त्रुटि।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun deleteDailyTeacherArrangement(
+        isPrincipalOrAdmin: Boolean,
+        arrangement: TeacherArrangement
+    ) {
+        if (!isPrincipalOrAdmin) {
+            _statusMessage.value = "केवल प्राचार्य / एडमिन अरेंजमेंट हटा सकते हैं।"
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.deleteTeacherArrangement(arrangement.id)
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "${arrangement.dateIso} पीरियड ${arrangement.periodNumber} (कक्षा ${arrangement.classSectionKey}) का अरेंजमेंट हटाया गया।"
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "अरेंजमेंट हटाने में त्रुटि।"
             }
         }
     }
@@ -381,6 +643,8 @@ class AcademicManagementViewModel(
         teacherAuthUid: String,
         teacherName: String,
         roomNo: String,
+        allowReplaceSameSectionSlot: Boolean = true,
+        editingEntryId: String? = null,
         onComplete: (Boolean) -> Unit = {}
     ) {
         if (!isPrincipalOrAdmin) {
@@ -388,18 +652,27 @@ class AcademicManagementViewModel(
             onComplete(false)
             return
         }
-        // Prevent scheduling the same teacher in two classes during the same day & period
-        val conflict = ClassAccessAndTimetableHelper.findTeacherTimetableConflict(
-            entries = timetableEntries.value,
+        // Strict Allocation-Backed + Conflict + Workload Validation
+        val validation = com.example.util.TeacherAllocationEngine.validateSlotPlacement(
+            targetClassName = className,
+            targetSection = section,
             dayOfWeek = dayOfWeek,
             periodNumber = periodNumber,
+            subjectName = subjectName,
             teacherUserId = teacherUserId,
             teacherAuthUid = teacherAuthUid,
-            targetClassName = className,
-            targetSection = section
+            teacherName = teacherName,
+            existingEntries = timetableEntries.value,
+            mappings = teacherSubjectMappings.value,
+            config = timetableConfig.value,
+            allowReplaceSameSectionSlot = allowReplaceSameSectionSlot,
+            editingEntryId = editingEntryId
         )
-        if (conflict != null) {
-            _statusMessage.value = "समय टकराव (Conflict): $teacherName पहले से ${dayOfWeek.hindiLabel} पीरियड $periodNumber में कक्षा ${conflict.classSectionKey} (${conflict.subjectName}) पढ़ा रहे हैं।"
+        if (!validation.isValid) {
+            val suggestionSuffix = if (validation.suggestedFreeSlots.isNotEmpty()) {
+                " Free slots: ${validation.suggestedFreeSlots.joinToString(", ") { it.label }}."
+            } else ""
+            _statusMessage.value = validation.errorMessage + suggestionSuffix
             onComplete(false)
             return
         }
@@ -419,11 +692,15 @@ class AcademicManagementViewModel(
                 teacherUserId = teacherUserId,
                 teacherAuthUid = teacherAuthUid,
                 teacherName = teacherName,
-                roomNo = roomNo
+                roomNo = roomNo,
+                assignmentId = validation.matchedAssignmentId,
+                syncStatus = "VALID",
+                syncNote = ""
             )
             _isBusy.value = false
             res.onSuccess {
-                _statusMessage.value = "${dayOfWeek.hindiLabel} पीरियड $periodNumber (कक्षा $className-$section): $subjectName — $teacherName सेव किया गया।"
+                val warn = if (validation.warningMessage.isNotBlank()) " (${validation.warningMessage})" else ""
+                _statusMessage.value = "${dayOfWeek.hindiLabel} पीरियड $periodNumber (कक्षा $className-$section): $subjectName — $teacherName सेव किया गया।$warn"
                 onComplete(true)
             }.onFailure { err ->
                 _statusMessage.value = err.localizedMessage ?: "समय सारिणी स्लॉट सेव विफल।"
@@ -448,6 +725,319 @@ class AcademicManagementViewModel(
                 _statusMessage.value = "${entry.dayEnum.hindiLabel} पीरियड ${entry.periodNumber} स्लॉट खाली किया गया।"
             }.onFailure { err ->
                 _statusMessage.value = err.localizedMessage ?: "स्लॉट हटाने में त्रुटि।"
+            }
+        }
+    }
+
+    fun saveTimetableConfig(
+        ownerId: String,
+        isPrincipalOrAdmin: Boolean,
+        config: TimetableConfig,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / सुपर एडमिन समय-सारिणी कॉन्फ़िगरेशन बदल सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.saveTimetableConfig(ownerId, config)
+            _isBusy.value = false
+            res.onSuccess {
+                val msg = "समय-सारिणी कॉन्फ़िगरेशन सेव किया गया (${config.periodsPerDay} पीरियड/दिन, ${config.periodDurationMinutes} मिनट)।"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "कॉन्फ़िगरेशन सेव करने में त्रुटि।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun saveMultiSubjectBatchItems(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        teacher: UnifiedTeacherRecord,
+        items: List<ClassSectionSubjectBatchItem>,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन विषय आवंटन कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.saveMultiSubjectBatchItems(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                teacherUserId = teacher.displayTeacherId,
+                teacherAuthUid = teacher.authUid,
+                teacherName = teacher.fullName,
+                teacherEmail = teacher.normalizedEmail,
+                items = items
+            )
+            _isBusy.value = false
+            res.onSuccess { count ->
+                val msg = "${teacher.fullName} के लिए $count नए बहु-विषय आवंटन सुरक्षित रूप से सेव किए गए।"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "बहु-विषय आवंटन सेव करने में त्रुटि।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun reconcileTeacherAllocations(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        actorRole: com.example.data.model.StaffRole,
+        teacher: UnifiedTeacherRecord,
+        desiredItems: List<ClassSectionSubjectBatchItem>,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन शिक्षक आवंटन अपडेट कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        val existingForTeacher = teacherSubjectMappings.value.filter {
+            com.example.util.TeacherAllocationEngine.matchesMappingTeacher(it, teacher)
+        }
+        val plan = com.example.util.TeacherAllocationEngine.planReconciliation(
+            teacher = teacher,
+            existingMappingsForTeacher = existingForTeacher,
+            desiredItems = desiredItems,
+            allTimetableEntries = timetableEntries.value
+        )
+        if (!plan.hasChanges) {
+            val msg = "${teacher.fullName} के आवंटन में कोई बदलाव नहीं है।"
+            _statusMessage.value = msg
+            onComplete(true, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.reconcileTeacherAllocations(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                actorRole = actorRole,
+                teacherUserId = teacher.displayTeacherId,
+                teacherAuthUid = teacher.authUid,
+                teacherName = teacher.fullName,
+                teacherEmail = teacher.normalizedEmail,
+                staffRecordId = teacher.staffRecord?.id.orEmpty(),
+                plan = plan,
+                academicSession = timetableConfig.value.academicSession
+            )
+            _isBusy.value = false
+            res.onSuccess { (created, updated, flagged) ->
+                val msg = buildString {
+                    append("${teacher.fullName} आवंटन सेव: +$created नए, $updated अपडेट, -${plan.toRemove.size} हटाए गए।")
+                    if (flagged > 0) append(" ($flagged टाइमटेबल स्लॉट समीक्षा हेतु चिह्नित)")
+                }
+                _statusMessage.value = msg
+                repository.dispatchAcademicChangeNotification(
+                    ownerId = ownerId,
+                    targetAudience = if (teacher.authUid.isNotBlank()) "USER" else "APPROVED_STAFF",
+                    targetUid = teacher.authUid,
+                    type = AppNotificationType.CLASS_SUBJECT_MAPPING_UPDATED,
+                    title = "शिक्षक विषय-कक्षा आवंटन अपडेट",
+                    message = msg,
+                    targetName = teacher.fullName,
+                    targetEmail = teacher.normalizedEmail
+                )
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "शिक्षक आवंटन अपडेट विफल।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun generateConflictFreeTimetableWithConfig(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        config: TimetableConfig,
+        preserveExisting: Boolean,
+        targetClassName: String? = null,
+        targetSection: String? = null,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / सुपर एडमिन समय-सारिणी ऑटो-जेनरेट कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        val mappings = teacherSubjectMappings.value
+        if (mappings.isEmpty()) {
+            val msg = "पहले 'शिक्षक-कक्षा-विषय आवंटन' में विषय आवंटित करें।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            // 1. Save config first
+            repository.saveTimetableConfig(ownerId, config)
+            // 2. Run conflict-free scheduler off main thread (whole school or single class-section)
+            val result = withContext(Dispatchers.Default) {
+                TimetableAutoGenerator.generateConflictFreeTimetable(
+                    mappings = mappings,
+                    config = config,
+                    existingEntries = timetableEntries.value,
+                    preserveExisting = preserveExisting,
+                    targetClassName = targetClassName,
+                    targetSection = targetSection
+                )
+            }
+            if (result.generatedSlots.isEmpty()) {
+                _isBusy.value = false
+                val reason = result.unplacedReports.firstOrNull()?.reason
+                val msg = reason ?: "चयनित कक्षा/विद्यालय के लिए कोई नया पीरियड शेड्यूल नहीं हो सका। कृपया शिक्षक-विषय आवंटन जांचें।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+                return@launch
+            }
+            // 3. Persist generated slots (preserving other classes when single-class scope is used!)
+            val saveRes = repository.replaceTimetableWithGeneratedSlots(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                slots = result.generatedSlots,
+                existingEntries = timetableEntries.value,
+                preserveExisting = preserveExisting,
+                targetClassName = targetClassName,
+                targetSection = targetSection
+            )
+            _isBusy.value = false
+            saveRes.onSuccess { written ->
+                val unplaced = result.unplacedRequests.sumOf { it.second }
+                val scopeLabel = if (!targetClassName.isNullOrBlank()) {
+                    "कक्षा ${targetClassName.trim()}-${targetSection?.trim()?.ifBlank { "A" } ?: "All"}"
+                } else {
+                    "संपूर्ण विद्यालय (${result.classesCovered} कक्षाएँ)"
+                }
+                val msg = buildString {
+                    append("टकराव-मुक्त समय-सारिणी ($scopeLabel): $written पीरियड (${result.teachersScheduled} शिक्षक, ${result.conflicts.size} टकराव)।")
+                    if (unplaced > 0) {
+                        val firstReason = result.unplacedReports.firstOrNull()?.reason.orEmpty()
+                        append(" $unplaced शेष: $firstReason")
+                    }
+                }
+                _statusMessage.value = msg
+                repository.dispatchAcademicChangeNotification(
+                    ownerId = ownerId,
+                    targetAudience = "APPROVED_STAFF",
+                    targetUid = "",
+                    type = AppNotificationType.TIMETABLE_UPDATED,
+                    title = "नई समय-सारिणी प्रकाशित (Timetable Updated)",
+                    message = msg
+                )
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "समय-सारिणी सेव करने में त्रुटि।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun swapOrMoveTimetablePeriod(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        sourceEntry: TimetableEntry,
+        targetDay: SchoolDayOfWeek,
+        targetPeriod: Int,
+        config: TimetableConfig,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन पीरियड बदल सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        val validation = TimetableAutoGenerator.validateSwapOrMovePeriod(
+            allEntries = timetableEntries.value,
+            sourceEntry = sourceEntry,
+            targetDay = targetDay,
+            targetPeriod = targetPeriod,
+            mappings = teacherSubjectMappings.value,
+            config = config
+        )
+        validation.onFailure { err ->
+            val msg = "Swap टकराव (Blocked): ${err.localizedMessage}"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        val (movedSource, swappedTarget) = validation.getOrThrow()
+        viewModelScope.launch {
+            _isBusy.value = true
+            // If moving to an empty slot, delete original slot first
+            if (swappedTarget == null && sourceEntry.id.isNotBlank()) {
+                repository.deleteTimetableEntry(sourceEntry.id)
+            }
+            val r1 = repository.saveTimetableEntry(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                className = movedSource.className,
+                section = movedSource.section,
+                dayOfWeek = movedSource.dayEnum,
+                periodNumber = movedSource.periodNumber,
+                startTime = movedSource.startTime,
+                endTime = movedSource.endTime,
+                subjectName = movedSource.subjectName,
+                teacherUserId = movedSource.teacherUserId,
+                teacherAuthUid = movedSource.teacherAuthUid,
+                teacherName = movedSource.teacherName,
+                roomNo = movedSource.roomNo
+            )
+            val r2 = if (swappedTarget != null) {
+                repository.saveTimetableEntry(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    className = swappedTarget.className,
+                    section = swappedTarget.section,
+                    dayOfWeek = swappedTarget.dayEnum,
+                    periodNumber = swappedTarget.periodNumber,
+                    startTime = swappedTarget.startTime,
+                    endTime = swappedTarget.endTime,
+                    subjectName = swappedTarget.subjectName,
+                    teacherUserId = swappedTarget.teacherUserId,
+                    teacherAuthUid = swappedTarget.teacherAuthUid,
+                    teacherName = swappedTarget.teacherName,
+                    roomNo = swappedTarget.roomNo
+                )
+            } else {
+                Result.success(Unit)
+            }
+            _isBusy.value = false
+            if (r1.isSuccess && r2.isSuccess) {
+                val msg = if (swappedTarget != null) {
+                    "पीरियड Swap सफल: ${movedSource.subjectName} ↔ ${swappedTarget.subjectName} (0 टकराव)।"
+                } else {
+                    "पीरियड Move सफल: ${movedSource.subjectName} → ${targetDay.hindiLabel} P$targetPeriod।"
+                }
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            } else {
+                val msg = (r1.exceptionOrNull() ?: r2.exceptionOrNull())?.localizedMessage ?: "पीरियड Swap विफल।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
             }
         }
     }

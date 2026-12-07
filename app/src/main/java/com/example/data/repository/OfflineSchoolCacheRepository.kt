@@ -19,6 +19,7 @@ import com.example.data.model.RegisteredUser
 import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRecord
 import com.example.data.model.Student
+import com.example.data.model.TeacherRegistration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -315,5 +316,9 @@ class OfflineSchoolCacheRepository(
 
     suspend fun syncRegisteredUsersFromCloud(users: List<RegisteredUser>) {
         userLocalRepository?.syncRegisteredUsersFromCloud(users)
+    }
+
+    suspend fun getCachedApprovedRegistration(authUid: String): TeacherRegistration? {
+        return userLocalRepository?.getCachedApprovedRegistration(authUid)
     }
 }

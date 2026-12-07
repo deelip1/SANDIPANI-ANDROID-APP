@@ -88,7 +88,8 @@ fun BatchImportScreen(
     existingClassSectionsMap: Map<String, List<String>> = emptyMap(),
     lastVerificationReport: StudentVerificationReport? = null,
     onReconcileStudents: (List<Student>, String) -> Unit = { _, _ -> },
-    onRestoreBackup: (String) -> Unit = {}
+    onRestoreBackup: (String) -> Unit = {},
+    onSyncBundledMasterStudents: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -169,7 +170,8 @@ fun BatchImportScreen(
                 existingStudents = existingStudents,
                 importedStudents = selectedStudentsToImport,
                 existingClassSectionsMap = existingClassSectionsMap,
-                sourceFileName = rawSpreadsheet?.fileName.orEmpty()
+                sourceFileName = rawSpreadsheet?.fileName.orEmpty(),
+                authoritativeMaster = true
             )
         }
     }
@@ -215,9 +217,32 @@ fun BatchImportScreen(
                     }
                 }
                 writeResult.onSuccess {
-                    onShowMessage("सैंपल CSV टेम्पलेट सफलतापूर्वक सेव किया गया।")
+                    onShowMessage("सैंपल CSV टेम्पलेट (सभी 27 फ़ील्ड सहित) सफलतापूर्वक सेव किया गया।")
                 }.onFailure { err ->
                     onShowMessage(err.localizedMessage ?: "टेम्पलेट सेव करने में त्रुटि हुई।")
+                }
+            }
+        }
+    }
+
+    val saveExcelTemplateLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val writeResult = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val xlsxBytes = StudentImportHelper.generateSampleTemplateXlsx()
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(xlsxBytes)
+                            out.flush()
+                        } ?: error("फ़ाइल सेव करने के लिए आउटपुट स्ट्रीम नहीं खुली।")
+                    }
+                }
+                writeResult.onSuccess {
+                    onShowMessage("सैंपल Excel (.xlsx) टेम्पलेट (सभी 27 फ़ील्ड सहित) सफलतापूर्वक सेव किया गया।")
+                }.onFailure { err ->
+                    onShowMessage(err.localizedMessage ?: "Excel टेम्पलेट सेव करने में त्रुटि हुई।")
                 }
             }
         }
@@ -359,6 +384,71 @@ fun BatchImportScreen(
                 }
             }
 
+            if (permissions.actingAsPrincipal && onSyncBundledMasterStudents != null) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Verified,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "आधिकारिक मास्टर छात्र सूची सिंक (2,399 विद्यार्थी)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = "सत्यापित मास्टर CSV (LKG से कक्षा 12 • सेक्शन A–F • 1,168 बालक, 1,231 बालिका) से सभी छात्रों का लिंग, सेक्शन, जन्मतिथि, श्रेणी, रक्त समूह, माता-पिता, पता, समग्र व UDISE अपडेट करें और छूटे हुए नए छात्र जोड़ें।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Button(
+                                onClick = onSyncBundledMasterStudents,
+                                enabled = !isBusy && !isParsingFile,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("sync_bundled_master_students_button")
+                            ) {
+                                if (isBusy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("सिंक जारी है...")
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Verified,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("2,399 सत्यापित विद्यार्थी अपडेट व सिंक करें")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 ImportFileUploadCard(
                     rawSpreadsheet = rawSpreadsheet,
@@ -378,6 +468,9 @@ fun BatchImportScreen(
                     },
                     onDownloadTemplate = {
                         saveTemplateLauncher.launch("sandipani_students_template.csv")
+                    },
+                    onDownloadExcelTemplate = {
+                        saveExcelTemplateLauncher.launch("sandipani_students_template.xlsx")
                     }
                 )
             }
@@ -566,12 +659,12 @@ private fun ImportGuideCard() {
                 )
             }
             Text(
-                text = "1. ऊपर से अपनी .csv या .xlsx (Excel) फ़ाइल चुनें, या शुरुआत के लिए सैंपल CSV टेम्पलेट सेव करें।",
+                text = "1. ऊपर से अपनी .csv या .xlsx (Excel) फ़ाइल चुनें, या शुरुआत के लिए सभी 27 फ़ील्ड वाला सैंपल CSV / Excel (.xlsx) टेम्पलेट सेव करें।",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "2. ऐप आपके हिंदी/अंग्रेज़ी कॉलम हेडर (नाम, रोल नंबर, कक्षा, सेक्शन, पिता, माता, मोबाइल, आधार, समग्र, APAAR, PEN, UDISE आदि) को स्वतः मैप कर देगा।",
+                text = "2. ऐप आपके हिंदी/अंग्रेज़ी कॉलम हेडर — नाम, रोल नं, स्कॉलर नं, कक्षा, सेक्शन, लिंग (Gender), जन्म तिथि (DOB), वर्ग (Category), ब्लड ग्रुप, पिता, माता, मोबाइल, वैकल्पिक मोबाइल, ईमेल, गाँव, पता, परिवहन माध्यम (Transport Mode), बस रूट, आधार, समग्र, APAAR, PEN, पूर्व विद्यालय, UDISE व Education Portal 3.0 — को स्वतः मैप कर देगा।",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -581,7 +674,7 @@ private fun ImportGuideCard() {
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Text(
-                text = "4. प्रीव्यू की जांच के बाद 'Firestore में इम्पोर्ट करें' दबाएं — सभी रिकॉर्ड सुरक्षित रूप से क्लाउड डेटाबेस में जुड़ जाएंगे।",
+                text = "4. प्रीव्यू की जांच के बाद 'डेटाबेस में जोड़ें / मिलान व सुधार लागू करें' दबाएं — सभी रिकॉर्ड सुरक्षित रूप से क्लाउड डेटाबेस में जुड़ जाएंगे।",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -30,6 +30,7 @@ import com.example.data.model.Student
 import com.example.data.model.TeacherPermissionGrant
 import com.example.data.model.TransportAttendanceRecord
 import com.example.util.AdvancedAttendanceAndPermissionHelper
+import com.example.util.AttendanceNotificationFormatter
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -246,17 +247,37 @@ class AdvancedAttendanceRepository(
             )
         }
 
-        // Ensure teacher UID & lowercase email are registered on school_settings/{ownerId} so isApprovedSchoolMember succeeds
+        // Ensure teacher UID & lowercase email + TEACHER role are registered on school_settings/{ownerId}
         runCatching {
             val settingsRef = db.collection("school_settings").document(grant.ownerId.trim())
             val settingsSnap = settingsRef.get().await()
             if (settingsSnap.exists()) {
+                val adminRoles = setOf("SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL")
+                val cleanTeacherUid = grant.teacherUid.trim()
                 val settingsUpdate = mutableMapOf<String, Any>(
-                    "authorizedUids" to FieldValue.arrayUnion(grant.teacherUid.trim()),
+                    "authorizedUids" to FieldValue.arrayUnion(cleanTeacherUid),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                @Suppress("UNCHECKED_CAST")
+                val roleByUid = ((settingsSnap.get("roleByUid") as? Map<String, Any?>) ?: emptyMap())
+                    .mapNotNull { (k, v) -> (v as? String)?.let { k to it } }
+                    .toMap()
+                    .toMutableMap()
+                if (cleanTeacherUid.isNotBlank() && roleByUid[cleanTeacherUid] !in adminRoles) {
+                    roleByUid[cleanTeacherUid] = StaffRole.TEACHER.name
+                    settingsUpdate["roleByUid"] = roleByUid
+                }
                 if (cleanEmail.isNotBlank() && cleanEmail.contains("@")) {
                     settingsUpdate["authorizedEmails"] = FieldValue.arrayUnion(cleanEmail)
+                    @Suppress("UNCHECKED_CAST")
+                    val roleByEmail = ((settingsSnap.get("roleByEmail") as? Map<String, Any?>) ?: emptyMap())
+                        .mapNotNull { (k, v) -> (v as? String)?.let { k to it } }
+                        .toMap()
+                        .toMutableMap()
+                    if (roleByEmail[cleanEmail] !in adminRoles) {
+                        roleByEmail[cleanEmail] = StaffRole.TEACHER.name
+                        settingsUpdate["roleByEmail"] = roleByEmail
+                    }
                 }
                 settingsRef.update(settingsUpdate).await()
             }
@@ -356,6 +377,8 @@ class AdvancedAttendanceRepository(
                 "markedByUid" to uid,
                 "markedByName" to marker,
                 "markedByRole" to safeRole.name,
+                "markedBy" to uid,
+                "role" to safeRole.toAttendanceSourceRole(),
                 "lockStatus" to targetLock.name,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -380,6 +403,8 @@ class AdvancedAttendanceRepository(
                 "markedByUid" to uid,
                 "markedByName" to marker,
                 "markedByRole" to safeRole.name,
+                "markedBy" to uid,
+                "role" to safeRole.toAttendanceSourceRole(),
                 "lockStatus" to targetLock.name,
                 "lockedByUid" to if (lockImmediately) uid else "",
                 "lockedByName" to if (lockImmediately) marker else "",
@@ -402,6 +427,33 @@ class AdvancedAttendanceRepository(
                 details = "Class attendance locked: P=${counts.presentCount}, A=${counts.absentCount}, L=${counts.leaveCount}"
             )
         }
+
+        // Notify BOTH Admin/Principal and the assigned Class Teacher with exact Date & Time
+        val classAlert = AttendanceNotificationFormatter.buildClassAttendanceAlert(
+            dateIso = dateIso.trim(),
+            className = className.trim(),
+            section = section.trim(),
+            markedByName = marker,
+            markedByRole = markedByRole,
+            totalStudents = counts.totalStudents,
+            presentCount = counts.presentCount,
+            absentCount = counts.absentCount,
+            leaveCount = counts.leaveCount,
+            isLocked = lockImmediately,
+            nowMillis = nowMillis
+        )
+        AttendanceNotificationDispatcher.dispatchToAdminAndClassTeachers(
+            db = db,
+            ownerId = cleanOwner,
+            actorUid = uid,
+            actorName = marker,
+            alert = classAlert,
+            statusTag = targetLock.name,
+            idPrefix = "cls_${className}_${section}_$dateIso",
+            affectedClasses = setOf(className.trim() to section.trim()),
+            broadcastToApprovedStaff = false,
+            nowMillis = nowMillis
+        )
     }
 
     suspend fun adminModifyLockedClassAttendance(
@@ -545,6 +597,8 @@ class AdvancedAttendanceRepository(
                 "markedByUid" to uid,
                 "markedByName" to marker,
                 "markedByRole" to markedByRole.name,
+                "markedBy" to uid,
+                "role" to StaffRole.ATTENDANCE_SOURCE_BUS_STAFF,
                 "lockStatus" to targetLock.name,
                 "gpsLat" to gpsLat,
                 "gpsLng" to gpsLng,
@@ -576,6 +630,8 @@ class AdvancedAttendanceRepository(
                 "markedByUid" to uid,
                 "markedByName" to marker,
                 "markedByRole" to markedByRole.name,
+                "markedBy" to uid,
+                "role" to StaffRole.ATTENDANCE_SOURCE_BUS_STAFF,
                 "lockStatus" to targetLock.name,
                 "lockedByUid" to if (lockImmediately) uid else "",
                 "lockedByName" to if (lockImmediately) marker else "",
@@ -588,45 +644,45 @@ class AdvancedAttendanceRepository(
             docRef.set(createPayload).await()
         }
 
+        // 1) Always notify BOTH Admin/Principal AND affected Class Teacher(s) with exact Arrival/Departure Date & Time
+        val affectedClasses = routeStudents
+            .filter { it.id in entries && it.className.isNotBlank() }
+            .map { it.className.trim() to it.section.trim() }
+            .toSet()
+        val affectedClassesSummary = affectedClasses
+            .map { (c, s) -> if (s.isNotBlank()) "$c-$s" else c }
+            .sorted()
+            .joinToString(", ")
+
+        val busAlert = AttendanceNotificationFormatter.buildBusAttendanceAlert(
+            dateIso = dateIso,
+            tripType = tripType,
+            routeNo = route.routeNo,
+            busNumber = route.busNumber,
+            markedByName = marker,
+            markedByRole = markedByRole,
+            totalStudents = total,
+            pickedUpOrDroppedCount = boarded + arrivedDropped,
+            absentCount = absent,
+            parentPickupCount = parentPickup,
+            nowMillis = nowMillis,
+            affectedClassesSummary = affectedClassesSummary
+        )
+        AttendanceNotificationDispatcher.dispatchToAdminAndClassTeachers(
+            db = db,
+            ownerId = cleanOwner,
+            actorUid = uid,
+            actorName = marker,
+            alert = busAlert,
+            statusTag = targetLock.name,
+            idPrefix = "bus_${eventCode}_${safeRouteId}_$dateIso",
+            affectedClasses = affectedClasses,
+            broadcastToApprovedStaff = true,
+            nowMillis = nowMillis
+        )
+
         var loggedNotifications = 0
         if (lockImmediately) {
-            // 1) Broadcast persistent notification to Principal, Admin, Vice Principal & Approved Teachers
-            val notifType = if (tripType == BusTripType.MORNING_PICKUP) {
-                AppNotificationType.BUS_ATTENDANCE_ARRIVAL
-            } else {
-                AppNotificationType.BUS_ATTENDANCE_DEPARTURE
-            }
-            val notifId = sanitizeId("bus_${eventCode}_${safeRouteId}_${dateIso}_${nowMillis}")
-            val notifTitle = "Bus $eventCode Attendance Locked — ${route.busNumber} (${route.routeNo})"
-            val notifBody = "Bus: ${route.busNumber} | Route: ${route.routeNo} | Event: $eventCode | " +
-                "Date: $dateIso | Marked By: $marker (${markedByRole.englishLabel}) | " +
-                "Total: $total | Boarded: ${boarded + arrivedDropped} | Absent: $absent" +
-                if (parentPickup > 0) " | Parent Pickup: $parentPickup" else ""
-
-            val notifPayload = hashMapOf<String, Any>(
-                "ownerId" to cleanOwner,
-                "targetAudience" to "APPROVED_STAFF",
-                "targetUid" to "",
-                "type" to notifType.name,
-                "title" to notifTitle.take(160),
-                "message" to notifBody.take(1200),
-                "applicantUid" to uid,
-                "applicantName" to marker.take(120),
-                "applicantEmail" to "",
-                "applicantMobile" to "",
-                "applicantDesignation" to markedByRole.englishLabel.take(80),
-                "applicantSubject" to "${route.busNumber} (${route.routeNo})".take(80),
-                "registrationStatus" to AttendanceLockStatus.LOCKED.name,
-                "actorUid" to uid,
-                "actorName" to marker.take(120),
-                "readByUids" to emptyList<String>(),
-                "isRead" to false,
-                "createdAtMillis" to nowMillis,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            runCatching { notificationsCol.document(notifId).set(notifPayload).await() }
-
             // 2) Queue idempotent parent SMS / WhatsApp delivery logs (NEVER falsely mark as SENT if gateway unconfigured!)
             val studentById = routeStudents.associateBy { it.id }
             val channelsToLog = buildList {

@@ -86,6 +86,7 @@ private val STAFF_FORM_ROLES = listOf(
     StaffRole.VICE_PRINCIPAL,
     StaffRole.ADMIN,
     StaffRole.COMPUTER_OPERATOR,
+    StaffRole.BUS_STAFF,
     StaffRole.BUS_INCHARGE,
     StaffRole.DRIVER,
     StaffRole.CONDUCTOR,

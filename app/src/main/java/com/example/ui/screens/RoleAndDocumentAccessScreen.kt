@@ -100,6 +100,7 @@ private val PRIMARY_ROLE_CHOICES = listOf(
     StaffRole.STUDENT,
     StaffRole.TEACHER,
     StaffRole.PRINCIPAL,
+    StaffRole.BUS_STAFF,
     StaffRole.DRIVER,
     StaffRole.CONDUCTOR,
     StaffRole.STAFF,
@@ -111,6 +112,7 @@ private val INLINE_ROLE_SWITCH_CHOICES = listOf(
     StaffRole.STUDENT,
     StaffRole.TEACHER,
     StaffRole.PRINCIPAL,
+    StaffRole.BUS_STAFF,
     StaffRole.DRIVER,
     StaffRole.CONDUCTOR,
     StaffRole.STAFF,
@@ -194,12 +196,13 @@ fun RoleAndDocumentAccessScreen(
                         StaffRole.TEACHER -> 4
                         StaffRole.COMPUTER_OPERATOR -> 5
                         StaffRole.REPORT_VIEWER -> 6
-                        StaffRole.BUS_INCHARGE -> 7
-                        StaffRole.DRIVER -> 8
-                        StaffRole.CONDUCTOR -> 9
-                        StaffRole.STAFF -> 10
-                        StaffRole.STUDENT -> 11
-                        StaffRole.PARENT -> 12
+                        StaffRole.BUS_STAFF -> 7
+                        StaffRole.BUS_INCHARGE -> 8
+                        StaffRole.DRIVER -> 9
+                        StaffRole.CONDUCTOR -> 10
+                        StaffRole.STAFF -> 11
+                        StaffRole.STUDENT -> 12
+                        StaffRole.PARENT -> 13
                     }
                 }
                 .thenBy { it.displayName.lowercase() }
@@ -734,7 +737,7 @@ private fun ManagedUserRoleCard(
         StaffRole.TEACHER -> EmeraldPresentContainer to EmeraldPresent
         StaffRole.COMPUTER_OPERATOR, StaffRole.REPORT_VIEWER ->
             MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary
-        StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR ->
+        StaffRole.BUS_STAFF, StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR ->
             MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.tertiary
         StaffRole.STAFF -> SaffronContainer to SaffronGold
         StaffRole.STUDENT, StaffRole.PARENT -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary

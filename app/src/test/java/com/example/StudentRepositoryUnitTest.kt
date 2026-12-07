@@ -16,6 +16,7 @@ import com.example.data.model.SchoolSettings
 import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
+import com.example.data.model.StudentCategory
 import com.example.data.model.StudentGender
 import com.example.data.model.TransportMode
 import com.example.data.model.UdiseStatus
@@ -31,6 +32,7 @@ import com.example.util.BirthdayHelper
 import com.example.util.CommunicationAndLocationHelper
 import com.example.util.StudentImportField
 import com.example.util.StudentImportHelper
+import com.example.util.StudentReconciliationEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -547,13 +549,17 @@ class StudentRepositoryUnitTest {
     }
 
     @Test
-    fun `generateSampleTemplateCsv round-trips cleanly into valid Student records`() {
+    fun `generateSampleTemplateCsv round-trips cleanly into valid Student records with all 27 fields including Gender`() {
         val csv = StudentImportHelper.generateSampleTemplateCsv()
         val raw = StudentImportHelper.readSpreadsheetFromStream(
             fileName = "template.csv",
             isExcel = false,
             inputStream = ByteArrayInputStream(csv.toByteArray(Charsets.UTF_8))
         ).getOrThrow()
+
+        // Every single StudentImportField (all 27) must be present and auto-mapped
+        assertEquals(StudentImportField.entries.size, raw.headers.size)
+        assertEquals(StudentImportField.entries.toSet(), raw.autoMapping.values.toSet())
 
         val parsed = StudentImportHelper.buildStudentsWithMapping(
             fileName = raw.fileName,
@@ -563,8 +569,106 @@ class StudentRepositoryUnitTest {
 
         assertEquals(2, parsed.validStudents.size)
         assertEquals(0, parsed.skippedRowsCount)
-        assertEquals("आरव शर्मा", parsed.validStudents[0].name)
-        assertEquals("प्रिया वर्मा", parsed.validStudents[1].name)
+
+        val boy = parsed.validStudents[0]
+        assertEquals("आरव शर्मा", boy.name)
+        assertEquals(StudentGender.MALE.name, boy.gender)
+        assertEquals("15/08/2013", boy.dateOfBirth)
+        assertEquals(StudentCategory.GEN.name, boy.category)
+        assertEquals("O+", boy.bloodGroup)
+        assertEquals("9876543211", boy.alternateMobile)
+        assertEquals(TransportMode.SCHOOL_BUS.name, boy.transportMode)
+
+        val girl = parsed.validStudents[1]
+        assertEquals("प्रिया वर्मा", girl.name)
+        assertEquals(StudentGender.FEMALE.name, girl.gender)
+        assertEquals("22/11/2013", girl.dateOfBirth)
+        assertEquals(StudentCategory.OBC.name, girl.category)
+        assertEquals("B+", girl.bloodGroup)
+        assertEquals("9988776656", girl.alternateMobile)
+        assertEquals(TransportMode.SELF.name, girl.transportMode)
+        assertEquals("665544332211", girl.apaarId)
+    }
+
+    @Test
+    fun `generateSampleTemplateXlsx round-trips cleanly with all 27 fields and Gender`() {
+        val xlsxBytes = StudentImportHelper.generateSampleTemplateXlsx()
+        val raw = StudentImportHelper.readSpreadsheetFromStream(
+            fileName = "sandipani_students_template.xlsx",
+            isExcel = true,
+            inputStream = ByteArrayInputStream(xlsxBytes)
+        ).getOrThrow()
+
+        assertEquals(StudentImportField.entries.size, raw.headers.size)
+        assertEquals(StudentImportField.entries.toSet(), raw.autoMapping.values.toSet())
+
+        val parsed = StudentImportHelper.buildStudentsWithMapping(
+            fileName = raw.fileName,
+            dataRows = raw.dataRows,
+            columnMapping = raw.autoMapping
+        )
+        assertEquals(2, parsed.validStudents.size)
+        assertEquals(StudentGender.MALE.name, parsed.validStudents[0].gender)
+        assertEquals(StudentGender.FEMALE.name, parsed.validStudents[1].gender)
+        assertEquals(StudentCategory.OBC.name, parsed.validStudents[1].category)
+        assertEquals(TransportMode.SELF.name, parsed.validStudents[1].transportMode)
+    }
+
+    @Test
+    fun `StudentImportHelper parses Hindi and English Gender, Category, Excel serial DOB, and reconciles transportMode`() {
+        val csv = """
+            Student Name,Sex,D.O.B,जाति,BG,WhatsApp,परिवहन,UDISE,Portal
+            अंजलि पाटीदार,बालिका,41501,अन्य पिछड़ा,b +,9826000011,स्वयं,पूर्ण,मैप्ड
+            रोहन मालवीय,M,05/03/2014,अनुसूचित जाति,O-,9826000022,पैदल,इम्पोर्टेड,टीसी
+            सोनू यादव,अन्य,10/10/2012,ST,AB+,,प्राइवेट वैन,अपूर्ण,अनमॅप्ड
+        """.trimIndent()
+
+        val raw = StudentImportHelper.readSpreadsheetFromStream(
+            fileName = "hindi_variants.csv",
+            isExcel = false,
+            inputStream = ByteArrayInputStream(csv.toByteArray(Charsets.UTF_8))
+        ).getOrThrow()
+
+        val parsed = StudentImportHelper.buildStudentsWithMapping(
+            fileName = raw.fileName,
+            dataRows = raw.dataRows,
+            columnMapping = raw.autoMapping
+        )
+        assertEquals(3, parsed.validStudents.size)
+
+        val s1 = parsed.validStudents[0]
+        assertEquals(StudentGender.FEMALE.name, s1.gender)
+        assertEquals("15/08/2013", s1.dateOfBirth)
+        assertEquals(StudentCategory.OBC.name, s1.category)
+        assertEquals("B+", s1.bloodGroup)
+        assertEquals("9826000011", s1.alternateMobile)
+        assertEquals(TransportMode.SELF.name, s1.transportMode)
+        assertEquals(UdiseStatus.COMPLETED.name, s1.udiseStatus)
+        assertEquals(EduPortalStatus.MAPPED.name, s1.eduPortalStatus)
+
+        val s2 = parsed.validStudents[1]
+        assertEquals(StudentGender.MALE.name, s2.gender)
+        assertEquals(StudentCategory.SC.name, s2.category)
+        assertEquals(TransportMode.WALKING.name, s2.transportMode)
+        assertEquals(UdiseStatus.IMPORTED.name, s2.udiseStatus)
+        assertEquals(EduPortalStatus.TC.name, s2.eduPortalStatus)
+
+        val s3 = parsed.validStudents[2]
+        assertEquals(StudentGender.OTHER.name, s3.gender)
+        assertEquals(StudentCategory.ST.name, s3.category)
+        assertEquals(TransportMode.PRIVATE_VAN.name, s3.transportMode)
+
+        // Reconciliation should update gender, category, dob, bloodGroup, alternateMobile, and transportMode
+        val existing = Student(id = "doc_1", name = "अंजलि पाटीदार", gender = StudentGender.MALE.name, transportMode = TransportMode.SCHOOL_BUS.name)
+        val (merged, changedFields) = StudentReconciliationEngine.mergePreservingValidFields(existing, s1)
+        assertEquals(StudentGender.FEMALE.name, merged.gender)
+        assertEquals(StudentCategory.OBC.name, merged.category)
+        assertEquals("15/08/2013", merged.dateOfBirth)
+        assertEquals("B+", merged.bloodGroup)
+        assertEquals("9826000011", merged.alternateMobile)
+        assertEquals(TransportMode.SELF.name, merged.transportMode)
+        assertTrue("gender" in changedFields)
+        assertTrue("transportMode" in changedFields)
     }
 
     @Test

@@ -1,0 +1,783 @@
+package com.example.util
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import com.example.R
+
+/**
+ * High-resolution (960 x 720) Android Canvas UI Screenshot Renderer for EVERY module in the
+ * Sandipani Vidyalaya Smart School App.
+ *
+ * Ensures every single module slide in BOTH PowerPoint (.pptx), A4 Landscape PDF (.pdf),
+ * and the In-App Presentation Studio displays an authentic, crisp, bilingual UI screenshot
+ * matching the live Jetpack Compose screens and official SVBP Sandipani branding.
+ */
+object AppPresentationScreenshotRenderer {
+
+    private const val WIDTH = 960
+    private const val HEIGHT = 720
+
+    const val KEY_MODULES_OVERVIEW = "MODULES_OVERVIEW"
+    const val KEY_LOW_ATTENDANCE = "LOW_ATTENDANCE"
+    const val KEY_ENROLLMENT_REPORTS = "ENROLLMENT_REPORTS"
+    const val KEY_TEACHER_ALLOCATION_TIMETABLE = "TEACHER_ALLOCATION_TIMETABLE"
+    const val KEY_PRATIBHA_PARV = "PRATIBHA_PARV"
+    const val KEY_AI_PAPER_SCANNER = "AI_PAPER_SCANNER"
+    const val KEY_COMPETENCY_HPC = "COMPETENCY_HPC"
+    const val KEY_FLN_MODULE = "FLN_MODULE"
+    const val KEY_LESSON_PLAN_AI = "LESSON_PLAN_AI"
+    const val KEY_STAFF_ID_CARDS = "STAFF_ID_CARDS"
+    const val KEY_BIRTHDAY_STUDIO = "BIRTHDAY_STUDIO"
+    const val KEY_ACADEMIC_AI_CHAT = "ACADEMIC_AI_CHAT"
+    const val KEY_REPORTS_CENTER = "REPORTS_CENTER"
+    const val KEY_RBAC_SECURITY = "RBAC_SECURITY"
+
+    fun renderModuleScreenshot(
+        context: Context,
+        templateKey: String,
+        accentHex: String
+    ): Bitmap {
+        val bmp = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val accent = parseHex(accentHex, Color.rgb(30, 58, 138))
+
+        // Clean slate background + phone/tablet app chrome frame
+        c.drawColor(Color.rgb(238, 242, 249))
+
+        val frame = RectF(22f, 18f, WIDTH - 22f, HEIGHT - 18f)
+        val whitePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(203, 213, 225)
+            style = Paint.Style.STROKE
+            strokeWidth = 3f
+        }
+        c.drawRoundRect(frame, 24f, 24f, whitePaint)
+        c.drawRoundRect(frame, 24f, 24f, borderPaint)
+
+        // Status bar + App Top Bar
+        val topBar = RectF(frame.left, frame.top, frame.right, frame.top + 92f)
+        val topPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent }
+        c.drawRoundRect(topBar, 24f, 24f, topPaint)
+        c.drawRect(frame.left, frame.top + 56f, frame.right, frame.top + 92f, topPaint)
+
+        // Small official school emblem on top-left of app bar
+        val logo = runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.img_school_logo)
+        }.getOrNull()
+        if (logo != null) {
+            val logoBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+            c.drawRoundRect(RectF(frame.left + 18f, frame.top + 16f, frame.left + 76f, frame.top + 74f), 12f, 12f, logoBg)
+            c.drawBitmap(
+                logo,
+                Rect(0, 0, logo.width, logo.height),
+                RectF(frame.left + 22f, frame.top + 20f, frame.left + 72f, frame.top + 70f),
+                Paint(Paint.FILTER_BITMAP_FLAG)
+            )
+            if (!logo.isRecycled) logo.recycle()
+        }
+
+        val barTitle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 26f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val barSub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(226, 232, 240)
+            textSize = 16f
+        }
+
+        val headerTitle = when (templateKey) {
+            KEY_MODULES_OVERVIEW -> "सांदीपनि स्मार्ट स्कूल • 15-मॉड्यूल संपूर्ण इकोसिस्टम"
+            KEY_LOW_ATTENDANCE -> "कम उपस्थिति निगरानी (<70%) व नोटिस हब"
+            KEY_ENROLLMENT_REPORTS -> "कक्षा, सेक्शन व जेंडर नामांकन रिपोर्ट + विद्यार्थी ID"
+            KEY_TEACHER_ALLOCATION_TIMETABLE -> "शिक्षक–विषय–कक्षा आवंटन व संघर्ष-मुक्त समय-सारणी"
+            KEY_PRATIBHA_PARV -> "प्रतिभा पर्व 2026 • अर्धवार्षिक विश्लेषण (कक्षा 3–8)"
+            KEY_AI_PAPER_SCANNER -> "AI प्रश्नपत्र फोटो स्कैनर (MP Board / NCERT)"
+            KEY_COMPETENCY_HPC -> "विद्यार्थी दक्षता मूल्यांकन एवं समग्र प्रगति (HPC)"
+            KEY_FLN_MODULE -> "AI-सक्षम FLN मॉड्यूल (कक्षा 1–5 • प्रपत्र H1–M3)"
+            KEY_LESSON_PLAN_AI -> "AI दैनिक पाठ योजना निर्माता (शिक्षक डायरी • कक्षा 1–8)"
+            KEY_STAFF_ID_CARDS -> "आधिकारिक शिक्षक, स्टाफ व विद्यार्थी ID कार्ड स्टूडियो"
+            KEY_BIRTHDAY_STUDIO -> "जन्मदिन बधाई हब एवं ब्रांडेड पोस्टर स्टूडियो"
+            KEY_ACADEMIC_AI_CHAT -> "शैक्षणिक हब, नोटिस बोर्ड एवं Gemini AI सहायक"
+            KEY_REPORTS_CENTER -> "आधिकारिक रिपोर्ट्स एवं PDF / Excel / PPT एक्सपोर्ट"
+            KEY_RBAC_SECURITY -> "सुपर एडमिन, रोल-आधारित सुरक्षा व ऑफ़लाइन सिंक"
+            else -> "सांदीपनि विद्यालय स्मार्ट ऐप"
+        }
+        val headerSub = when (templateKey) {
+            KEY_MODULES_OVERVIEW -> "15 Core Modules • 60+ Sub-Modules • Gemini AI • Offline-First Cloud Sync"
+            KEY_LOW_ATTENDANCE -> "Low Attendance Analysis • Auto Categories • Parent Notice Escalation"
+            KEY_ENROLLMENT_REPORTS -> "CSV Bulk Import • Gender/Section Analytics • School Logo + Address IDs"
+            KEY_TEACHER_ALLOCATION_TIMETABLE -> "Multi-Subject Same-Class Mapping • Zero Double-Booking • Auto-Timetable"
+            KEY_PRATIBHA_PARV -> "7-Tab Suite • 26-Q / 60-Mark Grid • LO & Sheet-2 Summary PDF"
+            KEY_AI_PAPER_SCANNER -> "Camera Photo -> Gemini AI NCERT LO Extraction -> 1-Tap Auto-Fill"
+            KEY_COMPETENCY_HPC -> "Classes 1–8 • Oral, Written, Reading, Listening, Practical & HPC PDF"
+            KEY_FLN_MODULE -> "Original H1/M1/H2/M2/H3/M3 Formats • Not Assessed vs Level 0–4 • AI Plan"
+            KEY_LESSON_PLAN_AI -> "MP Board / NCERT 40-Min Hindi Diary • Manual / PDF / Photo Input • PDF"
+            KEY_STAFF_ID_CARDS -> "Full-Space Bold Typography • Photo • Official Logo • Full School Address"
+            KEY_BIRTHDAY_STUDIO -> "Hindi & English Pre-Messages • Dismissible Alerts • Poster Maker"
+            KEY_ACADEMIC_AI_CHAT -> "Homework • Timed Circulars • Gemini WhatsApp & Bus Route Guide"
+            KEY_REPORTS_CENTER -> "Monthly 1–31 Register • Single-Logo Official PDFs • 24-Slide PPTX Studio"
+            KEY_RBAC_SECURITY -> "Zero-Trust Firestore Rules • Google Sign-In • App Check • Audit Log"
+            else -> "Sandipani Vidyalaya, Shajapur (M.P.)"
+        }
+
+        c.drawText(headerTitle, frame.left + 92f, frame.top + 44f, barTitle)
+        c.drawText(headerSub, frame.left + 92f, frame.top + 72f, barSub)
+
+        val bodyLeft = frame.left + 24f
+        val bodyRight = frame.right - 24f
+        val bodyTop = topBar.bottom + 18f
+        val bodyBottom = frame.bottom - 20f
+
+        when (templateKey) {
+            KEY_MODULES_OVERVIEW -> drawModulesOverview(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_LOW_ATTENDANCE -> drawLowAttendanceScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_ENROLLMENT_REPORTS -> drawEnrollmentReportsScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_TEACHER_ALLOCATION_TIMETABLE -> drawTeacherAllocationTimetableScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_PRATIBHA_PARV -> drawPratibhaParvScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_AI_PAPER_SCANNER -> drawAiPaperScannerScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_COMPETENCY_HPC -> drawCompetencyHpcScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_FLN_MODULE -> drawFlnModuleScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_LESSON_PLAN_AI -> drawLessonPlanAiScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_STAFF_ID_CARDS -> drawStaffIdCardStudioScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_BIRTHDAY_STUDIO -> drawBirthdayStudioScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_ACADEMIC_AI_CHAT -> drawAcademicAiChatScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_REPORTS_CENTER -> drawReportsCenterScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_RBAC_SECURITY -> drawRbacSecurityScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            else -> drawModulesOverview(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+        }
+
+        return bmp
+    }
+
+    private fun drawModulesOverview(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        val items = listOf(
+            Triple("1. उपस्थिति व QR", "Daily Attendance & Lock", Color.rgb(21, 128, 61)),
+            Triple("2. कम उपस्थिति <70%", "Low Attendance & Notices", Color.rgb(190, 18, 60)),
+            Triple("3. विद्यार्थी 360° & CSV", "Enrollment & Analytics", Color.rgb(29, 78, 216)),
+            Triple("4. शिक्षक–विषय आवंटन", "Multi-Subject + Timetable", Color.rgb(124, 58, 237)),
+            Triple("5. प्रतिभा पर्व 2026", "26-Q / 60-Mark + Sheet 2", Color.rgb(30, 58, 138)),
+            Triple("6. AI पेपर स्कैनर", "Photo -> NCERT LO Fill", Color.rgb(14, 116, 144)),
+            Triple("7. दक्षता व HPC (1–8)", "6-Mode Competency PDF", Color.rgb(15, 118, 110)),
+            Triple("8. AI FLN (कक्षा 1–5)", "Original H1–M3 Trackers", Color.rgb(217, 119, 6)),
+            Triple("9. AI दैनिक पाठ योजना", "40-Min Hindi Diary PDF", Color.rgb(67, 56, 202)),
+            Triple("10. स्टाफ व छात्र ID कार्ड", "Big Font, Logo & Address", Color.rgb(180, 83, 9)),
+            Triple("11. स्कूल बस GPS", "Arrival/Departure + Map", Color.rgb(234, 88, 12)),
+            Triple("12. जन्मदिन पोस्टर", "Hindi/Eng Wishes & Poster", Color.rgb(219, 39, 119)),
+            Triple("13. नोटिस व Gemini AI", "Homework & Smart Chat", Color.rgb(79, 70, 229)),
+            Triple("14. रिपोर्ट्स व PPTX", "A4 PDF, Excel & 24-Slide", Color.rgb(3, 105, 161)),
+            Triple("15. सुपर एडमिन RBAC", "6 Roles & Zero-Trust", Color.rgb(51, 65, 85))
+        )
+        val cols = 3
+        val rows = 5
+        val gapX = 12f
+        val gapY = 10f
+        val cardW = (r - l - gapX * (cols - 1)) / cols
+        val cardH = (b - t - gapY * (rows - 1)) / rows
+        items.forEachIndexed { i, (title, sub, clr) ->
+            val col = i % cols
+            val row = i / cols
+            val x = l + col * (cardW + gapX)
+            val y = t + row * (cardH + gapY)
+            drawCard(c, RectF(x, y, x + cardW, y + cardH), Color.rgb(248, 250, 252), clr, 2.2f)
+            c.drawRoundRect(RectF(x, y, x + 9f, y + cardH), 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = clr })
+            drawText(c, title, x + 18f, y + 36f, 18.5f, clr, true)
+            drawText(c, sub, x + 18f, y + 64f, 14.5f, Color.rgb(71, 85, 105), false)
+            drawPill(c, x + cardW - 86f, y + cardH - 30f, 76f, 22f, clr, "LIVE ✓")
+        }
+    }
+
+    private fun drawTeacherAllocationTimetableScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        drawKpiRow(
+            c, l, t, r,
+            listOf(
+                Triple("बहु-विषय मैपिंग", "Multi-Subject Same Class", Color.rgb(124, 58, 237)),
+                Triple("शून्य टकराव", "Zero Teacher Clash", Color.rgb(21, 128, 61)),
+                Triple("कार्यभार संतुलन", "Daily / Weekly Caps", Color.rgb(3, 105, 161)),
+                Triple("सिंक अलर्ट", "Review Flagged Slots", Color.rgb(217, 119, 6))
+            )
+        )
+        val top = t + 114f
+        val splitX = l + (r - l) * 0.46f
+        // Left: Multi-Subject Teacher Allocation Card
+        drawCard(c, RectF(l, top, splitX - 10f, b), Color.rgb(245, 243, 255), Color.rgb(124, 58, 237), 2.2f)
+        drawText(c, "6-चरणीय शिक्षक आवंटन (Allocation)", l + 16f, top + 34f, 18.5f, Color.rgb(91, 33, 182), true)
+        val allocs = listOf(
+            Triple("कक्षा 6-A • English", "5 पीरियड/सप्ताह • Max 1/दिन", Color.rgb(30, 58, 138)),
+            Triple("कक्षा 6-A • Science", "4 पीरियड/सप्ताह • Max 1/दिन", Color.rgb(15, 118, 110)),
+            Triple("कक्षा 7-B • English + Sci", "9 पीरियड/सप्ताह • पूर्ण आवंटित", Color.rgb(124, 58, 237))
+        )
+        var ay = top + 58f
+        allocs.forEach { (head, sub, clr) ->
+            drawCard(c, RectF(l + 16f, ay, splitX - 24f, ay + 84f), Color.WHITE, clr, 1.8f)
+            drawText(c, head, l + 28f, ay + 34f, 16.5f, clr, true)
+            drawText(c, sub, l + 28f, ay + 62f, 14f, Color.rgb(71, 85, 105), false)
+            ay += 98f
+        }
+        drawPill(c, l + 16f, b - 52f, splitX - l - 40f, 36f, Color.rgb(21, 128, 61), "कक्षा शिक्षक व विषय शिक्षक पृथक ✓")
+
+        // Right: Conflict-Free Weekly Timetable Grid
+        drawCard(c, RectF(splitX + 10f, top, r, b), Color.WHITE, Color.rgb(30, 58, 138), 2.2f)
+        drawText(c, "संघर्ष-मुक्त समय-सारणी ग्रिड (Class & Teacher View)", splitX + 24f, top + 34f, 18f, Color.rgb(30, 58, 138), true)
+        val cols = listOf("पीरियड", "सोमवार", "मंगलवार", "बुधवार", "गुरुवार")
+        val cw = (r - splitX - 42f) / cols.size
+        var gx = splitX + 22f
+        val gy0 = top + 56f
+        cols.forEach { col ->
+            c.drawRect(gx, gy0, gx + cw - 3f, gy0 + 34f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 58, 138) })
+            drawText(c, col, gx + 8f, gy0 + 22f, 13.5f, Color.WHITE, true)
+            gx += cw
+        }
+        val gridRows = listOf(
+            listOf("P1", "6-A Eng", "6-A Eng", "7-B Eng", "6-A Eng"),
+            listOf("P2", "7-B Eng", "FREE ✓", "6-A Eng", "7-B Eng"),
+            listOf("P3", "6-A Sci", "6-A Sci", "FREE ✓", "6-A Sci"),
+            listOf("P4", "7-B Sci", "7-B Sci", "7-B Sci", "FREE ✓")
+        )
+        var gy = gy0 + 40f
+        gridRows.forEach { row ->
+            gx = splitX + 22f
+            row.forEachIndexed { idx, cell ->
+                val bg = when {
+                    idx == 0 -> Color.rgb(241, 245, 249)
+                    cell.startsWith("FREE") -> Color.rgb(220, 252, 231)
+                    else -> Color.rgb(238, 242, 255)
+                }
+                val fg = when {
+                    cell.startsWith("FREE") -> Color.rgb(21, 128, 61)
+                    idx == 0 -> Color.rgb(30, 41, 59)
+                    else -> Color.rgb(30, 58, 138)
+                }
+                c.drawRoundRect(RectF(gx, gy, gx + cw - 4f, gy + 54f), 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg })
+                drawText(c, cell, gx + 10f, gy + 34f, 14f, fg, true)
+                gx += cw
+            }
+            gy += 62f
+        }
+        drawPill(c, splitX + 22f, b - 52f, r - splitX - 44f, 36f, Color.rgb(124, 58, 237), "ऑटो-जनरेट (1 कक्षा या संपूर्ण विद्यालय) • Live Clash Guard")
+    }
+
+    private fun drawFlnModuleScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        drawKpiRow(
+            c, l, t, r,
+            listOf(
+                Triple("प्रपत्र H1–H3", "कक्षा 1–3 हिंदी", Color.rgb(217, 119, 6)),
+                Triple("प्रपत्र M1–M3", "कक्षा 1–3 गणित", Color.rgb(30, 58, 138)),
+                Triple("कक्षा 4–5 FLN", "आधारभूत ब्रिज ट्रैकर", Color.rgb(15, 118, 110)),
+                Triple("AI उपचारात्मक", "3-समूह कार्ययोजना", Color.rgb(190, 18, 60))
+            )
+        )
+        val top = t + 114f
+        drawCard(c, RectF(l, top, r, b), Color.WHITE, Color.rgb(217, 119, 6), 2.2f)
+        drawText(c, "मूल शासकीय FLN मूल्यांकन प्रपत्र (100% Faithfully Digitized • Not Assessed ≠ Level 0)", l + 18f, top + 34f, 18f, Color.rgb(180, 83, 9), true)
+        val headers = listOf("क्र.", "विद्यार्थी", "मौखिक/ध्वनि", "अक्षर/शब्द", "पठन/बोध", "संख्या/जोड़", "स्तर", "समूह")
+        val widths = listOf(42f, 162f, 114f, 114f, 114f, 114f, 76f, 108f)
+        var gx = l + 16f
+        var gy = top + 54f
+        headers.forEachIndexed { idx, h ->
+            c.drawRect(gx, gy, gx + widths[idx] - 2f, gy + 34f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(180, 83, 9) })
+            drawText(c, h, gx + 8f, gy + 23f, 13f, Color.WHITE, true)
+            gx += widths[idx]
+        }
+        val rows = listOf(
+            listOf("1", "आरव मालवीय", "L4 ✓", "L4 ✓", "L3 ✓", "L4 ✓", "L4", "समृद्ध"),
+            listOf("2", "मीरा परमार", "L3 ✓", "L2", "L2", "L3 ✓", "L2", "मध्यम"),
+            listOf("3", "कार्तिक यादव", "L1", "L0", "L0", "L1", "L0", "सघन मदद"),
+            listOf("4", "पलक शर्मा", "—", "—", "—", "—", "N/A", "अमूल्यांकित")
+        )
+        gy += 38f
+        rows.forEachIndexed { rIdx, row ->
+            gx = l + 16f
+            val rowBg = if (rIdx % 2 == 0) Color.rgb(255, 251, 235) else Color.WHITE
+            row.forEachIndexed { cIdx, cell ->
+                c.drawRect(gx, gy, gx + widths[cIdx] - 2f, gy + 44f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = rowBg })
+                val clr = when {
+                    cell.contains("L4") || cell == "समृद्ध" -> Color.rgb(21, 128, 61)
+                    cell.contains("L0") || cell == "सघन मदद" -> Color.rgb(220, 38, 38)
+                    cell == "—" || cell == "N/A" -> Color.rgb(100, 116, 139)
+                    else -> Color.rgb(30, 41, 59)
+                }
+                drawText(c, cell, gx + 8f, gy + 28f, 14f, clr, cIdx >= 6)
+                gx += widths[cIdx]
+            }
+            gy += 48f
+        }
+        drawPill(c, l + 18f, b - 54f, 285f, 36f, Color.rgb(30, 58, 138), "मूल H1–M3 प्रारूप A4 PDF एक्सपोर्ट")
+        drawPill(c, l + 318f, b - 54f, 245f, 36f, Color.rgb(21, 128, 61), "Excel / CSV शीट डाउनलोड")
+        drawPill(c, l + 578f, b - 54f, 270f, 36f, Color.rgb(124, 58, 237), "✦ Gemini AI साप्ताहिक प्लान")
+    }
+
+    private fun drawLessonPlanAiScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        val splitX = l + (r - l) * 0.42f
+        // Left: 3 Smart Teacher Inputs
+        drawCard(c, RectF(l, t, splitX - 10f, b), Color.rgb(238, 242, 255), Color.rgb(67, 56, 202), 2.2f)
+        drawText(c, "शिक्षक इनपुट विकल्प (कक्षा 1–8)", l + 16f, t + 36f, 18.5f, Color.rgb(67, 56, 202), true)
+        val inputs = listOf(
+            Triple("1. मैनुअल चयन", "कक्षा • विषय • अध्याय • 40 मिनट • माध्यम", Color.rgb(30, 58, 138)),
+            Triple("2. पाठ PDF अपलोड", "NCERT / MP Board अध्याय PDF से निर्माण", Color.rgb(15, 118, 110)),
+            Triple("3. पुस्तक पेज फोटो", "कैमरा फोटो -> Gemini AI सीधा पाठ विश्लेषण", Color.rgb(217, 119, 6))
+        )
+        var iy = t + 62f
+        inputs.forEach { (head, desc, clr) ->
+            drawCard(c, RectF(l + 16f, iy, splitX - 24f, iy + 112f), Color.WHITE, clr, 2f)
+            drawText(c, head, l + 28f, iy + 36f, 17f, clr, true)
+            drawText(c, desc, l + 28f, iy + 68f, 14f, Color.rgb(51, 65, 85), false)
+            drawPill(c, l + 28f, iy + 78f, 136f, 24f, clr, "समर्थित ✓")
+            iy += 126f
+        }
+        drawPill(c, l + 16f, b - 54f, splitX - l - 40f, 38f, Color.rgb(67, 56, 202), "✦ AI दैनिक पाठ योजना बनाएँ")
+
+        // Right: Teacher Diary Formatted Output
+        drawCard(c, RectF(splitX + 10f, t, r, b), Color.WHITE, Color.rgb(21, 128, 61), 2.2f)
+        drawText(c, "शिक्षक डायरी प्रारूप — दैनिक पाठ योजना (सरल हिंदी)", splitX + 24f, t + 36f, 18.5f, Color.rgb(21, 128, 61), true)
+        drawText(c, "कक्षा 7 • विज्ञान • अध्याय: पौधों में पोषण • अवधि: 40 मिनट • MP Board", splitX + 24f, t + 64f, 14.5f, Color.rgb(71, 85, 105), true)
+        val sections = listOf(
+            Pair("1. सीखने के प्रतिफल (Learning Outcomes)", "प्रकाश-संश्लेषण की प्रक्रिया व आवश्यक घटक समझाना (SCI702)"),
+            Pair("2. सहायक सामग्री (TLM) एवं पूर्व ज्ञान", "हरी पत्तियाँ, चार्ट, धूप प्रयोग • पूर्व ज्ञान प्रश्नोत्तरी (5 मि.)"),
+            Pair("3. गतिविधि-आधारित शिक्षण प्रक्रिया (25 मि.)", "समूह प्रयोग + श्यामपट्ट कार्य + बाल-केंद्रित संवाद"),
+            Pair("4. मूल्यांकन, गृहकार्य एवं उपचारात्मक गतिविधि", "3 त्वरित मौखिक प्रश्न • अभ्यास कार्य • कमज़ोर छात्र सहयोग")
+        )
+        var sy = t + 86f
+        sections.forEach { (h, d) ->
+            drawCard(c, RectF(splitX + 22f, sy, r - 18f, sy + 88f), Color.rgb(240, 253, 244), Color.rgb(134, 239, 172), 1.5f)
+            drawText(c, h, splitX + 34f, sy + 30f, 15.5f, Color.rgb(21, 128, 61), true)
+            drawText(c, d, splitX + 34f, sy + 58f, 14f, Color.rgb(30, 41, 59), false)
+            sy += 98f
+        }
+        drawPill(c, splitX + 24f, b - 54f, 215f, 36f, Color.rgb(30, 58, 138), "डायरी PDF डाउनलोड")
+        drawPill(c, splitX + 254f, b - 54f, 215f, 36f, Color.rgb(21, 128, 61), "क्लाउड सेव व WhatsApp")
+    }
+
+    private fun drawStaffIdCardStudioScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        val midX = l + (r - l) * 0.50f
+        // Left: Full-Space Attractive Teacher/Staff ID Card
+        drawCard(c, RectF(l, t, midX - 12f, b), Color.WHITE, Color.rgb(30, 58, 138), 3f)
+        c.drawRoundRect(RectF(l, t, midX - 12f, t + 112f), 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 58, 138) })
+        c.drawCircle(l + 52f, t + 54f, 34f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        drawText(c, "LOGO", l + 28f, t + 61f, 15f, Color.rgb(30, 58, 138), true)
+        drawText(c, "SVBP सांदीपनि विद्यालय, शाजापुर", l + 98f, t + 44f, 19f, Color.WHITE, true)
+        drawText(c, "ए.बी. रोड, शाजापुर, म.प्र. – 465001", l + 98f, t + 72f, 15f, Color.rgb(254, 240, 138), true)
+        drawText(c, "OFFICIAL TEACHER / STAFF ID CARD", l + 98f, t + 98f, 13f, Color.rgb(191, 219, 254), true)
+        // Gold bar
+        c.drawRect(l, t + 112f, midX - 12f, t + 120f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(245, 158, 11) })
+        // Big Framed Staff Photo + Big Bold Font details
+        drawCard(c, RectF(l + 20f, t + 140f, l + 168f, t + 318f), Color.rgb(224, 231, 255), Color.rgb(30, 58, 138), 3f)
+        drawText(c, "STAFF", l + 54f, t + 224f, 22f, Color.rgb(30, 58, 138), true)
+        drawText(c, "PHOTO", l + 50f, t + 254f, 22f, Color.rgb(30, 58, 138), true)
+        drawText(c, "दिलीप जायसवाल", l + 184f, t + 178f, 24f, Color.rgb(15, 23, 42), true)
+        drawPill(c, l + 184f, t + 194f, 212f, 30f, Color.rgb(180, 83, 9), "माध्यमिक शिक्षक (English)")
+        drawText(c, "EMP ID: SVBP-T-014", l + 184f, t + 256f, 17f, Color.rgb(30, 58, 138), true)
+        drawText(c, "Mob: 9993697276 • O+", l + 184f, t + 286f, 16f, Color.rgb(51, 65, 85), true)
+        drawText(c, "कक्षा 6–8 • विषय शिक्षक", l + 184f, t + 314f, 16f, Color.rgb(21, 128, 61), true)
+        // Full-width bottom address & QR bar
+        drawCard(c, RectF(l + 20f, t + 340f, midX - 32f, b - 20f), Color.rgb(248, 250, 252), Color.rgb(203, 213, 225), 1.5f)
+        drawText(c, "पता: ए.बी. रोड, शाजापुर (म.प्र.) • QR सत्यापन + प्राचार्य हस्ताक्षर", l + 32f, t + 382f, 15f, Color.rgb(15, 23, 42), true)
+        drawPill(c, l + 32f, b - 74f, 175f, 34f, Color.rgb(30, 58, 138), "HD PDF / PNG")
+        drawPill(c, l + 220f, b - 74f, 165f, 34f, Color.rgb(21, 128, 61), "A4 बैच प्रिंट")
+
+        // Right: Features & Student ID Card Parity
+        drawCard(c, RectF(midX + 12f, t, r, b), Color.rgb(255, 251, 235), Color.rgb(217, 119, 6), 2.2f)
+        drawText(c, "फुल-स्पेस आकर्षक ID कार्ड विशेषताएँ", midX + 28f, t + 38f, 20f, Color.rgb(180, 83, 9), true)
+        val feats = listOf(
+            "✓ बड़े व स्पष्ट बोल्ड फ़ॉन्ट (Big Readable Typography)",
+            "✓ 100% कार्ड स्पेस का संतुलित आकर्षक उपयोग",
+            "✓ उच्च-रिज़ॉल्यूशन स्टाफ/विद्यार्थी फोटो (Photo Picker)",
+            "✓ आधिकारिक SVBP सांदीपनि विद्यालय लोगो",
+            "✓ विद्यालय का पूर्ण पता (A.B. Road, Shajapur M.P.)",
+            "✓ स्कैन-योग्य QR कोड, बारकोड व प्राचार्य हस्ताक्षर",
+            "✓ सिंगल कार्ड PDF/PNG + A4 2×2 बैच प्रिंट रेडी"
+        )
+        var fy = t + 84f
+        feats.forEach { feat ->
+            drawCard(c, RectF(midX + 26f, fy, r - 18f, fy + 48f), Color.WHITE, Color.rgb(253, 230, 138), 1.5f)
+            drawText(c, feat, midX + 38f, fy + 31f, 15.5f, Color.rgb(30, 41, 59), true)
+            fy += 58f
+        }
+    }
+
+    private fun drawLowAttendanceScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        drawKpiRow(
+            c, l, t, r,
+            listOf(
+                Triple("90%+ उत्कृष्ट", "Excellent", Color.rgb(21, 128, 61)),
+                Triple("80–89% अच्छा", "Good", Color.rgb(29, 78, 216)),
+                Triple("70–79% निगरानी", "Watch List", Color.rgb(217, 119, 6)),
+                Triple("<70% नोटिस", "Notice Required", Color.rgb(220, 38, 38))
+            )
+        )
+        val tableTop = t + 116f
+        drawCard(c, RectF(l, tableTop, r, tableTop + 260f), Color.rgb(254, 242, 242), Color.rgb(220, 38, 38), 2f)
+        drawText(c, "कम उपस्थिति विद्यार्थी सूची (<70% Filter • Session 2026-27)", l + 18f, tableTop + 34f, 20f, Color.rgb(185, 28, 28), true)
+        val rows = listOf(
+            Triple("कक्षा 8-A • रोल 14 — आरव शर्मा", "62.5% (50/80 दिन)", "Notice #1 Sent"),
+            Triple("कक्षा 7-B • रोल 09 — काव्या पटेल", "58.0% (46/80 दिन)", "Escalated #2"),
+            Triple("कक्षा 6-A • रोल 21 — देव वर्मा", "66.2% (53/80 दिन)", "Pending Notice")
+        )
+        var ry = tableTop + 60f
+        rows.forEach { (name, pct, status) ->
+            drawCard(c, RectF(l + 16f, ry, r - 16f, ry + 54f), Color.WHITE, Color.rgb(252, 165, 165), 1.5f)
+            drawText(c, name, l + 30f, ry + 34f, 18f, Color.rgb(15, 23, 42), true)
+            drawText(c, pct, r - 340f, ry + 34f, 18f, Color.rgb(220, 38, 38), true)
+            drawPill(c, r - 170f, ry + 13f, 140f, 28f, Color.rgb(185, 28, 28), status)
+            ry += 64f
+        }
+        val actTop = tableTop + 280f
+        drawCard(c, RectF(l, actTop, r, b), Color.rgb(239, 246, 255), Color.rgb(30, 58, 138), 2f)
+        drawText(c, "स्वचालित अभिभावक नोटिस एवं एस्केलेशन (Auto Notice + WhatsApp + PDF)", l + 18f, actTop + 34f, 19f, Color.rgb(30, 58, 138), true)
+        drawText(c, "• अवकाश/छुट्टियाँ व प्रवेश पूर्व दिन स्वतः बाहर  • 1st Warning -> 2nd Notice -> PTM Summons", l + 18f, actTop + 68f, 16f, Color.rgb(51, 65, 85), false)
+        drawPill(c, l + 18f, actTop + 90f, 240f, 34f, Color.rgb(21, 128, 61), "WhatsApp नोटिस भेजें")
+        drawPill(c, l + 276f, actTop + 90f, 220f, 34f, Color.rgb(30, 58, 138), "आधिकारिक नोटिस PDF")
+        drawPill(c, l + 514f, actTop + 90f, 210f, 34f, Color.rgb(217, 119, 6), "नोटिस इतिहास देखें")
+    }
+
+    private fun drawEnrollmentReportsScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        drawKpiRow(
+            c, l, t, r,
+            listOf(
+                Triple("कुल नामांकन", "Total Enrolled", Color.rgb(30, 58, 138)),
+                Triple("बालक (Boys)", "Male Count", Color.rgb(3, 105, 161)),
+                Triple("बालिका (Girls)", "Female Count", Color.rgb(219, 39, 119)),
+                Triple("कक्षा / सेक्शन", "Class 1–12 • A–E", Color.rgb(15, 118, 110))
+            )
+        )
+        val midTop = t + 116f
+        val splitX = l + (r - l) * 0.56f
+        // Left: Section-wise & Gender-wise enrollment bar chart
+        drawCard(c, RectF(l, midTop, splitX - 10f, b), Color.rgb(248, 250, 252), Color.rgb(203, 213, 225), 2f)
+        drawText(c, "कक्षा • सेक्शन • जेंडर नामांकन तालिका", l + 16f, midTop + 34f, 19f, Color.rgb(30, 58, 138), true)
+        val classes = listOf("कक्षा 6 (A/B)" to Pair(0.54f, 0.46f), "कक्षा 7 (A/B)" to Pair(0.49f, 0.51f), "कक्षा 8 (A/B/C)" to Pair(0.52f, 0.48f), "कक्षा 9 (A/B)" to Pair(0.55f, 0.45f), "कक्षा 10 (A/B)" to Pair(0.48f, 0.52f))
+        var cy = midTop + 62f
+        classes.forEach { (cls, ratio) ->
+            drawText(c, cls, l + 16f, cy + 20f, 16f, Color.rgb(30, 41, 59), true)
+            val barLeft = l + 160f
+            val barW = splitX - 36f - barLeft
+            c.drawRoundRect(RectF(barLeft, cy + 4f, barLeft + barW * ratio.first, cy + 26f), 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(3, 105, 161) })
+            c.drawRoundRect(RectF(barLeft + barW * ratio.first + 4f, cy + 4f, barLeft + barW, cy + 26f), 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(219, 39, 119) })
+            cy += 58f
+        }
+        drawText(c, "■ बालक (Boys)   ■ बालिका (Girls)   • CSV Bulk Import Ready", l + 16f, b - 20f, 15f, Color.rgb(71, 85, 105), true)
+
+        // Right: Branded Digital QR ID Card preview
+        drawCard(c, RectF(splitX + 10f, midTop, r, b), Color.WHITE, Color.rgb(30, 58, 138), 2.5f)
+        c.drawRoundRect(RectF(splitX + 10f, midTop, r, midTop + 72f), 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 58, 138) })
+        drawText(c, "SVBP सांदीपनि डिजिटल ID कार्ड", splitX + 26f, midTop + 34f, 18f, Color.WHITE, true)
+        drawText(c, "Official School Logo + QR Code", splitX + 26f, midTop + 58f, 14f, Color.rgb(254, 240, 138), false)
+        // Avatar circle + student details
+        c.drawCircle(splitX + 76f, midTop + 140f, 38f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(224, 231, 255) })
+        drawText(c, "छात्र", splitX + 56f, midTop + 148f, 18f, Color.rgb(30, 58, 138), true)
+        drawText(c, "नाम: विद्यार्थी प्रोफ़ाइल", splitX + 128f, midTop + 124f, 17f, Color.rgb(15, 23, 42), true)
+        drawText(c, "कक्षा 8-A • रोल नं. 01", splitX + 128f, midTop + 150f, 15f, Color.rgb(71, 85, 105), false)
+        drawText(c, "जेंडर • DOB • समग्र ID", splitX + 128f, midTop + 174f, 15f, Color.rgb(71, 85, 105), false)
+        // QR Mock Box
+        val qrRect = RectF(splitX + 115f, midTop + 210f, splitX + 255f, midTop + 350f)
+        drawCard(c, qrRect, Color.rgb(15, 23, 42), Color.rgb(30, 58, 138), 2f)
+        drawText(c, "QR CODE", qrRect.left + 26f, qrRect.centerY() + 6f, 20f, Color.WHITE, true)
+        drawPill(c, splitX + 46f, b - 46f, r - splitX - 92f, 32f, Color.rgb(21, 128, 61), "प्रिंट-रेडी PDF ID कार्ड डाउनलोड")
+    }
+
+    private fun drawPratibhaParvScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        // 7-Tab Strip
+        val tabs = listOf("डैशबोर्ड", "प्रश्नपत्र", "अंक पत्रक", "प्रश्न & LO", "शीट 2", "उपचारात्मक", "PDF")
+        val tabW = (r - l - 36f) / tabs.size
+        tabs.forEachIndexed { idx, label ->
+            val tx = l + idx * (tabW + 6f)
+            val clr = if (idx == 2 || idx == 3) Color.rgb(30, 58, 138) else Color.rgb(226, 232, 240)
+            val txtClr = if (idx == 2 || idx == 3) Color.WHITE else Color.rgb(30, 41, 59)
+            c.drawRoundRect(RectF(tx, t, tx + tabW, t + 38f), 10f, 10f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = clr })
+            drawText(c, label, tx + 10f, t + 25f, 14f, txtClr, true)
+        }
+        // Marks Grid + Sheet 2 Grade Distribution split
+        val gridTop = t + 54f
+        val splitX = l + (r - l) * 0.58f
+        drawCard(c, RectF(l, gridTop, splitX - 10f, b), Color.WHITE, Color.rgb(30, 58, 138), 2f)
+        drawText(c, "26-प्रश्न / 60-अंक प्रविष्टि ग्रिड (Excel Paste Ready)", l + 14f, gridTop + 32f, 18f, Color.rgb(30, 58, 138), true)
+        drawText(c, "प्र.1–10 (1 अंक) • प्र.11–16 (2 अंक) • प्र.17–22 (3) • प्र.23–26 (5)", l + 14f, gridTop + 58f, 14f, Color.rgb(71, 85, 105), false)
+        // Mini grid cells
+        val headers = listOf("क्र.", "विद्यार्थी", "Q1", "Q2", "Q11", "Q23", "कुल", "ग्रेड")
+        val colWidths = listOf(40f, 130f, 44f, 44f, 46f, 46f, 54f, 54f)
+        var gy = gridTop + 80f
+        var gx = l + 14f
+        headers.forEachIndexed { i, h ->
+            c.drawRect(gx, gy, gx + colWidths[i], gy + 34f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 58, 138) })
+            drawText(c, h, gx + 6f, gy + 23f, 13f, Color.WHITE, true)
+            gx += colWidths[i] + 2f
+        }
+        val sampleRows = listOf(
+            listOf("1", "अनन्या जोशी", "1", "1", "2", "5", "54", "A+"),
+            listOf("2", "रोहित परमार", "1", "0", "1", "4", "43", "B+"),
+            listOf("3", "साक्षी मालवीय", "1", "—", "2", "3", "35", "B"),
+            listOf("4", "प्रतीक चौहान", "0", "0", "1", "2", "18", "E"),
+            listOf("5", "खुशी यादव", "AB", "—", "—", "—", "AB", "AB")
+        )
+        gy += 38f
+        sampleRows.forEachIndexed { rIdx, row ->
+            gx = l + 14f
+            val bg = if (rIdx % 2 == 0) Color.rgb(248, 250, 252) else Color.WHITE
+            row.forEachIndexed { i, cell ->
+                c.drawRect(gx, gy, gx + colWidths[i], gy + 38f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg })
+                val cellClr = when (cell) {
+                    "A+" -> Color.rgb(21, 128, 61)
+                    "E", "0", "AB" -> Color.rgb(220, 38, 38)
+                    else -> Color.rgb(15, 23, 42)
+                }
+                drawText(c, cell, gx + 6f, gy + 25f, 14f, cellClr, i >= 6)
+                gx += colWidths[i] + 2f
+            }
+            gy += 42f
+        }
+        drawText(c, "✓ 0 = गलत  ✓ — = प्रयास नहीं  ✓ रिक्त = अपूर्ण (शून्य नहीं)", l + 14f, b - 18f, 14f, Color.rgb(15, 118, 110), true)
+
+        // Right: Sheet 2 Weak Questions & Grades
+        drawCard(c, RectF(splitX + 10f, gridTop, r, b), Color.rgb(248, 250, 252), Color.rgb(217, 119, 6), 2f)
+        drawText(c, "सारांश शीट 2 • ग्रेड एवं कमज़ोर प्रश्न", splitX + 24f, gridTop + 32f, 18f, Color.rgb(180, 83, 9), true)
+        val bars = listOf(
+            Triple("प्र.18 (LO: M704)", 0.32f, Color.rgb(220, 38, 38)),
+            Triple("प्र.23 (LO: M712)", 0.44f, Color.rgb(220, 38, 38)),
+            Triple("प्र.14 (LO: M708)", 0.62f, Color.rgb(217, 119, 6)),
+            Triple("प्र.05 (LO: M701)", 0.88f, Color.rgb(21, 128, 61))
+        )
+        var by = gridTop + 62f
+        bars.forEach { (label, pct, clr) ->
+            drawText(c, "$label — ${(pct * 100).toInt()}% पूर्ण सही", splitX + 24f, by + 18f, 15f, Color.rgb(30, 41, 59), true)
+            val bw = r - splitX - 48f
+            c.drawRoundRect(RectF(splitX + 24f, by + 26f, splitX + 24f + bw, by + 44f), 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(226, 232, 240) })
+            c.drawRoundRect(RectF(splitX + 24f, by + 26f, splitX + 24f + bw * pct, by + 44f), 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = clr })
+            by += 62f
+        }
+        drawPill(c, splitX + 24f, b - 54f, r - splitX - 48f, 36f, Color.rgb(30, 58, 138), "आधिकारिक 3-पेज PDF + उपचारात्मक योजना")
+    }
+
+    private fun drawAiPaperScannerScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        val splitX = l + (r - l) * 0.44f
+        // Left: Camera Paper Photo Capture View
+        drawCard(c, RectF(l, t, splitX - 10f, b), Color.rgb(15, 23, 42), Color.rgb(14, 116, 144), 2.5f)
+        drawText(c, "MP Board / NCERT पेपर फोटो", l + 18f, t + 36f, 19f, Color.rgb(103, 232, 249), true)
+        // Simulated photographed printed exam paper inside viewfinder
+        val paper = RectF(l + 28f, t + 56f, splitX - 38f, b - 110f)
+        drawCard(c, paper, Color.WHITE, Color.rgb(56, 189, 248), 3f)
+        drawText(c, "प्रतिभा पर्व मूल्यांकन (कक्षा 7)", paper.left + 16f, paper.top + 32f, 16f, Color.rgb(15, 23, 42), true)
+        drawText(c, "विषय: गणित (NCERT MP Board)", paper.left + 16f, paper.top + 56f, 14f, Color.rgb(71, 85, 105), false)
+        drawText(c, "प्र.1 पूर्णांकों का गुणनफल ज्ञात कीजिए (1)", paper.left + 16f, paper.top + 92f, 13f, Color.rgb(30, 41, 59), false)
+        drawText(c, "प्र.2 भिन्न 3/4 का दशमलव रूप लिखिए (1)", paper.left + 16f, paper.top + 122f, 13f, Color.rgb(30, 41, 59), false)
+        drawText(c, "प्र.17 त्रिभुज के कोणों का योग सिद्ध करें (3)", paper.left + 16f, paper.top + 152f, 13f, Color.rgb(30, 41, 59), false)
+        drawText(c, "प्र.23 आयत का क्षेत्रफल व परिमाप (5)", paper.left + 16f, paper.top + 182f, 13f, Color.rgb(30, 41, 59), false)
+        drawPill(c, paper.left + 18f, paper.bottom - 44f, paper.width() - 36f, 30f, Color.rgb(14, 116, 144), "पृष्ठ 1 • पृष्ठ 2 • पृष्ठ 3 स्कैन ✓")
+        drawPill(c, l + 22f, b - 74f, 156f, 44f, Color.rgb(30, 58, 138), "कैमरा फोटो")
+        drawPill(c, l + 190f, b - 74f, 156f, 44f, Color.rgb(15, 118, 110), "गैलरी चुनें")
+
+        // Right: Gemini AI Extracted Questions + NCERT LO Auto-Fill Review
+        drawCard(c, RectF(splitX + 10f, t, r, b), Color.rgb(240, 253, 250), Color.rgb(15, 118, 110), 2f)
+        drawText(c, "✦ Gemini AI स्वतः विश्लेषण एवं LO मैपिंग", splitX + 24f, t + 36f, 19f, Color.rgb(15, 118, 110), true)
+        val extracted = listOf(
+            Triple("प्र.1 (1 अंक) • M701", "पूर्णांकों का गुणन एवं विभाजन (Integers)", "NCERT अध्याय 1 • बहुविकल्पीय"),
+            Triple("प्र.2 (1 अंक) • M702", "भिन्न और दशमलव रूपांतरण (Fractions)", "NCERT अध्याय 2 • रिक्त स्थान"),
+            Triple("प्र.17 (3 अंक) • M712", "त्रिभुज के कोण योग गुणधर्म (Triangles)", "NCERT अध्याय 6 • लघु उत्तरीय"),
+            Triple("प्र.23 (5 अंक) • M716", "परिमाप और क्षेत्रफल अनुप्रयोग (Area)", "NCERT अध्याय 9 • दीर्घ उत्तरीय")
+        )
+        var ey = t + 58f
+        extracted.forEach { (head, loHi, meta) ->
+            drawCard(c, RectF(splitX + 22f, ey, r - 18f, ey + 88f), Color.WHITE, Color.rgb(153, 246, 228), 1.5f)
+            drawText(c, "☑ $head", splitX + 34f, ey + 28f, 16f, Color.rgb(30, 58, 138), true)
+            drawText(c, "LO: $loHi", splitX + 34f, ey + 52f, 14.5f, Color.rgb(21, 128, 61), true)
+            drawText(c, meta, splitX + 34f, ey + 74f, 13.5f, Color.rgb(100, 116, 139), false)
+            ey += 96f
+        }
+        drawPill(c, splitX + 24f, b - 54f, r - splitX - 44f, 40f, Color.rgb(21, 128, 61), "1-टैप स्वतः भरें: प्रश्नपत्र + LO मास्टर सहेजें")
+    }
+
+    private fun drawCompetencyHpcScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        drawKpiRow(
+            c, l, t, r,
+            listOf(
+                Triple("मौखिक (Oral)", "Reading & Viva", Color.rgb(30, 58, 138)),
+                Triple("लिखित (Written)", "Concept Test", Color.rgb(124, 58, 237)),
+                Triple("पठन / श्रवण", "Read & Listen", Color.rgb(15, 118, 110)),
+                Triple("प्रायोगिक / अवलोकन", "Practical & Obs", Color.rgb(217, 119, 6))
+            )
+        )
+        val top = t + 116f
+        drawCard(c, RectF(l, top, r, b), Color.WHITE, Color.rgb(15, 118, 110), 2f)
+        drawText(c, "विद्यार्थी समग्र प्रगति रिपोर्ट (Holistic Progress Card • कक्षा 1–8)", l + 20f, top + 36f, 20f, Color.rgb(15, 118, 110), true)
+        val competencies = listOf(
+            Triple("धाराप्रवाह पठन एवं बोध (Reading Comprehension)", "दक्षता प्राप्त (Achieved)", Color.rgb(21, 128, 61)),
+            Triple("संख्यात्मक संक्रियाएँ एवं तर्क (Numeracy & Logic)", "आंशिक प्राप्त (Partial)", Color.rgb(217, 119, 6)),
+            Triple("वैज्ञानिक अवलोकन एवं प्रयोग (Practical Activity)", "दक्षता प्राप्त (Achieved)", Color.rgb(21, 128, 61)),
+            Triple("लिखित अभिव्यक्ति एवं वर्तनी (Written Expression)", "सुधार आवश्यक (Support)", Color.rgb(220, 38, 38))
+        )
+        var y = top + 64f
+        competencies.forEach { (comp, badge, clr) ->
+            drawCard(c, RectF(l + 18f, y, r - 18f, y + 62f), Color.rgb(248, 250, 252), clr, 1.5f)
+            drawText(c, comp, l + 32f, y + 38f, 17f, Color.rgb(15, 23, 42), true)
+            drawPill(c, r - 250f, y + 15f, 218f, 32f, clr, badge)
+            y += 74f
+        }
+        drawPill(c, l + 18f, b - 52f, 270f, 36f, Color.rgb(30, 58, 138), "समग्र प्रगति कार्ड (HPC PDF)")
+        drawPill(c, l + 306f, b - 52f, 290f, 36f, Color.rgb(220, 38, 38), "विशेष सहयोग सूची (Remedial)")
+    }
+
+    private fun drawBirthdayStudioScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        val splitX = l + (r - l) * 0.48f
+        // Left: Birthday Hub + Hindi/English Pre-Messages
+        drawCard(c, RectF(l, t, splitX - 10f, b), Color.rgb(253, 242, 248), Color.rgb(219, 39, 119), 2f)
+        drawText(c, "🎂 आज के जन्मदिन एवं बधाई टैब", l + 16f, t + 36f, 19f, Color.rgb(190, 24, 93), true)
+        drawCard(c, RectF(l + 16f, t + 56f, splitX - 26f, t + 148f), Color.WHITE, Color.rgb(244, 114, 182), 1.5f)
+        drawText(c, "रिद्धिमा सोनी (कक्षा 6-A) • विद्यार्थी", l + 28f, t + 88f, 17f, Color.rgb(15, 23, 42), true)
+        drawPill(c, l + 28f, t + 104f, 150f, 30f, Color.rgb(21, 128, 61), "हिंदी बधाई भेजें")
+        drawPill(c, l + 190f, t + 104f, 165f, 30f, Color.rgb(30, 58, 138), "English Wish")
+
+        drawCard(c, RectF(l + 16f, t + 168f, splitX - 26f, t + 332f), Color.WHITE, Color.rgb(203, 213, 225), 1.5f)
+        drawText(c, "प्री-लिखित द्विभाषी बधाई संदेश:", l + 28f, t + 196f, 16f, Color.rgb(30, 58, 138), true)
+        drawText(c, "हिंदी: जन्मदिन की हार्दिक शुभकामनाएँ! उज्ज्वल भविष्य...", l + 28f, t + 228f, 14f, Color.rgb(51, 65, 85), false)
+        drawText(c, "English: Warm Birthday Wishes from Sandipani...", l + 28f, t + 258f, 14f, Color.rgb(51, 65, 85), false)
+        drawPill(c, l + 28f, t + 282f, 250f, 32f, Color.rgb(100, 116, 139), "सूचना खारिज करें (Dismiss ✓)")
+
+        drawText(c, "✓ विद्यार्थी व स्टाफ दोनों के जन्मदिन स्वतः अलर्ट", l + 16f, b - 24f, 15f, Color.rgb(157, 23, 77), true)
+
+        // Right: Branded Birthday Poster Preview
+        drawCard(c, RectF(splitX + 10f, t, r, b), Color.rgb(254, 243, 199), Color.rgb(217, 119, 6), 3f)
+        c.drawRoundRect(RectF(splitX + 10f, t, r, t + 84f), 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(30, 58, 138) })
+        drawText(c, "✨ जन्मदिन की हार्दिक शुभकामनाएँ ✨", splitX + 32f, t + 40f, 20f, Color.rgb(254, 240, 138), true)
+        drawText(c, "SVBP सांदीपनि विद्यालय, शाजापुर", splitX + 76f, t + 68f, 16f, Color.WHITE, false)
+        c.drawCircle(splitX + (r - splitX) / 2f, t + 195f, 68f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
+        c.drawCircle(splitX + (r - splitX) / 2f, t + 195f, 64f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(219, 39, 119); style = Paint.Style.STROKE; strokeWidth = 5f })
+        drawText(c, "HAPPY", splitX + (r - splitX) / 2f - 42f, t + 190f, 22f, Color.rgb(190, 24, 93), true)
+        drawText(c, "BIRTHDAY!", splitX + (r - splitX) / 2f - 58f, t + 218f, 21f, Color.rgb(30, 58, 138), true)
+        drawText(c, "आधिकारिक स्कूल लोगो + छात्र फोटो", splitX + 70f, t + 310f, 17f, Color.rgb(120, 53, 15), true)
+        drawText(c, "Optional Poster • Hindi / English Theme", splitX + 54f, t + 340f, 15f, Color.rgb(146, 64, 14), false)
+        drawPill(c, splitX + 34f, b - 56f, r - splitX - 68f, 38f, Color.rgb(21, 128, 61), "पोस्टर डाउनलोड / WhatsApp शेयर")
+    }
+
+    private fun drawAcademicAiChatScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        val splitX = l + (r - l) * 0.48f
+        drawCard(c, RectF(l, t, splitX - 10f, b), Color.rgb(248, 250, 252), Color.rgb(67, 56, 202), 2f)
+        drawText(c, "📚 गृहकार्य एवं डिजिटल नोटिस बोर्ड", l + 16f, t + 36f, 19f, Color.rgb(67, 56, 202), true)
+        val cards = listOf(
+            Triple("अभिभावक बैठक (PTM) सूचना", "Expiry: 7 दिन • सभी कक्षाएँ", Color.rgb(30, 58, 138)),
+            Triple("प्रतिभा पर्व समय-सारणी", "Infinite Pin • कक्षा 3–8", Color.rgb(217, 119, 6)),
+            Triple("कक्षा 8 गणित गृहकार्य", "अध्याय 6 प्रश्नावली • PDF संलग्न", Color.rgb(21, 128, 61))
+        )
+        var y = t + 58f
+        cards.forEach { (title, meta, clr) ->
+            drawCard(c, RectF(l + 16f, y, splitX - 24f, y + 92f), Color.WHITE, clr, 1.8f)
+            drawText(c, title, l + 28f, y + 34f, 17f, clr, true)
+            drawText(c, meta, l + 28f, y + 64f, 15f, Color.rgb(71, 85, 105), false)
+            y += 108f
+        }
+
+        // Right: Gemini AI Chat Assistant
+        drawCard(c, RectF(splitX + 10f, t, r, b), Color.rgb(238, 242, 255), Color.rgb(30, 58, 138), 2f)
+        drawText(c, "✦ Gemini AI स्मार्ट स्कूल सहायक", splitX + 24f, t + 36f, 19f, Color.rgb(30, 58, 138), true)
+        drawCard(c, RectF(splitX + 60f, t + 62f, r - 18f, t + 126f), Color.rgb(30, 58, 138), Color.rgb(30, 58, 138), 1f)
+        drawText(c, "कक्षा 7 कम उपस्थिति हेतु WhatsApp संदेश लिखें", splitX + 74f, t + 100f, 15f, Color.WHITE, true)
+        drawCard(c, RectF(splitX + 22f, t + 146f, r - 36f, t + 318f), Color.WHITE, Color.rgb(165, 180, 252), 1.8f)
+        drawText(c, "नमस्ते अभिभावक जी, सांदीपनि विद्यालय शाजापुर...", splitX + 34f, t + 180f, 15f, Color.rgb(15, 23, 42), true)
+        drawText(c, "• लाइव स्कूल उपस्थिति सारांश", splitX + 34f, t + 216f, 14.5f, Color.rgb(71, 85, 105), false)
+        drawText(c, "• शाजापुर बस रूट व Google Maps मार्गदर्शन", splitX + 34f, t + 246f, 14.5f, Color.rgb(71, 85, 105), false)
+        drawText(c, "• हिंदी / English में तुरंत तैयार नोटिस", splitX + 34f, t + 276f, 14.5f, Color.rgb(71, 85, 105), false)
+        drawPill(c, splitX + 24f, b - 54f, r - splitX - 44f, 36f, Color.rgb(21, 128, 61), "1-टैप कॉपी / WhatsApp शेयर")
+    }
+
+    private fun drawReportsCenterScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        val reports = listOf(
+            Triple("मासिक 1–31 उपस्थिति रजिस्टर", "Official A4 Landscape PDF", Color.rgb(30, 58, 138)),
+            Triple("सेक्शन / कक्षा / जेंडर नामांकन", "Class-Section-Gender Report", Color.rgb(29, 78, 216)),
+            Triple("प्रतिभा पर्व 3-पेज विश्लेषण PDF", "Sheet 1, Sheet 2 & Remedial", Color.rgb(15, 118, 110)),
+            Triple("विद्यार्थी समग्र प्रगति कार्ड (HPC)", "Holistic Competency PDF", Color.rgb(124, 58, 237)),
+            Triple("कम उपस्थिति (<70%) नोटिस PDF", "Parent Warning & Escalation", Color.rgb(220, 38, 38)),
+            Triple("ब्रांडेड QR ID कार्ड व PPTX डेक", "Single-Logo Official Standard", Color.rgb(217, 119, 6))
+        )
+        val cols = 2
+        val gapX = 16f
+        val gapY = 16f
+        val cw = (r - l - gapX) / cols
+        val ch = (b - t - gapY * 2 - 58f) / 3
+        reports.forEachIndexed { i, (title, sub, clr) ->
+            val col = i % cols
+            val row = i / cols
+            val x = l + col * (cw + gapX)
+            val y = t + row * (ch + gapY)
+            drawCard(c, RectF(x, y, x + cw, y + ch), Color.WHITE, clr, 2f)
+            drawText(c, title, x + 18f, y + 40f, 18f, clr, true)
+            drawText(c, sub, x + 18f, y + 68f, 15f, Color.rgb(71, 85, 105), false)
+            drawPill(c, x + 18f, y + ch - 40f, 115f, 28f, clr, "PDF एक्सपोर्ट")
+            drawPill(c, x + 144f, y + ch - 40f, 125f, 28f, Color.rgb(21, 128, 61), "Excel / CSV")
+        }
+        drawCard(c, RectF(l, b - 48f, r, b), Color.rgb(15, 23, 42), Color.rgb(245, 158, 11), 2f)
+        drawText(c, "✓ सभी रिपोर्ट्स एवं ID कार्ड में एकसमान आधिकारिक SVBP सांदीपनि लोगो मानक", l + 24f, b - 18f, 17f, Color.rgb(254, 240, 138), true)
+    }
+
+    private fun drawRbacSecurityScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        val roles = listOf(
+            Triple("सुपर एडमिन (Super Admin)", "पूर्ण विद्यालय नियंत्रण, थ्रेशोल्ड, लॉक ओवरराइड", Color.rgb(190, 18, 60)),
+            Triple("प्राचार्य / एडमिन (Principal)", "स्टाफ स्वीकृति, परीक्षा/पत्रक अनुमोदन, PPTX/PDF", Color.rgb(30, 58, 138)),
+            Triple("कक्षा शिक्षक (Class Teacher)", "आवंटित कक्षा उपस्थिति, छात्र सूची, मासिक PDF", Color.rgb(21, 128, 61)),
+            Triple("विषय शिक्षक (Subject Teacher)", "प्रतिभा पर्व, AI स्कैन, दक्षता मूल्यांकन, समय-सारणी", Color.rgb(124, 58, 237)),
+            Triple("बस चालक / कंडक्टर / प्रभारी", "प्रातः पिकअप एवं दोपहर प्रस्थान उपस्थिति व GPS", Color.rgb(217, 119, 6)),
+            Triple("विद्यार्थी / अभिभावक (Parent)", "स्वयं की उपस्थिति, नोटिस, ID कार्ड व बस रूट", Color.rgb(15, 118, 110))
+        )
+        var y = t
+        val rowH = (b - t - 60f) / roles.size - 10f
+        roles.forEach { (role, scope, clr) ->
+            drawCard(c, RectF(l, y, r, y + rowH), Color.WHITE, clr, 2f)
+            c.drawRoundRect(RectF(l, y, l + 12f, y + rowH), 6f, 6f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = clr })
+            drawText(c, role, l + 26f, y + rowH * 0.48f, 18f, clr, true)
+            drawText(c, scope, l + 360f, y + rowH * 0.48f, 15.5f, Color.rgb(51, 65, 85), false)
+            y += rowH + 10f
+        }
+        drawPill(c, l, b - 44f, r - l, 40f, Color.rgb(15, 23, 42), "Google Sign-In (Credential Manager) • Firebase App Check • Zero-Trust Rules • Offline Cache")
+    }
+
+    private fun drawKpiRow(c: Canvas, l: Float, t: Float, r: Float, kpis: List<Triple<String, String, Int>>) {
+        val gap = 12f
+        val w = (r - l - gap * (kpis.size - 1)) / kpis.size
+        kpis.forEachIndexed { idx, (hi, en, clr) ->
+            val x = l + idx * (w + gap)
+            drawCard(c, RectF(x, t, x + w, t + 96f), Color.WHITE, clr, 2.2f)
+            c.drawRoundRect(RectF(x, t, x + w, t + 10f), 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = clr })
+            drawText(c, hi, x + 14f, t + 46f, 18f, clr, true)
+            drawText(c, en, x + 14f, t + 76f, 15f, Color.rgb(71, 85, 105), false)
+        }
+    }
+
+    private fun drawCard(c: Canvas, rect: RectF, fill: Int, stroke: Int, strokeW: Float) {
+        c.drawRoundRect(rect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fill })
+        c.drawRoundRect(rect, 14f, 14f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = stroke
+            style = Paint.Style.STROKE
+            strokeWidth = strokeW
+        })
+    }
+
+    private fun drawPill(c: Canvas, x: Float, y: Float, w: Float, h: Float, bg: Int, label: String) {
+        c.drawRoundRect(RectF(x, y, x + w, y + h), h / 2f, h / 2f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bg })
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 14f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        c.drawText(label, x + w / 2f, y + h * 0.68f, p)
+    }
+
+    private fun drawText(c: Canvas, text: String, x: Float, y: Float, size: Float, color: Int, bold: Boolean) {
+        val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            textSize = size
+            typeface = Typeface.create(Typeface.DEFAULT, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        }
+        c.drawText(text, x, y, p)
+    }
+
+    private fun parseHex(hex: String, fallback: Int): Int = try {
+        Color.parseColor("#${hex.removePrefix("#")}")
+    } catch (_: Exception) {
+        fallback
+    }
+}

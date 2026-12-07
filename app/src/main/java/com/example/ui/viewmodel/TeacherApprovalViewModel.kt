@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.model.AccountStatus
 import com.example.data.model.AppNotification
+import com.example.data.model.AppNotificationType
 import com.example.data.model.ApprovalCredentialsDispatch
 import com.example.data.model.AuditLog
 import com.example.data.model.DEFAULT_SCHOOL_ID
@@ -204,11 +205,15 @@ class TeacherApprovalViewModel(
             _isAdminOrPrincipal,
             registrationsSnapshotState
         ) { adminList, userList, staffList, isAdmin, regSnapshot ->
+            val nowMillis = System.currentTimeMillis()
             val combined = if (isAdmin) {
-                (adminList + userList + staffList).distinctBy { it.id }.sortedByDescending { it.createdAtMillis }
+                (adminList + userList + staffList).distinctBy { it.id }
             } else {
-                (userList + staffList).distinctBy { it.id }.sortedByDescending { it.createdAtMillis }
+                (userList + staffList).distinctBy { it.id }
             }
+                .distinctBy { "${it.type}|${it.title}|${it.createdAtMillis}" }
+                .filter { !it.isExpiredAt(nowMillis) }
+                .sortedByDescending { it.createdAtMillis }
             if (!isAdmin) {
                 combined
             } else {
@@ -487,6 +492,44 @@ class TeacherApprovalViewModel(
                 .onFailure { err ->
                     _errorMessage.value = err.localizedMessage ?: "नोटिफिकेशन हटाने में त्रुटि हुई।"
                 }
+        }
+    }
+
+    fun sendCustomAdminNotification(
+        ownerId: String,
+        targetAudience: String,
+        targetUid: String,
+        type: AppNotificationType = AppNotificationType.GENERAL_NOTICE,
+        title: String,
+        message: String,
+        actorName: String,
+        isInfinite: Boolean = true,
+        expiresAtMillis: Long = 0L,
+        expiryLabel: String = "स्थायी (Infinite)",
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.sendCustomAdminNotification(
+                ownerId = ownerId,
+                targetAudience = targetAudience,
+                targetUid = targetUid,
+                type = type,
+                title = title,
+                message = message,
+                actorName = actorName,
+                isInfinite = isInfinite,
+                expiresAtMillis = expiresAtMillis,
+                expiryLabel = expiryLabel
+            ).onSuccess {
+                _statusMessage.value = "सूचना सफलतापूर्वक भेजी गई ($expiryLabel)।"
+                onDone(true)
+            }.onFailure { err ->
+                _errorMessage.value = err.localizedMessage ?: "सूचना भेजने में त्रुटि हुई।"
+                onDone(false)
+            }
+            _isBusy.value = false
         }
     }
 

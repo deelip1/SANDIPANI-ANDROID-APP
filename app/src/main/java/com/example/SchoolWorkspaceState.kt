@@ -40,11 +40,14 @@ import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRecord
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
+import com.example.data.model.StudentAttendanceNotice
 import com.example.data.model.StudentDocument
 import com.example.data.model.TeacherApprovalSummary
+import com.example.data.model.TeacherArrangement
 import com.example.data.model.TeacherPermissionGrant
 import com.example.data.model.TeacherRegistration
 import com.example.data.model.TeacherSubjectMapping
+import com.example.data.model.TimetableConfig
 import com.example.data.model.TimetableEntry
 import com.example.data.model.TransportAttendanceRecord
 import com.example.data.model.WorkspaceAccessState
@@ -54,7 +57,30 @@ import com.example.ui.viewmodel.AcademicManagementViewModel
 import com.example.ui.viewmodel.AdvancedAttendanceViewModel
 import com.example.ui.viewmodel.AttendanceViewModel
 import com.example.ui.viewmodel.CommunicationViewModel
+import com.example.data.model.CompetencyAssessmentSchedule
+import com.example.data.model.CompetencyMasterItem
+import com.example.data.model.CompetencyRemedialPlan
+import com.example.data.model.CompetencyWrittenTest
+import com.example.data.model.PratibhaParvExam
+import com.example.data.model.PratibhaParvLearningOutcome
+import com.example.data.model.PratibhaParvRemedialPlan
+import com.example.data.model.PratibhaParvSheet
+import com.example.data.model.StudentCompetencyAssessment
+import com.example.data.model.FlnAiAssessmentMaterial
+import com.example.data.model.FlnAssessmentRecord
+import com.example.data.model.FlnFrameworkConfig
+import com.example.data.model.FlnRemedialPlanDetail
+import com.example.data.model.FlnSupportRecord
+import com.example.data.model.LessonPlanRecord
+import com.example.data.model.SyllabusChapterEntry
+import com.example.ui.viewmodel.CompetencyAssessmentViewModel
 import com.example.ui.viewmodel.DakshataViewModel
+import com.example.ui.viewmodel.FlnViewModel
+import com.example.ui.viewmodel.LessonPlanViewModel
+import com.example.ui.viewmodel.LowAttendanceViewModel
+import com.example.ui.viewmodel.PratibhaParvViewModel
+import com.example.util.FlnAiUiState
+import com.example.util.LessonPlanAiUiState
 import com.example.ui.viewmodel.SchoolAiChatViewModel
 import com.example.ui.viewmodel.SchoolViewModel
 import com.example.ui.viewmodel.StaffManagementViewModel
@@ -82,6 +108,7 @@ internal sealed interface SubScreen {
     data object AddStudent : SubScreen
     data object BatchImport : SubScreen
     data object SectionEAuditAndFix : SubScreen
+    data object StudentEnrollmentReport : SubScreen
     data object RecordSingleAttendance : SubScreen
     data object QrAttendanceScanner : SubScreen
     data object AiChat : SubScreen
@@ -112,7 +139,15 @@ internal sealed interface SubScreen {
     data class StudentDetail(val studentId: String) : SubScreen
     data class StudentForm(val editingStudentId: String?) : SubScreen
     data class StudentIdCard(val studentId: String? = null) : SubScreen
+    data class StaffIdCard(val staffId: String? = null) : SubScreen
     data class UserManual(val isFirstLoginPrompt: Boolean = false) : SubScreen
+    data object LowAttendanceAnalysis : SubScreen
+    data class AttendanceNoticeManagement(val studentIdFilter: String? = null) : SubScreen
+    data object SchoolTimetableStudio : SubScreen
+    data object PratibhaParvModule : SubScreen
+    data object CompetencyAssessmentModule : SubScreen
+    data object AiLessonPlanGenerator : SubScreen
+    data object FlnModule : SubScreen
 }
 
 internal data class WhatsAppGroupDialogState(
@@ -180,6 +215,11 @@ internal data class SchoolWorkspaceSession(
     val dakshataViewModel: DakshataViewModel,
     val staffManagementViewModel: StaffManagementViewModel,
     val aiChatViewModel: SchoolAiChatViewModel,
+    val lowAttendanceViewModel: LowAttendanceViewModel,
+    val pratibhaParvViewModel: PratibhaParvViewModel,
+    val competencyAssessmentViewModel: CompetencyAssessmentViewModel,
+    val lessonPlanViewModel: LessonPlanViewModel,
+    val flnViewModel: FlnViewModel,
     val workspaceAccessState: WorkspaceAccessState,
     val centralSchoolOwnerId: String?,
     val workspaceReady: Boolean,
@@ -227,6 +267,7 @@ internal data class SchoolWorkspaceSession(
     val attendanceDelegations: List<AttendanceDelegation>,
     val teacherSubjectMappings: List<TeacherSubjectMapping>,
     val timetableEntries: List<TimetableEntry>,
+    val teacherArrangements: List<TeacherArrangement> = emptyList(),
     val officialWhatsAppGroups: List<ClassWhatsAppGroupLink>,
     val schoolAnnouncements: List<SchoolAnnouncement>,
     val roleScopedAnnouncements: List<SchoolAnnouncement>,
@@ -274,6 +315,7 @@ internal data class SchoolWorkspaceSession(
     val sessionEmail: String,
     val liveSchoolContext: String,
     val visibleTabs: List<MainTab>,
+    val canMarkAnyClassAttendance: Boolean = true,
     val onExportAttendancePdf: (Boolean) -> Unit,
     val onExportWeeklyAttendancePdf: (Boolean) -> Unit = {},
     val onExportIndividualStudentPdf: (Student, Boolean) -> Unit = { _, _ -> },
@@ -285,11 +327,57 @@ internal data class SchoolWorkspaceSession(
     val onSaveArtifactPdf: (ExportedArtifact) -> Unit,
     val onSaveArtifactCsv: (ExportedArtifact) -> Unit,
     val onSaveArtifactPptx: (ExportedArtifact) -> Unit,
+    val onSaveArtifactPng: (ExportedArtifact) -> Unit = {},
+    val onSaveArtifactDocx: (ExportedArtifact) -> Unit = {},
+    val onSaveArtifactExcel: (ExportedArtifact) -> Unit = {},
     val duplicateStaffCount: Int = 0,
     val unifiedTeachers: List<UnifiedTeacherRecord> = emptyList(),
     val lastStudentVerificationReport: StudentVerificationReport? = null,
     val isOnline: Boolean = true,
     val pendingOfflineSyncCount: Int = 0,
     val isAutoSyncingOffline: Boolean = false,
-    val onTriggerOfflineSyncNow: () -> Unit = {}
-)
+    val onTriggerOfflineSyncNow: () -> Unit = {},
+    val attendanceNotices: List<StudentAttendanceNotice> = emptyList(),
+    val lowAttendanceIsBusy: Boolean = false,
+    val lowAttendanceStatusMessage: String? = null,
+    val timetableConfig: TimetableConfig = TimetableConfig(),
+    val isSuperAdmin: Boolean = false,
+    val pratibhaParvExams: List<PratibhaParvExam> = emptyList(),
+    val pratibhaParvLos: List<PratibhaParvLearningOutcome> = emptyList(),
+    val pratibhaParvSheets: List<PratibhaParvSheet> = emptyList(),
+    val pratibhaParvRemedialPlans: List<PratibhaParvRemedialPlan> = emptyList(),
+    val pratibhaParvIsBusy: Boolean = false,
+    val pratibhaParvStatusMessage: String? = null,
+    val pratibhaParvErrorMessage: String? = null,
+    val competencyMasterItems: List<CompetencyMasterItem> = emptyList(),
+    val competencySchedules: List<CompetencyAssessmentSchedule> = emptyList(),
+    val competencyAssessments: List<StudentCompetencyAssessment> = emptyList(),
+    val competencyWrittenTests: List<CompetencyWrittenTest> = emptyList(),
+    val competencyRemedialPlans: List<CompetencyRemedialPlan> = emptyList(),
+    val competencyIsBusy: Boolean = false,
+    val competencyStatusMessage: String? = null,
+    val competencyErrorMessage: String? = null,
+    val lessonPlans: List<LessonPlanRecord> = emptyList(),
+    val customSyllabusChapters: List<SyllabusChapterEntry> = emptyList(),
+    val activeLessonPlan: LessonPlanRecord? = null,
+    val lessonPlanAiState: LessonPlanAiUiState = LessonPlanAiUiState.Idle,
+    val lessonPlanIsBusy: Boolean = false,
+    val lessonPlanStatusMessage: String? = null,
+    val lessonPlanErrorMessage: String? = null,
+    val flnFrameworks: List<FlnFrameworkConfig> = emptyList(),
+    val flnAssessments: List<FlnAssessmentRecord> = emptyList(),
+    val flnSupportRecords: List<FlnSupportRecord> = emptyList(),
+    val flnMaterialAiState: FlnAiUiState<FlnAiAssessmentMaterial> = FlnAiUiState.Idle,
+    val flnRemedialAiState: FlnAiUiState<FlnRemedialPlanDetail> = FlnAiUiState.Idle,
+    val flnSavingStudentId: String? = null,
+    val flnStatusMessage: String? = null
+) {
+    val unifiedApprovedTeachers: List<UnifiedTeacherRecord>
+        get() = unifiedTeachers.filter { it.isApprovedAndActive }
+
+    val unifiedTeacherTotalCount: Int
+        get() = unifiedTeachers.size
+
+    val unifiedApprovedTeacherCount: Int
+        get() = unifiedApprovedTeachers.size
+}

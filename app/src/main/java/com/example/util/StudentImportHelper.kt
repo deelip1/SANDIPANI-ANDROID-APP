@@ -14,10 +14,16 @@ import com.example.data.model.UdiseStatus
 import org.w3c.dom.Element
 import org.xml.sax.InputSource
 import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.StringReader
+import java.util.Calendar
+import java.util.Locale
+import java.util.TimeZone
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
 /**
@@ -210,8 +216,10 @@ object StudentImportHelper {
         val lower = cleaned.lowercase()
         val specialClass = when {
             lower.contains("nursery") || lower.contains("नर्सरी") -> "Nursery"
-            lower.contains("kg-1") || lower.contains("kg1") || lower.contains("lkg") -> "KG-1"
-            lower.contains("kg-2") || lower.contains("kg2") || lower.contains("ukg") -> "KG-2"
+            lower.contains("lkg") || lower.contains("l.k.g") -> "LKG"
+            lower.contains("ukg") || lower.contains("u.k.g") -> "UKG"
+            lower.contains("kg-1") || lower.contains("kg1") -> "KG-1"
+            lower.contains("kg-2") || lower.contains("kg2") -> "KG-2"
             else -> null
         }
         if (specialClass != null) {
@@ -341,7 +349,7 @@ object StudentImportHelper {
     ): Set<Int> {
         if (imported.isEmpty() || existingStudents.isEmpty()) return emptySet()
         val existingScholars = existingStudents
-            .map { it.scholarNo.trim().lowercase() }
+            .map { cleanScholarNo(it.scholarNo).lowercase() }
             .filter { it.isNotBlank() }
             .toSet()
         val existingNameKeys = existingStudents.map { stu ->
@@ -350,9 +358,9 @@ object StudentImportHelper {
 
         val duplicates = mutableSetOf<Int>()
         imported.forEachIndexed { idx, stu ->
-            val scholarKey = stu.scholarNo.trim().lowercase()
+            val scholarKey = cleanScholarNo(stu.scholarNo).lowercase()
             val nameKey = "${stu.name.trim().lowercase()}|${stu.fatherName.trim().lowercase()}|${stu.className.trim().lowercase()}"
-            if ((scholarKey.isNotBlank() && scholarKey in existingScholars) || nameKey in existingNameKeys) {
+            if ((scholarKey.isNotBlank() && scholarKey in existingScholars && nameKey in existingNameKeys) || nameKey in existingNameKeys) {
                 duplicates.add(idx)
             }
         }
@@ -499,31 +507,31 @@ object StudentImportHelper {
 
             students.add(
                 Student(
-                    scholarNo = cleanNumericId(cell(StudentImportField.SCHOLAR_NO)).take(40),
+                    scholarNo = cleanScholarNo(cell(StudentImportField.SCHOLAR_NO)).take(40),
                     rollNo = cleanNumericId(cell(StudentImportField.ROLL_NO)).take(20),
                     name = name.take(120),
                     fatherName = cell(StudentImportField.FATHER_NAME).take(120),
                     motherName = cell(StudentImportField.MOTHER_NAME).take(120),
-                    dateOfBirth = cell(StudentImportField.DATE_OF_BIRTH).take(20),
+                    dateOfBirth = parseDateOfBirth(cell(StudentImportField.DATE_OF_BIRTH)),
                     gender = parseGender(cell(StudentImportField.GENDER)).name,
                     category = parseCategory(cell(StudentImportField.CATEGORY)).name,
-                    bloodGroup = cell(StudentImportField.BLOOD_GROUP).uppercase().take(10),
+                    bloodGroup = parseBloodGroup(cell(StudentImportField.BLOOD_GROUP)),
                     className = normalizedClass,
                     section = normalizedSection,
                     busRouteNo = cleanNumericId(cell(StudentImportField.BUS_ROUTE_NO)).take(40),
                     transportMode = parseTransport(cell(StudentImportField.TRANSPORT_MODE)).name,
                     previousSchool = cell(StudentImportField.PREVIOUS_SCHOOL).take(200),
-                    mobileNumber = cleanDigits(cell(StudentImportField.MOBILE_NUMBER), allowPlus = true).take(20),
-                    alternateMobile = cleanDigits(cell(StudentImportField.ALTERNATE_MOBILE), allowPlus = true).take(20),
+                    mobileNumber = cleanPhoneOrMasked(cell(StudentImportField.MOBILE_NUMBER)).take(20),
+                    alternateMobile = cleanPhoneOrMasked(cell(StudentImportField.ALTERNATE_MOBILE)).take(20),
                     email = cell(StudentImportField.EMAIL).take(150),
                     villageName = cell(StudentImportField.VILLAGE_NAME).take(100),
                     address = cell(StudentImportField.ADDRESS).take(300),
-                    aadhaarNumber = cleanDigits(cell(StudentImportField.AADHAAR_NUMBER), allowPlus = false).take(12),
+                    aadhaarNumber = cleanIdOrMasked(cell(StudentImportField.AADHAAR_NUMBER), maxLen = 12),
                     penNumber = cleanNumericId(cell(StudentImportField.PEN_NUMBER)).uppercase().take(24),
-                    samagraId = cleanDigits(cell(StudentImportField.SAMAGRA_ID), allowPlus = false).take(12),
-                    apaarId = cleanDigits(cell(StudentImportField.APAAR_ID), allowPlus = false).take(12),
-                    udiseStatus = UdiseStatus.safeValueOf(cell(StudentImportField.UDISE_STATUS)).name,
-                    eduPortalStatus = EduPortalStatus.safeValueOf(cell(StudentImportField.EDU_PORTAL_STATUS)).name,
+                    samagraId = cleanSamagraId(cell(StudentImportField.SAMAGRA_ID)).take(12),
+                    apaarId = cleanIdOrMasked(cell(StudentImportField.APAAR_ID), maxLen = 12),
+                    udiseStatus = parseUdiseStatus(cell(StudentImportField.UDISE_STATUS)).name,
+                    eduPortalStatus = parseEduPortalStatus(cell(StudentImportField.EDU_PORTAL_STATUS)).name,
                     studentPhotoUrl = cell(StudentImportField.STUDENT_PHOTO_URL).take(500),
                     parentsPhotoUrl = cell(StudentImportField.PARENTS_PHOTO_URL).take(500)
                 )
@@ -549,34 +557,219 @@ object StudentImportHelper {
         result
     }
 
-    /** Generates a ready-to-fill UTF-8 CSV template covering the school's student model fields. */
+    /** Complete ordered template headers covering all 27 importable Student model fields. */
+    val TEMPLATE_HEADERS: List<String> = listOf(
+        "Roll No",
+        "Scholar No",
+        "Student Name",
+        "Class",
+        "Section",
+        "Gender",
+        "Date of Birth",
+        "Category",
+        "Blood Group",
+        "Father Name",
+        "Mother Name",
+        "Mobile Number",
+        "Alternate Mobile",
+        "Email",
+        "Village Name",
+        "Address",
+        "Transport Mode",
+        "Bus Route No",
+        "Previous School",
+        "Aadhaar Number",
+        "PEN Number",
+        "Samagra ID",
+        "APAAR ID",
+        "UDISE Status",
+        "Education Portal Status",
+        "Student Photo URL",
+        "Parents Photo URL"
+    )
+
+    private val TEMPLATE_SAMPLE_ROWS: List<List<String>> = listOf(
+        listOf(
+            "1",
+            "SC-2026-001",
+            "आरव शर्मा",
+            "8",
+            "A",
+            "MALE",
+            "15/08/2013",
+            "GEN",
+            "O+",
+            "राजेश शर्मा",
+            "सुनीता शर्मा",
+            "9876543210",
+            "9876543211",
+            "aarav@example.com",
+            "शाजापुर",
+            "एबी रोड शाजापुर",
+            "SCHOOL_BUS",
+            "Route-01",
+            "शासकीय प्राथमिक विद्यालय",
+            "123456789012",
+            "PEN2026001",
+            "123456789",
+            "112233445566",
+            "COMPLETED",
+            "MAPPED",
+            "",
+            ""
+        ),
+        listOf(
+            "2",
+            "SC-2026-002",
+            "प्रिया वर्मा",
+            "8",
+            "A",
+            "FEMALE",
+            "22/11/2013",
+            "OBC",
+            "B+",
+            "सुरेश वर्मा",
+            "कविता वर्मा",
+            "9988776655",
+            "9988776656",
+            "priya@example.com",
+            "मक्सी",
+            "गांधी चौक मक्सी",
+            "SELF",
+            "Route-02",
+            "सांदीपनि प्राथमिक शाला",
+            "987654321098",
+            "PEN2026002",
+            "987654321",
+            "665544332211",
+            "PROFILE_INCOMPLETE",
+            "UNMAPPED",
+            "",
+            ""
+        )
+    )
+
+    /** Generates a ready-to-fill UTF-8 CSV template covering ALL 27 student model fields (including Gender, DOB, Category, Blood Group, Alternate Mobile, Transport Mode, etc.). */
     fun generateSampleTemplateCsv(): String {
-        val headers = listOf(
-            "Roll No", "Student Name", "Class", "Section", "Scholar No",
-            "Father Name", "Mother Name", "Mobile Number", "Email",
-            "Address", "Village Name", "Bus Route No", "Blood Group",
-            "Aadhaar Number", "Samagra ID", "APAAR ID", "PEN Number",
-            "Previous School", "UDISE Status", "Education Portal Status"
-        )
-        val row1 = listOf(
-            "1", "आरव शर्मा", "8", "A", "SC-2026-001",
-            "राजेश शर्मा", "सुनीता शर्मा", "9876543210", "aarav@example.com",
-            "एबी रोड शाजापुर", "शाजापुर", "Route-01", "O+",
-            "123456789012", "123456789", "112233445566", "PEN2026001",
-            "शासकीय प्राथमिक विद्यालय", "COMPLETED", "MAPPED"
-        )
-        val row2 = listOf(
-            "2", "प्रिया वर्मा", "8", "A", "SC-2026-002",
-            "सुरेश वर्मा", "कविता वर्मा", "9988776655", "",
-            "गांधी चौक मक्सी", "मक्सी", "Route-02", "B+",
-            "987654321098", "987654321", "", "PEN2026002",
-            "सांदीपनि प्राथमिक शाला", "PROFILE_INCOMPLETE", "UNMAPPED"
-        )
         fun csvLine(cols: List<String>) = cols.joinToString(",") { value ->
             val escaped = value.replace("\"", "\"\"")
             if (escaped.contains(',') || escaped.contains('"') || escaped.contains('\n')) "\"$escaped\"" else escaped
         }
-        return "\uFEFF" + listOf(csvLine(headers), csvLine(row1), csvLine(row2)).joinToString("\n")
+        val allRows = listOf(TEMPLATE_HEADERS) + TEMPLATE_SAMPLE_ROWS
+        return "\uFEFF" + allRows.joinToString("\n") { csvLine(it) }
+    }
+
+    /** Generates a ready-to-fill Microsoft Excel (.xlsx OOXML) template covering ALL 27 student model fields. */
+    fun generateSampleTemplateXlsx(): ByteArray {
+        fun xmlEscape(raw: String): String = raw
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+
+        fun excelColName(index: Int): String {
+            var n = index + 1
+            val sb = StringBuilder()
+            while (n > 0) {
+                val rem = (n - 1) % 26
+                sb.insert(0, ('A'.code + rem).toChar())
+                n = (n - 1) / 26
+            }
+            return sb.toString()
+        }
+
+        fun writeEntry(zos: ZipOutputStream, name: String, content: String) {
+            zos.putNextEntry(ZipEntry(name))
+            zos.write(content.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+
+        val baos = ByteArrayOutputStream()
+        ZipOutputStream(baos).use { zos ->
+            writeEntry(
+                zos,
+                "[Content_Types].xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+</Types>"""
+            )
+            writeEntry(
+                zos,
+                "_rels/.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"""
+            )
+            writeEntry(
+                zos,
+                "xl/workbook.xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Students_Template" sheetId="1" r:id="rId1"/>
+  </sheets>
+</workbook>"""
+            )
+            writeEntry(
+                zos,
+                "xl/_rels/workbook.xml.rels",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"""
+            )
+            writeEntry(
+                zos,
+                "xl/styles.xml",
+                """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="2">
+    <font><sz val="11"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="3">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF1D3983"/><bgColor indexed="64"/></patternFill></fill>
+  </fills>
+  <borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="2">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/>
+  </cellXfs>
+</styleSheet>"""
+            )
+            val sheetXml = StringBuilder()
+            sheetXml.append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
+            sheetXml.append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>""")
+            sheetXml.append("""<row r="1">""")
+            TEMPLATE_HEADERS.forEachIndexed { colIdx, text ->
+                val ref = "${excelColName(colIdx)}1"
+                sheetXml.append("""<c r="$ref" t="inlineStr" s="1"><is><t>${xmlEscape(text)}</t></is></c>""")
+            }
+            sheetXml.append("</row>")
+            TEMPLATE_SAMPLE_ROWS.forEachIndexed { rowIdx, cols ->
+                val rNum = rowIdx + 2
+                sheetXml.append("""<row r="$rNum">""")
+                cols.forEachIndexed { colIdx, value ->
+                    val ref = "${excelColName(colIdx)}$rNum"
+                    sheetXml.append("""<c r="$ref" t="inlineStr" s="0"><is><t>${xmlEscape(value)}</t></is></c>""")
+                }
+                sheetXml.append("</row>")
+            }
+            sheetXml.append("</sheetData></worksheet>")
+            writeEntry(zos, "xl/worksheets/sheet1.xml", sheetXml.toString())
+        }
+        return baos.toByteArray()
     }
 
     fun autoMapHeaders(headers: List<String>): Map<Int, StudentImportField> {
@@ -595,6 +788,10 @@ object StudentImportHelper {
     }
 
     private fun matchHeaderToField(h: String): StudentImportField? = when {
+        (h.contains("parent") || h.contains("माता पिता")) && h.contains("photo") && (h.contains("url") || h.contains("link")) ->
+            StudentImportField.PARENTS_PHOTO_URL
+        h.contains("photo") && (h.contains("url") || h.contains("link")) ->
+            StudentImportField.STUDENT_PHOTO_URL
         h.contains("scholar") || h.contains("स्कॉलर") || h.contains("admission") ||
             h.contains("enrollment") || h.contains("enrolment") || h.contains("नामांकन") ||
             h == "student id" || h == "reg no" || h == "registration no" -> StudentImportField.SCHOLAR_NO
@@ -602,28 +799,37 @@ object StudentImportHelper {
         h.contains("father") || h.contains("पिता") -> StudentImportField.FATHER_NAME
         h.contains("mother") || h.contains("माता") -> StudentImportField.MOTHER_NAME
         h.contains("village") || h.contains("गांव") || h.contains("गाँव") -> StudentImportField.VILLAGE_NAME
-        h.contains("student name") || h == "name" || h.contains("विद्यार्थी का नाम") || h == "नाम" || h == "student" -> StudentImportField.NAME
-        h.contains("dob") || h.contains("birth") || h.contains("जन्म") -> StudentImportField.DATE_OF_BIRTH
-        h.contains("gender") || h.contains("लिंग") -> StudentImportField.GENDER
-        h.contains("category") || h.contains("वर्ग") || h.contains("caste") -> StudentImportField.CATEGORY
-        h.contains("blood") || h.contains("ब्लड") -> StudentImportField.BLOOD_GROUP
+        h.contains("student name") || h == "name" || h.contains("विद्यार्थी का नाम") ||
+            h.contains("छात्र का नाम") || h == "नाम" || h == "student" ||
+            h.contains("pupil name") || h.contains("full name") -> StudentImportField.NAME
+        h.contains("dob") || h == "d o b" || h.contains("birth") || h.contains("जन्म") -> StudentImportField.DATE_OF_BIRTH
+        h.contains("gender") || h == "sex" || h.contains("sex ") || h.endsWith(" sex") ||
+            h.contains("लिंग") || h.contains("जेंडर") || h.contains("boy girl") ||
+            h.contains("m f") || h.contains("बालक बालिका") -> StudentImportField.GENDER
+        h.contains("category") || h.contains("वर्ग") || h.contains("caste") ||
+            h.contains("जाति") || h.contains("श्रेणी") || h == "cat" -> StudentImportField.CATEGORY
+        h.contains("blood") || h.contains("ब्लड") || h.contains("रक्त") || h == "bg" -> StudentImportField.BLOOD_GROUP
         h.contains("class") || h.contains("कक्षा") || h == "std" || h == "grade" -> StudentImportField.CLASS_NAME
         h.contains("section") || h.contains("सेक्शन") || h == "sec" -> StudentImportField.SECTION
-        h.contains("bus") || h.contains("बस") || h.contains("route") -> StudentImportField.BUS_ROUTE_NO
-        h.contains("transport") || h.contains("परिवहन") -> StudentImportField.TRANSPORT_MODE
-        h.contains("previous") || h.contains("प्रीवियस") || h.contains("पूर्व विद्यालय") -> StudentImportField.PREVIOUS_SCHOOL
-        h.contains("alt") || h.contains("emergency") || h.contains("वैकल्पिक") -> StudentImportField.ALTERNATE_MOBILE
-        h.contains("mobile") || h.contains("phone") || h.contains("contact") || h.contains("मोबाइल") -> StudentImportField.MOBILE_NUMBER
+        h.contains("bus") || h.contains("बस") || h.contains("route") || h.contains("रूट") -> StudentImportField.BUS_ROUTE_NO
+        h.contains("transport") || h.contains("conveyance") || h.contains("परिवहन") -> StudentImportField.TRANSPORT_MODE
+        h.contains("previous") || h.contains("prev school") || h.contains("last school") ||
+            h.contains("प्रीवियस") || h.contains("पूर्व विद्यालय") || h.contains("पिछला विद्यालय") -> StudentImportField.PREVIOUS_SCHOOL
+        h.contains("alt") || h.contains("emergency") || h.contains("secondary") ||
+            h.contains("वैकल्पिक") || h.contains("whatsapp") || h.contains("mobile 2") ||
+            h.contains("phone 2") -> StudentImportField.ALTERNATE_MOBILE
+        h.contains("mobile") || h.contains("phone") || h.contains("contact") ||
+            h.contains("मोबाइल") || h.contains("दूरभाष") -> StudentImportField.MOBILE_NUMBER
         h.contains("email") || h.contains("ईमेल") -> StudentImportField.EMAIL
         h.contains("address") || h.contains("पता") -> StudentImportField.ADDRESS
         h.contains("aadhaar") || h.contains("aadhar") || h.contains("आधार") -> StudentImportField.AADHAAR_NUMBER
-        h.contains("pen") || h.contains("पेन") -> StudentImportField.PEN_NUMBER
+        h == "pen" || h.contains("pen ") || h.endsWith(" pen") ||
+            h.contains("permanent education") || h.contains("पेन") -> StudentImportField.PEN_NUMBER
         h.contains("samagra") || h.contains("समग्र") || h.contains("sssm") -> StudentImportField.SAMAGRA_ID
-        h.contains("apaar") || h.contains("apar") || h.contains("अपार") || h.contains("ahaar") -> StudentImportField.APAAR_ID
+        h.contains("apaar") || h.contains("apar") || h.contains("अपार") ||
+            h.contains("ahaar") || h.contains("abc id") -> StudentImportField.APAAR_ID
         h.contains("udise") || h.contains("यूडाइस") -> StudentImportField.UDISE_STATUS
         h.contains("portal") || h.contains("3 0") || h.contains("पोर्टल") -> StudentImportField.EDU_PORTAL_STATUS
-        h.contains("parent") && h.contains("photo") -> StudentImportField.PARENTS_PHOTO_URL
-        h.contains("photo") && h.contains("url") -> StudentImportField.STUDENT_PHOTO_URL
         else -> null
     }
 
@@ -876,6 +1082,60 @@ object StudentImportHelper {
         }
     }
 
+    fun isMaskedValue(raw: String): Boolean = raw.contains('*')
+
+    fun isPlaceholderScholarNo(raw: String): Boolean {
+        val cleaned = cleanNumericId(raw).trim()
+        if (cleaned.isBlank()) return true
+        val upper = cleaned.uppercase(Locale.US)
+        if (upper in setOf("NIL", "N/A", "NA", "NONE", "-", "--", "NULL")) return true
+        val digitsOnly = cleaned.filter { it.isDigit() }
+        if (digitsOnly.isNotEmpty() && digitsOnly.all { it == '0' } && cleaned.all { it == '0' || it == '-' || it == '/' }) {
+            return true
+        }
+        return false
+    }
+
+    fun cleanScholarNo(raw: String): String {
+        val cleaned = cleanNumericId(raw).trim()
+        return if (isPlaceholderScholarNo(cleaned)) "" else cleaned
+    }
+
+    fun isPlaceholderSamagraId(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return true
+        val upper = trimmed.uppercase(Locale.US)
+        if (upper in setOf("NIL", "N/A", "NA", "NONE", "-", "--", "NULL")) return true
+        val digits = trimmed.filter { it.isDigit() }
+        if (digits.isBlank()) return true
+        if (digits.all { it == '0' } || digits.all { it == '9' }) return true
+        return false
+    }
+
+    fun cleanSamagraId(raw: String): String {
+        val cleaned = cleanNumericId(raw).trim()
+        if (isPlaceholderSamagraId(cleaned)) return ""
+        return cleaned.filter { it.isDigit() }
+    }
+
+    private fun cleanPhoneOrMasked(raw: String): String {
+        val cleaned = cleanNumericId(raw).trim()
+        if (cleaned.isBlank()) return ""
+        if (cleaned.contains('*')) {
+            return cleaned.filter { it.isDigit() || it == '*' || it == '+' }
+        }
+        return cleanDigits(cleaned, allowPlus = true)
+    }
+
+    private fun cleanIdOrMasked(raw: String, maxLen: Int): String {
+        val cleaned = cleanNumericId(raw).trim()
+        if (cleaned.isBlank()) return ""
+        if (cleaned.contains('*')) {
+            return cleaned.filter { it.isDigit() || it == '*' }.take(maxLen)
+        }
+        return cleanDigits(cleaned, allowPlus = false).take(maxLen)
+    }
+
     private fun cleanDigits(raw: String, allowPlus: Boolean): String {
         val cleaned = cleanNumericId(raw)
         return cleaned.filter { it.isDigit() || (allowPlus && it == '+') }
@@ -894,10 +1154,18 @@ object StudentImportHelper {
     private fun normalizeHeader(raw: String): String =
         raw.lowercase().replace(Regex("[()\\-_.\\s]+"), " ").trim()
 
-    private fun normalizeClass(raw: String, fallback: String = "1"): String {
+    fun normalizeClass(raw: String, fallback: String = "1"): String {
         val cleaned = cleanNumericId(raw).trim()
             .removePrefix("Class ").removePrefix("class ")
             .removePrefix("कक्षा ").trim()
+        val lower = cleaned.lowercase(Locale.US)
+        when {
+            lower == "lkg" || lower == "l.k.g" || lower == "l.k.g." -> return "LKG"
+            lower == "ukg" || lower == "u.k.g" || lower == "u.k.g." -> return "UKG"
+            lower == "nursery" || lower == "नर्सरी" -> return "Nursery"
+            lower == "kg-1" || lower == "kg1" || lower == "kg 1" -> return "KG-1"
+            lower == "kg-2" || lower == "kg2" || lower == "kg 2" -> return "KG-2"
+        }
         val exact = SCHOOL_CLASSES.firstOrNull { it.equals(cleaned, ignoreCase = true) }
         if (exact != null) return exact
         val digits = cleaned.filter(Char::isDigit)
@@ -905,28 +1173,86 @@ object StudentImportHelper {
         return fallback
     }
 
+    private fun parseDateOfBirth(raw: String): String {
+        val cleaned = cleanNumericId(raw).trim()
+        if (cleaned.isBlank()) return ""
+        // Convert Excel serial date numbers (days since 1899-12-30) to DD/MM/YYYY
+        val serial = cleaned.toIntOrNull()
+        if (serial != null && serial in 15000..65000) {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                clear()
+                set(1899, Calendar.DECEMBER, 30)
+                add(Calendar.DAY_OF_YEAR, serial)
+            }
+            val dd = cal.get(Calendar.DAY_OF_MONTH)
+            val mm = cal.get(Calendar.MONTH) + 1
+            val yyyy = cal.get(Calendar.YEAR)
+            return String.format(Locale.US, "%02d/%02d/%04d", dd, mm, yyyy)
+        }
+        return cleaned.take(20)
+    }
+
+    private fun parseBloodGroup(raw: String): String =
+        raw.trim().uppercase(Locale.US).replace(Regex("\\s+"), "").take(10)
+
     private fun parseGender(raw: String): StudentGender {
-        val u = raw.trim().uppercase()
+        val u = raw.trim().uppercase(Locale.US)
+        if (u.isBlank()) return StudentGender.MALE
         return when {
-            u.startsWith("F") || u.contains("GIRL") || u.contains("बालिका") -> StudentGender.FEMALE
-            u.startsWith("O") || u.contains("अन्य") -> StudentGender.OTHER
+            u == "F" || u.startsWith("FEM") || u.contains("GIRL") || u == "G" ||
+                u.contains("WOMAN") || u.contains("बालिका") || u.contains("महिला") ||
+                u.contains("लड़की") || u.contains("लडकी") || u.contains("कन्या") ||
+                u.contains("स्त्री") -> StudentGender.FEMALE
+            u == "O" || u.startsWith("OTH") || u.contains("TRANS") ||
+                u == "TG" || u == "T" || u.contains("अन्य") -> StudentGender.OTHER
             else -> StudentGender.MALE
         }
     }
 
     private fun parseCategory(raw: String): StudentCategory {
-        val u = raw.trim().uppercase()
-        return StudentCategory.entries.firstOrNull { u.contains(it.name) } ?: StudentCategory.GEN
+        val u = raw.trim().uppercase(Locale.US)
+        if (u.isBlank()) return StudentCategory.GEN
+        return when {
+            u.contains("OBC") || u.contains("पिछड़ा") || u.contains("पिछडा") -> StudentCategory.OBC
+            u.contains("EWS") || u.contains("आर्थिक") -> StudentCategory.EWS
+            u == "ST" || u.contains("S.T") || u.contains("TRIBE") ||
+                u.contains("जनजाति") || u.contains("अजजा") -> StudentCategory.ST
+            u == "SC" || u.contains("S.C") || u.contains("SCHEDULED CASTE") ||
+                u.contains("अनुसूचित जाति") || u.contains("अजा") -> StudentCategory.SC
+            u.contains("GEN") || u == "UR" || u.contains("UNRESERVED") ||
+                u.contains("सामान्य") -> StudentCategory.GEN
+            else -> StudentCategory.entries.firstOrNull { u.contains(it.name) } ?: StudentCategory.GEN
+        }
     }
 
     private fun parseTransport(raw: String): TransportMode {
-        val u = raw.trim().uppercase()
+        val u = raw.trim().uppercase(Locale.US)
         return when {
+            u.contains("VAN") || u.contains("AUTO") || u.contains("PRIVATE") || u.contains("वैन") -> TransportMode.PRIVATE_VAN
+            u.contains("WALK") || u.contains("FOOT") || u.contains("पैदल") -> TransportMode.WALKING
+            u.contains("SELF") || u.contains("OWN") || u.contains("PARENT") || u.contains("स्वयं") -> TransportMode.SELF
             u.contains("BUS") || u.contains("बस") -> TransportMode.SCHOOL_BUS
-            u.contains("VAN") || u.contains("वैन") -> TransportMode.PRIVATE_VAN
-            u.contains("WALK") || u.contains("पैदल") -> TransportMode.WALKING
-            u.contains("SELF") || u.contains("स्वयं") -> TransportMode.SELF
             else -> TransportMode.SCHOOL_BUS
+        }
+    }
+
+    private fun parseUdiseStatus(raw: String): UdiseStatus {
+        val t = raw.trim()
+        return when {
+            t.contains("अपूर्ण") -> UdiseStatus.PROFILE_INCOMPLETE
+            t.contains("पूर्ण") -> UdiseStatus.COMPLETED
+            t.contains("इम्पोर्ट") -> UdiseStatus.IMPORTED
+            else -> UdiseStatus.safeValueOf(t)
+        }
+    }
+
+    private fun parseEduPortalStatus(raw: String): EduPortalStatus {
+        val t = raw.trim()
+        return when {
+            t.contains("अनमॅप्ड") || t.contains("अनमैप्ड") -> EduPortalStatus.UNMAPPED
+            t.contains("मैप्ड") -> EduPortalStatus.MAPPED
+            t.contains("टी.सी") || t.contains("टीसी") -> EduPortalStatus.TC
+            else -> EduPortalStatus.safeValueOf(t)
         }
     }
 

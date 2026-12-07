@@ -421,6 +421,32 @@ class FirestoreAttendanceRepository(
                     )
                 ).await()
             }
+            val nowMillis = System.currentTimeMillis()
+            val classAlert = com.example.util.AttendanceNotificationFormatter.buildClassAttendanceAlert(
+                dateIso = cleanDate,
+                className = cleanClass,
+                section = cleanSection,
+                markedByName = markerName,
+                markedByRole = markedByRole,
+                totalStudents = counts.totalStudents,
+                presentCount = counts.presentCount,
+                absentCount = counts.absentCount,
+                leaveCount = counts.leaveCount,
+                isLocked = false,
+                nowMillis = nowMillis
+            )
+            AttendanceNotificationDispatcher.dispatchToAdminAndClassTeachers(
+                db = db,
+                ownerId = cleanOwner,
+                actorUid = uid,
+                actorName = markerName,
+                alert = classAlert,
+                statusTag = "SAVED",
+                idPrefix = "cls_${cleanClass}_${cleanSection}_$cleanDate",
+                affectedClasses = setOf(cleanClass to cleanSection),
+                broadcastToApprovedStaff = false,
+                nowMillis = nowMillis
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -611,6 +637,8 @@ class FirestoreAttendanceRepository(
             "markedByUid" to markedByUid,
             "markedByName" to markedByName.take(100),
             "markedByRole" to normalizeMarkerRole(markedByRole).name,
+            "markedBy" to markedByUid,
+            "role" to markedByRole.toAttendanceSourceRole(),
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -630,6 +658,8 @@ class FirestoreAttendanceRepository(
             "markedByUid" to markedByUid,
             "markedByName" to markedByName.take(100),
             "markedByRole" to normalizeMarkerRole(markedByRole).name,
+            "markedBy" to markedByUid,
+            "role" to markedByRole.toAttendanceSourceRole(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
     }

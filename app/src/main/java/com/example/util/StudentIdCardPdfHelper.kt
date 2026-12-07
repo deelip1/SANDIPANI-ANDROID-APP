@@ -16,6 +16,7 @@ import android.graphics.pdf.PdfDocument
 import android.util.Base64
 import androidx.core.content.FileProvider
 import com.example.R
+import com.example.data.model.SCHOOL_ADDRESS_HI
 import com.example.data.model.SCHOOL_FULL_NAME_EN
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.Student
@@ -48,7 +49,8 @@ object StudentIdCardPdfHelper {
         student: Student,
         schoolNameHi: String = SCHOOL_FULL_NAME_HI,
         schoolNameEn: String = SCHOOL_FULL_NAME_EN,
-        academicSession: String = "2026-27"
+        academicSession: String = "2026-27",
+        schoolAddress: String = SCHOOL_ADDRESS_HI
     ): Result<ExportedArtifact> = runCatching {
         val doc = PdfDocument()
         val pageInfo = PdfDocument.PageInfo.Builder(CARD_W + 40, CARD_H + 40, 1).create()
@@ -64,7 +66,8 @@ object StudentIdCardPdfHelper {
             emblem = emblem,
             schoolNameHi = schoolNameHi,
             schoolNameEn = schoolNameEn,
-            academicSession = academicSession
+            academicSession = academicSession,
+            schoolAddress = schoolAddress
         )
         doc.finishPage(page)
 
@@ -86,7 +89,8 @@ object StudentIdCardPdfHelper {
         student: Student,
         schoolNameHi: String = SCHOOL_FULL_NAME_HI,
         schoolNameEn: String = SCHOOL_FULL_NAME_EN,
-        academicSession: String = "2026-27"
+        academicSession: String = "2026-27",
+        schoolAddress: String = SCHOOL_ADDRESS_HI
     ): Result<ExportedArtifact> = runCatching {
         val scale = 2
         val bmp = Bitmap.createBitmap(CARD_W * scale, CARD_H * scale, Bitmap.Config.ARGB_8888)
@@ -101,7 +105,8 @@ object StudentIdCardPdfHelper {
             emblem = emblem,
             schoolNameHi = schoolNameHi,
             schoolNameEn = schoolNameEn,
-            academicSession = academicSession
+            academicSession = academicSession,
+            schoolAddress = schoolAddress
         )
 
         val safeName = student.name.replace(Regex("[^a-zA-Z0-9]+"), "_").trim('_').ifBlank { "Student" }.take(28)
@@ -128,7 +133,8 @@ object StudentIdCardPdfHelper {
         batchLabel: String,
         schoolNameHi: String = SCHOOL_FULL_NAME_HI,
         schoolNameEn: String = SCHOOL_FULL_NAME_EN,
-        academicSession: String = "2026-27"
+        academicSession: String = "2026-27",
+        schoolAddress: String = SCHOOL_ADDRESS_HI
     ): Result<ExportedArtifact> = runCatching {
         require(students.isNotEmpty()) { "ID कार्ड बनाने के लिए कम से कम एक विद्यार्थी आवश्यक है।" }
         val doc = PdfDocument()
@@ -150,7 +156,7 @@ object StudentIdCardPdfHelper {
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             canvas.drawText(
-                "$schoolNameEn — Student ID Cards ($batchLabel) • Page ${pageIdx + 1}/${chunks.size}",
+                "$schoolNameEn ($schoolAddress) — Student ID Cards ($batchLabel) • Page ${pageIdx + 1}/${chunks.size}",
                 36f,
                 34f,
                 titlePaint
@@ -172,7 +178,8 @@ object StudentIdCardPdfHelper {
                     emblem = emblem,
                     schoolNameHi = schoolNameHi,
                     schoolNameEn = schoolNameEn,
-                    academicSession = academicSession
+                    academicSession = academicSession,
+                    schoolAddress = schoolAddress
                 )
             }
             doc.finishPage(page)
@@ -229,7 +236,8 @@ object StudentIdCardPdfHelper {
         emblem: Bitmap?,
         schoolNameHi: String,
         schoolNameEn: String,
-        academicSession: String
+        academicSession: String,
+        schoolAddress: String
     ) {
         canvas.save()
         canvas.translate(originX, originY)
@@ -244,10 +252,10 @@ object StudentIdCardPdfHelper {
         canvas.drawRoundRect(cardRect, 18f, 18f, bgPaint)
 
         // Header banner gradient
-        val headerRect = RectF(0f, 0f, CARD_W.toFloat(), 84f)
+        val headerRect = RectF(0f, 0f, CARD_W.toFloat(), 92f)
         val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             shader = LinearGradient(
-                0f, 0f, CARD_W.toFloat(), 84f,
+                0f, 0f, CARD_W.toFloat(), 92f,
                 COLOR_INDIGO_DARK, COLOR_INDIGO, Shader.TileMode.CLAMP
             )
         }
@@ -260,42 +268,42 @@ object StudentIdCardPdfHelper {
 
         // Gold accent stripe under header
         val stripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_GOLD }
-        canvas.drawRect(0f, 84f, CARD_W.toFloat(), 90f, stripePaint)
+        canvas.drawRect(0f, 92f, CARD_W.toFloat(), 97f, stripePaint)
 
         // School Emblem inside white circle
         val emblemCenterX = 44f
-        val emblemCenterY = 42f
+        val emblemCenterY = 46f
         val whiteCirclePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-        canvas.drawCircle(emblemCenterX, emblemCenterY, 28f, whiteCirclePaint)
+        canvas.drawCircle(emblemCenterX, emblemCenterY, 30f, whiteCirclePaint)
         if (emblem != null) {
-            val dest = Rect(19, 17, 69, 67)
+            val dest = Rect(17, 19, 71, 73)
             canvas.drawBitmap(emblem, null, dest, Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG))
         }
 
-        // School title texts
+        // School title + official address texts
         val headerTitlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = 14.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val headerSubPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(235, 255, 243, 214)
+            color = Color.argb(245, 254, 240, 138)
             textSize = 10.5f
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.WHITE
             textSize = 9.5f
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
-        canvas.drawText(schoolNameHi.take(46), 82f, 32f, headerTitlePaint)
-        canvas.drawText(schoolNameEn.take(54), 82f, 50f, headerSubPaint)
+        canvas.drawText(schoolNameHi.take(46), 82f, 28f, headerTitlePaint)
+        canvas.drawText("पता: ${schoolAddress.ifBlank { SCHOOL_ADDRESS_HI }.take(56)}", 82f, 47f, headerSubPaint)
 
         // "STUDENT IDENTITY CARD" pill
-        val pillRect = RectF(82f, 57f, 278f, 75f)
+        val pillRect = RectF(82f, 56f, 290f, 76f)
         val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = COLOR_SAFFRON }
         canvas.drawRoundRect(pillRect, 6f, 6f, pillPaint)
-        canvas.drawText("STUDENT IDENTITY CARD • $academicSession", 90f, 69f, badgeTextPaint)
+        canvas.drawText("STUDENT IDENTITY CARD • $academicSession", 90f, 70f, badgeTextPaint)
 
         // Student Photo Box (left column)
         val photoRect = RectF(20f, 104f, 128f, 232f)

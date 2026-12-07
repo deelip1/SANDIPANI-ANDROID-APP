@@ -73,6 +73,7 @@ import com.example.util.PasswordStrengthLevel
 val REGISTRABLE_ROLES = listOf(
     StaffRole.TEACHER,
     StaffRole.ADMIN,
+    StaffRole.BUS_STAFF,
     StaffRole.BUS_INCHARGE,
     StaffRole.DRIVER,
     StaffRole.CONDUCTOR,

@@ -57,7 +57,11 @@ internal fun SchoolAccessGateHost(
 ): Boolean {
     when (val access = session.workspaceAccessState) {
         WorkspaceAccessState.Loading -> {
-            WorkspaceLoadingSurface("विद्यालय डेटाबेस एवं खाता स्थिति की जाँच हो रही है...")
+            WorkspaceLoadingSurface(
+                subtitle = "विद्यालय डेटाबेस एवं खाता स्थिति की जाँच हो रही है...",
+                isOffline = !session.isOnline,
+                onRetry = { session.viewModel.refreshWorkspaceAccess() }
+            )
             return true
         }
 
@@ -150,7 +154,11 @@ internal fun SchoolAccessGateHost(
 
         is WorkspaceAccessState.Approved -> {
             if (!session.workspaceReady) {
-                WorkspaceLoadingSurface("विद्यालय डेटाबेस लोड हो रहा है...")
+                WorkspaceLoadingSurface(
+                    subtitle = "विद्यालय डेटाबेस लोड हो रहा है...",
+                    isOffline = !session.isOnline,
+                    onRetry = { session.viewModel.refreshWorkspaceAccess() }
+                )
                 return true
             }
         }
@@ -192,7 +200,11 @@ internal fun SchoolAccessGateHost(
 }
 
 @Composable
-private fun WorkspaceLoadingSurface(subtitle: String) {
+private fun WorkspaceLoadingSurface(
+    subtitle: String,
+    isOffline: Boolean = false,
+    onRetry: (() -> Unit)? = null
+) {
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
@@ -209,10 +221,22 @@ private fun WorkspaceLoadingSurface(subtitle: String) {
                 color = MaterialTheme.colorScheme.primary
             )
             Text(
-                text = subtitle,
+                text = if (isOffline) {
+                    "ऑफ़लाइन मोड सक्रिय — स्थानीय डेटा लोड हो रहा है..."
+                } else {
+                    subtitle
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (onRetry != null) {
+                TextButton(
+                    onClick = onRetry,
+                    modifier = Modifier.testTag("workspace_loading_retry_button")
+                ) {
+                    Text("पुनः प्रयास करें (Retry)")
+                }
+            }
         }
     }
 }
@@ -466,7 +490,7 @@ internal fun SchoolDialogsHost(
         )
     }
 
-    if (nav.showAppPresentationDialog) {
+    if (nav.showAppPresentationDialog && session.permissions.actingAsPrincipal) {
         val deckContext = remember(
             session.settings,
             session.students.size,
@@ -489,10 +513,11 @@ internal fun SchoolDialogsHost(
         AppPresentationDialog(
             deckContext = deckContext,
             onDismiss = { nav.showAppPresentationDialog = false },
-            onExportAction = { action ->
+            onExportAction = { action, selectedLanguage ->
+                val exportContext = deckContext.copy(language = selectedLanguage)
                 when (action) {
                     PresentationExportAction.DOWNLOAD_PPTX -> {
-                        AppPresentationPptxGenerator.generatePptxFile(session.context, deckContext)
+                        AppPresentationPptxGenerator.generatePptxFile(session.context, exportContext)
                             .onSuccess { artifact ->
                                 nav.showAppPresentationDialog = false
                                 session.onSaveArtifactPptx(artifact)
@@ -502,7 +527,7 @@ internal fun SchoolDialogsHost(
                             }
                     }
                     PresentationExportAction.SHARE_PPTX -> {
-                        AppPresentationPptxGenerator.generatePptxFile(session.context, deckContext)
+                        AppPresentationPptxGenerator.generatePptxFile(session.context, exportContext)
                             .onSuccess { artifact ->
                                 nav.showAppPresentationDialog = false
                                 ExportManager.shareExportedFile(session.context, artifact)
@@ -513,7 +538,7 @@ internal fun SchoolDialogsHost(
                             }
                     }
                     PresentationExportAction.PREVIEW_PDF -> {
-                        AppPresentationPptxGenerator.generateSlideDeckPdf(session.context, deckContext)
+                        AppPresentationPptxGenerator.generateSlideDeckPdf(session.context, exportContext)
                             .onSuccess { artifact ->
                                 nav.showAppPresentationDialog = false
                                 ExportManager.openPdfPreview(session.context, artifact)
@@ -524,7 +549,7 @@ internal fun SchoolDialogsHost(
                             }
                     }
                     PresentationExportAction.DOWNLOAD_PDF -> {
-                        AppPresentationPptxGenerator.generateSlideDeckPdf(session.context, deckContext)
+                        AppPresentationPptxGenerator.generateSlideDeckPdf(session.context, exportContext)
                             .onSuccess { artifact ->
                                 nav.showAppPresentationDialog = false
                                 session.onSaveArtifactPdf(artifact)
@@ -536,5 +561,7 @@ internal fun SchoolDialogsHost(
                 }
             }
         )
+    } else if (nav.showAppPresentationDialog && !session.permissions.actingAsPrincipal) {
+        nav.showAppPresentationDialog = false
     }
 }

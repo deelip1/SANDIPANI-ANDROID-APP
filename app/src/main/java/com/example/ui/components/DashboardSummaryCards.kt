@@ -85,7 +85,9 @@ data class RecentAttendanceSessionStat(
     val absentCount: Int,
     val leaveCount: Int,
     val presentPercent: Double,
-    val markedByName: String
+    val markedByName: String,
+    val sourceRole: String = "",
+    val markedByUid: String = ""
 )
 
 data class RecentAttendanceOverview(
@@ -170,7 +172,9 @@ object DashboardStatsCalculator {
                     absentCount = absent,
                     leaveCount = leave,
                     presentPercent = pct,
-                    markedByName = rec.markedByName
+                    markedByName = rec.markedByName,
+                    sourceRole = rec.resolvedAttendanceSourceRole,
+                    markedByUid = rec.resolvedMarkedByUid
                 )
             }
 
@@ -720,9 +724,10 @@ private fun RecentSessionRow(
                         StatusCountTag("L: ${session.leaveCount}", AmberLeaveContainer, AmberLeave)
                     }
                 }
-                if (session.markedByName.isNotBlank()) {
+                if (session.markedByName.isNotBlank() || session.sourceRole.isNotBlank()) {
+                    val roleTag = if (session.sourceRole.isNotBlank()) " (${session.sourceRole})" else ""
                     Text(
-                        text = "द्वारा: ${session.markedByName}",
+                        text = "द्वारा: ${session.markedByName.ifBlank { "स्टाफ" }}$roleTag",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

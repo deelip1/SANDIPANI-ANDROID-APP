@@ -74,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.SCHOOL_ADDRESS_HI
 import com.example.data.model.SCHOOL_FULL_NAME_EN
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.Student
@@ -100,7 +101,9 @@ fun StudentIdCardScreen(
     initialStudentId: String? = null,
     schoolNameHi: String = SCHOOL_FULL_NAME_HI,
     schoolNameEn: String = SCHOOL_FULL_NAME_EN,
+    schoolAddress: String = SCHOOL_ADDRESS_HI,
     academicSession: String = "2026-27",
+    onOpenStaffIdCards: (() -> Unit)? = null,
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
@@ -175,6 +178,21 @@ fun StudentIdCardScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "वापस जाएं")
                     }
                 },
+                actions = {
+                    if (onOpenStaffIdCards != null) {
+                        OutlinedButton(
+                            onClick = onOpenStaffIdCards,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .testTag("switch_to_staff_id_cards_button")
+                        ) {
+                            Icon(Icons.Default.Badge, contentDescription = null, tint = Color(0xFFFEF08A), modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("स्टाफ ID", color = Color(0xFFFEF08A), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = RoyalIndigoDark,
                     titleContentColor = Color.White,
@@ -212,6 +230,7 @@ fun StudentIdCardScreen(
                                 student = activeStudent,
                                 schoolNameHi = schoolNameHi,
                                 schoolNameEn = schoolNameEn,
+                                schoolAddress = schoolAddress,
                                 academicSession = academicSession,
                                 modifier = Modifier.testTag("student_id_card_preview")
                             )
@@ -246,7 +265,8 @@ fun StudentIdCardScreen(
                                                     student = activeStudent,
                                                     schoolNameHi = schoolNameHi,
                                                     schoolNameEn = schoolNameEn,
-                                                    academicSession = academicSession
+                                                    academicSession = academicSession,
+                                                    schoolAddress = schoolAddress
                                                 ).onSuccess { art ->
                                                     StudentIdCardPdfHelper.openArtifactPreview(context, art)
                                                         .onFailure {
@@ -276,7 +296,8 @@ fun StudentIdCardScreen(
                                                     student = activeStudent,
                                                     schoolNameHi = schoolNameHi,
                                                     schoolNameEn = schoolNameEn,
-                                                    academicSession = academicSession
+                                                    academicSession = academicSession,
+                                                    schoolAddress = schoolAddress
                                                 ).onSuccess { art ->
                                                     StudentIdCardPdfHelper.shareArtifact(context, art)
                                                     onShowMessage("HD ID कार्ड इमेज तैयार है: ${art.displayName}")
@@ -308,7 +329,8 @@ fun StudentIdCardScreen(
                                                     student = activeStudent,
                                                     schoolNameHi = schoolNameHi,
                                                     schoolNameEn = schoolNameEn,
-                                                    academicSession = academicSession
+                                                    academicSession = academicSession,
+                                                    schoolAddress = schoolAddress
                                                 ).onSuccess { art ->
                                                     StudentIdCardPdfHelper.shareArtifact(context, art)
                                                 }.onFailure { err ->
@@ -336,7 +358,8 @@ fun StudentIdCardScreen(
                                                     batchLabel = label,
                                                     schoolNameHi = schoolNameHi,
                                                     schoolNameEn = schoolNameEn,
-                                                    academicSession = academicSession
+                                                    academicSession = academicSession,
+                                                    schoolAddress = schoolAddress
                                                 ).onSuccess { art ->
                                                     StudentIdCardPdfHelper.shareArtifact(context, art)
                                                     onShowMessage("${targetBatch.size} विद्यार्थियों का बैच ID कार्ड PDF तैयार है।")
@@ -469,6 +492,7 @@ fun OfficialStudentIdCardPreview(
     student: Student,
     schoolNameHi: String,
     schoolNameEn: String,
+    schoolAddress: String = SCHOOL_ADDRESS_HI,
     academicSession: String,
     modifier: Modifier = Modifier
 ) {
@@ -486,7 +510,7 @@ fun OfficialStudentIdCardPreview(
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Royal Indigo Header Banner with School Crest Emblem
+            // Royal Indigo Header Banner with School Crest Emblem + Official School Address
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -501,7 +525,7 @@ fun OfficialStudentIdCardPreview(
                         shape = CircleShape,
                         color = Color.White,
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(58.dp)
                             .border(2.dp, SaffronGold, CircleShape)
                     ) {
                         Image(
@@ -527,10 +551,11 @@ fun OfficialStudentIdCardPreview(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = schoolNameEn.ifBlank { SCHOOL_FULL_NAME_EN },
+                            text = "पता: ${schoolAddress.ifBlank { SCHOOL_ADDRESS_HI }}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFFFF3D6),
-                            maxLines = 1,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFFEF08A),
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                         Spacer(Modifier.height(2.dp))

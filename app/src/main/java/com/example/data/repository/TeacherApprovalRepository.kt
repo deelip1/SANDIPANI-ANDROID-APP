@@ -1464,6 +1464,59 @@ class TeacherApprovalRepository(context: Context) {
         )
     }
 
+    suspend fun sendCustomAdminNotification(
+        ownerId: String,
+        targetAudience: String,
+        targetUid: String,
+        type: AppNotificationType,
+        title: String,
+        message: String,
+        actorName: String,
+        isInfinite: Boolean = true,
+        expiresAtMillis: Long = 0L,
+        expiryLabel: String = "स्थायी (Infinite)"
+    ): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        val cleanOwner = ownerId.trim()
+        require(cleanOwner.isNotBlank()) { "School ownerId missing" }
+        val cleanTitle = title.trim().take(140)
+        val cleanMessage = message.trim().take(500)
+        require(cleanTitle.isNotBlank() && cleanMessage.isNotBlank()) { "सूचना शीर्षक व संदेश आवश्यक हैं।" }
+
+        val now = System.currentTimeMillis()
+        val resolvedInfinite = isInfinite || expiresAtMillis <= 0L
+        val resolvedExpiryMillis = if (resolvedInfinite) 0L else expiresAtMillis
+        val resolvedExpiryLabel = if (resolvedInfinite) "स्थायी (Infinite)" else expiryLabel.ifBlank { "समाप्ति निर्धारित" }.take(60)
+
+        val payload = hashMapOf<String, Any>(
+            "ownerId" to cleanOwner,
+            "targetAudience" to targetAudience.trim().ifBlank { "APPROVED_STAFF" }.take(40),
+            "targetUid" to targetUid.trim().take(128),
+            "type" to type.name,
+            "title" to cleanTitle,
+            "message" to cleanMessage,
+            "applicantUid" to targetUid.trim().take(128),
+            "applicantName" to "",
+            "applicantEmail" to "",
+            "applicantMobile" to "",
+            "applicantDesignation" to "",
+            "applicantSubject" to "",
+            "registrationStatus" to AccountStatus.APPROVED.name,
+            "actorUid" to uid,
+            "actorName" to actorName.trim().ifBlank { "Admin" }.take(100),
+            "readByUids" to emptyList<String>(),
+            "isRead" to false,
+            "isInfinite" to resolvedInfinite,
+            "expiresAtMillis" to resolvedExpiryMillis,
+            "expiryLabel" to resolvedExpiryLabel,
+            "createdAtMillis" to now,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        notificationsCol.add(payload).await()
+        Unit
+    }
+
     // =========================================================================
     // INTERNAL HELPERS
     // =========================================================================

@@ -129,7 +129,8 @@ object StudentReconciliationEngine {
         importedStudents: List<Student>,
         existingClassSectionsMap: Map<String, List<String>> = emptyMap(),
         sourceFileName: String = "student_import.xlsx",
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        authoritativeMaster: Boolean = false
     ): StudentReconciliationPlan {
         // Index existing students cleanly without losing any record
         val existingById = existingStudents
@@ -137,11 +138,11 @@ object StudentReconciliationEngine {
             .associateBy { it.id.trim() }
 
         val existingByScholar = existingStudents
-            .filter { normalizeKey(it.scholarNo).isNotBlank() }
+            .filter { !StudentImportHelper.isPlaceholderScholarNo(it.scholarNo) && normalizeKey(it.scholarNo).isNotBlank() }
             .groupBy { normalizeKey(it.scholarNo) }
 
         val existingBySamagra = existingStudents
-            .filter { normalizeDigits(it.samagraId).length >= 6 }
+            .filter { isReliableSamagraKey(it.samagraId) }
             .groupBy { normalizeDigits(it.samagraId) }
 
         val existingByPen = existingStudents
@@ -149,7 +150,7 @@ object StudentReconciliationEngine {
             .groupBy { normalizeKey(it.penNumber) }
 
         val existingByAadhaar = existingStudents
-            .filter { normalizeDigits(it.aadhaarNumber).length == 12 }
+            .filter { !StudentImportHelper.isMaskedValue(it.aadhaarNumber) && normalizeDigits(it.aadhaarNumber).length == 12 }
             .groupBy { normalizeDigits(it.aadhaarNumber) }
 
         val existingByNameFatherDob = existingStudents
@@ -249,7 +250,11 @@ object StudentReconciliationEngine {
                         return@forEachIndexed
                     }
 
-                    val (merged, changedFields) = mergePreservingValidFields(existing, imported)
+                    val (merged, changedFields) = mergePreservingValidFields(
+                        existing = existing,
+                        imported = imported,
+                        authoritativeMaster = authoritativeMaster
+                    )
                     projectedStudentsByKey[existingKey] = merged
 
                     if (changedFields.isNotEmpty()) {
@@ -407,7 +412,11 @@ object StudentReconciliationEngine {
      * while NEVER overwriting non-blank valid fields on [existing] with blank values from [imported].
      * Always preserves `existing.id`, `ownerId`, `authorizedUids`, `createdAt`, photos, and document refs.
      */
-    fun mergePreservingValidFields(existing: Student, imported: Student): Pair<Student, List<String>> {
+    fun mergePreservingValidFields(
+        existing: Student,
+        imported: Student,
+        authoritativeMaster: Boolean = false
+    ): Pair<Student, List<String>> {
         val changed = mutableListOf<String>()
 
         fun pickStr(fieldLabel: String, oldVal: String, newVal: String, allowOverwriteWithAuthoritative: Boolean = false): String {
@@ -424,6 +433,23 @@ object StudentReconciliationEngine {
             return result
         }
 
+        fun pickProtectedFromMask(fieldLabel: String, oldVal: String, newVal: String): String {
+            val cleanOld = oldVal.trim()
+            val cleanNew = newVal.trim()
+            val result = when {
+                cleanNew.isBlank() -> cleanOld
+                StudentImportHelper.isMaskedValue(cleanNew) && cleanOld.isNotBlank() && !StudentImportHelper.isMaskedValue(cleanOld) -> {
+                    // Never downgrade a real unmasked Mobile/Aadhaar/APAAR to a masked string!
+                    cleanOld
+                }
+                cleanOld.isBlank() -> cleanNew
+                cleanOld != cleanNew -> cleanNew
+                else -> cleanOld
+            }
+            if (result != cleanOld) changed.add(fieldLabel)
+            return result
+        }
+
         val mergedClass = pickStr("className", existing.className, imported.className, allowOverwriteWithAuthoritative = true)
         val mergedSection = pickStr(
             "section",
@@ -432,7 +458,8 @@ object StudentReconciliationEngine {
             allowOverwriteWithAuthoritative = true
         )
         val mergedName = pickStr("name", existing.name, imported.name)
-        val mergedScholar = pickStr("scholarNo", existing.scholarNo, imported.scholarNo)
+        val incomingScholar = StudentImportHelper.cleanScholarNo(imported.scholarNo)
+        val mergedScholar = pickStr("scholarNo", existing.scholarNo, incomingScholar)
         val mergedRoll = pickStr("rollNo", existing.rollNo, imported.rollNo)
         val mergedFather = pickStr("fatherName", existing.fatherName, imported.fatherName)
         val mergedMother = pickStr("motherName", existing.motherName, imported.motherName)
@@ -440,15 +467,16 @@ object StudentReconciliationEngine {
         val mergedBlood = pickStr("bloodGroup", existing.bloodGroup, imported.bloodGroup)
         val mergedBus = pickStr("busRouteNo", existing.busRouteNo, imported.busRouteNo)
         val mergedPrevSchool = pickStr("previousSchool", existing.previousSchool, imported.previousSchool)
-        val mergedMobile = pickStr("mobileNumber", existing.mobileNumber, imported.mobileNumber)
-        val mergedAltMobile = pickStr("alternateMobile", existing.alternateMobile, imported.alternateMobile)
+        val mergedMobile = pickProtectedFromMask("mobileNumber", existing.mobileNumber, imported.mobileNumber)
+        val mergedAltMobile = pickProtectedFromMask("alternateMobile", existing.alternateMobile, imported.alternateMobile)
         val mergedEmail = pickStr("email", existing.email, imported.email)
         val mergedVillage = pickStr("villageName", existing.villageName, imported.villageName)
         val mergedAddress = pickStr("address", existing.address, imported.address)
-        val mergedAadhaar = pickStr("aadhaarNumber", existing.aadhaarNumber, imported.aadhaarNumber)
+        val mergedAadhaar = pickProtectedFromMask("aadhaarNumber", existing.aadhaarNumber, imported.aadhaarNumber)
         val mergedPen = pickStr("penNumber", existing.penNumber, imported.penNumber.uppercase(Locale.ROOT))
-        val mergedSamagra = pickStr("samagraId", existing.samagraId, imported.samagraId)
-        val mergedApaar = pickStr("apaarId", existing.apaarId, imported.apaarId)
+        val incomingSamagra = StudentImportHelper.cleanSamagraId(imported.samagraId)
+        val mergedSamagra = pickStr("samagraId", existing.samagraId, incomingSamagra)
+        val mergedApaar = pickProtectedFromMask("apaarId", existing.apaarId, imported.apaarId)
         val mergedStudentPhotoUrl = pickStr("studentPhotoUrl", existing.studentPhotoUrl, imported.studentPhotoUrl)
         val mergedParentsPhotoUrl = pickStr("parentsPhotoUrl", existing.parentsPhotoUrl, imported.parentsPhotoUrl)
 
@@ -458,19 +486,29 @@ object StudentReconciliationEngine {
             g
         } else existing.gender
 
-        val mergedCategory = if (imported.category.isNotBlank() && imported.category != StudentCategory.GEN.name) {
+        val mergedCategory = if (
+            imported.category.isNotBlank() &&
+            (authoritativeMaster || imported.category != StudentCategory.GEN.name)
+        ) {
             val c = StudentCategory.safeValueOf(imported.category).name
             if (c != existing.category) changed.add("category")
             c
         } else existing.category.ifBlank { imported.category }
 
-        val mergedTransport = if (existing.transportMode.isBlank() && imported.transportMode.isNotBlank()) {
+        val mergedTransport = if (
+            imported.transportMode.isNotBlank() &&
+            (existing.transportMode.isBlank() || imported.transportMode != TransportMode.SCHOOL_BUS.name)
+        ) {
             val t = TransportMode.safeValueOf(imported.transportMode).name
-            changed.add("transportMode")
+            if (t != existing.transportMode) changed.add("transportMode")
             t
-        } else existing.transportMode
+        } else existing.transportMode.ifBlank { imported.transportMode }
 
-        val mergedUdise = if (existing.udiseStatus == UdiseStatus.COMPLETED.name) {
+        val mergedUdise = if (authoritativeMaster && imported.udiseStatus.isNotBlank()) {
+            val u = UdiseStatus.safeValueOf(imported.udiseStatus).name
+            if (u != existing.udiseStatus) changed.add("udiseStatus")
+            u
+        } else if (existing.udiseStatus == UdiseStatus.COMPLETED.name) {
             existing.udiseStatus
         } else if (imported.udiseStatus == UdiseStatus.COMPLETED.name && existing.udiseStatus != UdiseStatus.COMPLETED.name) {
             changed.add("udiseStatus")
@@ -539,27 +577,80 @@ object StudentReconciliationEngine {
             existingById[imported.id.trim()]?.let { return MatchOutcome.Matched(it, "STUDENT_ID") }
         }
 
-        // 2. Scholar / Enrollment / Admission Number (primary school unique ID)
-        val scholarKey = normalizeKey(imported.scholarNo)
+        val normName = normalizeText(imported.name)
+        val normFather = normalizeText(imported.fatherName)
+        val normDob = normalizeDate(imported.dateOfBirth)
+        val normClass = imported.className.trim().lowercase(Locale.ROOT)
+
+        fun isCompatibleIdentity(existing: Student): Boolean {
+            val exName = normalizeText(existing.name)
+            if (exName.isBlank() || normName.isBlank()) return true
+            val exFather = normalizeText(existing.fatherName)
+            val exDob = normalizeDate(existing.dateOfBirth)
+            // If both records have distinct father names AND distinct DOBs, they are different students
+            if (normFather.isNotBlank() && exFather.isNotBlank() && exFather != normFather &&
+                normDob.isNotBlank() && exDob.isNotBlank() && exDob != normDob
+            ) {
+                return false
+            }
+            if (exName == normName) {
+                if (normFather.isNotBlank() && exFather.isNotBlank() && exFather != normFather) {
+                    return false
+                }
+                return true
+            }
+            // Allow minor spelling variations if father name or DOB matches
+            val firstTokenMatch = exName.substringBefore(' ') == normName.substringBefore(' ')
+            if (firstTokenMatch && normFather.isNotBlank() && exFather == normFather) return true
+            if (firstTokenMatch && normDob.isNotBlank() && exDob == normDob) return true
+            return false
+        }
+
+        fun disambiguateHits(hits: List<Student>, matchTag: String, multiReason: String): MatchOutcome? {
+            if (hits.isEmpty()) return null
+            val compatible = hits.filter { isCompatibleIdentity(it) }
+            if (compatible.size == 1) return MatchOutcome.Matched(compatible.first(), matchTag)
+            if (compatible.size > 1) {
+                val byClass = compatible.filter { it.className.trim().lowercase(Locale.ROOT) == normClass }
+                if (byClass.size == 1) return MatchOutcome.Matched(byClass.first(), "${matchTag}_CLASS")
+                val byDob = if (normDob.isNotBlank()) compatible.filter { normalizeDate(it.dateOfBirth) == normDob } else emptyList()
+                if (byDob.size == 1) return MatchOutcome.Matched(byDob.first(), "${matchTag}_DOB")
+                return MatchOutcome.Ambiguous(compatible, multiReason)
+            }
+            // If no hit has a compatible name (e.g. cross-wing reused Scholar No like LKG vs Class 11),
+            // do NOT merge unrelated students; fall through to Name+Father+DOB / Name+Father+Class!
+            return null
+        }
+
+        // 2. Scholar / Enrollment / Admission Number (primary school unique ID; ignores placeholder 0000)
+        val scholarKey = if (StudentImportHelper.isPlaceholderScholarNo(imported.scholarNo)) {
+            ""
+        } else {
+            normalizeKey(imported.scholarNo)
+        }
         if (scholarKey.isNotBlank()) {
             val hits = existingByScholar[scholarKey].orEmpty()
-            if (hits.size == 1) return MatchOutcome.Matched(hits.first(), "SCHOLAR_NO")
+            if (hits.size == 1 && isCompatibleIdentity(hits.first())) {
+                return MatchOutcome.Matched(hits.first(), "SCHOLAR_NO")
+            }
             if (hits.size > 1) {
-                return MatchOutcome.Ambiguous(
-                    hits,
-                    "Multiple existing records share Enrollment/Scholar No '${imported.scholarNo}'"
-                )
+                disambiguateHits(
+                    hits = hits,
+                    matchTag = "SCHOLAR_NO",
+                    multiReason = "Multiple existing records share Enrollment/Scholar No '${imported.scholarNo}'"
+                )?.let { return it }
             }
         }
 
-        // 3. Samagra ID
-        val samagraKey = normalizeDigits(imported.samagraId)
-        if (samagraKey.length >= 6) {
+        // 3. Samagra ID (requires >= 8 real digits to avoid PIN-code collisions like 465001)
+        val samagraKey = if (isReliableSamagraKey(imported.samagraId)) normalizeDigits(imported.samagraId) else ""
+        if (samagraKey.isNotBlank()) {
             val hits = existingBySamagra[samagraKey].orEmpty()
-            if (hits.size == 1) return MatchOutcome.Matched(hits.first(), "SAMAGRA_ID")
-            if (hits.size > 1) {
-                return MatchOutcome.Ambiguous(hits, "Multiple existing records share Samagra ID '${imported.samagraId}'")
-            }
+            disambiguateHits(
+                hits = hits,
+                matchTag = "SAMAGRA_ID",
+                multiReason = "Multiple existing records share Samagra ID '${imported.samagraId}'"
+            )?.let { return it }
         }
 
         // 4. PEN Number
@@ -572,8 +663,10 @@ object StudentReconciliationEngine {
             }
         }
 
-        // 5. Aadhaar Number
-        val aadhaarKey = normalizeDigits(imported.aadhaarNumber)
+        // 5. Aadhaar Number (unmasked 12-digit only)
+        val aadhaarKey = if (!StudentImportHelper.isMaskedValue(imported.aadhaarNumber)) {
+            normalizeDigits(imported.aadhaarNumber)
+        } else ""
         if (aadhaarKey.length == 12) {
             val hits = existingByAadhaar[aadhaarKey].orEmpty()
             if (hits.size == 1) return MatchOutcome.Matched(hits.first(), "AADHAAR")
@@ -583,9 +676,6 @@ object StudentReconciliationEngine {
         }
 
         // 6. Unambiguous Name + Father Name + DOB
-        val normName = normalizeText(imported.name)
-        val normFather = normalizeText(imported.fatherName)
-        val normDob = normalizeDate(imported.dateOfBirth)
         if (normName.isNotBlank() && normFather.isNotBlank() && normDob.isNotBlank()) {
             val hits = existingByNameFatherDob["$normName|$normFather|$normDob"].orEmpty()
             if (hits.size == 1) return MatchOutcome.Matched(hits.first(), "NAME_FATHER_DOB")
@@ -595,7 +685,6 @@ object StudentReconciliationEngine {
         }
 
         // 7. Unambiguous Name + Father Name + Class (handles section-only misassignment when unique ID is missing)
-        val normClass = imported.className.trim().lowercase(Locale.ROOT)
         if (normName.isNotBlank() && normFather.isNotBlank() && normClass.isNotBlank()) {
             val hits = existingByNameFatherClass["$normName|$normFather|$normClass"].orEmpty()
             if (hits.size == 1) return MatchOutcome.Matched(hits.first(), "NAME_FATHER_CLASS")
@@ -622,7 +711,7 @@ object StudentReconciliationEngine {
 
         // 9. Safety check: never guess on name-only match or create duplicate when an existing
         //    student in the same class already has the same name without a unique ID distinguishing them.
-        val hasUniqueImportId = scholarKey.isNotBlank() || samagraKey.length >= 6 || penKey.length >= 6 || aadhaarKey.length == 12
+        val hasUniqueImportId = scholarKey.isNotBlank() || samagraKey.isNotBlank() || penKey.length >= 6 || aadhaarKey.length == 12
         if (!hasUniqueImportId && normName.isNotBlank() && normClass.isNotBlank()) {
             val sameNameHits = existingByNameClass["$normName|$normClass"].orEmpty()
             if (sameNameHits.isNotEmpty()) {
@@ -637,22 +726,34 @@ object StudentReconciliationEngine {
     }
 
     private fun buildImportRowDedupKey(student: Student): String {
-        val scholar = normalizeKey(student.scholarNo)
-        if (scholar.isNotBlank()) return "SCH:$scholar"
-        val samagra = normalizeDigits(student.samagraId)
-        if (samagra.length >= 6) return "SAM:$samagra"
-        val pen = normalizeKey(student.penNumber)
-        if (pen.length >= 6) return "PEN:$pen"
-        val aadhaar = normalizeDigits(student.aadhaarNumber)
-        if (aadhaar.length == 12) return "AAD:$aadhaar"
         val name = normalizeText(student.name)
         val father = normalizeText(student.fatherName)
+        val dob = normalizeDate(student.dateOfBirth)
         val cls = student.className.trim().lowercase(Locale.ROOT)
         val sec = StudentImportHelper.normalizeSection(student.section, "A")
         val roll = normalizeKey(student.rollNo)
-        if (name.isNotBlank() && father.isNotBlank()) return "NFC:$name|$father|$cls|$sec"
+
+        val scholar = if (StudentImportHelper.isPlaceholderScholarNo(student.scholarNo)) "" else normalizeKey(student.scholarNo)
+        // Combine Scholar No with student name & father name so cross-wing or mistyped shared
+        // scholar numbers are NEVER falsely collapsed as in-file duplicates!
+        if (scholar.isNotBlank() && name.isNotBlank()) return "SCH:$scholar|$name|$father|$cls"
+        val samagra = if (isReliableSamagraKey(student.samagraId)) normalizeDigits(student.samagraId) else ""
+        if (samagra.isNotBlank() && name.isNotBlank()) return "SAM:$samagra|$name|$father"
+        val pen = normalizeKey(student.penNumber)
+        if (pen.length >= 6) return "PEN:$pen"
+        val aadhaar = if (!StudentImportHelper.isMaskedValue(student.aadhaarNumber)) normalizeDigits(student.aadhaarNumber) else ""
+        if (aadhaar.length == 12) return "AAD:$aadhaar"
+        if (name.isNotBlank() && father.isNotBlank()) {
+            return if (dob.isNotBlank()) "NFD:$name|$father|$dob|$cls|$sec" else "NFC:$name|$father|$cls|$sec"
+        }
         if (name.isNotBlank() && roll.isNotBlank()) return "NCR:$name|$cls|$sec|$roll"
         return ""
+    }
+
+    private fun isReliableSamagraKey(raw: String): Boolean {
+        if (StudentImportHelper.isPlaceholderSamagraId(raw)) return false
+        val digits = normalizeDigits(raw)
+        return digits.length >= 8
     }
 
     private fun normalizeKey(raw: String): String =

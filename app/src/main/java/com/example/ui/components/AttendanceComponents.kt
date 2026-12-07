@@ -118,8 +118,11 @@ fun AttendanceClassSummaryCard(
                     )
                     Text(
                         text = if (existingRecord != null) {
-                            val roleLabel = if (existingRecord.markedByRole == "PRINCIPAL") "प्रिंसिपल" else "शिक्षक"
-                            "Firestore में दर्ज • ${existingRecord.markedByName} ($roleLabel)"
+                            val sourceRole = existingRecord.resolvedAttendanceSourceRole
+                            val uid = existingRecord.resolvedMarkedByUid
+                            val shortUid = if (uid.length > 12) "${uid.take(6)}…${uid.takeLast(4)}" else uid
+                            val uidPart = if (shortUid.isNotBlank()) " • UID: $shortUid" else ""
+                            "स्रोत: $sourceRole • ${existingRecord.markedByName}$uidPart"
                         } else {
                             if (actingAsPrincipal) "अपूर्ण • प्रिंसिपल मैनुअल एंट्री तैयार"
                             else "अपूर्ण • टॉगल स्विच से उपस्थिति दर्ज करें"
@@ -323,21 +326,21 @@ fun BusCrossCheckBannerCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(
-                    imageVector = if (hasMismatch) Icons.Default.WarningAmber else Icons.Default.Verified,
-                    contentDescription = "कंडक्टर / स्टाफ द्वारा पहले से दर्ज उपस्थिति",
+                    imageVector = if (hasMismatch) Icons.Default.WarningAmber else Icons.Default.DirectionsBus,
+                    contentDescription = "बस पिकअप उपस्थिति विश्लेषण",
                     tint = if (hasMismatch) AmberLeave else EmeraldPresent,
                     modifier = Modifier.size(22.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "कंडक्टर / स्टाफ द्वारा पहले से दर्ज (दोबारा मार्क आवश्यक नहीं)",
+                        text = "बस पिकअप विश्लेषण (Bus Pickup Attendance Analysis)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = if (hasMismatch) AmberLeave else OnEmeraldPresentContainer
                     )
                     Text(
-                        text = "ऑटो-दर्ज: ${summary.totalBusMarkedInClass} छात्र (उपस्थित: ${summary.busPresentCount} • अनुपस्थित: ${summary.busAbsentCount})" +
-                            if (remainingUnmarkedCount > 0) " • शेष: $remainingUnmarkedCount" else " • सभी कवर",
+                        text = "बस द्वारा पिकअप (Present): ${summary.pickedUpByBusCount} / ${summary.totalBusAssignedInClass.coerceAtLeast(summary.totalBusMarkedInClass)} छात्र • अनुपस्थित: ${summary.busAbsentCount}" +
+                            if (summary.departureMarkedCount > 0) " • प्रस्थान दर्ज: ${summary.departureMarkedCount}" else "",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
@@ -345,7 +348,118 @@ fun BusCrossCheckBannerCard(
                 }
             }
 
-            if (summary.markedByLabels.isNotEmpty()) {
+            // Compact Bus Pickup Analysis KPI Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = EmeraldPresentContainer,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "${summary.pickedUpByBusCount}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = OnEmeraldPresentContainer
+                        )
+                        Text(
+                            text = "बस पिकअप (Present)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = OnEmeraldPresentContainer
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = CrimsonAbsentContainer.copy(alpha = 0.75f),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "${summary.busAbsentCount}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = CrimsonAbsent
+                        )
+                        Text(
+                            text = "बस अनुपस्थित",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CrimsonAbsent
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "${summary.departureMarkedCount}",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "प्रस्थान (Drop)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+
+            // Route-by-Route Attribution (who marked Arrival & Departure + count)
+            if (summary.routeBreakdowns.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    summary.routeBreakdowns.forEach { rb ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "🚌 ${rb.routeNo} (${rb.busNumber}) • पिकअप: ${rb.pickedUpCount} छात्र" +
+                                        if (rb.absentCount > 0) " • अनुपस्थित: ${rb.absentCount}" else "",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "आगमन मार्क: ${rb.arrivalMarkedByName} (${rb.arrivalMarkedByRoleLabel})" +
+                                        if (rb.arrivalTimeLabel.isNotBlank()) " • ${rb.arrivalTimeLabel}" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (rb.departureCount > 0 && rb.departureMarkedByName.isNotBlank()) {
+                                    Text(
+                                        text = "प्रस्थान मार्क: ${rb.departureMarkedByName} (${rb.departureMarkedByRoleLabel})" +
+                                            if (rb.departureTimeLabel.isNotBlank()) " • ${rb.departureTimeLabel}" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.secondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (summary.markedByLabels.isNotEmpty()) {
                 Text(
                     text = "दर्जकर्ता स्टाफ: ${summary.markedByLabels.joinToString(" • ")}",
                     style = MaterialTheme.typography.labelMedium,
@@ -364,18 +478,18 @@ fun BusCrossCheckBannerCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Icon(
-                        imageVector = if (hasMismatch) Icons.Default.WarningAmber else Icons.Default.DirectionsBus,
+                        imageVector = if (hasMismatch) Icons.Default.WarningAmber else Icons.Default.Verified,
                         contentDescription = null,
                         tint = if (hasMismatch) CrimsonAbsent else EmeraldPresent,
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
                         text = if (hasMismatch) {
-                            "${summary.mismatchCount} विद्यार्थियों में बस/स्टाफ व कक्षा उपस्थिति में अंतर है — चाहें तो मिलान करें।"
+                            "${summary.mismatchCount} विद्यार्थियों में बस व कक्षा उपस्थिति में अंतर है — चाहें तो मिलान करें।"
                         } else if (remainingUnmarkedCount == 0) {
-                            "इन छात्रों की उपस्थिति पहले से दर्ज है — कक्षा शिक्षक या प्राचार्य को दोबारा मार्क करने की आवश्यकता नहीं है।"
+                            "बस द्वारा पिकअप सभी ${summary.pickedUpByBusCount} छात्र दर्जकर्ता के नाम सहित Present दर्शाए गए हैं।"
                         } else {
-                            "कंडक्टर/स्टाफ द्वारा दर्ज ${summary.totalBusMarkedInClass} छात्र स्वतः लागू हैं — केवल शेष $remainingUnmarkedCount छात्रों की उपस्थिति दर्ज करें।"
+                            "बस द्वारा दर्ज ${summary.totalBusMarkedInClass} छात्र स्वतः लागू हैं — शेष $remainingUnmarkedCount छात्रों की उपस्थिति जांचें।"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
@@ -395,7 +509,7 @@ fun BusCrossCheckBannerCard(
                 ) {
                     Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("कंडक्टर / स्टाफ डेटा के अनुसार मिलान करें", style = MaterialTheme.typography.labelLarge)
+                    Text("बस डेटा के अनुसार मिलान करें (Sync with Bus)", style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
@@ -404,7 +518,7 @@ fun BusCrossCheckBannerCard(
 
 /**
  * Interactive student attendance card with a prominent Material 3 Present/Absent toggle switch,
- * status badge, optional bus-attendance cross-check badge, and an optional Leave ("L") button.
+ * status badge, optional bus-attendance attribution badge, and an optional Leave ("L") button.
  */
 @Composable
 fun StudentAttendanceRow(
@@ -531,23 +645,26 @@ fun StudentAttendanceRow(
                     }
                     if (busBadge != null) {
                         val isMismatch = busBadge.hasMismatchWith(status)
-                        val timePart = if (busBadge.timestampLabel.isNotBlank()) " (${busBadge.timestampLabel})" else ""
-                        val afternoonSuffix = if (busBadge.tripType == BusTripType.MORNING_PICKUP && busBadge.afternoonStatus != null) {
-                            " | वापसी: ${busBadge.afternoonStatus.shortLabel(BusTripType.AFTERNOON_DROP)}"
-                        } else ""
                         val badgeText = if (isMismatch) {
-                            "⚠ बस से अंतर (${busBadge.routeNo}): ${busBadge.boardingStatusHindiLabel()}$timePart • ${busBadge.markedByName} (${busBadge.markerRoleHindiLabel()})"
+                            "⚠ बस से अंतर: ${busBadge.presentAttributionSummary()}"
                         } else {
-                            "🚌 पहले से दर्ज (${busBadge.routeNo}): ${busBadge.boardingStatusHindiLabel()}$timePart • ${busBadge.markedByName} (${busBadge.markerRoleHindiLabel()})$afternoonSuffix ✓"
+                            "🚌 ${busBadge.presentAttributionSummary()} ✓"
                         }
                         Surface(
-                            color = if (isMismatch) {
-                                AmberLeaveContainer
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f)
+                            color = when {
+                                isMismatch -> AmberLeaveContainer
+                                busBadge.isPickedUpByBus -> EmeraldPresentContainer.copy(alpha = 0.85f)
+                                else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f)
                             },
                             shape = RoundedCornerShape(8.dp),
-                            border = if (isMismatch) BorderStroke(1.dp, AmberLeave) else null,
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    isMismatch -> AmberLeave
+                                    busBadge.isPickedUpByBus -> EmeraldPresent.copy(alpha = 0.55f)
+                                    else -> MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
                             modifier = Modifier
                                 .padding(top = 3.dp)
                                 .testTag("bus_crosscheck_badge_${student.id}")
@@ -556,9 +673,31 @@ fun StudentAttendanceRow(
                                 text = badgeText,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isMismatch) AmberLeave else MaterialTheme.colorScheme.onSecondaryContainer,
+                                color = when {
+                                    isMismatch -> AmberLeave
+                                    busBadge.isPickedUpByBus -> OnEmeraldPresentContainer
+                                    else -> MaterialTheme.colorScheme.onSecondaryContainer
+                                },
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                             )
+                        }
+                        val depSummary = busBadge.departureAttributionSummary()
+                        if (depSummary != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .padding(top = 2.dp)
+                                    .testTag("bus_departure_badge_${student.id}")
+                            ) {
+                                Text(
+                                    text = "🕒 $depSummary",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                     }
                 }

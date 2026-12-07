@@ -287,15 +287,18 @@ object ClassAccessAndTimetableHelper {
                     attendanceMarked = true,
                     markedByName = markerLabel,
                     markedByRole = classRec.markedByRole,
-                    record = classRec
+                    record = classRec,
+                    markedByUid = classRec.resolvedMarkedByUid,
+                    attendanceSourceRole = classRec.resolvedAttendanceSourceRole
                 )
             } else if (busSummary.hasBusAttendance) {
-                // Conductor / Driver / Bus In-Charge already marked students in this class!
+                // Bus Staff / Conductor / Driver / Bus In-Charge already marked students in this class!
                 // Immediately visible to Class Teacher & Principal without re-marking.
                 val autoMarkedCount = busSummary.totalBusMarkedInClass
                 val allCoveredByStaff = enrolled > 0 && autoMarkedCount >= enrolled
                 val markerNames = busSummary.markedByLabels.joinToString(", ")
                 val suffix = if (allCoveredByStaff) " (पूर्ण)" else " ($autoMarkedCount/$enrolled ऑटो-दर्ज)"
+                val firstBadge = busSummary.studentBadges.values.firstOrNull()
                 ClassSectionAttendanceSummary(
                     className = cls,
                     section = sec,
@@ -305,8 +308,10 @@ object ClassAccessAndTimetableHelper {
                     leaveCount = 0,
                     attendanceMarked = true,
                     markedByName = "$markerNames$suffix",
-                    markedByRole = busSummary.studentBadges.values.firstOrNull()?.markedByRole?.name ?: "CONDUCTOR",
-                    record = null
+                    markedByRole = firstBadge?.markedByRole?.name ?: StaffRole.BUS_STAFF.name,
+                    record = null,
+                    markedByUid = firstBadge?.markedByUid.orEmpty(),
+                    attendanceSourceRole = firstBadge?.sourceRole ?: StaffRole.ATTENDANCE_SOURCE_BUS_STAFF
                 )
             } else {
                 ClassSectionAttendanceSummary(

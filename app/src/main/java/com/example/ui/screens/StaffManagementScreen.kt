@@ -143,6 +143,7 @@ fun StaffManagementScreen(
     onSyncBundledTeachers: (() -> Unit)? = null,
     duplicateStaffCount: Int = 0,
     onCleanupDuplicates: (() -> Unit)? = null,
+    onOpenStaffIdCards: ((String?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -253,6 +254,17 @@ fun StaffManagementScreen(
                     }
                 },
                 actions = {
+                    if (staffRecords.isNotEmpty() && onOpenStaffIdCards != null) {
+                        IconButton(
+                            onClick = { onOpenStaffIdCards(null) },
+                            modifier = Modifier.testTag("staff_hub_open_id_cards_icon")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Badge,
+                                contentDescription = "शिक्षक व स्टाफ ID कार्ड बनाएँ"
+                            )
+                        }
+                    }
                     if (staffRecords.isNotEmpty()) {
                         IconButton(
                             onClick = {

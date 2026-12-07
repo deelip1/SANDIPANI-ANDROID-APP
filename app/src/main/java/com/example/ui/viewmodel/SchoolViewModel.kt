@@ -6,7 +6,11 @@ import androidx.lifecycle.viewModelScope
 import com.example.auth.AuthRolePolicy
 import com.example.auth.LoginPortalChoice
 import com.example.auth.PendingPortalCredentials
+import com.example.auth.UserAuthRoleProfile
+import com.example.data.model.AccountStatus
 import com.example.data.model.AppReleaseInfo
+import com.example.data.model.BOOTSTRAP_PRINCIPAL_EMAIL
+import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceStatus
 import com.example.data.model.AuditLogAction
@@ -36,6 +40,7 @@ import com.example.data.repository.SchoolRepository
 import com.example.data.repository.StudentMissingInfoScanner
 import com.example.util.BirthdayCelebrant
 import com.example.util.BirthdayHelper
+import com.example.util.OfflineFastStartHelper
 import com.example.util.isLikelyOfflineError
 import com.example.util.mergeCloudAndPendingOfflineStudents
 import com.example.util.newOfflineStudentId
@@ -52,6 +57,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -92,14 +98,13 @@ class SchoolViewModel(
         when (initialPortal) {
             LoginPortalChoice.TEACHER -> StaffRole.TEACHER
             LoginPortalChoice.STUDENT_PARENT -> StaffRole.PARENT
-            LoginPortalChoice.TRANSPORT_CREW -> StaffRole.CONDUCTOR
+            LoginPortalChoice.TRANSPORT_CREW -> StaffRole.BUS_STAFF
             LoginPortalChoice.ADMIN_PRINCIPAL -> null
         }
     )
     val previewRoleOverride: StateFlow<StaffRole?> = _previewRoleOverride.asStateFlow()
 
     private val _activeRegisteredSession = MutableStateFlow<RegisteredUser?>(null)
-    val activeRegisteredSession: StateFlow<RegisteredUser?> = _activeRegisteredSession.asStateFlow()
 
     val previewTeacherMode: StateFlow<Boolean> = _previewRoleOverride
         .map { it == StaffRole.TEACHER }
@@ -161,6 +166,7 @@ class SchoolViewModel(
 
     init {
         initializeWorkspace()
+        observeRealtimeRoleAndAccessChanges()
     }
 
     fun refreshWorkspaceAccess() {
@@ -169,13 +175,46 @@ class SchoolViewModel(
 
     fun initializeWorkspace() {
         viewModelScope.launch {
-            _isBusy.value = true
-            val result = withTimeoutOrNull(8_000L) {
+            // Instant offline-first hydration: returning approved users enter the workspace in <100ms
+            // without waiting on network or Firestore round-trips when offline or on slow connections.
+            var hydratedFromCache = false
+            val cachedReg = runCatching {
+                offlineCacheRepository?.getCachedApprovedRegistration(currentUserId)
+            }.getOrNull()
+            val instantApproved = OfflineFastStartHelper.resolveInstantCachedAccess(
+                authUid = currentUserId,
+                cachedRegistration = cachedReg
+            )
+            if (instantApproved != null) {
+                hydratedFromCache = true
+                _workspaceAccessState.value = instantApproved
+                _centralSchoolOwnerId.value = instantApproved.centralOwnerId
+                _initializedProfile.value = instantApproved.profile
+                applyLoginPortalChoiceInternal(
+                    authoritativeRole = instantApproved.role,
+                    portal = initialPortal
+                )
+                _workspaceReady.value = true
+            }
+
+            // If completely offline and already hydrated from local Room cache, skip blocking cloud check
+            if (hydratedFromCache && !isOnlineProvider()) {
+                _isBusy.value = false
+                return@launch
+            }
+
+            if (!hydratedFromCache) {
+                _isBusy.value = true
+            }
+            val timeoutMs = if (hydratedFromCache) 4_500L else 8_000L
+            val result = withTimeoutOrNull(timeoutMs) {
                 repository.resolveWorkspaceAccessState()
             }
             if (result == null) {
-                Log.w(TAG, "Workspace access resolution timed out")
-                _statusMessage.value = "नेटवर्क धीमा है — कृपया पुनः प्रयास करें। (Network slow, please retry.)"
+                Log.w(TAG, "Workspace access resolution timed out (hydratedFromCache=$hydratedFromCache)")
+                if (!hydratedFromCache) {
+                    _statusMessage.value = "नेटवर्क धीमा है — कृपया पुनः प्रयास करें। (Network slow, please retry.)"
+                }
             } else {
                 result.onSuccess { accessState ->
                     _workspaceAccessState.value = accessState
@@ -187,6 +226,12 @@ class SchoolViewModel(
                                 authoritativeRole = accessState.role,
                                 portal = initialPortal
                             )
+                            // Cache approved staff session locally in Room for instant next offline launch
+                            runCatching {
+                                offlineCacheRepository?.recordAuthenticatedStaffSession(
+                                    profile = accessState.profile
+                                )
+                            }
                             // Optional secondary ID+password verification for pre-registered users
                             val creds = initialCredentials
                             if (creds != null && creds.identifier.isNotBlank() && creds.password.isNotEmpty()) {
@@ -227,7 +272,9 @@ class SchoolViewModel(
                         }
                     }
                 }.onFailure { err ->
-                    _statusMessage.value = "वर्कस्पेस सेटअप त्रुटि: ${err.localizedMessage ?: "अज्ञात त्रुटि"}"
+                    if (!hydratedFromCache) {
+                        _statusMessage.value = "वर्कस्पेस सेटअप त्रुटि: ${err.localizedMessage ?: "अज्ञात त्रुटि"}"
+                    }
                 }
             }
             _workspaceReady.value = true
@@ -358,7 +405,7 @@ class SchoolViewModel(
                             .catch { emit(handleStreamError("students", it)) }
                     } else {
                         combine(
-                            cloudFlow.catch { emit(emptyList()) },
+                            cloudFlow.onStart { emit(emptyList()) }.catch { emit(emptyList()) },
                             cacheRepo.allStudents.catch { emit(emptyList()) },
                             cacheRepo.pendingSyncStudents.catch { emit(emptyList()) }
                         ) { cloudList, cachedAll, pendingLocal ->
@@ -370,7 +417,7 @@ class SchoolViewModel(
                                 val allowed = scope.toSet()
                                 pendingLocal.filter { com.example.util.ClassSectionKey(it.className, it.section) in allowed }
                             }
-                            val base = if (cloudList.isNotEmpty() || isOnlineProvider()) cloudList else scopedCache
+                            val base = if (cloudList.isNotEmpty() || (isOnlineProvider() && scopedCache.isEmpty())) cloudList else scopedCache
                             UiState.Success(mergeCloudAndPendingOfflineStudents(base, scopedPending)) as UiState<List<Student>>
                         }.catch { emit(handleStreamError("students", it)) }
                     }
@@ -470,6 +517,36 @@ class SchoolViewModel(
             .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
+    /**
+     * Real-time active registered session: automatically merges live Firestore updates from
+     * `registered_users` so role, class, or activation changes reflect immediately without re-login.
+     */
+    val activeRegisteredSession: StateFlow<RegisteredUser?> = combine(
+        _activeRegisteredSession,
+        registeredUsersState
+    ) { current, allUsers ->
+        if (current == null) {
+            null
+        } else {
+            allUsers.firstOrNull { candidate ->
+                (current.id.isNotBlank() && candidate.id == current.id) ||
+                    (current.userId.isNotBlank() && candidate.userId.equals(current.userId, ignoreCase = true)) ||
+                    (current.linkedAuthUid.isNotBlank() && candidate.linkedAuthUid == current.linkedAuthUid) ||
+                    (current.email.isNotBlank() && candidate.email.equals(current.email, ignoreCase = true))
+            } ?: current
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val userAuthRoleState: StateFlow<UserAuthRoleProfile?> =
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) flowOf(null)
+                else repository.observeCurrentUserAuthRole()
+            }
+            .catch { emit(null) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+
     val birthdayCelebrants: StateFlow<List<BirthdayCelebrant>> =
         combine(studentsState, schoolStaffState) { stuState, staffList ->
             val students = (stuState as? UiState.Success)?.data.orEmpty()
@@ -487,20 +564,135 @@ class SchoolViewModel(
     val currentStaffRole: StateFlow<StaffRole> = combine(
         workspaceAccessState,
         staffProfileState,
-        settingsState
-    ) { access, profState, setState ->
+        settingsState,
+        userAuthRoleState,
+        activeRegisteredSession
+    ) { access, profState, setState, authRoleDoc, liveReg ->
         if (access !is WorkspaceAccessState.Approved) {
             return@combine StaffRole.TEACHER
         }
-        val profile = (profState as? UiState.Success)?.data ?: access.profile
+        val liveProfile = (profState as? UiState.Success)?.data
+        val profile = liveProfile ?: access.profile
         val settings = (setState as? UiState.Success)?.data
-        val mappedRole = settings?.roleByUid?.get(currentUserId)?.let { StaffRole.safeValueOf(it) }
+        val resolvedEmail = (
+            liveReg?.email?.takeIf { it.isNotBlank() }
+                ?: profile.email.takeIf { it.isNotBlank() }
+                ?: authRoleDoc?.email.orEmpty()
+            ).trim().lowercase()
+
+        val isBootstrapSuperAdmin = resolvedEmail.equals(BOOTSTRAP_PRINCIPAL_EMAIL, ignoreCase = true)
+        val mappedByUid = settings?.roleByUid?.get(currentUserId)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { StaffRole.safeValueOf(it) }
+        val mappedByEmail = resolvedEmail.takeIf { it.isNotBlank() }?.let { em ->
+            settings?.roleByEmail?.entries
+                ?.firstOrNull { it.key.trim().equals(em, ignoreCase = true) }
+                ?.value
+                ?.takeIf { it.isNotBlank() }
+                ?.let { StaffRole.safeValueOf(it) }
+        }
+        val authDocRole = authRoleDoc?.role?.takeIf { it.isNotBlank() }?.let { StaffRole.safeValueOf(it) }
+        val liveProfileRole = liveProfile?.role?.takeIf { it.isNotBlank() }?.let { StaffRole.safeValueOf(it) }
+        val regRole = liveReg?.role?.takeIf { it.isNotBlank() }?.let { StaffRole.safeValueOf(it) }
+
         when {
-            access.centralOwnerId == currentUserId -> StaffRole.PRINCIPAL
-            mappedRole != null -> mappedRole
+            isBootstrapSuperAdmin -> StaffRole.SUPER_ADMIN
+            access.centralOwnerId == currentUserId -> mappedByUid?.takeIf { it.isAdminOrPrincipal } ?: StaffRole.PRINCIPAL
+            mappedByUid != null -> mappedByUid
+            authDocRole != null -> authDocRole
+            liveProfileRole != null -> liveProfileRole
+            mappedByEmail != null -> mappedByEmail
+            regRole != null -> regRole
             else -> StaffRole.safeValueOf(profile.role)
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), StaffRole.TEACHER)
+
+    private fun observeRealtimeRoleAndAccessChanges() {
+        // 1. Live role sync: when Principal/Admin promotes or demotes this user in Firestore,
+        // immediately clear any stale portal preview override, update offline cache, and notify UI.
+        viewModelScope.launch {
+            var lastAuthoritativeRole: StaffRole? = null
+            combine(workspaceAccessState, currentStaffRole, staffProfileState) { access, role, profState ->
+                Triple(access, role, (profState as? UiState.Success)?.data)
+            }.collect { (access, role, liveProfile) ->
+                if (access !is WorkspaceAccessState.Approved) {
+                    lastAuthoritativeRole = null
+                    return@collect
+                }
+                val previous = lastAuthoritativeRole
+                lastAuthoritativeRole = role
+                if (previous != null && previous != role) {
+                    // Clear stale preview override so newly assigned role takes effect immediately
+                    _previewRoleOverride.value = null
+                    _roleAccessNotice.value = "आपकी भूमिका अपडेट हुई: ${role.hindiLabel} (${role.englishLabel})"
+                    _statusMessage.value = "आपकी भूमिका रियल-टाइम में अपडेट हुई: ${role.hindiLabel} (${role.englishLabel})"
+                    val updatedProfile = (liveProfile ?: access.profile).copy(role = role.name)
+                    _initializedProfile.value = updatedProfile
+                    runCatching {
+                        offlineCacheRepository?.recordAuthenticatedStaffSession(profile = updatedProfile)
+                    }
+                }
+            }
+        }
+
+        // 2. Live secondary registered session role sync (for users logged in via ID+Password credential switch)
+        viewModelScope.launch {
+            var lastRegRole: StaffRole? = null
+            activeRegisteredSession.collect { liveReg ->
+                if (liveReg == null) {
+                    lastRegRole = null
+                    return@collect
+                }
+                val newRole = liveReg.staffRole
+                if (lastRegRole != null && lastRegRole != newRole &&
+                    !liveReg.linkedAuthUid.equals(currentUserId, ignoreCase = true)
+                ) {
+                    _previewRoleOverride.value = if (newRole.isAdminOrPrincipal) null else newRole
+                    _statusMessage.value = "खाते की भूमिका अपडेट हुई: ${liveReg.fullName} (${newRole.hindiLabel})"
+                }
+                lastRegRole = newRole
+            }
+        }
+
+        // 3. Live account revocation / deactivation sync: if Admin deactivates or rejects a non-owner account,
+        // terminate workspace access immediately without requiring app restart.
+        viewModelScope.launch {
+            combine(
+                workspaceAccessState,
+                userAuthRoleState,
+                staffProfileState,
+                activeRegisteredSession,
+                settingsState
+            ) { access, authDoc, profState, liveReg, setState ->
+                listOf(access, authDoc, (profState as? UiState.Success)?.data, liveReg, (setState as? UiState.Success)?.data)
+            }.collect { values ->
+                val access = values[0] as? WorkspaceAccessState.Approved ?: return@collect
+                if (access.centralOwnerId == currentUserId) return@collect
+                val authDoc = values[1] as? UserAuthRoleProfile
+                val liveProfile = values[2] as? StaffProfile
+                val liveReg = values[3] as? RegisteredUser
+                val settings = values[4] as? SchoolSettings
+                val email = (liveProfile?.email?.ifBlank { null } ?: authDoc?.email.orEmpty()).trim()
+                if (email.equals(BOOTSTRAP_PRINCIPAL_EMAIL, ignoreCase = true)) return@collect
+
+                val authBlocked = authDoc != null && authDoc.statusEnum in setOf(AccountStatus.INACTIVE, AccountStatus.REJECTED)
+                val profileBlocked = liveProfile != null && liveProfile.resolvedAccountStatus in setOf(AccountStatus.INACTIVE, AccountStatus.REJECTED)
+                val regDeactivated = liveReg != null && !liveReg.active
+
+                if (authBlocked || profileBlocked || regDeactivated) {
+                    val schoolName = settings?.schoolName?.ifBlank { SCHOOL_FULL_NAME_HI } ?: SCHOOL_FULL_NAME_HI
+                    _centralSchoolOwnerId.value = null
+                    _previewRoleOverride.value = null
+                    _workspaceAccessState.value = WorkspaceAccessState.Inactive(
+                        registration = null,
+                        schoolName = schoolName
+                    )
+                    _statusMessage.value = "आपका खाता प्राचार्य/एडमिन द्वारा निष्क्रिय किया गया है।"
+                    refreshWorkspaceAccess()
+                }
+            }
+        }
+    }
 
     val effectiveRole: StateFlow<StaffRole> = combine(
         currentStaffRole,
@@ -1011,7 +1203,8 @@ class SchoolViewModel(
                 existingStudents = existingStudents,
                 importedStudents = importedStudents,
                 existingClassSectionsMap = settings.classSectionsMap,
-                sourceFileName = sourceFileName
+                sourceFileName = sourceFileName,
+                authoritativeMaster = true
             )
 
             // Step 3: Apply in-place updates & genuinely new additions to Firestore
@@ -1030,11 +1223,12 @@ class SchoolViewModel(
                 return@launch
             }
 
-            // Step 4: Auto-create missing class-specific sections in school_settings
+            // Step 4: Auto-create missing class-specific sections & classes in school_settings
             repository.saveClassSectionsMap(
                 ownerId = settings.ownerId,
                 classSectionsMap = plan.discoveredClassSections,
-                customSections = settings.effectiveSections
+                customSections = settings.effectiveSections,
+                customClasses = settings.customClasses
             )
 
             // Step 5: Enrich verification report with preserved Attendance & Exam Marks link counts
@@ -1077,6 +1271,67 @@ class SchoolViewModel(
             _statusMessage.value =
                 "विद्यार्थी मिलान पूर्ण: $updatedApplied सुधारे गए (${finalReport.classOrSectionCorrectedCount} कक्षा/सेक्शन सही), $addedApplied नए जुड़े, ${finalReport.duplicateRecordsDetectedCount} डुप्लिकेट रोके गए।"
             onComplete(finalReport)
+        }
+    }
+
+    /**
+     * Syncs all 2,399 verified students from the bundled official master CSV
+     * (`sandipani_master_students_2026.csv`), updating every field (gender, class LKG–12,
+     * section A–F, DOB, category, blood group, parents, address, Samagra, UDISE) and adding
+     * any missing students without creating duplicates or erasing unmasked contact/ID numbers.
+     */
+    fun syncBundledMasterStudents(
+        context: android.content.Context,
+        attendanceRecords: List<AttendanceRecord> = emptyList(),
+        dakshataMarksSheets: List<com.example.data.model.DakshataMarksSheet> = emptyList(),
+        dakshataCompetencyRecords: List<com.example.data.model.DakshataCompetencyRecord> = emptyList(),
+        dakshataRemedialPlans: List<com.example.data.model.DakshataRemedialPlan> = emptyList(),
+        silentIfNoChanges: Boolean = false,
+        onComplete: (com.example.util.StudentVerificationReport?) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.actingAsPrincipal && !perms.canEditAnyStudentField) {
+                if (!silentIfNoChanges) {
+                    _statusMessage.value = "मास्टर छात्र सिंक केवल प्राचार्य / एडमिन द्वारा किया जा सकता है।"
+                }
+                onComplete(null)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            val existingStudents = (studentsState.value as? UiState.Success)?.data.orEmpty()
+
+            if (!silentIfNoChanges) _isBusy.value = true
+            val res = com.example.util.BundledStudentMasterProvisioner.syncBundledMasterStudents(
+                context = context,
+                repository = repository,
+                currentUserId = currentUserId,
+                settings = settings,
+                actorRole = effectiveRole.value,
+                effectiveRoleOverride = _previewRoleOverride.value,
+                existingStudentsFallback = existingStudents,
+                attendanceRecords = attendanceRecords,
+                dakshataMarksSheets = dakshataMarksSheets,
+                dakshataCompetencyRecords = dakshataCompetencyRecords,
+                dakshataRemedialPlans = dakshataRemedialPlans
+            )
+            if (!silentIfNoChanges) _isBusy.value = false
+
+            res.onSuccess { report ->
+                _lastStudentVerificationReport.value = report
+                val hasChanges = report.studentsCorrectedCount > 0 || report.studentsNewlyAddedCount > 0
+                if (hasChanges || !silentIfNoChanges) {
+                    _statusMessage.value =
+                        "मास्टर छात्र सूची सिंक पूर्ण (${report.totalDatabaseStudentsAfter} कुल विद्यार्थी): ${report.studentsCorrectedCount} अपडेट, ${report.studentsNewlyAddedCount} नए जुड़े।"
+                }
+                onComplete(report)
+            }.onFailure { err ->
+                if (!silentIfNoChanges) {
+                    _statusMessage.value = "मास्टर छात्र सिंक त्रुटि: ${err.localizedMessage ?: "अज्ञात त्रुटि"}"
+                }
+                onComplete(null)
+            }
         }
     }
 
@@ -1898,6 +2153,11 @@ class SchoolViewModel(
             }
             val settings = (settingsState.value as? UiState.Success)?.data
                 ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            val allStudents = (studentsState.value as? UiState.Success)?.data.orEmpty()
+            val affectedClasses = allStudents
+                .filter { it.id in entries && it.className.isNotBlank() }
+                .map { it.className.trim() to it.section.trim() }
+                .toSet()
             _isBusy.value = true
             val res = repository.saveTransportAttendance(
                 ownerId = settings.ownerId,
@@ -1907,7 +2167,8 @@ class SchoolViewModel(
                 tripType = tripType,
                 entries = entries.mapValues { it.value.name },
                 entryTimestamps = entryTimestamps,
-                markedByRole = role
+                markedByRole = role,
+                affectedClasses = affectedClasses
             )
             _isBusy.value = false
             res.onSuccess {

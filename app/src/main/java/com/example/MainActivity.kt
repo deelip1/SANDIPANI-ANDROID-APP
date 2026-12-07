@@ -33,6 +33,7 @@ import com.example.auth.LoginPortalChoice
 import com.example.auth.PendingPortalCredentials
 import com.example.auth.configureAppCheck
 import com.example.auth.signOutUser
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.AccountStatus
 import com.example.data.model.AnnouncementPriority
 import com.example.data.model.BusRoute
@@ -47,6 +48,7 @@ import com.example.data.model.TransportAttendanceRecord
 import com.example.data.model.WorkspaceAccessState
 import com.example.data.local.entities.LocalAuthState
 import com.example.data.repository.AcademicManagementRepository
+import com.example.data.repository.AttendanceNoticeRepository
 import com.example.data.repository.CommunicationRepository
 import com.example.data.repository.DakshataRepository
 import com.example.data.repository.FirestoreAttendanceRepository
@@ -65,6 +67,7 @@ import com.example.ui.viewmodel.AdvancedAttendanceViewModel
 import com.example.ui.viewmodel.AttendanceViewModel
 import com.example.ui.viewmodel.CommunicationViewModel
 import com.example.ui.viewmodel.DakshataViewModel
+import com.example.ui.viewmodel.LowAttendanceViewModel
 import com.example.ui.viewmodel.SchoolAiChatViewModel
 import com.example.ui.viewmodel.SchoolViewModel
 import com.example.ui.viewmodel.StaffManagementViewModel
@@ -110,6 +113,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // CRITICAL: Initialize Firebase App Check BEFORE any Firebase AI / Firestore / Compose calls
         configureAppCheck(this, intent)
+        FirestoreCacheConfigurator.ensureConfigured(this)
         enableEdgeToEdge()
         setContent {
             val appContext = applicationContext
@@ -293,6 +297,28 @@ private fun AuthenticatedSchoolApp(
         }
     )
     val aiChatViewModel: SchoolAiChatViewModel = viewModel(key = "ai_chat_$currentUserId")
+    val lowAttendanceViewModel: LowAttendanceViewModel = viewModel(
+        key = "low_attendance_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                LowAttendanceViewModel(AttendanceNoticeRepository(db))
+            }
+        }
+    )
+    val pratibhaParvViewModel: com.example.ui.viewmodel.PratibhaParvViewModel = viewModel(
+        key = "pratibha_parv_$currentUserId"
+    )
+    val competencyAssessmentViewModel: com.example.ui.viewmodel.CompetencyAssessmentViewModel = viewModel(
+        key = "competency_assessment_$currentUserId"
+    )
+    val lessonPlanViewModel: com.example.ui.viewmodel.LessonPlanViewModel = viewModel(
+        key = "lesson_plan_$currentUserId"
+    )
+    val flnViewModel: com.example.ui.viewmodel.FlnViewModel = viewModel(
+        key = "fln_module_$currentUserId"
+    )
 
     val exportLaunchers = rememberSafExportLaunchers(context = context, onMessage = { viewModel.showMessage(it) })
 
@@ -315,7 +341,12 @@ private fun AuthenticatedSchoolApp(
         advancedAttendanceViewModel = advancedAttendanceViewModel,
         dakshataViewModel = dakshataViewModel,
         staffManagementViewModel = staffManagementViewModel,
-        aiChatViewModel = aiChatViewModel
+        aiChatViewModel = aiChatViewModel,
+        lowAttendanceViewModel = lowAttendanceViewModel,
+        pratibhaParvViewModel = pratibhaParvViewModel,
+        competencyAssessmentViewModel = competencyAssessmentViewModel,
+        lessonPlanViewModel = lessonPlanViewModel,
+        flnViewModel = flnViewModel
     )
 
     ObserveWorkspaceSideEffects(session = session, nav = nav)
@@ -331,7 +362,9 @@ private class SafExportLaunchers(
     val launchExcel: (ExportedArtifact) -> Unit,
     val launchCsv: (ExportedArtifact) -> Unit,
     val launchHtml: (ExportedArtifact) -> Unit,
-    val launchPptx: (ExportedArtifact) -> Unit
+    val launchPptx: (ExportedArtifact) -> Unit,
+    val launchPng: (ExportedArtifact) -> Unit,
+    val launchDocx: (ExportedArtifact) -> Unit
 )
 
 @Composable
@@ -390,14 +423,38 @@ private fun rememberSafExportLaunchers(
         }
         pendingSaveArtifact = null
     }
+    val pngLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("image/png")
+    ) { uri ->
+        val art = pendingSaveArtifact
+        if (uri != null && art != null) {
+            ExportManager.copyArtifactToUri(context, art, uri)
+                .onSuccess { onMessage("जन्मदिन पोस्टर सफलतापूर्वक सेव किया गया।") }
+                .onFailure { onMessage("पोस्टर सेव करने में त्रुटि हुई।") }
+        }
+        pendingSaveArtifact = null
+    }
+    val docxLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument(com.example.util.LessonPlanExportManager.MIME_DOCX)
+    ) { uri ->
+        val art = pendingSaveArtifact
+        if (uri != null && art != null) {
+            ExportManager.copyArtifactToUri(context, art, uri)
+                .onSuccess { onMessage("Word (.docx) पाठ योजना सफलतापूर्वक सेव की गई।") }
+                .onFailure { onMessage("Word फ़ाइल सेव करने में त्रुटि हुई।") }
+        }
+        pendingSaveArtifact = null
+    }
 
-    return remember(pdfLauncher, xlsxLauncher, csvLauncher, htmlLauncher, pptxLauncher) {
+    return remember(pdfLauncher, xlsxLauncher, csvLauncher, htmlLauncher, pptxLauncher, pngLauncher, docxLauncher) {
         SafExportLaunchers(
             launchPdf = { art -> pendingSaveArtifact = art; pdfLauncher.launch(art.displayName) },
             launchExcel = { art -> pendingSaveArtifact = art; xlsxLauncher.launch(art.displayName) },
             launchCsv = { art -> pendingSaveArtifact = art; csvLauncher.launch(art.displayName) },
             launchHtml = { art -> pendingSaveArtifact = art; htmlLauncher.launch(art.displayName) },
-            launchPptx = { art -> pendingSaveArtifact = art; pptxLauncher.launch(art.displayName) }
+            launchPptx = { art -> pendingSaveArtifact = art; pptxLauncher.launch(art.displayName) },
+            launchPng = { art -> pendingSaveArtifact = art; pngLauncher.launch(art.displayName) },
+            launchDocx = { art -> pendingSaveArtifact = art; docxLauncher.launch(art.displayName) }
         )
     }
 }
@@ -422,7 +479,12 @@ private fun collectSchoolWorkspaceSession(
     advancedAttendanceViewModel: AdvancedAttendanceViewModel,
     dakshataViewModel: DakshataViewModel,
     staffManagementViewModel: StaffManagementViewModel,
-    aiChatViewModel: SchoolAiChatViewModel
+    aiChatViewModel: SchoolAiChatViewModel,
+    lowAttendanceViewModel: LowAttendanceViewModel,
+    pratibhaParvViewModel: com.example.ui.viewmodel.PratibhaParvViewModel,
+    competencyAssessmentViewModel: com.example.ui.viewmodel.CompetencyAssessmentViewModel,
+    lessonPlanViewModel: com.example.ui.viewmodel.LessonPlanViewModel,
+    flnViewModel: com.example.ui.viewmodel.FlnViewModel
 ): SchoolWorkspaceSession {
     val workspaceAccessState by viewModel.workspaceAccessState.collectAsStateWithLifecycle()
     val centralSchoolOwnerId by viewModel.centralSchoolOwnerId.collectAsStateWithLifecycle()
@@ -436,6 +498,7 @@ private fun collectSchoolWorkspaceSession(
     val schoolStaffProfiles by viewModel.schoolStaffState.collectAsStateWithLifecycle()
     val registeredUsers by viewModel.registeredUsersState.collectAsStateWithLifecycle()
     val activeRegisteredSession by viewModel.activeRegisteredSession.collectAsStateWithLifecycle()
+    val userAuthRole by viewModel.userAuthRoleState.collectAsStateWithLifecycle()
     val locationCheckInsState by viewModel.locationCheckInsState.collectAsStateWithLifecycle()
     val birthdayCelebrants by viewModel.birthdayCelebrants.collectAsStateWithLifecycle()
     val selectedDateIso by viewModel.selectedDateIso.collectAsStateWithLifecycle()
@@ -462,7 +525,41 @@ private fun collectSchoolWorkspaceSession(
     val attendanceDelegations by academicViewModel.attendanceDelegations.collectAsStateWithLifecycle()
     val teacherSubjectMappings by academicViewModel.teacherSubjectMappings.collectAsStateWithLifecycle()
     val timetableEntries by academicViewModel.timetableEntries.collectAsStateWithLifecycle()
+    val teacherArrangements by academicViewModel.teacherArrangements.collectAsStateWithLifecycle()
+    val timetableConfig by academicViewModel.timetableConfig.collectAsStateWithLifecycle()
     val academicIsBusy by academicViewModel.isBusy.collectAsStateWithLifecycle()
+    val attendanceNotices by lowAttendanceViewModel.notices.collectAsStateWithLifecycle()
+    val lowAttendanceIsBusy by lowAttendanceViewModel.isBusy.collectAsStateWithLifecycle()
+    val lowAttendanceStatusMessage by lowAttendanceViewModel.statusMessage.collectAsStateWithLifecycle()
+    val pratibhaParvExams by pratibhaParvViewModel.exams.collectAsStateWithLifecycle()
+    val pratibhaParvLos by pratibhaParvViewModel.learningOutcomes.collectAsStateWithLifecycle()
+    val pratibhaParvSheets by pratibhaParvViewModel.sheets.collectAsStateWithLifecycle()
+    val pratibhaParvRemedialPlans by pratibhaParvViewModel.remedialPlans.collectAsStateWithLifecycle()
+    val pratibhaParvIsBusy by pratibhaParvViewModel.isBusy.collectAsStateWithLifecycle()
+    val pratibhaParvStatusMessage by pratibhaParvViewModel.statusMessage.collectAsStateWithLifecycle()
+    val pratibhaParvErrorMessage by pratibhaParvViewModel.errorMessage.collectAsStateWithLifecycle()
+    val competencyMasterItems by competencyAssessmentViewModel.masterItems.collectAsStateWithLifecycle()
+    val competencySchedules by competencyAssessmentViewModel.schedules.collectAsStateWithLifecycle()
+    val competencyAssessments by competencyAssessmentViewModel.assessments.collectAsStateWithLifecycle()
+    val competencyWrittenTests by competencyAssessmentViewModel.writtenTests.collectAsStateWithLifecycle()
+    val competencyRemedialPlans by competencyAssessmentViewModel.remedialPlans.collectAsStateWithLifecycle()
+    val competencyIsBusy by competencyAssessmentViewModel.isBusy.collectAsStateWithLifecycle()
+    val competencyStatusMessage by competencyAssessmentViewModel.statusMessage.collectAsStateWithLifecycle()
+    val competencyErrorMessage by competencyAssessmentViewModel.errorMessage.collectAsStateWithLifecycle()
+    val lessonPlans by lessonPlanViewModel.lessonPlans.collectAsStateWithLifecycle()
+    val customSyllabusChapters by lessonPlanViewModel.customSyllabusChapters.collectAsStateWithLifecycle()
+    val activeLessonPlan by lessonPlanViewModel.activePlan.collectAsStateWithLifecycle()
+    val lessonPlanAiState by lessonPlanViewModel.aiState.collectAsStateWithLifecycle()
+    val lessonPlanIsBusy by lessonPlanViewModel.isBusy.collectAsStateWithLifecycle()
+    val lessonPlanStatusMessage by lessonPlanViewModel.statusMessage.collectAsStateWithLifecycle()
+    val lessonPlanErrorMessage by lessonPlanViewModel.errorMessage.collectAsStateWithLifecycle()
+    val flnFrameworks by flnViewModel.frameworks.collectAsStateWithLifecycle()
+    val flnAssessments by flnViewModel.assessments.collectAsStateWithLifecycle()
+    val flnSupportRecords by flnViewModel.supportRecords.collectAsStateWithLifecycle()
+    val flnMaterialAiState by flnViewModel.materialAiState.collectAsStateWithLifecycle()
+    val flnRemedialAiState by flnViewModel.remedialAiState.collectAsStateWithLifecycle()
+    val flnSavingStudentId by flnViewModel.savingStudentId.collectAsStateWithLifecycle()
+    val flnStatusMessage by flnViewModel.statusMessage.collectAsStateWithLifecycle()
     val officialWhatsAppGroups by communicationViewModel.classWhatsAppGroups.collectAsStateWithLifecycle()
     val schoolAnnouncements by communicationViewModel.schoolAnnouncements.collectAsStateWithLifecycle()
     val dismissedAlertBannerIds by communicationViewModel.dismissedBannerIds.collectAsStateWithLifecycle()
@@ -515,13 +612,46 @@ private fun collectSchoolWorkspaceSession(
     var isAutoSyncingOffline by remember { mutableStateOf(false) }
 
     val settings = (settingsState as? UiState.Success)?.data ?: SchoolSettings(ownerId = centralSchoolOwnerId.orEmpty())
-    val staffProfile = (staffProfileState as? UiState.Success)?.data
+    val rawStaffProfile = (staffProfileState as? UiState.Success)?.data
+    val authUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+    val staffProfile = remember(rawStaffProfile, currentStaffRole, effectiveRole, activeRegisteredSession, userAuthRole, authUser, currentUserId, centralSchoolOwnerId) {
+        val base = rawStaffProfile ?: activeRegisteredSession?.let { reg ->
+            StaffProfile(
+                id = reg.linkedAuthUid.ifBlank { currentUserId },
+                userId = currentUserId,
+                ownerId = centralSchoolOwnerId.orEmpty(),
+                staffUniqueId = reg.userId,
+                displayName = reg.fullName,
+                email = reg.email,
+                role = effectiveRole.name,
+                designation = reg.designation.ifBlank { effectiveRole.hindiLabel },
+                assignedClass = reg.assignedClass,
+                assignedSection = reg.assignedSection,
+                mobileNumber = reg.mobileNumber
+            )
+        }
+        base?.let { prof ->
+            val previousRole = StaffRole.safeValueOf(prof.role)
+            val liveDesig = if (
+                prof.designation.isBlank() ||
+                prof.designation.equals(previousRole.hindiLabel, ignoreCase = true) ||
+                prof.designation.equals(previousRole.englishLabel, ignoreCase = true)
+            ) {
+                effectiveRole.hindiLabel
+            } else {
+                prof.designation
+            }
+            prof.copy(
+                role = effectiveRole.name,
+                designation = liveDesig
+            )
+        }
+    }
     val students = (studentsState as? UiState.Success)?.data.orEmpty()
     val attendanceRecords = (attendanceState as? UiState.Success)?.data.orEmpty()
     val transportAttendanceRecords = (transportAttendanceState as? UiState.Success)?.data.orEmpty()
     val busLiveLocations = (busLiveLocationsState as? UiState.Success)?.data.orEmpty()
     val locationCheckIns = (locationCheckInsState as? UiState.Success)?.data.orEmpty()
-    val authUser = runCatching { Firebase.auth.currentUser }.getOrNull()
 
     val currentTeacherIdentity = remember(activeRegisteredSession, staffProfile, ownRegistration, currentUserId, authUser) {
         val authEmail = authUser?.email.orEmpty()
@@ -558,7 +688,7 @@ private fun collectSchoolWorkspaceSession(
 
     val centralizedAccess = remember(
         currentUserId, effectiveRole, currentTeacherIdentity, settings, selectedDateIso,
-        staffProfile, classTeacherAssignments, attendanceDelegations, teacherSubjectMappings,
+        staffProfile, userAuthRole, classTeacherAssignments, attendanceDelegations, teacherSubjectMappings,
         ownPermissionGrant, timetableEntries, timetableTeacherDisplayName
     ) {
         CentralizedPermissionService.resolveAccess(
@@ -568,6 +698,7 @@ private fun collectSchoolWorkspaceSession(
             settings = settings,
             dateIso = selectedDateIso,
             staffProfile = staffProfile,
+            userAuthRole = userAuthRole,
             classTeacherAssignments = classTeacherAssignments,
             delegations = attendanceDelegations,
             subjectMappings = teacherSubjectMappings,
@@ -699,9 +830,10 @@ private fun collectSchoolWorkspaceSession(
     }
     val visibleTabs = remember(
         permissions.actingAsPrincipal, permissions.isTransportOnlyUser, effectiveRole,
-        permissions.canViewAttendance, permissions.canExportReports, settings.staffCanViewStudents
+        permissions.canViewAttendance, permissions.canExportReports, settings.staffCanViewStudents,
+        centralizedAccess.canMarkAnyClassAttendance
     ) {
-        resolveVisibleTabs(permissions, effectiveRole, settings)
+        resolveVisibleTabs(permissions, effectiveRole, settings, centralizedAccess.canMarkAnyClassAttendance)
     }
     val sessionDisplayName = activeRegisteredSession?.let { "${it.fullName} (${it.userId})" }
         ?: staffProfile?.displayName?.takeIf { it.isNotBlank() }
@@ -743,6 +875,11 @@ private fun collectSchoolWorkspaceSession(
         dakshataViewModel = dakshataViewModel,
         staffManagementViewModel = staffManagementViewModel,
         aiChatViewModel = aiChatViewModel,
+        lowAttendanceViewModel = lowAttendanceViewModel,
+        pratibhaParvViewModel = pratibhaParvViewModel,
+        competencyAssessmentViewModel = competencyAssessmentViewModel,
+        lessonPlanViewModel = lessonPlanViewModel,
+        flnViewModel = flnViewModel,
         workspaceAccessState = workspaceAccessState,
         centralSchoolOwnerId = centralSchoolOwnerId,
         workspaceReady = workspaceReady,
@@ -761,7 +898,14 @@ private fun collectSchoolWorkspaceSession(
         combinedStaffDirectory = combinedStaffDirectory,
         registeredUsers = registeredUsers,
         activeRegisteredSession = activeRegisteredSession,
-        birthdayCelebrants = birthdayCelebrants,
+        birthdayCelebrants = remember(students, schoolStaffProfiles, staffDirectoryRecords) {
+            BirthdayHelper.findBirthdayCelebrants(
+                students = students,
+                staffMembers = schoolStaffProfiles,
+                staffRecords = staffDirectoryRecords,
+                upcomingWindowDays = 31
+            )
+        },
         selectedDateIso = selectedDateIso,
         scopedOverallSummary = scopedOverallSummary,
         principalAnalytics = principalAnalytics,
@@ -790,6 +934,7 @@ private fun collectSchoolWorkspaceSession(
         attendanceDelegations = attendanceDelegations,
         teacherSubjectMappings = teacherSubjectMappings,
         timetableEntries = timetableEntries,
+        teacherArrangements = teacherArrangements,
         officialWhatsAppGroups = officialWhatsAppGroups,
         schoolAnnouncements = schoolAnnouncements,
         roleScopedAnnouncements = roleScopedAnnouncements,
@@ -837,6 +982,42 @@ private fun collectSchoolWorkspaceSession(
         sessionEmail = sessionEmail,
         liveSchoolContext = liveSchoolContext,
         visibleTabs = visibleTabs,
+        canMarkAnyClassAttendance = permissions.actingAsPrincipal || centralizedAccess.canMarkAnyClassAttendance,
+        attendanceNotices = attendanceNotices,
+        lowAttendanceIsBusy = lowAttendanceIsBusy,
+        lowAttendanceStatusMessage = lowAttendanceStatusMessage,
+        timetableConfig = timetableConfig,
+        isSuperAdmin = currentStaffRole == StaffRole.SUPER_ADMIN ||
+            authUser?.email?.trim().equals(com.example.data.model.BOOTSTRAP_PRINCIPAL_EMAIL, ignoreCase = true),
+        pratibhaParvExams = pratibhaParvExams,
+        pratibhaParvLos = pratibhaParvLos,
+        pratibhaParvSheets = pratibhaParvSheets,
+        pratibhaParvRemedialPlans = pratibhaParvRemedialPlans,
+        pratibhaParvIsBusy = pratibhaParvIsBusy,
+        pratibhaParvStatusMessage = pratibhaParvStatusMessage,
+        pratibhaParvErrorMessage = pratibhaParvErrorMessage,
+        competencyMasterItems = competencyMasterItems,
+        competencySchedules = competencySchedules,
+        competencyAssessments = competencyAssessments,
+        competencyWrittenTests = competencyWrittenTests,
+        competencyRemedialPlans = competencyRemedialPlans,
+        competencyIsBusy = competencyIsBusy,
+        competencyStatusMessage = competencyStatusMessage,
+        competencyErrorMessage = competencyErrorMessage,
+        lessonPlans = lessonPlans,
+        customSyllabusChapters = customSyllabusChapters,
+        activeLessonPlan = activeLessonPlan,
+        lessonPlanAiState = lessonPlanAiState,
+        lessonPlanIsBusy = lessonPlanIsBusy,
+        lessonPlanStatusMessage = lessonPlanStatusMessage,
+        lessonPlanErrorMessage = lessonPlanErrorMessage,
+        flnFrameworks = flnFrameworks,
+        flnAssessments = flnAssessments,
+        flnSupportRecords = flnSupportRecords,
+        flnMaterialAiState = flnMaterialAiState,
+        flnRemedialAiState = flnRemedialAiState,
+        flnSavingStudentId = flnSavingStudentId,
+        flnStatusMessage = flnStatusMessage,
         onExportAttendancePdf = { saveToDevice ->
             exportAttendancePdf(context, settings, overallSummary, saveToDevice, exportLaunchers.launchPdf) {
                 viewModel.showMessage(it)
@@ -893,6 +1074,9 @@ private fun collectSchoolWorkspaceSession(
         onSaveArtifactPdf = exportLaunchers.launchPdf,
         onSaveArtifactCsv = exportLaunchers.launchCsv,
         onSaveArtifactPptx = exportLaunchers.launchPptx,
+        onSaveArtifactPng = exportLaunchers.launchPng,
+        onSaveArtifactDocx = exportLaunchers.launchDocx,
+        onSaveArtifactExcel = exportLaunchers.launchExcel,
         duplicateStaffCount = duplicateStaffCount,
         unifiedTeachers = unifiedTeachers,
         lastStudentVerificationReport = lastStudentVerificationReport,
@@ -942,6 +1126,15 @@ private fun ObserveWorkspaceSideEffects(
             session.communicationViewModel.bindWorkspaceOwner(approvedOwner)
             session.dakshataViewModel.bindCentralOwnerId(approvedOwner)
             session.staffManagementViewModel.bindCentralOwnerId(approvedOwner)
+            session.lowAttendanceViewModel.bindOwner(approvedOwner)
+            session.pratibhaParvViewModel.bindOwner(approvedOwner)
+            session.competencyAssessmentViewModel.bindOwner(approvedOwner)
+            session.lessonPlanViewModel.bindSession(
+                ownerId = approvedOwner,
+                currentUid = session.currentUserId,
+                isPrincipalOrAdmin = session.isActualPrincipal || session.isSuperAdmin
+            )
+            session.flnViewModel.bindSession(approvedOwner)
             session.advancedAttendanceViewModel.bindSession(
                 ownerId = approvedOwner,
                 currentUid = session.currentUserId,
@@ -976,9 +1169,44 @@ private fun ObserveWorkspaceSideEffects(
         }
     }
 
-    LaunchedEffect(session.workspaceReady, session.visibleTabs) {
+    LaunchedEffect(
+        session.workspaceReady,
+        session.visibleTabs,
+        session.permissions.actingAsPrincipal,
+        session.canMarkAnyClassAttendance,
+        session.effectiveRole
+    ) {
         if (session.workspaceReady && nav.currentTab !in session.visibleTabs) {
-            nav.currentTab = session.visibleTabs.first()
+            nav.currentTab = session.visibleTabs.firstOrNull() ?: MainTab.DASHBOARD
+        }
+        // Real-time access revocation when an Admin/Principal demotes a user or revokes attendance permission
+        if (session.workspaceReady) {
+            val isAdminOnlyScreen = when (nav.subScreen) {
+                SubScreen.RoleAndDocumentAccess,
+                SubScreen.TeacherApprovalManagement,
+                SubScreen.PrincipalAttendanceControl,
+                SubScreen.UserRegistration,
+                SubScreen.TeacherPermissions,
+                is SubScreen.TeacherClassSubjectMapping,
+                SubScreen.SchoolTimetableStudio,
+                SubScreen.SectionEAuditAndFix,
+                SubScreen.StaffBatchImport,
+                SubScreen.AdminBusRoutes -> true
+                else -> false
+            }
+            if (!session.permissions.actingAsPrincipal && isAdminOnlyScreen) {
+                nav.subScreen = SubScreen.None
+            }
+            val isAttendanceOnlyScreen = when (nav.subScreen) {
+                SubScreen.RecordSingleAttendance,
+                SubScreen.QrAttendanceScanner,
+                SubScreen.LowAttendanceAnalysis,
+                is SubScreen.AttendanceNoticeManagement -> true
+                else -> false
+            }
+            if (!session.canMarkAnyClassAttendance && !session.permissions.actingAsPrincipal && isAttendanceOnlyScreen) {
+                nav.subScreen = SubScreen.None
+            }
         }
     }
 
@@ -1084,6 +1312,37 @@ private fun ObserveBundledTeacherAutoProvision(session: SchoolWorkspaceSession) 
                     session.snackbarHostState.showSnackbar(msg)
                 }
             }
+        }
+    }
+
+    // 3. Auto-sync the verified 2,399-student master CSV once for Principal/Admin so all
+    //    existing students get updated Gender, Section (A–F), Class (LKG–12), DOB, Category,
+    //    Blood Group, Parents, Address, Samagra & UDISE Status, and missing students are added.
+    var hasTriggeredMasterStudentSync by remember(session.centralSchoolOwnerId) { mutableStateOf(false) }
+    LaunchedEffect(
+        session.isActualPrincipal,
+        session.workspaceReady,
+        session.centralSchoolOwnerId,
+        session.isOnline
+    ) {
+        val ownerId = session.centralSchoolOwnerId.orEmpty()
+        if (
+            !hasTriggeredMasterStudentSync &&
+            session.isActualPrincipal &&
+            session.workspaceReady &&
+            session.isOnline &&
+            ownerId.isNotBlank() &&
+            !com.example.util.BundledStudentMasterProvisioner.hasCompletedAutoSync(session.context, ownerId)
+        ) {
+            hasTriggeredMasterStudentSync = true
+            session.viewModel.syncBundledMasterStudents(
+                context = session.context,
+                attendanceRecords = session.attendanceRecords,
+                dakshataMarksSheets = session.dakshataMarksSheets,
+                dakshataCompetencyRecords = session.dakshataCompetencyRecords,
+                dakshataRemedialPlans = session.dakshataRemedialPlans,
+                silentIfNoChanges = true
+            )
         }
     }
 }
@@ -1221,11 +1480,23 @@ private fun ObserveWorkspaceNotifications(
     session: SchoolWorkspaceSession,
     nav: SchoolUiNavState
 ) {
-    val todaysBirthdays: List<BirthdayCelebrant> by session.viewModel.todaysBirthdays.collectAsStateWithLifecycle()
+    val todaysBirthdays: List<BirthdayCelebrant> = remember(session.birthdayCelebrants) {
+        session.birthdayCelebrants.filter { it.isToday }
+    }
     var requestedNotificationPerm by remember { mutableStateOf(false) }
     var seenAnnouncementIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var announcementsBaselineReady by remember { mutableStateOf(false) }
     var pendingNotificationAlert by remember { mutableStateOf<SchoolAnnouncement?>(null) }
+
+    LaunchedEffect(session.workspaceReady) {
+        val activity = session.context as? MainActivity
+        if (session.workspaceReady && activity?.intent?.getBooleanExtra(BirthdayHelper.EXTRA_OPEN_BIRTHDAY_TAB, false) == true) {
+            activity.intent.removeExtra(BirthdayHelper.EXTRA_OPEN_BIRTHDAY_TAB)
+            if (MainTab.BIRTHDAYS in session.visibleTabs) {
+                nav.currentTab = MainTab.BIRTHDAYS
+            }
+        }
+    }
 
     val notificationPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -1302,24 +1573,37 @@ private fun ObserveWorkspaceNotifications(
 private fun resolveVisibleTabs(
     permissions: com.example.data.model.EffectivePermissions,
     effectiveRole: StaffRole,
-    settings: SchoolSettings
+    settings: SchoolSettings,
+    canMarkAnyClassAttendance: Boolean = true
 ): List<MainTab> = when {
-    permissions.isTransportOnlyUser -> listOf(MainTab.TRANSPORT, MainTab.ADMIN)
+    permissions.isTransportOnlyUser -> listOf(MainTab.TRANSPORT, MainTab.BIRTHDAYS, MainTab.ADMIN)
     permissions.actingAsPrincipal -> listOf(
-        MainTab.DASHBOARD, MainTab.ATTENDANCE, MainTab.STUDENTS, MainTab.TRANSPORT, MainTab.REPORTS, MainTab.ADMIN
+        MainTab.DASHBOARD, MainTab.ATTENDANCE, MainTab.STUDENTS, MainTab.BIRTHDAYS, MainTab.TRANSPORT, MainTab.REPORTS, MainTab.ADMIN
     )
-    effectiveRole == StaffRole.TEACHER -> listOf(
-        MainTab.DASHBOARD, MainTab.ATTENDANCE, MainTab.STUDENTS, MainTab.TRANSPORT, MainTab.REPORTS, MainTab.ADMIN
-    )
-    effectiveRole == StaffRole.REPORT_VIEWER -> listOf(MainTab.REPORTS, MainTab.ADMIN)
-    effectiveRole == StaffRole.COMPUTER_OPERATOR -> listOf(
-        MainTab.DASHBOARD, MainTab.STUDENTS, MainTab.ATTENDANCE, MainTab.REPORTS, MainTab.ADMIN
-    )
+    effectiveRole == StaffRole.TEACHER -> buildList {
+        add(MainTab.DASHBOARD)
+        if (canMarkAnyClassAttendance) add(MainTab.ATTENDANCE)
+        add(MainTab.STUDENTS)
+        add(MainTab.BIRTHDAYS)
+        add(MainTab.TRANSPORT)
+        add(MainTab.REPORTS)
+        add(MainTab.ADMIN)
+    }
+    effectiveRole == StaffRole.REPORT_VIEWER -> listOf(MainTab.REPORTS, MainTab.BIRTHDAYS, MainTab.ADMIN)
+    effectiveRole == StaffRole.COMPUTER_OPERATOR -> buildList {
+        add(MainTab.DASHBOARD)
+        add(MainTab.STUDENTS)
+        if (canMarkAnyClassAttendance) add(MainTab.ATTENDANCE)
+        add(MainTab.BIRTHDAYS)
+        add(MainTab.REPORTS)
+        add(MainTab.ADMIN)
+    }
     effectiveRole == StaffRole.STAFF -> buildList {
         add(MainTab.DASHBOARD)
         add(MainTab.TIMETABLE)
         if (permissions.canViewAttendance) add(MainTab.ATTENDANCE)
         if (settings.staffCanViewStudents) add(MainTab.STUDENTS)
+        add(MainTab.BIRTHDAYS)
         if (permissions.canExportReports) add(MainTab.REPORTS)
         add(MainTab.ADMIN)
     }
@@ -1328,6 +1612,7 @@ private fun resolveVisibleTabs(
         add(MainTab.TIMETABLE)
         if (permissions.canViewAttendance) add(MainTab.ATTENDANCE)
         add(MainTab.STUDENTS)
+        add(MainTab.BIRTHDAYS)
         add(MainTab.ADMIN)
     }
 }

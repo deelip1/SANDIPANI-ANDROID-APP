@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.AssignmentInd
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.CalendarMonth
@@ -43,6 +45,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -93,6 +96,7 @@ private val ASSIGNABLE_ROLES = listOf(
     StaffRole.SUPER_ADMIN,
     StaffRole.COMPUTER_OPERATOR,
     StaffRole.REPORT_VIEWER,
+    StaffRole.BUS_STAFF,
     StaffRole.BUS_INCHARGE,
     StaffRole.DRIVER,
     StaffRole.CONDUCTOR,
@@ -106,6 +110,7 @@ private val PREVIEW_ROLES = listOf(
     StaffRole.TEACHER to "शिक्षक (Teacher)",
     StaffRole.COMPUTER_OPERATOR to "कंप्यूटर ऑपरेटर",
     StaffRole.REPORT_VIEWER to "रिपोर्ट दर्शक",
+    StaffRole.BUS_STAFF to "बस स्टाफ (Bus Staff)",
     StaffRole.BUS_INCHARGE to "बस प्रभारी (Bus In-Charge)",
     StaffRole.DRIVER to "चालक (Driver)",
     StaffRole.CONDUCTOR to "कंडक्टर (Conductor)",
@@ -174,7 +179,8 @@ fun AdminPanelScreen(
     onOpenStaffBatchImport: () -> Unit = {},
     staffDirectoryCount: Int = 0,
     onOpenStaffDirectory: () -> Unit = {},
-    onOpenTeacherClassMapping: () -> Unit = {}
+    onOpenTeacherClassMapping: () -> Unit = {},
+    todayArrangementsCount: Int = 0
 ) {
     val context = LocalContext.current
     var newMemberUid by remember { mutableStateOf("") }
@@ -365,17 +371,18 @@ fun AdminPanelScreen(
             }
         }
 
-        // Dedicated Teacher Registration & Approval Panel Card (Principal/Admin Only)
+        // CENTRALIZED TEACHER, ASSIGNMENT & PERMISSION HUB (Single Unified Module & Unified Count)
         if (isActualPrincipal && !isTransportOnlyUser) {
             item {
+                val unifiedCount = maxOf(staffDirectoryCount, totalTeacherRegistrationsCount)
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("open_teacher_approval_panel_card"),
-                    shape = RoundedCornerShape(20.dp),
+                        .testTag("centralized_teacher_hub_card"),
+                    shape = RoundedCornerShape(22.dp),
                     colors = CardDefaults.cardColors(
                         containerColor = if (pendingTeacherRegistrationsCount > 0) {
-                            MaterialTheme.colorScheme.errorContainer
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
                         } else {
                             MaterialTheme.colorScheme.primaryContainer
                         }
@@ -390,66 +397,169 @@ fun AdminPanelScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.HowToReg,
+                                imageVector = Icons.Default.AssignmentInd,
                                 contentDescription = null,
-                                tint = if (pendingTeacherRegistrationsCount > 0) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                modifier = Modifier.size(28.dp)
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(30.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "शिक्षक पंजीयन एवं अनुमोदन (Teacher Registration & Approval)",
+                                    text = "केंद्रीय शिक्षक, आवंटन एवं अनुमति हब (Centralized Teacher Hub)",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (pendingTeacherRegistrationsCount > 0) {
-                                        MaterialTheme.colorScheme.onErrorContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    }
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                                 Text(
-                                    text = if (pendingTeacherRegistrationsCount > 0) {
-                                        "⚠️ $pendingTeacherRegistrationsCount लंबित आवेदन • कुल $totalTeacherRegistrationsCount पंजीयन • स्वीकृत/अस्वीकृत करें व कक्षा आवंटित करें"
-                                    } else {
-                                        "कुल $totalTeacherRegistrationsCount शिक्षक पंजीयन • लंबित/स्वीकृत/अस्वीकृत टैब, कक्षा आवंटन व ऑडिट लॉग"
-                                    },
+                                    text = "एकीकृत कुल शिक्षक: $unifiedCount • $classAssignmentsCount कक्षा शिक्षक • $subjectMappingsCount विषय मैपिंग • $teacherGrantsCount अनुमतियाँ" +
+                                        if (pendingTeacherRegistrationsCount > 0) " • ⚠️ $pendingTeacherRegistrationsCount लंबित अनुमोदन" else "",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = (if (pendingTeacherRegistrationsCount > 0) {
-                                        MaterialTheme.colorScheme.onErrorContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    }).copy(alpha = 0.88f)
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.88f)
                                 )
                             }
                         }
+
+                        // Primary Action: One-stop Assign Class, Subject, Class Teacher, Permissions & Auto-Timetable
                         Button(
-                            onClick = onOpenTeacherApproval,
+                            onClick = onOpenTeacherClassMapping,
                             shape = RoundedCornerShape(12.dp),
-                            colors = if (pendingTeacherRegistrationsCount > 0) {
-                                ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError
-                                )
-                            } else {
-                                ButtonDefaults.buttonColors()
-                            },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("open_teacher_approval_panel_button")
+                                .heightIn(min = 48.dp)
+                                .testTag("open_teacher_class_mapping_button")
                         ) {
-                            Icon(Icons.Default.HowToReg, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.PersonPin, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("शिक्षक आवंटन, कक्षा शिक्षक व अनुमतियाँ खोलें (1-Stop Hub)")
+                        }
+
+                        // Secondary Action: Timetable Auto-Preparation & Daily Free-Teacher Arrangements
+                        Button(
+                            onClick = onOpenTimetableAndSubjectMapping,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.tertiary,
+                                contentColor = MaterialTheme.colorScheme.onTertiary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("hub_open_timetable_arrangement_button")
+                        ) {
+                            Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                if (pendingTeacherRegistrationsCount > 0) {
-                                    "लंबित शिक्षक अनुमोदन खोलें ($pendingTeacherRegistrationsCount Pending)"
+                                if (todayArrangementsCount > 0) {
+                                    "समय सारिणी व दैनिक अरेंजमेंट ($timetableSlotsCount पीरियड • $todayArrangementsCount आज)"
                                 } else {
-                                    "शिक्षक पंजीयन एवं अनुमोदन खोलें"
+                                    "समय सारिणी तैयार करें व दैनिक फ्री-टीचर अरेंजमेंट"
                                 }
                             )
+                        }
+
+                        // Approvals & Registrations (same unified count)
+                        if (pendingTeacherRegistrationsCount > 0) {
+                            Button(
+                                onClick = onOpenTeacherApproval,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_teacher_approval_panel_button")
+                            ) {
+                                Icon(Icons.Default.HowToReg, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("लंबित शिक्षक अनुमोदन खोलें ($pendingTeacherRegistrationsCount Pending)")
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = onOpenTeacherApproval,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_teacher_approval_panel_button")
+                            ) {
+                                Icon(Icons.Default.HowToReg, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("शिक्षक पंजीयन एवं अनुमोदन ($unifiedCount कुल)")
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onOpenStaffDirectory,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_open_staff_directory_button")
+                            ) {
+                                Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("मास्टर डायरेक्टरी ($unifiedCount)")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenUserRegistration,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_user_registration_button")
+                            ) {
+                                Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("नया शिक्षक / ID")
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onOpenStaffBatchImport,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_staff_batch_import_button")
+                            ) {
+                                Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Excel/CSV इम्पोर्ट")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenClassTeacherAndDelegation,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_class_teacher_delegation_button")
+                            ) {
+                                Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("वैकल्पिक हाज़िरी ($activeDelegationsCount)")
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onOpenDakshataExamSystem,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_open_dakshata_exam_button")
+                        ) {
+                            Icon(Icons.Default.Assessment, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("दक्षता ट्रैकर एवं परीक्षा प्रबंधन (Classes 1–8)")
                         }
                     }
                 }
@@ -497,7 +607,7 @@ fun AdminPanelScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("admin_open_student_id_cards_button")
                         ) {
                             Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -555,7 +665,7 @@ fun AdminPanelScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("admin_open_app_update_manager_button")
                         ) {
                             Icon(Icons.Default.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -566,58 +676,7 @@ fun AdminPanelScreen(
                 }
             }
 
-            // Granular Per-Class Teacher Permissions Card (Principal/Admin Only)
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("open_teacher_permissions_card"),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AdminPanelSettings,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "शिक्षक विशेष अनुमतियाँ (Per-Class Teacher Permissions)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                                Text(
-                                    text = "$teacherGrantsCount कस्टम अनुमति प्रोफ़ाइल • विषय शिक्षकों को किसी एक कक्षा हेतु उपस्थिति या मोबाइल एडिट अनुमति दें",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.86f)
-                                )
-                            }
-                        }
-                        Button(
-                            onClick = onOpenTeacherPermissions,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("open_teacher_permissions_button")
-                        ) {
-                            Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("शिक्षक कक्षा-वार अनुमतियाँ प्रबंधित करें")
-                        }
-                    }
-                }
-            }
+            // Teacher permissions are consolidated inside centralized_teacher_hub_card above.
 
             // Principal Attendance & Bus Oversight Control Center (Arrival/Departure, Unlock, Audit Trail)
             item {
@@ -661,7 +720,7 @@ fun AdminPanelScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("open_principal_attendance_control_button")
                         ) {
                             Icon(Icons.Default.DirectionsBus, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -714,7 +773,7 @@ fun AdminPanelScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("open_notification_delivery_center_button")
                         ) {
                             Icon(Icons.Default.Sms, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -725,197 +784,9 @@ fun AdminPanelScreen(
                 }
             }
 
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("open_user_registration_card"),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PersonAdd,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "शिक्षक व यूज़र सुरक्षित पंजीकरण (User Registration)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Text(
-                                    text = "$registeredUsersCount पंजीकृत खाते • प्रत्येक शिक्षक को यूनिक Teacher ID, ईमेल व एन्क्रिप्टेड पासवर्ड दें (बिना Firebase UID)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.86f)
-                                )
-                            }
-                        }
-                        Button(
-                            onClick = onOpenUserRegistration,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("open_user_registration_button")
-                        ) {
-                            Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("शिक्षक / यूज़र पंजीकृत करें (Add Teacher ID & Password)")
-                        }
-                        OutlinedButton(
-                            onClick = onOpenStaffBatchImport,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("open_staff_batch_import_button")
-                        ) {
-                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("शिक्षक व स्टाफ Excel / CSV बल्क इम्पोर्ट करें")
-                        }
-                        Button(
-                            onClick = onOpenStaffDirectory,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("admin_open_staff_directory_button")
-                        ) {
-                            Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("स्टाफ / शिक्षक मास्टर डायरेक्टरी व बल्क इम्पोर्ट ($staffDirectoryCount)")
-                        }
-                        Button(
-                            onClick = onOpenDakshataExamSystem,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("admin_open_dakshata_exam_button")
-                        ) {
-                            Icon(Icons.Default.Assessment, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("दक्षता ट्रैकर एवं परीक्षा प्रबंधन (Classes 1–8)")
-                        }
-                    }
-                }
-            }
-
-            // Class Teacher Assignment & Substitute Attendance Delegation Card (Principal/Admin Only)
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("open_teacher_class_mapping_card"),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PersonPin,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "शिक्षक–कक्षा–विषय मैपिंग एवं कक्षा शिक्षक (Teacher Mapping)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Text(
-                                    text = "$classAssignmentsCount कक्षा शिक्षक • $subjectMappingsCount विषय मैपिंग • Classes 1–8 व Section A–E प्रबंधन",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.86f)
-                                )
-                            }
-                        }
-                        Button(
-                            onClick = onOpenTeacherClassMapping,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("open_teacher_class_mapping_button")
-                        ) {
-                            Icon(Icons.Default.PersonPin, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("शिक्षक असाइन व कक्षा शिक्षक सेट करें (Assign Teachers)")
-                        }
-                    }
-                }
-            }
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("open_class_teacher_delegation_card"),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.PersonPin,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.secondary,
-                                modifier = Modifier.size(28.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "कक्षा शिक्षक आवंटन एवं वैकल्पिक अनुमति",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                                Text(
-                                    text = "$classAssignmentsCount कक्षा आवंटित • $activeDelegationsCount सक्रिय वैकल्पिक अनुमति (अनुपस्थित शिक्षक हेतु)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.86f)
-                                )
-                            }
-                        }
-                        Button(
-                            onClick = onOpenClassTeacherAndDelegation,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .testTag("open_class_teacher_delegation_button")
-                        ) {
-                            Icon(Icons.Default.PersonPin, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("कक्षा शिक्षक / वैकल्पिक उपस्थिति प्रबंधित करें")
-                        }
-                    }
-                }
-            }
+            // User Registration, Staff Directory, Teacher Mapping, and Class Teacher Delegation are
+            // consolidated inside centralized_teacher_hub_card above to eliminate fragmented modules
+            // and mismatched teacher counts.
         }
 
         // Timetable & Teacher-Subject-Class Mapping Card (Editable for Admin/Principal, Read-Only for Teachers)
@@ -965,7 +836,7 @@ fun AdminPanelScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("open_timetable_mapping_button")
                         ) {
                             Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1043,7 +914,7 @@ fun AdminPanelScreen(
                         },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("open_school_announcements_button")
                     ) {
                         Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1057,54 +928,56 @@ fun AdminPanelScreen(
             }
         }
 
-        // Official Application PowerPoint Presentation (.pptx) & PDF Slide Deck Card
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("open_app_presentation_card"),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f))
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+        // Official Application PowerPoint Presentation (.pptx) & PDF Slide Deck Card (STRICTLY ADMIN-ONLY)
+        if (isActualPrincipal && previewRoleOverride == null && !isTransportOnlyUser) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_app_presentation_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f))
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Slideshow,
-                            contentDescription = "ऐप प्रस्तुति PPT",
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "ऐप प्रस्तुति डेक (PowerPoint .pptx Presentation)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Slideshow,
+                                contentDescription = "ऐप प्रस्तुति PPT एवं PDF (केवल एडमिन)",
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(28.dp)
                             )
-                            Text(
-                                text = "शिक्षा अधिकारियों (DEO/BEO), प्राचार्यों व शिक्षकों को ऐप की सुविधाएँ, उपयोग विधि व लाभ प्रस्तुत करने हेतु 12-स्लाइड PPTX",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "ऐप प्रस्तुति PPT एवं PDF व्यू (केवल एडमिन • Admin Only)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                                Text(
+                                    text = "हिंदी व अंग्रेज़ी दोनों संस्करण • 14 आकर्षक स्लाइड्स, मॉड्यूल स्क्रीनशॉट, संपूर्ण कार्यप्रणाली (Workflow) व विद्यालय/छात्र/शिक्षक/अभिभावक लाभ",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
+                                )
+                            }
                         }
-                    }
-                    Button(
-                        onClick = onOpenAppPresentation,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("admin_open_app_presentation_button")
-                    ) {
-                        Icon(Icons.Default.Slideshow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("PPT प्रीव्यू / .pptx डाउनलोड एवं शेयर करें")
+                        Button(
+                            onClick = onOpenAppPresentation,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_open_app_presentation_button")
+                        ) {
+                            Icon(Icons.Default.Slideshow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("PPT व PDF प्रीव्यू खोलें / डाउनलोड करें (Admin Only)")
+                        }
                     }
                 }
             }
@@ -1152,7 +1025,7 @@ fun AdminPanelScreen(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("open_official_whatsapp_groups_button")
                     ) {
                         Icon(Icons.Default.Forum, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1206,7 +1079,7 @@ fun AdminPanelScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("open_role_document_console_button")
                         ) {
                             Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1259,7 +1132,7 @@ fun AdminPanelScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("open_admin_bus_routes_button")
                         ) {
                             Icon(Icons.Default.DirectionsBus, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -1271,7 +1144,7 @@ fun AdminPanelScreen(
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .heightIn(min = 48.dp)
                                 .testTag("open_admin_bus_route_map_button")
                         ) {
                             Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(18.dp))

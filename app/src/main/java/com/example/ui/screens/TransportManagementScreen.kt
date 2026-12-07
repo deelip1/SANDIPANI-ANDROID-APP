@@ -747,6 +747,7 @@ private fun BusAttendanceTabContent(
             item {
                 val markerRole = StaffRole.safeValueOf(currentRecord.markedByRole)
                 val markerRoleLabel = when (markerRole) {
+                    StaffRole.BUS_STAFF -> "बस स्टाफ (Bus Staff)"
                     StaffRole.BUS_INCHARGE -> "बस प्रभारी (Bus In-Charge)"
                     StaffRole.DRIVER -> "चालक (Driver)"
                     StaffRole.CONDUCTOR -> "कंडक्टर (Conductor)"

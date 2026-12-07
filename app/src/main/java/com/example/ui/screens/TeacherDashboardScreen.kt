@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.TaskAlt
@@ -74,7 +75,10 @@ import com.example.data.model.StaffProfile
 import com.example.data.model.Student
 import com.example.data.model.TeacherRegistration
 import com.example.data.model.TeacherSubjectMapping
+import com.example.data.model.TransportAttendanceRecord
+import com.example.data.repository.BusAttendanceCrossCheckHelper
 import com.example.ui.components.SchoolNoticeBoardHomeCard
+import com.example.ui.components.TeacherAttendanceSourceCard
 import com.example.util.DailyScheduleSnapshot
 import com.example.util.TeacherClassAccessScope
 
@@ -113,7 +117,14 @@ fun TeacherDashboardScreen(
     onOpenMonthlyAttendancePdfExport: (() -> Unit)? = null,
     todayTimetableSnapshot: DailyScheduleSnapshot? = null,
     onOpenDakshataExamSystem: () -> Unit = {},
-    onOpenUserManual: () -> Unit = {}
+    onOpenPratibhaParv: () -> Unit = {},
+    onOpenCompetencyAssessment: () -> Unit = {},
+    onOpenAiLessonPlan: () -> Unit = {},
+    onOpenFlnModule: () -> Unit = {},
+    onOpenUserManual: () -> Unit = {},
+    todayTransportRecords: List<TransportAttendanceRecord> = emptyList(),
+    selectedDateIso: String = "",
+    canMarkAnyClassAttendance: Boolean = true
 ) {
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showAssignedClassesDialog by remember { mutableStateOf(false) }
@@ -156,6 +167,13 @@ fun TeacherDashboardScreen(
     }
     val markedTotal = presentCount + absentCount + leaveCount
     val attendancePercent = if (markedTotal > 0) (presentCount * 100) / markedTotal else 0
+    val attendanceSourceSummary = remember(accessibleStudents, scopedRecords, todayTransportRecords) {
+        BusAttendanceCrossCheckHelper.buildDashboardAttendanceSourceSummary(
+            accessibleStudents = accessibleStudents,
+            todayClassRecords = scopedRecords,
+            todayTransportRecords = todayTransportRecords
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -274,7 +292,88 @@ fun TeacherDashboardScreen(
             }
         }
 
-        // 2. Today's Attendance Summary (Assigned Classes)
+        // 2. Today's Attendance Summary (Shown ONLY when permitted: Class Teacher / Substitute / Special Admin Grant)
+        if (canMarkAnyClassAttendance) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = "आज की उपस्थिति सारांश (Today's Attendance)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "आवंटित कक्षाएं: ${assignedClassLabels.size} • कुल छात्र: $totalStudentsCount",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = "$attendancePercent%",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            TeacherStatTile("कुल छात्र", totalStudentsCount, Color(0xFF0369A1), Modifier.weight(1f))
+                            TeacherStatTile("उपस्थित", presentCount, Color(0xFF15803D), Modifier.weight(1f))
+                            TeacherStatTile("अनुपस्थित", absentCount, Color(0xFFDC2626), Modifier.weight(1f))
+                            TeacherStatTile("अवकाश", leaveCount, Color(0xFFD97706), Modifier.weight(1f))
+                        }
+
+                        Button(
+                            onClick = onOpenDailyAttendance,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("teacher_dash_mark_attendance_cta"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("दैनिक उपस्थिति दर्ज करें (Mark Daily Attendance)")
+                        }
+                        if (onOpenQrAttendanceScanner != null) {
+                            OutlinedButton(
+                                onClick = onOpenQrAttendanceScanner,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("teacher_dash_qr_attendance_cta"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("QR कोड से उपस्थिति स्कैन करें (Scan ID Card QR)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2.1 Academic, Assessment & AI Lesson Plan Tools (Available to all Teachers)
         item {
             Card(
                 shape = RoundedCornerShape(18.dp),
@@ -284,71 +383,11 @@ fun TeacherDashboardScreen(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "आज की उपस्थिति सारांश (Today's Attendance)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "आवंटित कक्षाएं: ${assignedClassLabels.size} • कुल छात्र: $totalStudentsCount",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
-                            Text(
-                                text = "$attendancePercent%",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        TeacherStatTile("कुल छात्र", totalStudentsCount, Color(0xFF0369A1), Modifier.weight(1f))
-                        TeacherStatTile("उपस्थित", presentCount, Color(0xFF15803D), Modifier.weight(1f))
-                        TeacherStatTile("अनुपस्थित", absentCount, Color(0xFFDC2626), Modifier.weight(1f))
-                        TeacherStatTile("अवकाश", leaveCount, Color(0xFFD97706), Modifier.weight(1f))
-                    }
-
-                    Button(
-                        onClick = onOpenDailyAttendance,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("teacher_dash_mark_attendance_cta"),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("दैनिक उपस्थिति दर्ज करें (Mark Daily Attendance)")
-                    }
-                    if (onOpenQrAttendanceScanner != null) {
-                        OutlinedButton(
-                            onClick = onOpenQrAttendanceScanner,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("teacher_dash_qr_attendance_cta"),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("QR कोड से उपस्थिति स्कैन करें (Scan ID Card QR)")
-                        }
-                    }
+                    Text(
+                        text = "शैक्षणिक, मूल्यांकन एवं AI मॉड्यूल (Academic & AI Tools)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
                     Button(
                         onClick = onOpenDakshataExamSystem,
                         modifier = Modifier
@@ -360,7 +399,62 @@ fun TeacherDashboardScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("दक्षता ट्रैकर एवं परीक्षा अंक प्रविष्टि (Classes 1–8)")
                     }
+                    OutlinedButton(
+                        onClick = onOpenPratibhaParv,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("teacher_dash_pratibha_parv_cta"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("प्रतिभा पर्व 2026 — प्रश्नवार अंक एवं LO विश्लेषण (कक्षा 3–8)")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenCompetencyAssessment,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("teacher_dash_competency_assessment_cta"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("विद्यार्थी दक्षता मूल्यांकन — मौखिक, लिखित, भाषा व रिपोर्ट कार्ड (1–8)")
+                    }
+                    Button(
+                        onClick = onOpenAiLessonPlan,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("teacher_dash_ai_lesson_plan_cta"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("AI दैनिक पाठ योजना — शिक्षक डायरी, फोटो/PDF से प्लान (सभी कक्षाएँ: Pre-Primary–12)")
+                    }
+                    Button(
+                        onClick = onOpenFlnModule,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("teacher_dash_fln_module_cta"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("FLN – बुनियादी साक्षरता एवं संख्यात्मक ज्ञान (प्रपत्र H1–M3, कक्षा 1–5)")
+                    }
                 }
+            }
+        }
+
+        // 2.2 Attendance Source Breakdown (Teacher vs Bus Staff with markedBy UID)
+        if (canMarkAnyClassAttendance) {
+            item {
+                TeacherAttendanceSourceCard(
+                    summary = attendanceSourceSummary,
+                    dateIso = selectedDateIso,
+                    onOpenDailyAttendance = onOpenDailyAttendance
+                )
             }
         }
 
@@ -438,32 +532,34 @@ fun TeacherDashboardScreen(
         }
 
         item {
-            val menuItems = listOf(
-                TeacherMenuTile("मेरी प्रोफ़ाइल", "My Profile", Icons.Default.Badge, Color(0xFF0F766E), "tmenu_profile", onOpenProfile),
-                TeacherMenuTile("मेरी आवंटित कक्षाएं", "My Assigned Classes", Icons.Default.Class, Color(0xFF0369A1), "tmenu_classes") { showAssignedClassesDialog = true },
-                TeacherMenuTile("विद्यार्थी सूची", "Student List", Icons.Default.Groups, Color(0xFF1D4ED8), "tmenu_students", onOpenStudentsList),
-                TeacherMenuTile("विद्यार्थी खोज", "Student Search", Icons.Default.Search, Color(0xFF4338CA), "tmenu_search", onOpenStudentSearch),
-                TeacherMenuTile("दैनिक उपस्थिति", "Daily Attendance", Icons.Default.Checklist, Color(0xFF15803D), "tmenu_daily_att", onOpenDailyAttendance),
-                TeacherMenuTile("कक्षा उपस्थिति", "Class Attendance", Icons.Default.TaskAlt, Color(0xFF047857), "tmenu_class_att", onOpenDailyAttendance),
-                TeacherMenuTile("उपस्थिति रिपोर्ट", "Student Attendance Reports", Icons.Default.Assessment, Color(0xFF7C3AED), "tmenu_att_reports", onOpenReports),
-                TeacherMenuTile(
-                    hindiTitle = "मासिक उपस्थिति PDF",
-                    englishTitle = "Monthly Attendance PDF",
-                    icon = Icons.Default.PictureAsPdf,
-                    tint = Color(0xFF9333EA),
-                    testTag = "tmenu_monthly_att_pdf",
-                    onClick = onOpenMonthlyAttendancePdfExport ?: onOpenReports
-                ),
-                TeacherMenuTile("शैक्षणिक / समय-सारणी", "Academic Info & Timetable", Icons.Default.CalendarMonth, Color(0xFFB45309), "tmenu_academic", onOpenTimetable),
-                TeacherMenuTile("सूचनाएं व घोषणाएं", "Notices & Announcements", Icons.Default.Campaign, Color(0xFFDC2626), "tmenu_notices", onOpenAnnouncements),
-                TeacherMenuTile("नोटिफिकेशन ($unreadNotificationCount)", "Notifications", Icons.Default.Notifications, Color(0xFFD97706), "tmenu_notifications", onOpenNotifications),
-                TeacherMenuTile("मेरे आवंटित विषय", "My Assigned Subjects", Icons.Default.Book, Color(0xFF0E7490), "tmenu_subjects") { showSubjectsDialog = true },
-                TeacherMenuTile("मेरी जिम्मेदारियां", "My Responsibilities", Icons.Default.TaskAlt, Color(0xFF4F46E5), "tmenu_responsibilities") { showResponsibilitiesDialog = true },
-                TeacherMenuTile("कक्षा WhatsApp ग्रुप", "Class WhatsApp Groups", Icons.Default.Share, Color(0xFF16A34A), "tmenu_whatsapp", onOpenWhatsAppGroups),
-                TeacherMenuTile("ऐप उपयोग गाइड", "User Manual (हिन्दी/Eng)", Icons.AutoMirrored.Filled.MenuBook, Color(0xFF0284C7), "tmenu_user_manual", onOpenUserManual),
-                TeacherMenuTile("पासवर्ड बदलें", "Change Password", Icons.Default.LockReset, Color(0xFF475569), "tmenu_change_pwd") { showChangePasswordDialog = true },
-                TeacherMenuTile("लॉगआउट", "Logout", Icons.AutoMirrored.Filled.Logout, Color(0xFFB91C1C), "tmenu_logout", onSignOut)
-            )
+            val menuItems = buildList {
+                add(TeacherMenuTile("मेरी प्रोफ़ाइल", "My Profile", Icons.Default.Badge, Color(0xFF0F766E), "tmenu_profile", onOpenProfile))
+                add(TeacherMenuTile("मेरी आवंटित कक्षाएं", "My Assigned Classes", Icons.Default.Class, Color(0xFF0369A1), "tmenu_classes") { showAssignedClassesDialog = true })
+                add(TeacherMenuTile("विद्यार्थी सूची", "Student List", Icons.Default.Groups, Color(0xFF1D4ED8), "tmenu_students", onOpenStudentsList))
+                add(TeacherMenuTile("विद्यार्थी खोज", "Student Search", Icons.Default.Search, Color(0xFF4338CA), "tmenu_search", onOpenStudentSearch))
+                if (canMarkAnyClassAttendance) {
+                    add(TeacherMenuTile("दैनिक उपस्थिति", "Daily Attendance", Icons.Default.Checklist, Color(0xFF15803D), "tmenu_daily_att", onOpenDailyAttendance))
+                    add(TeacherMenuTile("कक्षा उपस्थिति", "Class Attendance", Icons.Default.TaskAlt, Color(0xFF047857), "tmenu_class_att", onOpenDailyAttendance))
+                    add(TeacherMenuTile("उपस्थिति रिपोर्ट", "Student Attendance Reports", Icons.Default.Assessment, Color(0xFF7C3AED), "tmenu_att_reports", onOpenReports))
+                    add(TeacherMenuTile(
+                        hindiTitle = "मासिक उपस्थिति PDF",
+                        englishTitle = "Monthly Attendance PDF",
+                        icon = Icons.Default.PictureAsPdf,
+                        tint = Color(0xFF9333EA),
+                        testTag = "tmenu_monthly_att_pdf",
+                        onClick = onOpenMonthlyAttendancePdfExport ?: onOpenReports
+                    ))
+                }
+                add(TeacherMenuTile("शैक्षणिक / समय-सारणी", "Academic Info & Timetable", Icons.Default.CalendarMonth, Color(0xFFB45309), "tmenu_academic", onOpenTimetable))
+                add(TeacherMenuTile("सूचनाएं व घोषणाएं", "Notices & Announcements", Icons.Default.Campaign, Color(0xFFDC2626), "tmenu_notices", onOpenAnnouncements))
+                add(TeacherMenuTile("नोटिफिकेशन ($unreadNotificationCount)", "Notifications", Icons.Default.Notifications, Color(0xFFD97706), "tmenu_notifications", onOpenNotifications))
+                add(TeacherMenuTile("मेरे आवंटित विषय", "My Assigned Subjects", Icons.Default.Book, Color(0xFF0E7490), "tmenu_subjects") { showSubjectsDialog = true })
+                add(TeacherMenuTile("मेरी जिम्मेदारियां", "My Responsibilities", Icons.Default.TaskAlt, Color(0xFF4F46E5), "tmenu_responsibilities") { showResponsibilitiesDialog = true })
+                add(TeacherMenuTile("कक्षा WhatsApp ग्रुप", "Class WhatsApp Groups", Icons.Default.Share, Color(0xFF16A34A), "tmenu_whatsapp", onOpenWhatsAppGroups))
+                add(TeacherMenuTile("ऐप उपयोग गाइड", "User Manual (हिन्दी/Eng)", Icons.AutoMirrored.Filled.MenuBook, Color(0xFF0284C7), "tmenu_user_manual", onOpenUserManual))
+                add(TeacherMenuTile("पासवर्ड बदलें", "Change Password", Icons.Default.LockReset, Color(0xFF475569), "tmenu_change_pwd") { showChangePasswordDialog = true })
+                add(TeacherMenuTile("लॉगआउट", "Logout", Icons.AutoMirrored.Filled.Logout, Color(0xFFB91C1C), "tmenu_logout", onSignOut))
+            }
 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 menuItems.chunked(2).forEach { pair ->
@@ -541,7 +637,11 @@ fun TeacherDashboardScreen(
                             }
                         }
                         Text(
-                            text = "आप केवल अपनी आवंटित कक्षाओं एवं स्थानापन्न (Substitute) कक्षाओं के विद्यार्थियों की उपस्थिति और रिकॉर्ड देख व दर्ज कर सकते हैं।",
+                            text = if (canMarkAnyClassAttendance) {
+                                "आप केवल अपनी आवंटित कक्षाओं एवं स्थानापन्न (Substitute) कक्षाओं के विद्यार्थियों की उपस्थिति और रिकॉर्ड देख व दर्ज कर सकते हैं।"
+                            } else {
+                                "आप विषय शिक्षक के रूप में अपनी आवंटित कक्षाओं के विद्यार्थियों, समय-सारणी एवं शैक्षणिक रिकॉर्ड देख सकते हैं।"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -549,8 +649,14 @@ fun TeacherDashboardScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = { showAssignedClassesDialog = false; onOpenDailyAttendance() }) {
-                    Text("उपस्थिति खोलें")
+                if (canMarkAnyClassAttendance) {
+                    Button(onClick = { showAssignedClassesDialog = false; onOpenDailyAttendance() }) {
+                        Text("उपस्थिति खोलें")
+                    }
+                } else {
+                    Button(onClick = { showAssignedClassesDialog = false; onOpenStudentsList() }) {
+                        Text("विद्यार्थी सूची देखें")
+                    }
                 }
             },
             dismissButton = {

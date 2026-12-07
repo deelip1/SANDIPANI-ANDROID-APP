@@ -25,10 +25,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.AutoStories
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.EditCalendar
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HowToReg
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,10 +90,12 @@ import com.example.ui.components.ClassAttendanceBarChartCard
 import com.example.ui.components.ConsolidatedDayReportCard
 import com.example.ui.components.DateSelectorBar
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.MainAttendanceSummarySpotlightCard
 import com.example.ui.components.MonthlyAttendanceChartsSection
 import com.example.ui.components.OfficialClassWhatsAppDashboardCard
 import com.example.ui.components.PrincipalAttendanceCalendarCard
 import com.example.ui.components.RecentAttendanceStatsCard
+import com.example.ui.components.SchoolManagementQuickActionsGrid
 import com.example.ui.components.SchoolNoticeBoardHomeCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StudentCountSummaryGrid
@@ -169,7 +174,24 @@ fun DashboardScreen(
     classAssignmentsCount: Int = 0,
     subjectMappingsCount: Int = 0,
     onOpenTeacherClassMapping: () -> Unit = {},
-    onOpenSectionEAudit: () -> Unit = {}
+    onOpenSectionEAudit: () -> Unit = {},
+    unreadNotificationsCount: Int = 0,
+    todayArrangementsCount: Int = 0,
+    onOpenDailyArrangements: () -> Unit = {},
+    onOpenNotifications: () -> Unit = {},
+    onOpenTransportTab: () -> Unit = {},
+    onOpenReportsTab: () -> Unit = {},
+    onOpenEnrollmentReport: () -> Unit = {},
+    onOpenAppPresentation: (() -> Unit)? = null,
+    lowAttendanceStudentsCount: Int = 0,
+    activeAttendanceNoticesCount: Int = 0,
+    onOpenLowAttendanceAnalysis: () -> Unit = {},
+    onOpenAttendanceNotices: () -> Unit = {},
+    onOpenTimetableStudio: () -> Unit = {},
+    onOpenPratibhaParv: () -> Unit = {},
+    onOpenCompetencyAssessment: () -> Unit = {},
+    onOpenAiLessonPlan: () -> Unit = {},
+    onOpenFlnModule: () -> Unit = {}
 ) {
     val todayIso = remember { SchoolViewModel.todayIso() }
     val isToday = summary.dateIso == todayIso
@@ -207,6 +229,41 @@ fun DashboardScreen(
             )
         }
 
+        // 1.1 Main Student Attendance Statistics Spotlight Card (Above-the-Fold Hero Summary)
+        item {
+            MainAttendanceSummarySpotlightCard(
+                selectedDateIso = summary.dateIso,
+                summary = summary,
+                totalStudents = students.size,
+                markedSectionsCount = analytics.classAggregates.count { it.hasAnyMarked },
+                totalSectionsCount = analytics.classAggregates.size,
+                canMarkAttendance = permissions.actingAsPrincipal || permissions.canMarkAttendance,
+                onMarkAttendanceClick = onOpenAttendanceTab,
+                onExportPdfClick = onExportAttendancePdf
+            )
+        }
+
+        // 1.2 Quick-Access Buttons Grid for Core School Management Tasks
+        item {
+            SchoolManagementQuickActionsGrid(
+                isAdminOrPrincipal = permissions.actingAsPrincipal,
+                unifiedTeacherCount = staffDirectoryCount,
+                pendingApprovalsCount = maxOf(teacherApprovalSummary.pendingApproval, pendingTeacherRegistrations.size),
+                unreadNotificationsCount = unreadNotificationsCount,
+                todayArrangementsCount = todayArrangementsCount,
+                onOpenAttendance = onOpenAttendanceTab,
+                onOpenStudents = onOpenStudentsTab,
+                onOpenTimetable = { onOpenTimetable?.invoke() },
+                onOpenCentralizedTeacherHub = onOpenTeacherClassMapping,
+                onOpenDailyArrangements = onOpenDailyArrangements,
+                onOpenDakshata = onOpenDakshataExamSystem,
+                onOpenNotifications = onOpenNotifications,
+                onOpenTransport = onOpenTransportTab,
+                onOpenReports = onOpenReportsTab,
+                onOpenAnnouncements = onOpenAnnouncements
+            )
+        }
+
         // 1.25 Principal/Admin Pending Teacher Registration Alert Banner & Summary Card
         if (permissions.actingAsPrincipal) {
             val livePendingCount = maxOf(teacherApprovalSummary.pendingApproval, pendingTeacherRegistrations.size)
@@ -224,6 +281,156 @@ fun DashboardScreen(
                     pendingRegistrations = pendingTeacherRegistrations,
                     onOpenTeacherApproval = onOpenTeacherApproval
                 )
+            }
+            if (onOpenAppPresentation != null) {
+                item {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("dashboard_admin_ppt_pdf_card"),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "आधिकारिक ऐप प्रस्तुति PPT एवं PDF व्यू (केवल एडमिन • Admin Only)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            Text(
+                                text = "हिंदी व अंग्रेज़ी दोनों संस्करण • मॉड्यूल स्क्रीनशॉट, 8-चरणीय कार्यप्रणाली (Workflow) व विद्यालय/छात्र/शिक्षक/अभिभावक लाभ",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
+                            )
+                            Button(
+                                onClick = onOpenAppPresentation,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("dashboard_open_app_presentation_btn")
+                            ) {
+                                Text("PPT व PDF प्रीव्यू खोलें / डाउनलोड करें (Admin Only)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1.35 Low Attendance (<70%) Monitoring, Notice System & Auto-Timetable Studio Hub
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_low_attendance_and_timetable_hub"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = CrimsonAbsentContainer.copy(alpha = 0.42f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "न्यून उपस्थिति (<70%) निगरानी, सूचना एवं ऑटो-टाइमटेबल",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = CrimsonAbsent
+                    )
+                    Text(
+                        text = "70% से कम उपस्थिति वाले विद्यार्थी: $lowAttendanceStudentsCount • सक्रिय सूचनाएं: $activeAttendanceNoticesCount • टकराव-मुक्त स्वचालित समय-सारिणी",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onOpenLowAttendanceAnalysis,
+                            colors = ButtonDefaults.buttonColors(containerColor = CrimsonAbsent),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("dashboard_open_low_attendance_btn")
+                        ) {
+                            Text("कम उपस्थिति (<70%)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenAttendanceNotices,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("dashboard_open_notices_btn")
+                        ) {
+                            Text("सूचनाएं ($activeAttendanceNoticesCount)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onOpenTimetableStudio,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_timetable_studio_btn")
+                    ) {
+                        Text("स्वचालित समय-सारिणी स्टूडियो (Auto-Generate & Config)")
+                    }
+                }
+            }
+        }
+
+        // 1.4 Class-Wise, Section-Wise & Gender-Wise Enrolled Students Quick Report Card
+        item {
+            val enrollStats = remember(students) {
+                com.example.util.StudentEnrollmentReportHelper.buildSummary(students)
+            }
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_enrollment_report_card"),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "कक्षा-वार, सेक्शन-वार एवं लिंग-वार नामांकन रिपोर्ट",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                    Text(
+                        text = "कुल ${enrollStats.grandTotal} विद्यार्थी • बालक ${enrollStats.grandBoys} | बालिका ${enrollStats.grandGirls} • ${enrollStats.totalClasses} कक्षाएं (${enrollStats.totalSections} सेक्शन)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
+                    )
+                    Button(
+                        onClick = onOpenEnrollmentReport,
+                        enabled = students.isNotEmpty(),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_enrollment_report_btn")
+                    ) {
+                        Text("कक्षा / सेक्शन / लिंग रिपोर्ट खोलें (PDF • Excel • CSV)")
+                    }
+                }
             }
         }
 
@@ -287,6 +494,234 @@ fun DashboardScreen(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("dashboard_open_dakshata_button")
+                    ) {
+                        Text("खोलें", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 1.56 Quick Access: Pratibha Parv 2026 (Half-Yearly Examination • Classes 3–8)
+        item {
+            Card(
+                onClick = onOpenPratibhaParv,
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_pratibha_parv_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = SaffronGold,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.School,
+                                contentDescription = "प्रतिभा पर्व 2026 अर्धवार्षिक परीक्षा",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "प्रतिभा पर्व 2026 – अर्धवार्षिक परीक्षा (कक्षा 3–8)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "विद्यार्थीवार–प्रश्नवार विश्लेषण (26 प्रश्न / 60 अंक), LO विश्लेषण, शीर्ष 10 कमजोर प्रश्न, 3-पृष्ठ PDF व 7-शीट Excel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenPratibhaParv,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_pratibha_parv_button")
+                    ) {
+                        Text("खोलें", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 1.57 Quick Access: Student Competency Assessment & Holistic Progress (Classes 1–8)
+        item {
+            Card(
+                onClick = onOpenCompetencyAssessment,
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_competency_assessment_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = EmeraldPresent,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Checklist,
+                                contentDescription = "विद्यार्थी दक्षता मूल्यांकन एवं समग्र प्रगति",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "विद्यार्थी दक्षता मूल्यांकन एवं समग्र प्रगति (कक्षा 1–8)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Text(
+                            text = "मौखिक परीक्षा, लिखित परीक्षा, भाषा कौशल, गतिविधि मूल्यांकन, समग्र रिपोर्ट कार्ड PDF व उपचारात्मक योजना",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenCompetencyAssessment,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_competency_assessment_button")
+                    ) {
+                        Text("खोलें", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 1.575 Quick Access: AI Daily Lesson Plan Generator (Classes 1–8)
+        item {
+            Card(
+                onClick = onOpenAiLessonPlan,
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_ai_lesson_plan_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = RoyalIndigo,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.EditCalendar,
+                                contentDescription = "AI दैनिक पाठ योजना निर्माता",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "AI दैनिक पाठ योजना निर्माता (सभी कक्षाएँ: Pre-Primary–12)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "MP बोर्ड / NCERT संक्षिप्त शिक्षक डायरी, 19-बिंदु विस्तृत प्लान, फोटो/PDF स्कैन, प्रिंट, PDF व Word एक्सपोर्ट",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenAiLessonPlan,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_ai_lesson_plan_button")
+                    ) {
+                        Text("खोलें", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 1.575 Quick Access: FLN – Foundational Literacy & Numeracy (Classes 1–5)
+        item {
+            Card(
+                onClick = onOpenFlnModule,
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_fln_module_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.AutoStories,
+                                contentDescription = "FLN – बुनियादी साक्षरता एवं संख्यात्मक ज्ञान",
+                                tint = MaterialTheme.colorScheme.onSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "FLN – बुनियादी साक्षरता एवं संख्यात्मक ज्ञान (कक्षा 1–5)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "मूल प्रपत्र H1–M3 (15 विद्यार्थी/पृष्ठ प्रिंट PDF व Excel), कक्षा 4–5 ढाँचा, AI सामग्री, उपचारात्मक योजना व प्रगति कार्ड",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenFlnModule,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_fln_module_button")
                     ) {
                         Text("खोलें", fontWeight = FontWeight.Bold)
                     }

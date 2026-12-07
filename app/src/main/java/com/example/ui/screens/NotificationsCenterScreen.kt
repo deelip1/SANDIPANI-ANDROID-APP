@@ -19,8 +19,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AddAlert
+import androidx.compose.material.icons.filled.AllInclusive
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -29,17 +33,21 @@ import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,6 +55,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -57,8 +69,17 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AccountStatus
 import com.example.data.model.AppNotification
 import com.example.data.model.AppNotificationType
+import com.example.data.model.NotificationExpiryPreset
 import com.example.data.model.TeacherRegistration
+import com.example.ui.components.NotificationExpirySelectorCard
+import com.example.ui.theme.EmeraldPresent
+import com.example.ui.theme.EmeraldPresentContainer
+import com.example.ui.theme.OnEmeraldPresentContainer
+import com.example.ui.theme.OnSaffronContainer
+import com.example.ui.theme.SaffronContainer
+import com.example.util.UnifiedTeacherRecord
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -78,6 +99,17 @@ fun NotificationsCenterScreen(
     onQuickDeleteRegistration: (TeacherRegistration) -> Unit,
     onDeleteNotification: (AppNotification) -> Unit = {},
     onOpenAnnouncements: () -> Unit,
+    approvedTeachers: List<UnifiedTeacherRecord> = emptyList(),
+    onSendAdminNotification: (
+        targetAudience: String,
+        targetUid: String,
+        title: String,
+        message: String,
+        isInfinite: Boolean,
+        expiresAtMillis: Long,
+        expiryLabel: String,
+        onDone: (Boolean) -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _, _ -> },
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -87,6 +119,7 @@ fun NotificationsCenterScreen(
     val regByEmail = registrations
         .filter { it.email.isNotBlank() }
         .associateBy { it.email.trim().lowercase(Locale.ROOT) }
+    var showComposeDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -146,26 +179,46 @@ fun NotificationsCenterScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    FilledTonalButton(
-                        onClick = onOpenAnnouncements,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("स्कूल सूचनाएं / अलर्ट", maxLines = 1)
+                        FilledTonalButton(
+                            onClick = onOpenAnnouncements,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("स्कूल सूचनाएं / अलर्ट", maxLines = 1)
+                        }
+                        if (isAdminOrPrincipal) {
+                            Button(
+                                onClick = onOpenTeacherApproval,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("शिक्षक अनुमोदन पैनल", maxLines = 1)
+                            }
+                        }
                     }
                     if (isAdminOrPrincipal) {
                         Button(
-                            onClick = onOpenTeacherApproval,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(12.dp)
+                            onClick = { showComposeDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_compose_notification_button")
                         ) {
-                            Text("शिक्षक अनुमोदन पैनल", maxLines = 1)
+                            Icon(Icons.Default.AddAlert, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("नई सूचना भेजें (Send Expiring / Infinite Notification)", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -322,11 +375,47 @@ fun NotificationsCenterScreen(
                             val timeLabel = if (notif.createdAtMillis > 0L) {
                                 dateFmt.format(Date(notif.createdAtMillis))
                             } else "Just now"
-                            Text(
-                                text = "दिनांक व समय: $timeLabel",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "दिनांक व समय: $timeLabel",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (notif.isInfinite) EmeraldPresentContainer else SaffronContainer
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (notif.isInfinite) Icons.Default.AllInclusive else Icons.Default.Schedule,
+                                            contentDescription = null,
+                                            tint = if (notif.isInfinite) OnEmeraldPresentContainer else OnSaffronContainer,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = if (notif.isInfinite) {
+                                                "स्थायी (Infinite)"
+                                            } else {
+                                                notif.expiryLabel.ifBlank {
+                                                    "समाप्ति: ${SimpleDateFormat("dd MMM", Locale.getDefault()).format(Date(notif.expiresAtMillis))}"
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (notif.isInfinite) OnEmeraldPresentContainer else OnSaffronContainer
+                                        )
+                                    }
+                                }
+                            }
 
                             // Quick Admin/Principal actions right inside the registration notification card
                             if (isAdminOrPrincipal && notif.typeEnum == AppNotificationType.NEW_TEACHER_REGISTRATION) {
@@ -423,5 +512,129 @@ fun NotificationsCenterScreen(
             }
             item { Spacer(Modifier.height(24.dp)) }
         }
+    }
+
+    if (showComposeDialog) {
+        var title by remember { mutableStateOf("") }
+        var message by remember { mutableStateOf("") }
+        var sendToAllStaff by remember { mutableStateOf(true) }
+        var pickedTeacherUid by remember { mutableStateOf("") }
+        var expiryPreset by remember { mutableStateOf(NotificationExpiryPreset.INFINITE) }
+        var customExpiryDateIso by remember { mutableStateOf("") }
+        val activeUidTeachers = remember(approvedTeachers) {
+            approvedTeachers.filter { it.authUid.isNotBlank() }
+        }
+
+        AlertDialog(
+            onDismissRequest = { showComposeDialog = false },
+            title = { Text("नई सूचना भेजें (Send Notification)", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = sendToAllStaff,
+                            onClick = { sendToAllStaff = true; pickedTeacherUid = "" },
+                            label = { Text("सभी स्टाफ") }
+                        )
+                        FilterChip(
+                            selected = !sendToAllStaff,
+                            onClick = {
+                                sendToAllStaff = false
+                                if (pickedTeacherUid.isBlank()) {
+                                    pickedTeacherUid = activeUidTeachers.firstOrNull()?.authUid.orEmpty()
+                                }
+                            },
+                            label = { Text("चयनित शिक्षक") }
+                        )
+                    }
+                    if (!sendToAllStaff && activeUidTeachers.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(activeUidTeachers.take(25), key = { it.canonicalKey }) { t ->
+                                FilterChip(
+                                    selected = pickedTeacherUid == t.authUid,
+                                    onClick = { pickedTeacherUid = t.authUid },
+                                    label = { Text(t.fullName) }
+                                )
+                            }
+                        }
+                    }
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("शीर्षक (Title)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("compose_notif_title_input")
+                    )
+                    OutlinedTextField(
+                        value = message,
+                        onValueChange = { message = it },
+                        label = { Text("संदेश (Message)") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth().testTag("compose_notif_message_input")
+                    )
+                    NotificationExpirySelectorCard(
+                        selectedPreset = expiryPreset,
+                        onSelectPreset = {
+                            expiryPreset = it
+                            customExpiryDateIso = ""
+                        },
+                        title = "सूचना समाप्ति / स्थायी समय"
+                    )
+                    OutlinedTextField(
+                        value = customExpiryDateIso,
+                        onValueChange = { customExpiryDateIso = it },
+                        label = { Text("या कस्टम समाप्ति दिनांक (YYYY-MM-DD, वैकल्पिक)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("compose_notif_custom_expiry_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val now = System.currentTimeMillis()
+                        val customMillis = customExpiryDateIso.trim().takeIf { it.length == 10 }?.let { raw ->
+                            runCatching {
+                                val parsed = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }.parse(raw)
+                                Calendar.getInstance().apply {
+                                    time = parsed ?: return@runCatching null
+                                    set(Calendar.HOUR_OF_DAY, 23)
+                                    set(Calendar.MINUTE, 59)
+                                    set(Calendar.SECOND, 59)
+                                }.timeInMillis
+                            }.getOrNull()
+                        }
+                        val isInf = customMillis == null && expiryPreset == NotificationExpiryPreset.INFINITE
+                        val expMillis = customMillis ?: expiryPreset.computeExpiresAtMillis(now)
+                        val expLabel = if (customMillis != null) {
+                            "समाप्ति: ${customExpiryDateIso.trim()}"
+                        } else {
+                            expiryPreset.hindiLabel
+                        }
+                        onSendAdminNotification(
+                            if (sendToAllStaff) "APPROVED_STAFF" else "USER",
+                            if (sendToAllStaff) "" else pickedTeacherUid,
+                            title.trim(),
+                            message.trim(),
+                            isInf,
+                            expMillis,
+                            expLabel
+                        ) { ok ->
+                            if (ok) showComposeDialog = false
+                        }
+                    },
+                    enabled = title.isNotBlank() && message.isNotBlank() && (sendToAllStaff || pickedTeacherUid.isNotBlank()),
+                    modifier = Modifier.testTag("confirm_send_admin_notification_button")
+                ) {
+                    Text("भेजें (Send)")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showComposeDialog = false }) {
+                    Text("रद्द करें")
+                }
+            }
+        )
     }
 }

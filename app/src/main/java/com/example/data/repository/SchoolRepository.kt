@@ -91,6 +91,95 @@ class SchoolRepository(
         return user.email.equals(BOOTSTRAP_PRINCIPAL_EMAIL, ignoreCase = true) && user.isEmailVerified
     }
 
+    /**
+     * Idempotent in-place migration that upgrades the verified bootstrap school owner
+     * (`jaiswaldilip8@gmail.com`) to [StaffRole.SUPER_ADMIN] across `school_settings` and
+     * `/users/{uid}` without creating duplicate accounts or losing any historical data.
+     */
+    private suspend fun migrateBootstrapOwnerToSuperAdmin(
+        uid: String,
+        centralOwnerId: String,
+        email: String,
+        displayName: String,
+        settingsObj: SchoolSettings?
+    ) {
+        val normalizedEmail = email.trim().lowercase()
+        // 1. Upgrade roleByUid and roleByEmail in school_settings/{centralOwnerId}
+        if (settingsObj != null) {
+            val uidNeedsUpgrade = settingsObj.roleByUid[uid] != StaffRole.SUPER_ADMIN.name
+            val emailNeedsUpgrade = normalizedEmail.isNotBlank() &&
+                settingsObj.roleByEmail[normalizedEmail] != StaffRole.SUPER_ADMIN.name
+            if (uidNeedsUpgrade || emailNeedsUpgrade) {
+                runCatching {
+                    val updatedRoleByUid = settingsObj.roleByUid.toMutableMap().apply {
+                        put(uid, StaffRole.SUPER_ADMIN.name)
+                    }
+                    val updatedRoleByEmail = settingsObj.roleByEmail.toMutableMap().apply {
+                        if (normalizedEmail.isNotBlank()) put(normalizedEmail, StaffRole.SUPER_ADMIN.name)
+                    }
+                    val updatedAuthUids = (settingsObj.authorizedUids + uid).distinct()
+                    val updatedAuthEmails = if (normalizedEmail.isNotBlank()) {
+                        (settingsObj.authorizedEmails + normalizedEmail).distinct()
+                    } else {
+                        settingsObj.authorizedEmails
+                    }
+                    db.collection("school_settings").document(centralOwnerId).update(
+                        mapOf(
+                            "authorizedUids" to updatedAuthUids,
+                            "roleByUid" to updatedRoleByUid,
+                            "authorizedEmails" to updatedAuthEmails,
+                            "roleByEmail" to updatedRoleByEmail,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+        }
+        // 2. Upgrade /users/{uid} role document to SUPER_ADMIN (preserving createdAt and UID)
+        runCatching {
+            val userDocRef = db.collection("users").document(uid)
+            val snap = userDocRef.get().await()
+            if (snap.exists()) {
+                if (snap.getString("role") != StaffRole.SUPER_ADMIN.name) {
+                    userDocRef.update(
+                        mapOf(
+                            "role" to StaffRole.SUPER_ADMIN.name,
+                            "accountStatus" to AccountStatus.APPROVED.name,
+                            "canMarkClassAttendance" to true,
+                            "canMarkBusAttendance" to true,
+                            "updatedByUid" to uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            } else {
+                userDocRef.set(
+                    mapOf(
+                        "uid" to uid,
+                        "ownerId" to centralOwnerId,
+                        "email" to normalizedEmail.take(150),
+                        "displayName" to displayName.trim().ifBlank { "Super Admin" }.take(120),
+                        "role" to StaffRole.SUPER_ADMIN.name,
+                        "accountStatus" to AccountStatus.APPROVED.name,
+                        "isClassTeacher" to false,
+                        "classTeacherClass" to "",
+                        "classTeacherSection" to "",
+                        "assignedClasses" to emptyList<String>(),
+                        "assignedSections" to emptyList<String>(),
+                        "assignedClassSections" to emptyList<String>(),
+                        "assignedBusRouteIds" to emptyList<String>(),
+                        "assignedBusRouteNos" to emptyList<String>(),
+                        "canMarkClassAttendance" to true,
+                        "canMarkBusAttendance" to true,
+                        "updatedByUid" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+    }
+
     private fun sanitizeId(raw: String): String =
         raw.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(120)
 
@@ -120,7 +209,8 @@ class SchoolRepository(
                 )
             } else null
 
-            // 2) CASE A: Bootstrap Principal (preserves 100% of existing school data & publishes directory)
+            // 2) CASE A: Bootstrap Super Admin (jaiswaldilip8@gmail.com) — preserves 100% of existing UID,
+            //    school ownership, and records while migrating role in-place to SUPER_ADMIN
             if (isBootstrap) {
                 val existingOwnSettings = runCatching {
                     db.collection("school_settings").document(uid).get().await()
@@ -144,16 +234,23 @@ class SchoolRepository(
                 val profile = ensureApprovedStaffProfile(
                     uid = uid,
                     ownerId = centralOwnerId,
-                    role = StaffRole.PRINCIPAL,
+                    role = StaffRole.SUPER_ADMIN,
                     displayName = currentUserName(),
                     email = email,
-                    designation = "प्राचार्य (Principal)"
+                    designation = "सुपर एडमिन (Super Admin)"
+                )
+                migrateBootstrapOwnerToSuperAdmin(
+                    uid = uid,
+                    centralOwnerId = centralOwnerId,
+                    email = email,
+                    displayName = profile.displayName.ifBlank { currentUserName() },
+                    settingsObj = settingsObj
                 )
                 return Result.success(
                     WorkspaceAccessState.Approved(
                         centralOwnerId = centralOwnerId,
-                        role = StaffRole.PRINCIPAL,
-                        profile = profile
+                        role = StaffRole.SUPER_ADMIN,
+                        profile = profile.copy(role = StaffRole.SUPER_ADMIN.name)
                     )
                 )
             }
@@ -689,14 +786,19 @@ class SchoolRepository(
         }
 
         if (loaded != null && loaded.ownerId == ownerId) {
-            if (loaded.staffUniqueId.isBlank()) {
+            val needsProfileUpgrade = loaded.staffUniqueId.isBlank() ||
+                (role == StaffRole.SUPER_ADMIN && loaded.role != StaffRole.SUPER_ADMIN.name)
+            if (needsProfileUpgrade) {
                 runCatching {
-                    docRef.update(
-                        mapOf(
-                            "staffUniqueId" to uniqueId,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    ).await()
+                    val patch = mutableMapOf<String, Any>(
+                        "staffUniqueId" to uniqueId,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (role == StaffRole.SUPER_ADMIN && loaded.role != StaffRole.SUPER_ADMIN.name) {
+                        patch["role"] = StaffRole.SUPER_ADMIN.name
+                        patch["designation"] = loaded.designation.ifBlank { "सुपर एडमिन (Super Admin)" }
+                    }
+                    docRef.update(patch).await()
                 }
             }
             runCatching {
@@ -940,6 +1042,9 @@ class SchoolRepository(
         plainPassword: String
     ): Result<RegisteredUser> =
         userRegistrationRepository.verifyUserCredentials(ownerId, identifier, plainPassword)
+
+    fun observeCurrentUserAuthRole(): Flow<com.example.auth.UserAuthRoleProfile?> =
+        authRoleService.observeCurrentUserRoleProfile()
 
     fun observeStaffProfile(userId: String): Flow<StaffProfile?> = flow {
         val uid = requireUserId()
@@ -1393,6 +1498,11 @@ class SchoolRepository(
         authorizedUids: List<String>
     ): Result<Int> = studentRepository.importStudentsBatch(students, ownerId, authorizedUids)
 
+    suspend fun getStudentsForSchool(
+        userId: String,
+        schoolOwnerId: String
+    ): Result<List<Student>> = studentRepository.getStudentsForSchool(userId, schoolOwnerId)
+
     suspend fun reconcileStudentsBatch(
         updates: List<Pair<Student, Student>>,
         additions: List<Student>,
@@ -1640,7 +1750,8 @@ class SchoolRepository(
     suspend fun saveClassSectionsMap(
         ownerId: String,
         classSectionsMap: Map<String, List<String>>,
-        customSections: List<String>
+        customSections: List<String>,
+        customClasses: List<String>? = null
     ): Result<Unit> {
         val docPath = "school_settings/$ownerId"
         return try {
@@ -1662,13 +1773,27 @@ class SchoolRepository(
                 .distinct()
                 .sorted()
                 .take(20)
-            db.collection("school_settings").document(ownerId).update(
-                mapOf(
-                    "classSectionsMap" to sanitizedMap,
-                    "customSections" to allCustomSections,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            val updatePayload = mutableMapOf<String, Any>(
+                "classSectionsMap" to sanitizedMap,
+                "customSections" to allCustomSections,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val resolvedClasses = ((customClasses.orEmpty()) + sanitizedMap.keys + SCHOOL_CLASSES)
+                .map { it.trim().take(20) }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sortedWith(
+                    compareBy(
+                        { SCHOOL_CLASSES.indexOfFirst { c -> c.equals(it, ignoreCase = true) }.let { idx -> if (idx == -1) 999 else idx } },
+                        { it.toIntOrNull() ?: 999 },
+                        { it }
+                    )
                 )
-            ).await()
+                .take(30)
+            if (resolvedClasses.isNotEmpty()) {
+                updatePayload["customClasses"] = resolvedClasses
+            }
+            db.collection("school_settings").document(ownerId).update(updatePayload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1731,55 +1856,113 @@ class SchoolRepository(
             require(memberUid != ownerId) {
                 "प्राथमिक प्राचार्य (Workspace Owner) की भूमिका बदली नहीं जा सकती।"
             }
-            val updatedRoles = existingRoleMap.toMutableMap().apply {
-                put(memberUid, newRole.name)
+
+            // Read existing profile & /users/{uid} doc FIRST so we preserve class/bus assignments
+            // and never auto-grant attendance to a pure Subject Teacher.
+            val profileRef = db.collection("staff_profiles").document(memberUid)
+            val profileSnap = runCatching { profileRef.get().await() }.getOrNull()
+            val profileEmail = profileSnap?.getString("email").orEmpty().trim().lowercase()
+            val profileName = profileSnap?.getString("displayName").orEmpty()
+            val existingUserDoc = runCatching {
+                db.collection(com.example.auth.FirebaseAuthRoleService.COLLECTION_USERS)
+                    .document(memberUid).get().await()
+            }.getOrNull()
+
+            val settingsRef = db.collection("school_settings").document(ownerId)
+            val settingsSnap = runCatching { settingsRef.get().await() }.getOrNull()
+            @Suppress("UNCHECKED_CAST")
+            val liveRoleByUid = (settingsSnap?.get("roleByUid") as? Map<String, String>).orEmpty()
+            val updatedRoles = (if (liveRoleByUid.isNotEmpty()) liveRoleByUid else existingRoleMap)
+                .toMutableMap().apply {
+                    put(memberUid, newRole.name)
+                }
+            val settingsPatch = hashMapOf<String, Any>(
+                "authorizedUids" to FieldValue.arrayUnion(memberUid),
+                "roleByUid" to updatedRoles,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (profileEmail.isNotBlank() && profileEmail.contains("@")) {
+                @Suppress("UNCHECKED_CAST")
+                val liveRoleByEmail = (settingsSnap?.get("roleByEmail") as? Map<String, String>).orEmpty().toMutableMap()
+                liveRoleByEmail[profileEmail] = newRole.name
+                settingsPatch["roleByEmail"] = liveRoleByEmail
+                settingsPatch["authorizedEmails"] = FieldValue.arrayUnion(profileEmail)
             }
-            db.collection("school_settings").document(ownerId).update(
-                mapOf(
-                    "authorizedUids" to FieldValue.arrayUnion(memberUid),
-                    "roleByUid" to updatedRoles,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            settingsRef.update(settingsPatch).await()
 
             runCatching {
-                val profileRef = db.collection("staff_profiles").document(memberUid)
-                val profileSnap = profileRef.get().await()
-                if (profileSnap.exists()) {
+                val existingIsCt = existingUserDoc?.getBoolean("isClassTeacher") == true
+                val existingCtClass = existingUserDoc?.getString("classTeacherClass").orEmpty()
+                val existingCtSec = existingUserDoc?.getString("classTeacherSection").orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val existingClasses = (existingUserDoc?.get("assignedClasses") as? List<String>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val existingSecs = (existingUserDoc?.get("assignedSections") as? List<String>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val existingClassSecs = (existingUserDoc?.get("assignedClassSections") as? List<String>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val existingRouteIds = (existingUserDoc?.get("assignedBusRouteIds") as? List<String>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val existingRouteNos = (existingUserDoc?.get("assignedBusRouteNos") as? List<String>).orEmpty()
+                val existingCanMarkClass = existingUserDoc?.getBoolean("canMarkClassAttendance") == true &&
+                    (existingIsCt || existingClassSecs.isNotEmpty())
+
+                val effectiveCanMarkClass = when {
+                    newRole.isAdminOrPrincipal -> true
+                    newRole == StaffRole.TEACHER || newRole == StaffRole.COMPUTER_OPERATOR ->
+                        existingIsCt || existingCanMarkClass
+                    else -> false
+                }
+                val effectiveCanMarkBus = newRole.isAdminOrPrincipal || newRole.isTransportCrew ||
+                    existingRouteIds.isNotEmpty() || existingRouteNos.isNotEmpty()
+
+                if (profileSnap != null && profileSnap.exists()) {
                     profileRef.update(
                         mapOf(
                             "ownerId" to ownerId,
                             "role" to newRole.name,
                             "designation" to newRole.hindiLabel,
+                            "canMarkAttendance" to effectiveCanMarkClass,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
                 }
-                val profileEmail = profileSnap.getString("email").orEmpty().trim().lowercase()
+
                 authRoleService.assignUserRoleAndAssignments(
                     ownerId = ownerId,
                     targetUid = memberUid,
                     targetEmail = profileEmail,
-                    targetDisplayName = profileSnap.getString("displayName").orEmpty(),
+                    targetDisplayName = profileName,
                     spec = RoleAssignmentSpec(
                         role = newRole,
                         accountStatus = AccountStatus.APPROVED,
-                        canMarkClassAttendance = newRole.isAdminOrPrincipal || newRole == StaffRole.TEACHER,
-                        canMarkBusAttendance = newRole.isAdminOrPrincipal || newRole.isTransportCrew
+                        isClassTeacher = existingIsCt && (newRole == StaffRole.TEACHER || newRole.isAdminOrPrincipal),
+                        classTeacherClass = existingCtClass,
+                        classTeacherSection = existingCtSec,
+                        assignedClasses = existingClasses,
+                        assignedSections = existingSecs,
+                        assignedClassSections = existingClassSecs,
+                        assignedBusRouteIds = existingRouteIds,
+                        assignedBusRouteNos = existingRouteNos,
+                        canMarkClassAttendance = effectiveCanMarkClass,
+                        canMarkBusAttendance = effectiveCanMarkBus
                     )
                 )
-                // Also keep teacher_registrations/{memberUid} in sync so role changes reflect everywhere
+
+                // Keep teacher_registrations/{memberUid} in sync
                 val regRef = db.collection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS)
                     .document(memberUid)
                 if (regRef.get().await().exists()) {
                     regRef.update(
                         mapOf(
                             "role" to newRole.name,
+                            "canMarkAttendance" to effectiveCanMarkClass,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
                 }
-                // Sync linked registered_users docs if any
+
+                // Sync linked registered_users docs (by linkedAuthUid AND by email)
                 val linkedRegUsers = db.collection("registered_users")
                     .whereEqualTo("ownerId", ownerId)
                     .whereEqualTo("linkedAuthUid", memberUid)
@@ -1788,9 +1971,38 @@ class SchoolRepository(
                     doc.reference.update(
                         mapOf(
                             "role" to newRole.name,
+                            "designation" to newRole.hindiLabel,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
+                }
+                if (profileEmail.isNotBlank()) {
+                    val byEmailRegUsers = db.collection("registered_users")
+                        .whereEqualTo("ownerId", ownerId)
+                        .whereEqualTo("email", profileEmail)
+                        .get().await()
+                    byEmailRegUsers.documents.forEach { doc ->
+                        doc.reference.update(
+                            mapOf(
+                                "role" to newRole.name,
+                                "designation" to newRole.hindiLabel,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                    // Also sync staff_records directory if matching email exists
+                    val byEmailStaffRecords = db.collection(StaffManagementRepository.COLLECTION_STAFF_RECORDS)
+                        .whereEqualTo("ownerId", ownerId)
+                        .whereEqualTo("email", profileEmail)
+                        .get().await()
+                    byEmailStaffRecords.documents.forEach { doc ->
+                        doc.reference.update(
+                            mapOf(
+                                "role" to newRole.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
                 }
             }
             Result.success(Unit)
@@ -1866,7 +2078,7 @@ class SchoolRepository(
                     spec = RoleAssignmentSpec(
                         role = assignedRole,
                         accountStatus = AccountStatus.APPROVED,
-                        canMarkClassAttendance = assignedRole.isAdminOrPrincipal || assignedRole == StaffRole.TEACHER,
+                        canMarkClassAttendance = assignedRole.isAdminOrPrincipal,
                         canMarkBusAttendance = assignedRole.isAdminOrPrincipal || assignedRole.isTransportCrew
                     )
                 )
@@ -2413,7 +2625,8 @@ class SchoolRepository(
         tripType: BusTripType,
         entries: Map<String, String>,
         entryTimestamps: Map<String, String>,
-        markedByRole: StaffRole
+        markedByRole: StaffRole,
+        affectedClasses: Set<Pair<String, String>> = emptySet()
     ): Result<Unit> {
         val safeRouteId = route.id.ifBlank { sanitizeId(route.routeNo) }
         val recordId = sanitizeId("${ownerId}_${dateIso}_${safeRouteId}_${tripType.name}")
@@ -2445,6 +2658,8 @@ class SchoolRepository(
                         "markedByUid" to uid,
                         "markedByName" to currentUserName(),
                         "markedByRole" to markedByRole.name,
+                        "markedBy" to uid,
+                        "role" to StaffRole.ATTENDANCE_SOURCE_BUS_STAFF,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -2467,11 +2682,44 @@ class SchoolRepository(
                         "markedByUid" to uid,
                         "markedByName" to currentUserName(),
                         "markedByRole" to markedByRole.name,
+                        "markedBy" to uid,
+                        "role" to StaffRole.ATTENDANCE_SOURCE_BUS_STAFF,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
             }
+            val nowMillis = System.currentTimeMillis()
+            val markerName = currentUserName()
+            val affectedClassesSummary = affectedClasses
+                .map { (c, s) -> if (s.isNotBlank()) "$c-$s" else c }
+                .sorted()
+                .joinToString(", ")
+            val busAlert = com.example.util.AttendanceNotificationFormatter.buildBusAttendanceAlert(
+                dateIso = dateIso,
+                tripType = tripType,
+                routeNo = route.routeNo,
+                busNumber = route.busNumber,
+                markedByName = markerName,
+                markedByRole = markedByRole,
+                totalStudents = total,
+                pickedUpOrDroppedCount = boarded + arrivedDropped,
+                absentCount = absent,
+                nowMillis = nowMillis,
+                affectedClassesSummary = affectedClassesSummary
+            )
+            AttendanceNotificationDispatcher.dispatchToAdminAndClassTeachers(
+                db = db,
+                ownerId = ownerId,
+                actorUid = uid,
+                actorName = markerName,
+                alert = busAlert,
+                statusTag = "SAVED",
+                idPrefix = "bus_${tripType.eventCode}_${safeRouteId}_$dateIso",
+                affectedClasses = affectedClasses,
+                broadcastToApprovedStaff = true,
+                nowMillis = nowMillis
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

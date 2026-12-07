@@ -515,11 +515,12 @@ class NewFeaturesUnitTest {
         )
 
         val slides = com.example.util.AppPresentationPptxGenerator.buildSlides(deckCtx)
-        assertEquals(12, slides.size)
-        assertTrue(slides.first().bulletPoints.any { it.contains("420 Students") && it.contains("12 Classes") && it.contains("6 Bus Routes") })
-        assertTrue(slides.any { it.audienceTag.contains("Education Officers", ignoreCase = true) || it.audienceTag.contains("DEO", ignoreCase = true) })
-        assertTrue(slides.any { it.audienceTag.contains("Principal", ignoreCase = true) })
-        assertTrue(slides.any { it.audienceTag.contains("Teacher", ignoreCase = true) })
+        assertEquals(20, slides.size)
+        assertTrue(slides.first().bulletPoints.any { it.contains("420+") && it.contains("12") && it.contains("6") })
+        assertTrue(slides.any { it.audienceTag.contains("ADMIN", ignoreCase = true) || it.audienceTag.contains("SCHOOL", ignoreCase = true) })
+        assertTrue(slides.any { it.audienceTag.contains("TEACHER", ignoreCase = true) })
+        assertTrue(slides.any { it.audienceTag.contains("STUDENT", ignoreCase = true) })
+        assertTrue(slides.any { it.audienceTag.contains("PARENT", ignoreCase = true) })
 
         val pptxBytes = com.example.util.AppPresentationPptxGenerator.buildPptxBytes(slides, deckCtx)
         assertTrue(pptxBytes.size > 5_000)
@@ -538,12 +539,13 @@ class NewFeaturesUnitTest {
         assertTrue(entries.containsKey("ppt/presentation.xml"))
         assertTrue(entries.containsKey("ppt/slideMasters/slideMaster1.xml"))
         assertTrue(entries.containsKey("ppt/slideLayouts/slideLayout1.xml"))
-        for (i in 1..12) {
+        for (i in 1..20) {
             val slideXml = entries["ppt/slides/slide$i.xml"]
             assertNotNull("Missing slide$i.xml", slideXml)
             assertTrue("Slide $i XML must contain slide root", slideXml!!.contains("<p:sld"))
         }
-        assertTrue(entries["ppt/slides/slide1.xml"]!!.contains("420 Students"))
+        assertTrue(entries["ppt/slides/slide1.xml"]!!.contains("420+ Students"))
+        assertTrue(entries["ppt/slides/slide1.xml"]!!.contains("Deelip Jaiswal"))
     }
 
     @Test

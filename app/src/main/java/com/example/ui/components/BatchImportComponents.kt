@@ -59,9 +59,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.EduPortalStatus
 import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.SCHOOL_SECTIONS
 import com.example.data.model.Student
+import com.example.data.model.StudentCategory
+import com.example.data.model.StudentGender
+import com.example.data.model.TransportMode
+import com.example.data.model.UdiseStatus
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.CrimsonAbsentContainer
 import com.example.ui.theme.EmeraldPresent
@@ -79,6 +84,7 @@ fun ImportFileUploadCard(
     canImport: Boolean,
     onPickFile: () -> Unit,
     onDownloadTemplate: () -> Unit,
+    onDownloadExcelTemplate: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Card(
@@ -203,18 +209,48 @@ fun ImportFileUploadCard(
                     }
                 }
 
-                OutlinedButton(
-                    onClick = onDownloadTemplate,
-                    enabled = !isParsingFile,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("download_import_template_button")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Default.Download, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("सैंपल CSV टेम्पलेट सेव करें")
+                    OutlinedButton(
+                        onClick = onDownloadTemplate,
+                        enabled = !isParsingFile,
+                        shape = RoundedCornerShape(14.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("download_import_template_button")
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "CSV टेम्पलेट (27 फ़ील्ड)",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (onDownloadExcelTemplate != null) {
+                        OutlinedButton(
+                            onClick = onDownloadExcelTemplate,
+                            enabled = !isParsingFile,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("download_import_excel_template_button")
+                        ) {
+                            Icon(Icons.Default.TableChart, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Excel टेम्पलेट (.xlsx)",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -763,22 +799,50 @@ private fun PreviewStudentRow(
                     )
                 }
             }
-            if (student.fatherName.isNotBlank() || student.rollNo.isNotBlank()) {
+            if (student.fatherName.isNotBlank() || student.motherName.isNotBlank() || student.rollNo.isNotBlank() || student.scholarNo.isNotBlank()) {
                 Text(
                     text = listOfNotNull(
                         student.rollNo.takeIf { it.isNotBlank() }?.let { "रोल: $it" },
-                        student.fatherName.takeIf { it.isNotBlank() }?.let { "पिता: $it" }
+                        student.scholarNo.takeIf { it.isNotBlank() }?.let { "स्कॉलर: $it" },
+                        student.fatherName.takeIf { it.isNotBlank() }?.let { "पिता: $it" },
+                        student.motherName.takeIf { it.isNotBlank() }?.let { "माता: $it" }
                     ).joinToString(" • "),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            val genderEnum = StudentGender.safeValueOf(student.gender)
+            val categoryEnum = StudentCategory.safeValueOf(student.category)
+            val transportEnum = TransportMode.safeValueOf(student.transportMode)
+            val udiseEnum = UdiseStatus.safeValueOf(student.udiseStatus)
+            val portalEnum = EduPortalStatus.safeValueOf(student.eduPortalStatus)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                PreviewMetaTag("लिंग: ${genderEnum.hindiLabel}")
+                PreviewMetaTag("वर्ग: ${categoryEnum.name}")
+                if (student.dateOfBirth.isNotBlank()) {
+                    PreviewMetaTag("जन्म: ${student.dateOfBirth}")
+                }
+                if (student.bloodGroup.isNotBlank()) {
+                    PreviewMetaTag("ब्लड: ${student.bloodGroup}")
+                }
                 if (student.mobileNumber.isNotBlank()) {
                     PreviewMetaTag("मो.: ${student.mobileNumber}")
+                }
+                if (student.alternateMobile.isNotBlank()) {
+                    PreviewMetaTag("वैकल्पिक मो.: ${student.alternateMobile}")
+                }
+                if (student.email.isNotBlank()) {
+                    PreviewMetaTag("ईमेल: ${student.email}")
+                }
+                if (student.villageName.isNotBlank()) {
+                    PreviewMetaTag("गाँव: ${student.villageName}")
+                }
+                PreviewMetaTag("परिवहन: ${transportEnum.hindiLabel}")
+                if (student.busRouteNo.isNotBlank()) {
+                    PreviewMetaTag("बस: ${student.busRouteNo}")
                 }
                 if (student.aadhaarNumber.isNotBlank()) {
                     PreviewMetaTag("आधार: ${student.aadhaarNumber}")
@@ -786,9 +850,17 @@ private fun PreviewStudentRow(
                 if (student.samagraId.isNotBlank()) {
                     PreviewMetaTag("समग्र: ${student.samagraId}")
                 }
-                if (student.busRouteNo.isNotBlank()) {
-                    PreviewMetaTag("बस: ${student.busRouteNo}")
+                if (student.penNumber.isNotBlank()) {
+                    PreviewMetaTag("PEN: ${student.penNumber}")
                 }
+                if (student.apaarId.isNotBlank()) {
+                    PreviewMetaTag("APAAR: ${student.apaarId}")
+                }
+                if (student.previousSchool.isNotBlank()) {
+                    PreviewMetaTag("पूर्व स्कूल: ${student.previousSchool}")
+                }
+                PreviewMetaTag("UDISE: ${udiseEnum.englishLabel}")
+                PreviewMetaTag("Portal: ${portalEnum.englishLabel}")
             }
         }
     }

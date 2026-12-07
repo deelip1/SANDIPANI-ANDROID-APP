@@ -81,10 +81,13 @@ fun BirthdayCelebrationCard(
     schoolName: String,
     onSendDirectWish: (BirthdayCelebrant, String) -> Unit,
     onShareWishToGroup: (BirthdayCelebrant, String) -> Unit,
+    onDismissBanner: (() -> Unit)? = null,
+    onOpenBirthdayTab: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (celebrants.isEmpty()) return
 
+    var selectedLang by remember { mutableStateOf(com.example.util.BirthdayMessageLanguage.BILINGUAL) }
     val todayCount = celebrants.count { it.isToday }
     Card(
         shape = RoundedCornerShape(18.dp),
@@ -122,17 +125,73 @@ fun BirthdayCelebrationCard(
                         color = MaterialTheme.colorScheme.onSecondaryContainer
                     )
                     Text(
-                        text = "विद्यार्थियों व शिक्षकों को फोटो सहित सीधे WhatsApp बधाई भेजें",
+                        text = "हिंदी / English संदेश व वैकल्पिक जन्मदिन पोस्टर भेजें",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
                     )
+                }
+                if (onDismissBanner != null) {
+                    IconButton(
+                        onClick = onDismissBanner,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("dismiss_birthday_banner_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "जन्मदिन सूचना खारिज करें (Dismiss)",
+                            tint = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+
+            // Quick Language Switcher + Open Dedicated Wishes Tab button
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    com.example.util.BirthdayMessageLanguage.entries.forEach { lang ->
+                        FilterChip(
+                            selected = selectedLang == lang,
+                            onClick = { selectedLang = lang },
+                            label = {
+                                Text(
+                                    text = when (lang) {
+                                        com.example.util.BirthdayMessageLanguage.HINDI -> "हिंदी"
+                                        com.example.util.BirthdayMessageLanguage.ENGLISH -> "Eng"
+                                        com.example.util.BirthdayMessageLanguage.BILINGUAL -> "दोनों"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        )
+                    }
+                }
+                if (onOpenBirthdayTab != null) {
+                    TextButton(
+                        onClick = onOpenBirthdayTab,
+                        modifier = Modifier.testTag("open_birthday_wishes_tab_button")
+                    ) {
+                        Text(
+                            text = "सभी व पोस्टर →",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(celebrants, key = { it.id }) { person ->
-                    val wishText = remember(person.id, schoolName) {
-                        BirthdayHelper.buildBirthdayWishMessage(person, schoolName)
+                    val wishText = remember(person.id, schoolName, selectedLang) {
+                        BirthdayHelper.buildBirthdayWishMessage(
+                            celebrant = person,
+                            schoolName = schoolName,
+                            language = selectedLang
+                        )
                     }
                     val photoBitmap = remember(person.photoBase64) {
                         BirthdayHelper.decodePhotoBitmap(person.photoBase64)

@@ -61,7 +61,9 @@ data class CentralizedAccessDecision(
     val canAccessDakshataAndExams: Boolean,
     val canAccessMarksheetAndReports: Boolean,
     val isUnassignedTeacher: Boolean,
-    val unassignedWarningMessage: String? = null
+    val unassignedWarningMessage: String? = null,
+    val markableClassSections: List<ClassSectionKey> = emptyList(),
+    val canMarkAnyClassAttendance: Boolean = isUnrestrictedSchoolWide || markableClassSections.isNotEmpty()
 ) {
     val assignedClassesSorted: List<String>
         get() = allAccessibleClassSections
@@ -301,6 +303,50 @@ object CentralizedPermissionService {
             effectiveRole == StaffRole.STUDENT ||
             effectiveRole == StaffRole.PARENT
 
+        // Compute EXACT class-sections where this teacher is authorized to MARK attendance.
+        // STRICT POLICY: Pure Subject Teachers NEVER get attendance marking permission by default
+        // unless assigned as Class Teacher, active Substitute Delegation, or explicit Admin/Principal grant!
+        val explicitlyRevokedMarkKeys = permissionGrant?.classSpecificGrants.orEmpty()
+            .filterValues { !it.canMarkAttendance }
+            .keys
+            .mapNotNull { parseKey(it) }
+            .toSet()
+
+        val explicitGrantMarkKeys = buildList {
+            permissionGrant?.classSpecificGrants.orEmpty().forEach { (key, flags) ->
+                if (flags.canMarkAttendance) parseKey(key)?.let { add(it) }
+            }
+            if (permissionGrant?.globalMarkAttendance == true) {
+                addAll(allAccessible)
+            }
+            if (userAuthRole != null &&
+                userAuthRole.statusEnum == AccountStatus.APPROVED &&
+                userAuthRole.canMarkClassAttendance
+            ) {
+                userAuthRole.assignedClassSections.forEach { raw -> parseKey(raw)?.let { add(it) } }
+                if (userAuthRole.assignedClassSections.isEmpty() && userAuthRole.assignedClasses.isNotEmpty()) {
+                    val secs = userAuthRole.assignedSections.filter { it.isNotBlank() }
+                    userAuthRole.assignedClasses.forEach { cls ->
+                        if (secs.size == 1) add(ClassSectionKey(cls, secs.first()))
+                        else if (userAuthRole.assignedClasses.size == 1) {
+                            secs.forEach { sec -> add(ClassSectionKey(cls, sec)) }
+                        }
+                    }
+                }
+            }
+        }
+
+        val markableKeys = if (isReadOnlyRole) {
+            emptyList()
+        } else {
+            (classTeacherKeys + delegatedKeys + explicitGrantMarkKeys)
+                .distinct()
+                .filterNot { it in explicitlyRevokedMarkKeys }
+                .sortedWith(compareBy({ it.normalizedClass.toIntOrNull() ?: 99 }, { it.normalizedClass }, { it.normalizedSection }))
+        }
+
+        val canMarkAny = markableKeys.isNotEmpty()
+
         val tier = when {
             isReadOnlyRole -> AttendancePermissionTier.READ_ONLY_USER
             classTeacherKeys.isNotEmpty() -> AttendancePermissionTier.CLASS_TEACHER
@@ -320,11 +366,13 @@ object CentralizedPermissionService {
             subjectAndGrantClassSections = subjectAndGrantKeys.filterNot { it in classTeacherKeys || it in delegatedKeys },
             allAccessibleClassSections = allAccessible,
             canAccessStudentManagement = !unassigned,
-            canAccessAttendanceModule = !unassigned,
+            canAccessAttendanceModule = !unassigned && canMarkAny,
             canAccessDakshataAndExams = !unassigned && !isReadOnlyRole,
             canAccessMarksheetAndReports = !unassigned,
             isUnassignedTeacher = unassigned,
-            unassignedWarningMessage = if (unassigned) UNASSIGNED_CLASS_MESSAGE else null
+            unassignedWarningMessage = if (unassigned) UNASSIGNED_CLASS_MESSAGE else null,
+            markableClassSections = markableKeys,
+            canMarkAnyClassAttendance = canMarkAny
         )
     }
 

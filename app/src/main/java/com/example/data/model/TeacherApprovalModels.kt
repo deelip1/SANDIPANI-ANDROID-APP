@@ -104,7 +104,12 @@ enum class AppNotificationType(val hindiLabel: String, val englishLabel: String)
     BUS_ATTENDANCE_DEPARTURE("बस प्रस्थान उपस्थिति दर्ज", "Bus Departure Attendance Submitted"),
     ATTENDANCE_LOCKED("उपस्थिति लॉक हुई", "Attendance Locked"),
     ATTENDANCE_ADMIN_EDITED("एडमिन द्वारा उपस्थिति संशोधन", "Attendance Modified by Admin"),
-    TEACHER_PERMISSIONS_UPDATED("शिक्षक अनुमतियाँ अपडेट", "Teacher Permissions Updated");
+    TEACHER_PERMISSIONS_UPDATED("शिक्षक अनुमतियाँ अपडेट", "Teacher Permissions Updated"),
+    TIMETABLE_UPDATED("समय सारिणी अपडेट", "Timetable Updated"),
+    TEACHER_ARRANGEMENT_ASSIGNED("दैनिक अरेंजमेंट पीरियड", "Daily Arrangement Assigned"),
+    CLASS_SUBJECT_MAPPING_UPDATED("कक्षा–विषय आवंटन अपडेट", "Class & Subject Mapping Updated"),
+    CLASS_TEACHER_ASSIGNED("कक्षा शिक्षक नियुक्ति", "Class Teacher Assigned"),
+    GENERAL_NOTICE("प्रशासनिक सूचना", "School Admin Notice");
 
     companion object {
         fun safeValueOf(raw: String?): AppNotificationType =
@@ -114,16 +119,47 @@ enum class AppNotificationType(val hindiLabel: String, val englishLabel: String)
 }
 
 /**
+ * Admin-selectable notification lifetime presets (Infinite or auto-expiring duration).
+ */
+enum class NotificationExpiryPreset(
+    val hindiLabel: String,
+    val englishLabel: String,
+    val durationHours: Long?
+) {
+    INFINITE("स्थायी (Infinite)", "Infinite / Permanent", null),
+    TODAY("आज रात तक", "Until End of Today", 0L),
+    ONE_DAY("24 घंटे", "24 Hours", 24L),
+    THREE_DAYS("3 दिन", "3 Days", 72L),
+    SEVEN_DAYS("7 दिन", "7 Days", 168L),
+    THIRTY_DAYS("30 दिन", "30 Days", 720L);
+
+    fun computeExpiresAtMillis(nowMillis: Long = System.currentTimeMillis()): Long {
+        val hrs = durationHours ?: return 0L
+        if (hrs == 0L) {
+            val cal = java.util.Calendar.getInstance().apply {
+                timeInMillis = nowMillis
+                set(java.util.Calendar.HOUR_OF_DAY, 23)
+                set(java.util.Calendar.MINUTE, 59)
+                set(java.util.Calendar.SECOND, 59)
+                set(java.util.Calendar.MILLISECOND, 999)
+            }
+            return cal.timeInMillis
+        }
+        return nowMillis + hrs * 60L * 60L * 1000L
+    }
+}
+
+/**
  * Persistent database-backed notification stored in `app_notifications/{notificationId}`.
  * Survives app restarts and powers the Notification Bell badge, Principal/Admin alerts,
- * and Teacher approval/rejection notifications.
+ * and Teacher approval/assignment/arrangement notifications with optional expiry or infinite display.
  */
 @Keep
 @IgnoreExtraProperties
 data class AppNotification(
     @DocumentId val id: String = "",
     val ownerId: String = "",
-    val targetAudience: String = "ADMIN_PRINCIPAL", // "ADMIN_PRINCIPAL" | "USER"
+    val targetAudience: String = "ADMIN_PRINCIPAL", // "ADMIN_PRINCIPAL" | "USER" | "APPROVED_STAFF"
     val targetUid: String = "",
     val type: String = AppNotificationType.NEW_TEACHER_REGISTRATION.name,
     val title: String = "",
@@ -139,6 +175,9 @@ data class AppNotification(
     val actorName: String = "",
     val readByUids: List<String> = emptyList(),
     @get:PropertyName("isRead") @PropertyName("isRead") val readFlag: Boolean = false,
+    val isInfinite: Boolean = true,
+    val expiresAtMillis: Long = 0L,
+    val expiryLabel: String = "स्थायी (Infinite)",
     val createdAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -156,6 +195,11 @@ data class AppNotification(
         get() = registrationStatus
 
     fun isReadBy(uid: String): Boolean = uid.isNotBlank() && (uid in readByUids || readFlag)
+
+    fun isExpiredAt(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (isInfinite || expiresAtMillis <= 0L) return false
+        return nowMillis > expiresAtMillis
+    }
 }
 
 enum class AuditLogAction(val hindiLabel: String, val englishLabel: String) {
@@ -174,7 +218,10 @@ enum class AuditLogAction(val hindiLabel: String, val englishLabel: String) {
     TEACHER_PERMISSION_GRANTED("विशेष कक्षा अनुमति प्रदान", "Class-Specific Permission Updated"),
     STUDENT_RECONCILIATION("विद्यार्थी डेटा सुधार व मिलान", "Student Data Reconciliation"),
     CLASS_TEACHER_CHANGED("कक्षा शिक्षक परिवर्तन", "Class Teacher Changed"),
-    TEACHER_ACCOUNT_ACTIVATED("इम्पोर्टेड शिक्षक खाता सक्रिय", "Imported Teacher Account Activated");
+    TEACHER_ACCOUNT_ACTIVATED("इम्पोर्टेड शिक्षक खाता सक्रिय", "Imported Teacher Account Activated"),
+    TEACHER_ALLOCATION_UPDATED("शिक्षक आवंटन अपडेट", "Teacher Allocation Updated"),
+    TIMETABLE_UPDATED("समय-सारिणी अपडेट", "Timetable Updated"),
+    TIMETABLE_SYNC_FLAGGED("समय-सारिणी समीक्षा चिह्नित", "Timetable Sync Review Flagged");
 
     companion object {
         fun safeValueOf(raw: String?): AuditLogAction =

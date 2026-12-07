@@ -486,6 +486,7 @@ class FirebaseAuthRoleService(
             StaffRole.PRINCIPAL,
             StaffRole.ADMIN,
             StaffRole.TEACHER,
+            StaffRole.BUS_STAFF,
             StaffRole.BUS_INCHARGE,
             StaffRole.DRIVER,
             StaffRole.CONDUCTOR

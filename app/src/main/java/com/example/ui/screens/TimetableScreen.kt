@@ -31,13 +31,17 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Coffee
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.EditCalendar
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MeetingRoom
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Today
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,6 +51,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -58,37 +63,54 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.SCHOOL_CLASSES
+import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.SCHOOL_SECTIONS
 import com.example.data.model.SchoolDayOfWeek
 import com.example.data.model.StaffRole
+import com.example.data.model.TeacherArrangement
 import com.example.data.model.TeacherSubjectMapping
+import com.example.data.model.TimetableConfig
 import com.example.data.model.TimetableEntry
+import com.example.data.model.lessonPlanClassSortOrder
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.TimetablePdfPreviewDialog
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
 import com.example.ui.theme.OnEmeraldPresentContainer
+import com.example.ui.theme.OnSaffronContainer
 import com.example.ui.theme.RoyalIndigo
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
+import com.example.ui.viewmodel.SchoolViewModel
 import com.example.util.ClassSectionKey
 import com.example.util.DailyScheduleSnapshot
+import com.example.util.EffectivePeriodSlot
+import com.example.util.ExportedArtifact
+import com.example.util.LowAttendanceExportHelper
 import com.example.util.PeriodLiveStatus
 import com.example.util.ResolvedTimetableSlot
 import com.example.util.TeacherClassAccessScope
 import com.example.util.TeacherIdentitySnapshot
+import com.example.util.TimetableArrangementEngine
+import com.example.util.TimetableExportHelper
 import com.example.util.TimetableScheduleHelper
 import com.example.util.TimetableViewPerspective
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Full-featured Daily Timetable section where Students, Parents, Teachers, and Administrators
@@ -115,21 +137,53 @@ fun TimetableScreen(
     initialSubject: String? = null,
     onBack: (() -> Unit)? = null,
     onOpenAdminTimetableEditor: (() -> Unit)? = null,
+    teacherArrangements: List<TeacherArrangement> = emptyList(),
+    selectedDateIso: String = SchoolViewModel.todayIso(),
+    schoolName: String = SCHOOL_FULL_NAME_HI,
+    timetableConfig: TimetableConfig = TimetableConfig(),
+    onDownloadPdf: ((ExportedArtifact) -> Unit)? = null,
+    onShowMessage: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     if (onBack != null) {
         BackHandler(onBack = onBack)
     }
 
-    val effectiveClasses = remember(classes, timetableEntries) {
-        val fromEntries = timetableEntries.map { it.className.trim() }.filter { it.isNotBlank() }
-        (classes.ifEmpty { SCHOOL_CLASSES } + fromEntries)
-            .distinct()
-            .sortedWith(compareBy({ it.toIntOrNull() ?: 999 }, { it }))
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var previewPdfArtifact by remember { mutableStateOf<Pair<ExportedArtifact, String>?>(null) }
+    var isExportingPdf by remember { mutableStateOf(false) }
+
+    val allAssignedClassSections = remember(
+        teacherAccessScope, teacherSubjectMappings, timetableEntries,
+        teacherIdentity, userDisplayName, assignedGradeForUser
+    ) {
+        TimetableScheduleHelper.resolveAllAssignedClassSections(
+            teacherAccessScope = teacherAccessScope,
+            mappings = teacherSubjectMappings,
+            timetableEntries = timetableEntries,
+            teacherIdentity = teacherIdentity,
+            teacherDisplayName = userDisplayName,
+            assignedGradeForUser = assignedGradeForUser
+        )
     }
-    val effectiveSections = remember(sections, timetableEntries) {
+
+    val effectiveClasses = remember(classes, timetableEntries, allAssignedClassSections, teacherSubjectMappings) {
+        val fromEntries = timetableEntries.map { it.className.trim() }.filter { it.isNotBlank() }
+        val fromAssigned = allAssignedClassSections.map { it.normalizedClass }
+        val fromMappings = teacherSubjectMappings.filter { it.active }.map { it.className.trim() }.filter { it.isNotBlank() }
+        (classes.ifEmpty { SCHOOL_CLASSES } + SCHOOL_CLASSES + fromAssigned + fromMappings + fromEntries)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sortedWith(compareBy({ lessonPlanClassSortOrder(it) }, { it }))
+    }
+    val effectiveSections = remember(sections, timetableEntries, allAssignedClassSections) {
         val fromEntries = timetableEntries.map { it.section.trim() }.filter { it.isNotBlank() }
-        (sections.ifEmpty { SCHOOL_SECTIONS } + fromEntries)
+        val fromAssigned = allAssignedClassSections.map { it.normalizedSection }
+        (sections.ifEmpty { SCHOOL_SECTIONS } + fromAssigned + fromEntries)
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() }
             .distinct()
             .sorted()
     }
@@ -156,18 +210,20 @@ fun TimetableScreen(
 
     var perspective by remember(defaultPerspective) { mutableStateOf(defaultPerspective) }
     var selectedDay by remember { mutableStateOf(todayDay) }
-    var selectedClass by remember(initialClass, assignedGradeForUser, effectiveClasses) {
+    var selectedClass by remember(initialClass, assignedGradeForUser, allAssignedClassSections, effectiveClasses) {
         mutableStateOf(
             initialClass?.takeIf { it.isNotBlank() }
                 ?: assignedGradeForUser?.normalizedClass?.takeIf { it.isNotBlank() }
+                ?: allAssignedClassSections.firstOrNull()?.normalizedClass
                 ?: effectiveClasses.firstOrNull()
                 ?: "1"
         )
     }
-    var selectedSection by remember(initialSection, assignedGradeForUser, effectiveSections) {
+    var selectedSection by remember(initialSection, assignedGradeForUser, allAssignedClassSections, effectiveSections) {
         mutableStateOf(
             initialSection?.takeIf { it.isNotBlank() }
                 ?: assignedGradeForUser?.normalizedSection?.takeIf { it.isNotBlank() }
+                ?: allAssignedClassSections.firstOrNull()?.normalizedSection
                 ?: effectiveSections.firstOrNull()
                 ?: "A"
         )
@@ -182,6 +238,7 @@ fun TimetableScreen(
     }
     var subjectGradeFilter by remember { mutableStateOf("ALL") }
     var teacherMySubjectFilter by remember { mutableStateOf("ALL") }
+    var teacherAssignedClassFilter by remember { mutableStateOf<ClassSectionKey?>(null) }
 
     val filteredWeekEntries = remember(
         timetableEntries,
@@ -196,25 +253,66 @@ fun TimetableScreen(
         assignedSubjectsForTeacher,
         teacherAccessScope,
         assignedGradeForUser,
-        teacherMySubjectFilter
+        teacherMySubjectFilter,
+        teacherAssignedClassFilter
     ) {
-        val base = TimetableScheduleHelper.filterEntriesForPerspective(
-            entries = timetableEntries,
-            perspective = perspective,
-            effectiveRole = effectiveRole,
-            selectedClass = if (perspective == TimetableViewPerspective.BY_SUBJECT) subjectGradeFilter else selectedClass,
-            selectedSection = selectedSection,
-            selectedSubject = selectedSubject,
-            teacherIdentity = teacherIdentity,
-            teacherDisplayName = userDisplayName,
-            teacherAssignedSubjects = assignedSubjectsForTeacher,
-            teacherAccessScope = teacherAccessScope,
-            assignedGradeForUser = assignedGradeForUser
-        )
+        val pickedAssignedClass = teacherAssignedClassFilter
+        val base = if (perspective == TimetableViewPerspective.MY_SCHEDULE &&
+            effectiveRole == StaffRole.TEACHER &&
+            pickedAssignedClass != null
+        ) {
+            // Show complete class timetable for the chosen assigned class-section
+            timetableEntries.filter { pickedAssignedClass.matches(it.className, it.section) }
+        } else {
+            TimetableScheduleHelper.filterEntriesForPerspective(
+                entries = timetableEntries,
+                perspective = perspective,
+                effectiveRole = effectiveRole,
+                selectedClass = if (perspective == TimetableViewPerspective.BY_SUBJECT) subjectGradeFilter else selectedClass,
+                selectedSection = selectedSection,
+                selectedSubject = selectedSubject,
+                teacherIdentity = teacherIdentity,
+                teacherDisplayName = userDisplayName,
+                teacherAssignedSubjects = assignedSubjectsForTeacher,
+                teacherAccessScope = teacherAccessScope,
+                assignedGradeForUser = assignedGradeForUser
+            )
+        }
         if (perspective == TimetableViewPerspective.MY_SCHEDULE && teacherMySubjectFilter != "ALL") {
             base.filter { TimetableScheduleHelper.subjectMatches(it.subjectName, teacherMySubjectFilter) }
         } else {
             base
+        }
+    }
+
+    val pdfSubtitle = remember(
+        perspective, effectiveRole, userDisplayName, selectedClass, selectedSection,
+        selectedSubject, teacherAssignedClassFilter
+    ) {
+        when (perspective) {
+            TimetableViewPerspective.MY_SCHEDULE -> when {
+                teacherAssignedClassFilter != null -> "Class_${teacherAssignedClassFilter!!.displayKey}"
+                effectiveRole == StaffRole.TEACHER -> userDisplayName.ifBlank { "My_Schedule" }
+                else -> "Class_${selectedClass}_${selectedSection}"
+            }
+            TimetableViewPerspective.BY_GRADE -> "Class_${selectedClass}_${selectedSection}"
+            TimetableViewPerspective.BY_SUBJECT -> selectedSubject.ifBlank { "Subject" }
+        }
+    }
+
+    val pdfTargetClassSections = remember(allAssignedClassSections, timetableEntries, isPrincipalOrAdmin) {
+        if (!isPrincipalOrAdmin && allAssignedClassSections.isNotEmpty()) {
+            allAssignedClassSections
+        } else {
+            timetableEntries
+                .filter { it.className.isNotBlank() }
+                .map { ClassSectionKey(it.className, it.section.ifBlank { "A" }) }
+                .distinct()
+                .sortedWith(
+                    compareBy<ClassSectionKey> { lessonPlanClassSortOrder(it.normalizedClass) }
+                        .thenBy { it.normalizedClass }
+                        .thenBy { it.normalizedSection }
+                )
         }
     }
 
@@ -241,6 +339,73 @@ fun TimetableScreen(
         )
     }
 
+    val selectedDateDay = remember(selectedDateIso) {
+        TimetableArrangementEngine.dayOfWeekFromIsoDate(selectedDateIso)
+    }
+    val viewingArrangementDate = selectedDay == selectedDateDay
+
+    val myTodayArrangementDuties = remember(
+        viewingArrangementDate,
+        selectedDateIso,
+        selectedDay,
+        teacherIdentity,
+        userDisplayName,
+        timetableEntries,
+        teacherArrangements
+    ) {
+        if (!viewingArrangementDate) emptyList()
+        else TimetableArrangementEngine.buildEffectiveTeacherDaySchedule(
+            dateIso = selectedDateIso,
+            dayOfWeek = selectedDay,
+            teacherUserId = teacherIdentity.uniqueUserId,
+            teacherAuthUid = teacherIdentity.authUid,
+            teacherName = userDisplayName,
+            timetableEntries = timetableEntries,
+            arrangements = teacherArrangements
+        ).filter { it.isArrangement }
+    }
+
+    val activeClassArrangementsByPeriod = remember(
+        viewingArrangementDate,
+        perspective,
+        effectiveRole,
+        selectedDateIso,
+        selectedDay,
+        selectedClass,
+        selectedSection,
+        assignedGradeForUser,
+        timetableEntries,
+        teacherArrangements
+    ) {
+        if (!viewingArrangementDate) emptyMap()
+        else {
+            val targetCls = when {
+                perspective == TimetableViewPerspective.BY_GRADE -> selectedClass
+                (effectiveRole == StaffRole.STUDENT || effectiveRole == StaffRole.PARENT) && assignedGradeForUser != null ->
+                    assignedGradeForUser.normalizedClass
+                else -> ""
+            }
+            val targetSec = when {
+                perspective == TimetableViewPerspective.BY_GRADE -> selectedSection
+                (effectiveRole == StaffRole.STUDENT || effectiveRole == StaffRole.PARENT) && assignedGradeForUser != null ->
+                    assignedGradeForUser.normalizedSection
+                else -> ""
+            }
+            if (targetCls.isBlank() || targetSec.isBlank() || targetSec.equals("ALL", ignoreCase = true)) {
+                emptyMap()
+            } else {
+                TimetableArrangementEngine.buildEffectiveClassDaySchedule(
+                    dateIso = selectedDateIso,
+                    dayOfWeek = selectedDay,
+                    className = targetCls,
+                    section = targetSec,
+                    timetableEntries = timetableEntries,
+                    arrangements = teacherArrangements
+                ).filterValues { it.isArrangement }
+            }
+        }
+    }
+
     val contentBody: @Composable (PaddingValues) -> Unit = { innerPadding ->
         LazyColumn(
             modifier = modifier
@@ -265,6 +430,177 @@ fun TimetableScreen(
                     onJumpToToday = { selectedDay = todayDay },
                     onOpenAdminEditor = onOpenAdminTimetableEditor
                 )
+            }
+
+            // 1.5 PDF View & Download Bar (Current View + All Assigned Classes Multi-Page PDF)
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PictureAsPdf,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "समय-सारिणी PDF देखें व डाउनलोड करें (Timetable PDF View & Download)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        isExportingPdf = true
+                                        val res = withContext(Dispatchers.IO) {
+                                            TimetableExportHelper.generateTimetablePdf(
+                                                context = context,
+                                                schoolName = schoolName,
+                                                titleSubtitle = pdfSubtitle,
+                                                config = timetableConfig,
+                                                entries = filteredWeekEntries,
+                                                showClassInCell = perspective != TimetableViewPerspective.BY_GRADE &&
+                                                    teacherAssignedClassFilter == null
+                                            )
+                                        }
+                                        isExportingPdf = false
+                                        res.onSuccess { artifact ->
+                                            previewPdfArtifact = artifact to "समय-सारिणी — $pdfSubtitle"
+                                        }.onFailure { err ->
+                                            onShowMessage?.invoke("PDF तैयार नहीं हो सका: ${err.localizedMessage}")
+                                        }
+                                    }
+                                },
+                                enabled = !isExportingPdf && filteredWeekEntries.isNotEmpty(),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("tt_view_pdf_btn")
+                            ) {
+                                Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("PDF देखें", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        isExportingPdf = true
+                                        val res = withContext(Dispatchers.IO) {
+                                            TimetableExportHelper.generateTimetablePdf(
+                                                context = context,
+                                                schoolName = schoolName,
+                                                titleSubtitle = pdfSubtitle,
+                                                config = timetableConfig,
+                                                entries = filteredWeekEntries,
+                                                showClassInCell = perspective != TimetableViewPerspective.BY_GRADE &&
+                                                    teacherAssignedClassFilter == null
+                                            )
+                                        }
+                                        isExportingPdf = false
+                                        res.onSuccess { artifact ->
+                                            if (onDownloadPdf != null) {
+                                                onDownloadPdf(artifact)
+                                            } else {
+                                                LowAttendanceExportHelper.shareArtifact(context, artifact, "Timetable $pdfSubtitle")
+                                            }
+                                        }.onFailure { err ->
+                                            onShowMessage?.invoke("PDF डाउनलोड विफल: ${err.localizedMessage}")
+                                        }
+                                    }
+                                },
+                                enabled = !isExportingPdf && filteredWeekEntries.isNotEmpty(),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("tt_download_pdf_btn")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("डाउनलोड PDF", maxLines = 1)
+                            }
+                        }
+                        if (pdfTargetClassSections.isNotEmpty()) {
+                            FilledTonalButton(
+                                onClick = {
+                                    scope.launch {
+                                        isExportingPdf = true
+                                        val teacherMaster = if (effectiveRole == StaffRole.TEACHER) {
+                                            TimetableScheduleHelper.filterEntriesForPerspective(
+                                                entries = timetableEntries,
+                                                perspective = TimetableViewPerspective.MY_SCHEDULE,
+                                                effectiveRole = effectiveRole,
+                                                selectedClass = "",
+                                                selectedSection = "",
+                                                selectedSubject = "",
+                                                teacherIdentity = teacherIdentity,
+                                                teacherDisplayName = userDisplayName,
+                                                teacherAssignedSubjects = assignedSubjectsForTeacher,
+                                                teacherAccessScope = teacherAccessScope,
+                                                assignedGradeForUser = assignedGradeForUser
+                                            )
+                                        } else emptyList()
+                                        val res = withContext(Dispatchers.IO) {
+                                            TimetableExportHelper.generateMultiClassTimetablePdf(
+                                                context = context,
+                                                schoolName = schoolName,
+                                                config = timetableConfig,
+                                                allEntries = timetableEntries,
+                                                classSections = pdfTargetClassSections,
+                                                titlePrefix = if (isPrincipalOrAdmin) "All_School_Classes" else "All_Assigned_Classes",
+                                                teacherMasterEntries = teacherMaster,
+                                                teacherMasterTitle = userDisplayName.takeIf { effectiveRole == StaffRole.TEACHER }
+                                            )
+                                        }
+                                        isExportingPdf = false
+                                        res.onSuccess { artifact ->
+                                            val label = if (isPrincipalOrAdmin) {
+                                                "सभी कक्षाएँ समय-सारिणी (${pdfTargetClassSections.size} कक्षाएँ)"
+                                            } else {
+                                                "सभी आवंटित कक्षाएँ समय-सारिणी (${pdfTargetClassSections.size} कक्षाएँ)"
+                                            }
+                                            previewPdfArtifact = artifact to label
+                                        }.onFailure { err ->
+                                            onShowMessage?.invoke("सभी कक्षाओं का PDF नहीं बन सका: ${err.localizedMessage}")
+                                        }
+                                    }
+                                },
+                                enabled = !isExportingPdf && timetableEntries.isNotEmpty(),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("tt_all_assigned_classes_pdf_btn")
+                            ) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = if (isPrincipalOrAdmin) {
+                                        "सभी कक्षाओं का PDF देखें / डाउनलोड (${pdfTargetClassSections.size} कक्षाएँ)"
+                                    } else {
+                                        "मेरी सभी आवंटित कक्षाओं का PDF देखें / डाउनलोड (${pdfTargetClassSections.size} कक्षाएँ)"
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // 2. Sunday Holiday Banner (if today is Sunday)
@@ -352,6 +688,36 @@ fun TimetableScreen(
             // 5. Perspective-Specific Contextual Filter Controls
             when (perspective) {
                 TimetableViewPerspective.MY_SCHEDULE -> {
+                    if (effectiveRole == StaffRole.TEACHER && allAssignedClassSections.isNotEmpty()) {
+                        item {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "मेरी सभी आवंटित कक्षाएँ (All Assigned Classes — ${allAssignedClassSections.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    item {
+                                        FilterChip(
+                                            selected = teacherAssignedClassFilter == null,
+                                            onClick = { teacherAssignedClassFilter = null },
+                                            label = { Text("मेरा पूरा शेड्यूल (सभी ${allAssignedClassSections.size} कक्षाएँ)") },
+                                            modifier = Modifier.testTag("tt_my_assigned_all")
+                                        )
+                                    }
+                                    items(allAssignedClassSections, key = { it.displayKey }) { clsKey ->
+                                        FilterChip(
+                                            selected = teacherAssignedClassFilter == clsKey,
+                                            onClick = { teacherAssignedClassFilter = clsKey },
+                                            label = { Text("कक्षा ${clsKey.displayKey}") },
+                                            modifier = Modifier.testTag("tt_my_assigned_${clsKey.displayKey}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (effectiveRole == StaffRole.TEACHER && assignedSubjectsForTeacher.isNotEmpty()) {
                         item {
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -476,6 +842,84 @@ fun TimetableScreen(
                 }
             }
 
+            // 6b. Teacher's Today Arrangement Duties (when viewing My Schedule on selectedDateIso's weekday)
+            if (perspective == TimetableViewPerspective.MY_SCHEDULE && myTodayArrangementDuties.isNotEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = SaffronContainer),
+                        border = BorderStroke(1.dp, SaffronGold),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("my_today_arrangement_duties_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SwapHoriz,
+                                    contentDescription = null,
+                                    tint = OnSaffronContainer,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "आज के अरेंजमेंट पीरियड ($selectedDateIso • ${myTodayArrangementDuties.size})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = OnSaffronContainer
+                                )
+                            }
+                            myTodayArrangementDuties.forEach { duty ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "P${duty.periodNumber} • ${duty.subjectName} • कक्षा ${duty.classSectionKey}",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = "${duty.arrangedForTeacherName} के स्थान पर (${duty.startTime}–${duty.endTime})",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = OnSaffronContainer,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = SaffronGold
+                                        ) {
+                                            Text(
+                                                text = "अरेंजमेंट",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // 7. Daily Period Timeline Cards
             if (snapshot.scheduledCount == 0 && !includeEmptySlots) {
                 item {
@@ -508,10 +952,12 @@ fun TimetableScreen(
                             RecessBreakStrip()
                         }
                     }
+                    val periodArrangement = activeClassArrangementsByPeriod[slot.periodNumber]
                     item(key = "slot_${selectedDay.name}_${slot.periodNumber}_${slot.entry?.id ?: index}") {
                         DailyPeriodTimelineCard(
                             slot = slot,
-                            showClassBadge = showClassBadge || effectiveRole == StaffRole.TEACHER
+                            showClassBadge = showClassBadge || effectiveRole == StaffRole.TEACHER,
+                            arrangementOverlay = periodArrangement
                         )
                     }
                 }
@@ -585,6 +1031,17 @@ fun TimetableScreen(
         }
     } else {
         contentBody(PaddingValues(0.dp))
+    }
+
+    val activePreview = previewPdfArtifact
+    if (activePreview != null) {
+        TimetablePdfPreviewDialog(
+            artifact = activePreview.first,
+            title = activePreview.second,
+            onDownloadPdf = onDownloadPdf,
+            onShowMessage = onShowMessage,
+            onDismiss = { previewPdfArtifact = null }
+        )
     }
 }
 
@@ -895,7 +1352,8 @@ private fun RecessBreakStrip() {
 @Composable
 private fun DailyPeriodTimelineCard(
     slot: ResolvedTimetableSlot,
-    showClassBadge: Boolean
+    showClassBadge: Boolean,
+    arrangementOverlay: EffectivePeriodSlot? = null
 ) {
     val entry = slot.entry
     val isLive = slot.liveStatus == PeriodLiveStatus.ONGOING
@@ -1064,6 +1522,21 @@ private fun DailyPeriodTimelineCard(
                                 text = "कक्ष / Room: ${entry.roomNo}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (arrangementOverlay != null) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = SaffronContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "अरेंजमेंट: ${arrangementOverlay.teacherName} (${arrangementOverlay.arrangedForTeacherName} के स्थान पर)",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = OnSaffronContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }

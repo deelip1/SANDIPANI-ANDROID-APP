@@ -4,6 +4,8 @@ import android.content.Context
 import com.example.R
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
+import com.example.data.model.AccountStatus
+import com.example.data.model.BOOTSTRAP_PRINCIPAL_EMAIL
 import com.example.data.model.StaffCategory
 import com.example.data.model.StaffEmploymentType
 import com.example.data.model.StaffRecord
@@ -314,6 +316,127 @@ class StaffManagementRepository(
     }
 
     /**
+     * Propagates an Admin/Principal role edit on a [StaffRecord] immediately across
+     * `school_settings` (`roleByEmail` & `roleByUid`), `staff_profiles/{uid}`, `/users/{uid}`,
+     * `teacher_registrations/{uid}`, and `registered_users` so the user's live session reflects
+     * the new role & access immediately without restart or re-login.
+     */
+    private suspend fun syncSingleStaffRoleAcrossWorkspace(
+        ownerId: String,
+        record: StaffRecord,
+        actorUid: String
+    ) {
+        val email = record.email.trim().lowercase(Locale.ROOT)
+        if (email.isBlank() || !email.contains("@")) return
+        if (email.equals(BOOTSTRAP_PRINCIPAL_EMAIL, ignoreCase = true)) return
+
+        val newRole = record.staffRoleEnum
+        val isServiceActive = record.statusEnum == StaffServiceStatus.ACTIVE ||
+            record.statusEnum == StaffServiceStatus.ON_LEAVE
+        val newAccountStatus = if (isServiceActive) AccountStatus.APPROVED.name else AccountStatus.INACTIVE.name
+
+        runCatching {
+            val matchedProfiles = db.collection("staff_profiles")
+                .whereEqualTo("ownerId", ownerId)
+                .whereEqualTo("email", email)
+                .get().await()
+
+            val targetUids = matchedProfiles.documents.map { it.id }.filter { it.isNotBlank() && it != ownerId }
+
+            // 1. Update school_settings roleByEmail & roleByUid immediately
+            val settingsRef = db.collection("school_settings").document(ownerId)
+            val settingsSnap = settingsRef.get().await()
+            if (settingsSnap.exists()) {
+                @Suppress("UNCHECKED_CAST")
+                val roleByEmail = (settingsSnap.get("roleByEmail") as? Map<String, String>).orEmpty().toMutableMap()
+                @Suppress("UNCHECKED_CAST")
+                val roleByUid = (settingsSnap.get("roleByUid") as? Map<String, String>).orEmpty().toMutableMap()
+                @Suppress("UNCHECKED_CAST")
+                val authorizedEmails = (settingsSnap.get("authorizedEmails") as? List<String>).orEmpty()
+                    .map { it.trim().lowercase(Locale.ROOT) }.toMutableSet()
+
+                if (isServiceActive) {
+                    roleByEmail[email] = newRole.name
+                    authorizedEmails.add(email)
+                    targetUids.forEach { uid -> roleByUid[uid] = newRole.name }
+                } else {
+                    roleByEmail.remove(email)
+                    authorizedEmails.remove(email)
+                    targetUids.forEach { uid -> roleByUid.remove(uid) }
+                }
+                settingsRef.update(
+                    mapOf(
+                        "roleByEmail" to roleByEmail,
+                        "roleByUid" to roleByUid,
+                        "authorizedEmails" to authorizedEmails.toList().take(300),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            // 2. Update matched staff_profiles/{uid}, /users/{uid}, and teacher_registrations/{uid}
+            targetUids.forEach { targetUid ->
+                runCatching {
+                    db.collection("staff_profiles").document(targetUid).update(
+                        mapOf(
+                            "role" to newRole.name,
+                            "designation" to record.designation.trim().ifBlank { newRole.hindiLabel }.take(80),
+                            "accountStatus" to newAccountStatus,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+                runCatching {
+                    val userRef = db.collection(com.example.auth.FirebaseAuthRoleService.COLLECTION_USERS).document(targetUid)
+                    val userSnap = userRef.get().await()
+                    if (userSnap.exists()) {
+                        val isCt = userSnap.getBoolean("isClassTeacher") == true
+                        val canMarkClass = isServiceActive && (newRole.isAdminOrPrincipal || (newRole == StaffRole.TEACHER && isCt))
+                        userRef.update(
+                            mapOf(
+                                "role" to newRole.name,
+                                "accountStatus" to newAccountStatus,
+                                "canMarkClassAttendance" to canMarkClass,
+                                "canMarkBusAttendance" to (isServiceActive && (newRole.isAdminOrPrincipal || newRole.isTransportCrew)),
+                                "updatedByUid" to actorUid,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+                runCatching {
+                    val regRef = db.collection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS).document(targetUid)
+                    if (regRef.get().await().exists()) {
+                        regRef.update(
+                            mapOf(
+                                "role" to newRole.name,
+                                "accountStatus" to newAccountStatus,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+
+            // 3. Update matching registered_users by email
+            val regUsers = db.collection("registered_users")
+                .whereEqualTo("ownerId", ownerId)
+                .whereEqualTo("email", email)
+                .get().await()
+            regUsers.documents.forEach { doc ->
+                doc.reference.update(
+                    mapOf(
+                        "role" to newRole.name,
+                        "designation" to record.designation.trim().ifBlank { newRole.hindiLabel }.take(80),
+                        "active" to isServiceActive,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+    }
+
+    /**
      * Scans `/staff_records` for [ownerId] in Firestore and deletes any duplicate documents
      * (keeping the single richest canonical entry per unique Employee Code / Email).
      * Requires Principal/Admin permission per `firestore.rules`.
@@ -601,6 +724,7 @@ class StaffManagementRepository(
             "aadhaarLast4" to cleanAadhaar4,
             "samagraId" to record.samagraId.trim().take(20),
             "remarks" to record.remarks.trim().take(400),
+            "photoBase64" to record.photoBase64.trim().take(340000),
             "updatedByUid" to uid,
             "updatedByName" to actorName.trim().ifBlank { "Principal" }.take(120),
             "updatedAt" to FieldValue.serverTimestamp()

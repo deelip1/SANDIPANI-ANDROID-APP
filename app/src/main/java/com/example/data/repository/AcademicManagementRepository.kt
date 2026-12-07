@@ -2,11 +2,17 @@ package com.example.data.repository
 
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
+import com.example.data.model.AppNotificationType
 import com.example.data.model.AttendanceDelegation
+import com.example.data.model.ClassSectionSubjectBatchItem
 import com.example.data.model.ClassTeacherAssignment
+import com.example.data.model.NotificationExpiryPreset
 import com.example.data.model.SchoolDayOfWeek
+import com.example.data.model.TeacherArrangement
 import com.example.data.model.TeacherSubjectMapping
+import com.example.data.model.TimetableConfig
 import com.example.data.model.TimetableEntry
+import com.example.util.GeneratedTimetableSlot
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -244,17 +250,38 @@ class AcademicManagementRepository(
         val normKey = "${className.trim().uppercase()}_${section.trim().ifBlank { "A" }.uppercase()}"
         val cleanEmail = teacherEmail.trim().lowercase()
 
-        // 1. Ensure teacher is authorized in school_settings/{ownerId} (fixes PERMISSION_DENIED for imported/new teachers)
+        // 1. Ensure teacher is authorized with TEACHER role in school_settings/{ownerId}
         runCatching {
             val settingsRef = db.collection("school_settings").document(ownerId)
             val snap = settingsRef.get().await()
             if (snap.exists()) {
+                val adminRoles = setOf("SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL")
                 val updates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
                 if (teacherAuthUid.isNotBlank()) {
                     updates["authorizedUids"] = FieldValue.arrayUnion(teacherAuthUid)
+                    @Suppress("UNCHECKED_CAST")
+                    val roleByUid = ((snap.get("roleByUid") as? Map<String, Any?>) ?: emptyMap())
+                        .mapNotNull { (k, v) -> (v as? String)?.let { k to it } }
+                        .toMap()
+                        .toMutableMap()
+                    val existingUidRole = roleByUid[teacherAuthUid]
+                    if (existingUidRole == null || existingUidRole !in adminRoles) {
+                        roleByUid[teacherAuthUid] = com.example.data.model.StaffRole.TEACHER.name
+                        updates["roleByUid"] = roleByUid
+                    }
                 }
                 if (cleanEmail.contains("@")) {
                     updates["authorizedEmails"] = FieldValue.arrayUnion(cleanEmail)
+                    @Suppress("UNCHECKED_CAST")
+                    val roleByEmail = ((snap.get("roleByEmail") as? Map<String, Any?>) ?: emptyMap())
+                        .mapNotNull { (k, v) -> (v as? String)?.let { k to it } }
+                        .toMap()
+                        .toMutableMap()
+                    val existingEmailRole = roleByEmail[cleanEmail]
+                    if (existingEmailRole == null || existingEmailRole !in adminRoles) {
+                        roleByEmail[cleanEmail] = com.example.data.model.StaffRole.TEACHER.name
+                        updates["roleByEmail"] = roleByEmail
+                    }
                 }
                 settingsRef.update(updates).await()
             }
@@ -262,19 +289,27 @@ class AcademicManagementRepository(
 
         if (teacherAuthUid.isBlank()) return
 
-        // 2. Sync /users/{teacherAuthUid} without removing existing assignedClassSections
+        // 2. Sync /users/{teacherAuthUid} matching isValidUserAuthRole schema without removing existing assignments
         runCatching {
             val userRef = db.collection("users").document(teacherAuthUid)
             val userSnap = userRef.get().await()
             if (userSnap.exists()) {
                 @Suppress("UNCHECKED_CAST")
+                val existingClasses = (userSnap.get("assignedClasses") as? List<String>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
+                val existingSectionsOnly = (userSnap.get("assignedSections") as? List<String>).orEmpty()
+                @Suppress("UNCHECKED_CAST")
                 val existingSections = (userSnap.get("assignedClassSections") as? List<String>).orEmpty()
+                val mergedClasses = (existingClasses + className).distinct().take(30)
+                val mergedSectionsOnly = (existingSectionsOnly + section).distinct().take(20)
                 val mergedSections = (existingSections + normKey).distinct().take(60)
                 userRef.update(
                     mapOf(
                         "isClassTeacher" to true,
                         "classTeacherClass" to className,
                         "classTeacherSection" to section,
+                        "assignedClasses" to mergedClasses,
+                        "assignedSections" to mergedSectionsOnly,
                         "assignedClassSections" to mergedSections,
                         "canMarkClassAttendance" to true,
                         "updatedByUid" to actorUid,
@@ -287,16 +322,19 @@ class AcademicManagementRepository(
                         "uid" to teacherAuthUid,
                         "ownerId" to ownerId,
                         "email" to cleanEmail,
-                        "displayName" to teacherName,
+                        "displayName" to teacherName.ifBlank { "Teacher" }.take(120),
                         "role" to com.example.data.model.StaffRole.TEACHER.name,
                         "accountStatus" to com.example.data.model.AccountStatus.APPROVED.name,
                         "isClassTeacher" to true,
                         "classTeacherClass" to className,
                         "classTeacherSection" to section,
+                        "assignedClasses" to listOf(className),
+                        "assignedSections" to listOf(section),
                         "assignedClassSections" to listOf(normKey),
+                        "assignedBusRouteIds" to emptyList<String>(),
+                        "assignedBusRouteNos" to emptyList<String>(),
                         "canMarkClassAttendance" to true,
                         "canMarkBusAttendance" to false,
-                        "assignedBusRoutes" to emptyList<String>(),
                         "updatedByUid" to actorUid,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -619,7 +657,14 @@ class AcademicManagementRepository(
         subjectName: String,
         className: String,
         section: String,
-        periodsPerWeek: Int
+        periodsPerWeek: Int,
+        maxPeriodsPerDay: Int = 2,
+        preferredDays: List<String> = emptyList(),
+        preferredPeriods: List<Int> = emptyList(),
+        constraintsNote: String = "",
+        academicSession: String = "2026-27",
+        assignmentStatus: String = "ACTIVE",
+        existingMappingId: String = ""
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -630,14 +675,21 @@ class AcademicManagementRepository(
         val cleanTeacherName = teacherName.trim().take(120)
         val cleanSubject = subjectName.trim().take(80)
         val cleanClass = className.trim().take(20)
-        val cleanSection = section.trim().ifBlank { "A" }.take(10)
-        val docId = sanitizeId("${ownerId}_${cleanTeacherId}_${cleanClass}_${cleanSection}_${cleanSubject.lowercase().hashCode().toUInt()}")
+        val cleanSection = section.trim().ifBlank { "A" }.uppercase().take(10)
+        val docId = existingMappingId.trim().takeIf { it.isNotBlank() }
+            ?: sanitizeId("${ownerId}_${cleanTeacherId}_${cleanClass}_${cleanSection}_${cleanSubject.lowercase().hashCode().toUInt()}")
         val docPath = "teacher_subject_mappings/$docId"
         return try {
             require(cleanTeacherId.length >= 2 && cleanTeacherName.isNotBlank()) { "शिक्षक चुनें।" }
             require(cleanSubject.isNotBlank()) { "विषय का नाम दर्ज करें।" }
             require(cleanClass.isNotBlank()) { "कक्षा चुनें।" }
             val safePeriods = periodsPerWeek.coerceIn(1, 42)
+            val safeMaxDay = maxPeriodsPerDay.coerceIn(1, 8)
+            val safePrefDays = preferredDays.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct().take(7)
+            val safePrefPeriods = preferredPeriods.filter { it in 1..12 }.distinct().take(12)
+            val safeStatus = if (assignmentStatus in setOf("ACTIVE", "COMPLETE", "INCOMPLETE", "CONFLICT", "ARCHIVED")) {
+                assignmentStatus
+            } else "ACTIVE"
 
             val docRef = db.collection("teacher_subject_mappings").document(docId)
             val existing = docRef.get().await()
@@ -654,8 +706,14 @@ class AcademicManagementRepository(
                 "className" to cleanClass,
                 "section" to cleanSection,
                 "periodsPerWeek" to safePeriods,
+                "maxPeriodsPerDay" to safeMaxDay,
+                "preferredDays" to safePrefDays,
+                "preferredPeriods" to safePrefPeriods,
+                "constraintsNote" to constraintsNote.trim().take(200),
+                "academicSession" to academicSession.trim().ifBlank { "2026-27" }.take(30),
+                "assignmentStatus" to safeStatus,
                 "active" to true,
-                "createdByUid" to uid,
+                "createdByUid" to (existing.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
                 "createdAt" to (existing.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -886,7 +944,10 @@ class AcademicManagementRepository(
         teacherUserId: String,
         teacherAuthUid: String,
         teacherName: String,
-        roomNo: String
+        roomNo: String,
+        assignmentId: String = "",
+        syncStatus: String = "VALID",
+        syncNote: String = ""
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -894,11 +955,12 @@ class AcademicManagementRepository(
             return Result.failure(e)
         }
         val cleanClass = className.trim().take(20)
-        val cleanSection = section.trim().ifBlank { "A" }.take(10)
-        val safePeriod = periodNumber.coerceIn(1, 10)
+        val cleanSection = section.trim().ifBlank { "A" }.uppercase().take(10)
+        val safePeriod = periodNumber.coerceIn(1, 12)
         val cleanSubject = subjectName.trim().take(80)
         val cleanTeacherId = teacherUserId.trim().take(64)
         val cleanTeacherName = teacherName.trim().take(120)
+        val safeSyncStatus = if (syncStatus in setOf("VALID", "REVIEW_REQUIRED", "CONFLICT")) syncStatus else "VALID"
         val docId = sanitizeId("${ownerId}_${cleanClass}_${cleanSection}_${dayOfWeek.name}_P$safePeriod")
         val docPath = "timetable_entries/$docId"
         return try {
@@ -924,7 +986,10 @@ class AcademicManagementRepository(
                 "teacherAuthUid" to teacherAuthUid.trim().take(128),
                 "teacherName" to cleanTeacherName,
                 "roomNo" to roomNo.trim().take(30),
-                "createdByUid" to uid,
+                "assignmentId" to assignmentId.trim().take(160),
+                "syncStatus" to safeSyncStatus,
+                "syncNote" to syncNote.trim().take(240),
+                "createdByUid" to (existing.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
                 "createdAt" to (existing.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -951,6 +1016,628 @@ class AcademicManagementRepository(
             handleFirestoreError(e, OperationType.DELETE, docPath)
             Result.failure(e)
         }
+    }
+
+    fun observeTeacherArrangements(userId: String, ownerId: String): Flow<List<TeacherArrangement>> =
+        observeWorkspaceCollection<TeacherArrangement>(COLLECTION_DAILY_ARRANGEMENTS, userId, ownerId)
+            .map { list ->
+                list.sortedWith(
+                    compareByDescending<TeacherArrangement> { it.dateIso }
+                        .thenBy { it.periodNumber }
+                        .thenBy { it.className.toIntOrNull() ?: 99 }
+                )
+            }
+
+    suspend fun saveTimetableBatchEntries(
+        ownerId: String,
+        authorizedUids: List<String>,
+        slots: List<GeneratedTimetableSlot>
+    ): Result<Int> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        if (slots.isEmpty()) return Result.success(0)
+        return try {
+            var written = 0
+            val chunks = slots.chunked(400)
+            for (chunk in chunks) {
+                val batch = db.batch()
+                for (slot in chunk) {
+                    val cleanClass = slot.className.trim().take(20)
+                    val cleanSection = slot.section.trim().ifBlank { "A" }.uppercase().take(10)
+                    val safePeriod = slot.periodNumber.coerceIn(1, 12)
+                    val docId = sanitizeId("${ownerId}_${cleanClass}_${cleanSection}_${slot.dayOfWeek.name}_P$safePeriod")
+                    val docRef = db.collection("timetable_entries").document(docId)
+                    val safeAuthUids = safeAuthorizedList(authorizedUids + slot.teacherAuthUid, ownerId, uid)
+                    val payload = hashMapOf<String, Any>(
+                        "ownerId" to ownerId,
+                        "authorizedUids" to safeAuthUids,
+                        "className" to cleanClass,
+                        "section" to cleanSection,
+                        "dayOfWeek" to slot.dayOfWeek.name,
+                        "periodNumber" to safePeriod,
+                        "startTime" to slot.startTime.trim().take(20),
+                        "endTime" to slot.endTime.trim().take(20),
+                        "subjectName" to slot.subjectName.trim().take(80),
+                        "teacherUserId" to slot.teacherUserId.trim().take(64),
+                        "teacherAuthUid" to slot.teacherAuthUid.trim().take(128),
+                        "teacherName" to slot.teacherName.trim().take(120),
+                        "roomNo" to slot.roomNo.trim().take(30),
+                        "assignmentId" to slot.assignmentId.trim().take(160),
+                        "syncStatus" to "VALID",
+                        "syncNote" to "",
+                        "createdByUid" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    batch.set(docRef, payload)
+                    written++
+                }
+                batch.commit().await()
+            }
+            Result.success(written)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "timetable_entries/batch")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveTeacherArrangement(
+        ownerId: String,
+        authorizedUids: List<String>,
+        dateIso: String,
+        dayOfWeek: SchoolDayOfWeek,
+        periodNumber: Int,
+        startTime: String,
+        endTime: String,
+        className: String,
+        section: String,
+        subjectName: String,
+        absentTeacherUserId: String,
+        absentTeacherAuthUid: String,
+        absentTeacherName: String,
+        substituteTeacherUserId: String,
+        substituteTeacherAuthUid: String,
+        substituteTeacherName: String,
+        substituteTeacherEmail: String,
+        reason: String
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanDate = dateIso.trim().take(12)
+        val cleanClass = className.trim().take(20)
+        val cleanSection = section.trim().ifBlank { "A" }.take(10)
+        val safePeriod = periodNumber.coerceIn(1, 10)
+        val docId = sanitizeId("${ownerId}_${cleanDate}_${cleanClass}_${cleanSection}_P$safePeriod")
+        val docPath = "$COLLECTION_DAILY_ARRANGEMENTS/$docId"
+        return try {
+            require(cleanDate.length >= 8) { "अमान्य दिनांक।" }
+            require(cleanClass.isNotBlank()) { "कक्षा चुनें।" }
+            require(substituteTeacherName.isNotBlank()) { "वैकल्पिक (फ्री) शिक्षक चुनें।" }
+
+            val docRef = db.collection(COLLECTION_DAILY_ARRANGEMENTS).document(docId)
+            val safeAuthUids = safeAuthorizedList(
+                authorizedUids + absentTeacherAuthUid + substituteTeacherAuthUid,
+                ownerId,
+                uid
+            )
+            val payload = hashMapOf<String, Any>(
+                "ownerId" to ownerId.take(128),
+                "authorizedUids" to safeAuthUids,
+                "dateIso" to cleanDate,
+                "dayOfWeek" to dayOfWeek.name,
+                "periodNumber" to safePeriod,
+                "startTime" to startTime.trim().take(20),
+                "endTime" to endTime.trim().take(20),
+                "className" to cleanClass,
+                "section" to cleanSection,
+                "subjectName" to subjectName.trim().take(80),
+                "absentTeacherUserId" to absentTeacherUserId.trim().take(64),
+                "absentTeacherAuthUid" to absentTeacherAuthUid.trim().take(128),
+                "absentTeacherName" to absentTeacherName.trim().take(120),
+                "substituteTeacherUserId" to substituteTeacherUserId.trim().take(64),
+                "substituteTeacherAuthUid" to substituteTeacherAuthUid.trim().take(128),
+                "substituteTeacherName" to substituteTeacherName.trim().take(120),
+                "substituteTeacherEmail" to substituteTeacherEmail.trim().lowercase().take(120),
+                "reason" to reason.trim().take(200),
+                "active" to true,
+                "createdByUid" to uid,
+                "createdByName" to currentUserName(),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTeacherArrangement(arrangementId: String): Result<Unit> {
+        val docPath = "$COLLECTION_DAILY_ARRANGEMENTS/$arrangementId"
+        return try {
+            requireUserId()
+            require(arrangementId.isNotBlank()) { "अमान्य अरेंजमेंट आईडी।" }
+            db.collection(COLLECTION_DAILY_ARRANGEMENTS).document(arrangementId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun dispatchAcademicChangeNotification(
+        ownerId: String,
+        targetAudience: String,
+        targetUid: String,
+        type: AppNotificationType,
+        title: String,
+        message: String,
+        targetName: String = "",
+        targetEmail: String = "",
+        expiryPreset: NotificationExpiryPreset = NotificationExpiryPreset.INFINITE,
+        customExpiresAtMillis: Long? = null
+    ) {
+        val uid = auth.currentUser?.uid?.trim().orEmpty()
+        if (uid.isBlank() || ownerId.isBlank()) return
+        val now = System.currentTimeMillis()
+        val computedExpiry = customExpiresAtMillis ?: expiryPreset.computeExpiresAtMillis(now)
+        val isInf = computedExpiry <= 0L
+        val expLabel = if (isInf) {
+            "स्थायी (Infinite)"
+        } else {
+            expiryPreset.hindiLabel
+        }
+        val payload = hashMapOf<String, Any>(
+            "ownerId" to ownerId.trim().take(128),
+            "targetAudience" to targetAudience.trim().take(40),
+            "targetUid" to targetUid.trim().take(128),
+            "type" to type.name,
+            "title" to title.trim().take(140),
+            "message" to message.trim().take(500),
+            "applicantUid" to targetUid.trim().take(128),
+            "applicantName" to targetName.trim().take(120),
+            "applicantEmail" to targetEmail.trim().lowercase().take(140),
+            "applicantMobile" to "",
+            "applicantDesignation" to "",
+            "applicantSubject" to "",
+            "registrationStatus" to "APPROVED",
+            "actorUid" to uid,
+            "actorName" to currentUserName(),
+            "readByUids" to emptyList<String>(),
+            "isRead" to false,
+            "isInfinite" to isInf,
+            "expiresAtMillis" to computedExpiry,
+            "expiryLabel" to expLabel.take(60),
+            "createdAtMillis" to now,
+            "createdAt" to FieldValue.serverTimestamp(),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        runCatching {
+            db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS).add(payload).await()
+        }
+    }
+
+    // --- TIMETABLE CONFIGURATION (/timetable_configs/{ownerId}) ---
+
+    fun observeTimetableConfig(ownerId: String): Flow<TimetableConfig> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(TimetableConfig())
+        val docPath = "$COLLECTION_TIMETABLE_CONFIGS/$cleanOwner"
+        return db.collection(COLLECTION_TIMETABLE_CONFIGS)
+            .document(cleanOwner)
+            .snapshots()
+            .map { snap ->
+                snap.toObject(TimetableConfig::class.java) ?: TimetableConfig(ownerId = cleanOwner)
+            }
+            .catch { err ->
+                logStreamErrorIfActive(err, OperationType.GET, docPath, auth.currentUser?.uid.orEmpty())
+                emit(TimetableConfig(ownerId = cleanOwner))
+            }
+    }
+
+    suspend fun saveTimetableConfig(
+        ownerId: String,
+        config: TimetableConfig
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanOwner = ownerId.trim().take(128)
+        val docPath = "$COLLECTION_TIMETABLE_CONFIGS/$cleanOwner"
+        return try {
+            require(cleanOwner.isNotBlank()) { "विद्यालय स्वामी आईडी आवश्यक है।" }
+            val docRef = db.collection(COLLECTION_TIMETABLE_CONFIGS).document(cleanOwner)
+            val existing = runCatching { docRef.get().await() }.getOrNull()
+            val safeDays = config.workingDays.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
+                .ifEmpty { listOf(SchoolDayOfWeek.MONDAY.name) }
+                .take(7)
+            val safeLimits = config.subjectWeeklyLimits
+                .filterKeys { it.trim().isNotBlank() }
+                .mapValues { (_, v) -> v.coerceIn(1, 30) }
+            val payload = hashMapOf<String, Any>(
+                "ownerId" to cleanOwner,
+                "academicSession" to config.academicSession.trim().ifBlank { "2026-27" }.take(30),
+                "workingDays" to safeDays,
+                "schoolStartTime" to config.schoolStartTime.trim().ifBlank { "10:30" }.take(16),
+                "schoolEndTime" to config.schoolEndTime.trim().ifBlank { "16:30" }.take(16),
+                "periodsPerDay" to config.periodsPerDay.coerceIn(1, 12),
+                "periodDurationMinutes" to config.periodDurationMinutes.coerceIn(15, 120),
+                "assemblyMinutes" to config.assemblyMinutes.coerceIn(0, 60),
+                "shortBreakAfterPeriod" to config.shortBreakAfterPeriod.coerceIn(0, 12),
+                "shortBreakMinutes" to config.shortBreakMinutes.coerceIn(0, 60),
+                "lunchBreakAfterPeriod" to config.lunchBreakAfterPeriod.coerceIn(0, 12),
+                "lunchBreakMinutes" to config.lunchBreakMinutes.coerceIn(0, 90),
+                "subjectWeeklyLimits" to safeLimits,
+                "maxTeacherPeriodsPerWeek" to config.maxTeacherPeriodsPerWeek.coerceIn(1, 60),
+                "maxTeacherPeriodsPerDay" to config.maxTeacherPeriodsPerDay.coerceIn(1, 12),
+                "allowTeamTeaching" to config.allowTeamTeaching,
+                "published" to config.published,
+                "updatedByUid" to uid,
+                "updatedByName" to currentUserName().take(120),
+                "createdAt" to (existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Append-only, duplicate-safe batch save for the Multi-Subject Teacher Assignment Wizard.
+     * Supports different subjects per class-section without overwriting any prior assignments.
+     */
+    suspend fun saveMultiSubjectBatchItems(
+        ownerId: String,
+        authorizedUids: List<String>,
+        teacherUserId: String,
+        teacherAuthUid: String,
+        teacherName: String,
+        teacherEmail: String,
+        items: List<ClassSectionSubjectBatchItem>
+    ): Result<Int> {
+        if (items.isEmpty()) return Result.success(0)
+        var saved = 0
+        for (item in items.distinctBy {
+            "${it.className.trim().uppercase()}|${it.section.trim().uppercase()}|${it.subjectName.trim().lowercase()}"
+        }) {
+            val res = saveTeacherSubjectMapping(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                teacherUserId = teacherUserId,
+                teacherAuthUid = teacherAuthUid,
+                teacherName = teacherName,
+                teacherEmail = teacherEmail,
+                subjectName = item.subjectName,
+                className = item.className,
+                section = item.section,
+                periodsPerWeek = item.periodsPerWeek,
+                maxPeriodsPerDay = item.maxPeriodsPerDay,
+                preferredDays = item.preferredDays,
+                preferredPeriods = item.preferredPeriods,
+                constraintsNote = item.constraintsNote,
+                existingMappingId = item.existingMappingId
+            )
+            if (res.isFailure) {
+                return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Subject mapping save failed"))
+            }
+            saved++
+        }
+        return Result.success(saved)
+    }
+
+    /**
+     * Transactional teacher subject-allocation reconciliation:
+     * - Updates existing mappings IN-PLACE (preserving doc IDs & `createdAt`, zero duplicates)
+     * - Creates newly added mappings
+     * - Removes unselected mappings
+     * - Flags affected `timetable_entries` with `syncStatus = "REVIEW_REQUIRED"` + `syncNote`
+     *   (NEVER silently deleting existing timetable slots!)
+     * - Leaves `class_teacher_assignments` strictly untouched
+     * - Records an immutable `audit_logs` entry
+     */
+    suspend fun reconcileTeacherAllocations(
+        ownerId: String,
+        authorizedUids: List<String>,
+        actorRole: com.example.data.model.StaffRole,
+        teacherUserId: String,
+        teacherAuthUid: String,
+        teacherName: String,
+        teacherEmail: String,
+        staffRecordId: String,
+        plan: com.example.util.AllocationReconcilePlan,
+        academicSession: String = "2026-27"
+    ): Result<Triple<Int, Int, Int>> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanTeacherId = teacherUserId.trim().take(64)
+        val cleanTeacherName = teacherName.trim().take(120)
+        val cleanEmail = teacherEmail.trim().lowercase().take(150)
+        val cleanAuthUid = teacherAuthUid.trim().take(128)
+        return try {
+            require(ownerId.isNotBlank()) { "विद्यालय डेटाबेस तैयार नहीं है।" }
+            require(cleanTeacherId.length >= 2 && cleanTeacherName.isNotBlank()) { "मान्य शिक्षक चुनें।" }
+
+            // 1. Update existing mappings in-place (preserving doc ID & createdAt)
+            for ((existing, desired) in plan.toUpdate) {
+                val res = saveTeacherSubjectMapping(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    teacherUserId = cleanTeacherId,
+                    teacherAuthUid = cleanAuthUid,
+                    teacherName = cleanTeacherName,
+                    teacherEmail = cleanEmail,
+                    subjectName = desired.subjectName,
+                    className = desired.className,
+                    section = desired.section,
+                    periodsPerWeek = desired.periodsPerWeek,
+                    maxPeriodsPerDay = desired.maxPeriodsPerDay,
+                    preferredDays = desired.preferredDays,
+                    preferredPeriods = desired.preferredPeriods,
+                    constraintsNote = desired.constraintsNote,
+                    academicSession = academicSession,
+                    existingMappingId = existing.id
+                )
+                if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Allocation update failed"))
+            }
+
+            // 2. Create newly added mappings
+            for (desired in plan.toCreate) {
+                val res = saveTeacherSubjectMapping(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    teacherUserId = cleanTeacherId,
+                    teacherAuthUid = cleanAuthUid,
+                    teacherName = cleanTeacherName,
+                    teacherEmail = cleanEmail,
+                    subjectName = desired.subjectName,
+                    className = desired.className,
+                    section = desired.section,
+                    periodsPerWeek = desired.periodsPerWeek,
+                    maxPeriodsPerDay = desired.maxPeriodsPerDay,
+                    preferredDays = desired.preferredDays,
+                    preferredPeriods = desired.preferredPeriods,
+                    constraintsNote = desired.constraintsNote,
+                    academicSession = academicSession
+                )
+                if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Allocation create failed"))
+            }
+
+            // 3. Delete removed mappings (never touching class_teacher_assignments!)
+            for (removed in plan.toRemove) {
+                if (removed.id.isNotBlank()) {
+                    val res = deleteTeacherSubjectMapping(removed.id)
+                    if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Allocation delete failed"))
+                }
+            }
+
+            // 4. Flag affected timetable entries as REVIEW_REQUIRED (never deleting them!)
+            for (impact in plan.affectedTimetableEntries) {
+                val entry = impact.entry
+                if (entry.id.isNotBlank()) {
+                    runCatching {
+                        db.collection("timetable_entries").document(entry.id).update(
+                            mapOf(
+                                "syncStatus" to "REVIEW_REQUIRED",
+                                "syncNote" to impact.reason.take(240),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+
+            // 5. Sync subject list onto staff_records & staff_profiles (strictly preserving Class Teacher fields)
+            val finalSubjects = (plan.toCreate.map { it.subjectName } +
+                plan.toUpdate.map { it.second.subjectName } +
+                plan.unchanged.map { it.subjectName })
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(20)
+
+            val finalClasses = (plan.toCreate.map { it.className } +
+                plan.toUpdate.map { it.second.className } +
+                plan.unchanged.map { it.className })
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(20)
+
+            val finalSections = (plan.toCreate.map { it.section } +
+                plan.toUpdate.map { it.second.section } +
+                plan.unchanged.map { it.section })
+                .map { it.trim().uppercase() }
+                .filter { it.isNotBlank() }
+                .distinct()
+                .take(12)
+
+            if (staffRecordId.isNotBlank()) {
+                runCatching {
+                    val staffRef = db.collection(StaffManagementRepository.COLLECTION_STAFF_RECORDS).document(staffRecordId)
+                    if (staffRef.get().await().exists()) {
+                        staffRef.update(
+                            mapOf(
+                                "assignedSubjects" to finalSubjects,
+                                "updatedByUid" to uid,
+                                "updatedByName" to currentUserName().take(120),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+            if (cleanAuthUid.isNotBlank()) {
+                runCatching {
+                    val profRef = db.collection("staff_profiles").document(cleanAuthUid)
+                    val snap = profRef.get().await()
+                    if (snap.exists()) {
+                        val existingCtCls = snap.getString("classTeacherClass").orEmpty()
+                        val existingCtSec = snap.getString("classTeacherSection").orEmpty()
+                        val mergedClasses = (finalClasses + existingCtCls).filter { it.isNotBlank() }.distinct().take(20)
+                        val mergedSections = (finalSections + existingCtSec).filter { it.isNotBlank() }.distinct().take(12)
+                        profRef.update(
+                            mapOf(
+                                "assignedSubjects" to finalSubjects,
+                                "assignedClasses" to mergedClasses,
+                                "assignedSections" to mergedSections,
+                                "class_ids" to com.example.data.model.TeacherClassIdMapper.toClassIds(mergedClasses),
+                                "section_ids" to com.example.data.model.TeacherClassIdMapper.toSectionIds(mergedSections),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+
+            // 6. Append immutable audit log(s)
+            val summaryDetails = "Updated subject allocations for $cleanTeacherName ($cleanTeacherId): " +
+                "+${plan.toCreate.size} added, ${plan.toUpdate.size} updated, -${plan.toRemove.size} removed. " +
+                "Timetable slots flagged for review: ${plan.affectedTimetableEntries.size}."
+            writeAuditLog(
+                ownerId = ownerId,
+                actorUid = uid,
+                actorRole = actorRole,
+                action = com.example.data.model.AuditLogAction.TEACHER_ALLOCATION_UPDATED,
+                targetUid = cleanAuthUid.ifBlank { cleanTeacherId },
+                targetName = cleanTeacherName,
+                targetEmail = cleanEmail,
+                details = summaryDetails
+            )
+            if (plan.affectedTimetableEntries.isNotEmpty()) {
+                writeAuditLog(
+                    ownerId = ownerId,
+                    actorUid = uid,
+                    actorRole = actorRole,
+                    action = com.example.data.model.AuditLogAction.TIMETABLE_SYNC_FLAGGED,
+                    targetUid = cleanAuthUid.ifBlank { cleanTeacherId },
+                    targetName = cleanTeacherName,
+                    targetEmail = cleanEmail,
+                    details = "Flagged ${plan.affectedTimetableEntries.size} timetable slot(s) for review after allocation edit for $cleanTeacherName."
+                )
+            }
+
+            Result.success(Triple(plan.toCreate.size, plan.toUpdate.size, plan.affectedTimetableEntries.size))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "teacher_subject_mappings/reconcile")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun writeAuditLog(
+        ownerId: String,
+        actorUid: String,
+        actorRole: com.example.data.model.StaffRole,
+        action: com.example.data.model.AuditLogAction,
+        targetUid: String,
+        targetName: String,
+        targetEmail: String,
+        details: String
+    ) {
+        if (ownerId.isBlank() || actorUid.isBlank()) return
+        runCatching {
+            db.collection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS).document().set(
+                mapOf(
+                    "ownerId" to ownerId.take(128),
+                    "action" to action.name,
+                    "actorUid" to actorUid.take(128),
+                    "actorName" to currentUserName().take(120),
+                    "actorRole" to actorRole.name,
+                    "targetUid" to targetUid.take(128),
+                    "targetName" to targetName.take(120),
+                    "targetEmail" to targetEmail.trim().lowercase().take(150),
+                    "details" to details.take(600),
+                    "timestampMillis" to System.currentTimeMillis(),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
+    /**
+     * Replaces obsolete timetable slots (when preserveExisting=false, optionally scoped to a single
+     * class-section so other classes are NEVER deleted) and commits all conflict-free generated slots.
+     */
+    suspend fun replaceTimetableWithGeneratedSlots(
+        ownerId: String,
+        authorizedUids: List<String>,
+        slots: List<GeneratedTimetableSlot>,
+        existingEntries: List<TimetableEntry>,
+        preserveExisting: Boolean,
+        targetClassName: String? = null,
+        targetSection: String? = null
+    ): Result<Int> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        return try {
+            val scopedClass = targetClassName?.trim().orEmpty()
+            val scopedSection = targetSection?.trim()?.uppercase().orEmpty()
+            val newDocIds = slots.map { slot ->
+                val cleanClass = slot.className.trim().take(20)
+                val cleanSection = slot.section.trim().ifBlank { "A" }.uppercase().take(10)
+                val safePeriod = slot.periodNumber.coerceIn(1, 12)
+                sanitizeId("${ownerId}_${cleanClass}_${cleanSection}_${slot.dayOfWeek.name}_P$safePeriod")
+            }.toSet()
+
+            if (!preserveExisting) {
+                val obsolete = existingEntries.filter { entry ->
+                    val inScope = if (scopedClass.isBlank()) {
+                        true
+                    } else if (scopedSection.isNotBlank()) {
+                        entry.className.trim().equals(scopedClass, ignoreCase = true) &&
+                            entry.section.trim().ifBlank { "A" }.equals(scopedSection, ignoreCase = true)
+                    } else {
+                        entry.className.trim().equals(scopedClass, ignoreCase = true)
+                    }
+                    inScope && entry.id.isNotBlank() && entry.id !in newDocIds
+                }
+                for (chunk in obsolete.chunked(350)) {
+                    val delBatch = db.batch()
+                    chunk.forEach { entry ->
+                        delBatch.delete(db.collection("timetable_entries").document(entry.id))
+                    }
+                    delBatch.commit().await()
+                }
+            }
+            saveTimetableBatchEntries(ownerId, authorizedUids, slots)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "timetable_entries/replace")
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        const val COLLECTION_DAILY_ARRANGEMENTS = "daily_teacher_arrangements"
+        const val COLLECTION_TIMETABLE_CONFIGS = "timetable_configs"
     }
 
     private fun logStreamErrorIfActive(

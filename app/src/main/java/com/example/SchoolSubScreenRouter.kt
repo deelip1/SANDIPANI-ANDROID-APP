@@ -5,9 +5,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import com.example.data.model.AppNotificationType
 import com.example.data.model.ManualModuleAction
+import com.example.data.model.NotificationExpiryPreset
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.StaffRole
 import com.example.data.model.StaffServiceStatus
@@ -26,6 +29,7 @@ import com.example.ui.screens.BusRouteMapScreen
 import com.example.ui.screens.ClassTeacherAndDelegationScreen
 import com.example.ui.screens.ClassWhatsAppGroupsScreen
 import com.example.ui.screens.LocationTrackerScreen
+import com.example.ui.screens.LowAttendanceAnalysisScreen
 import com.example.ui.screens.NotificationDeliveryCenterScreen
 import com.example.ui.screens.NotificationsCenterScreen
 import com.example.ui.screens.PrincipalAttendanceControlScreen
@@ -34,11 +38,15 @@ import com.example.ui.screens.RecordStudentAttendanceScreen
 import com.example.ui.screens.RoleAndDocumentAccessScreen
 import com.example.ui.screens.SchoolAiChatScreen
 import com.example.ui.screens.SchoolAnnouncementsScreen
+import com.example.ui.screens.SchoolTimetableStudioScreen
 import com.example.ui.screens.StaffBatchImportScreen
 import com.example.ui.screens.StaffManagementScreen
 import com.example.ui.screens.StaffRecordFormScreen
+import com.example.ui.screens.StudentAttendanceNoticeScreen
 import com.example.ui.screens.StudentDetailScreen
+import com.example.ui.screens.StudentEnrollmentReportScreen
 import com.example.ui.screens.StudentFormScreen
+import com.example.ui.screens.StaffIdCardScreen
 import com.example.ui.screens.StudentIdCardScreen
 import com.example.ui.screens.StudentSectionEAuditScreen
 import com.example.ui.screens.TeacherApprovalModule
@@ -314,6 +322,9 @@ private fun renderAdminAndStaffSubScreens(
                 onCleanupDuplicates = {
                     session.staffManagementViewModel.deduplicateStaffDirectory()
                 },
+                onOpenStaffIdCards = { staffId ->
+                    nav.subScreen = SubScreen.StaffIdCard(staffId)
+                },
                 onSyncBundledTeachers = {
                     val ownerId = session.centralSchoolOwnerId.orEmpty()
                     if (ownerId.isBlank() || isSyncingBundled) return@StaffManagementScreen
@@ -440,6 +451,8 @@ private fun renderAdminAndStaffSubScreens(
                 onShareArtifact = { artifact ->
                     ExportManager.shareExportedFile(session.context, artifact)
                 },
+                onOpenPratibhaParv = { nav.subScreen = SubScreen.PratibhaParvModule },
+                onOpenCompetencyAssessment = { nav.subScreen = SubScreen.CompetencyAssessmentModule },
                 onBack = { nav.subScreen = SubScreen.None }
             )
             return true
@@ -567,6 +580,44 @@ private fun renderAcademicAndCommSubScreens(
                 },
                 onDeleteTimetableSlot = { entry ->
                     session.academicViewModel.deleteTimetableSlot(session.permissions.actingAsPrincipal, entry)
+                },
+                approvedTeachers = session.unifiedApprovedTeachers,
+                teacherArrangements = session.teacherArrangements,
+                selectedDateIso = session.selectedDateIso,
+                onGenerateTimetableFromMappings = { preserveExisting, expiry, onDone ->
+                    session.academicViewModel.generateAndSaveTimetableFromMappings(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        preserveExisting = preserveExisting,
+                        notificationExpiry = expiry,
+                        onComplete = onDone
+                    )
+                },
+                onSaveDailyArrangement = { dateIso, day, period, start, end, cls, sec, subj, absentTeacher, subTeacher, reason, absentList, expiry, onDone ->
+                    session.academicViewModel.saveDailyTeacherArrangement(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        dateIso = dateIso,
+                        dayOfWeek = day,
+                        periodNumber = period,
+                        startTime = start,
+                        endTime = end,
+                        className = cls,
+                        section = sec,
+                        subjectName = subj,
+                        absentTeacher = absentTeacher,
+                        substituteTeacher = subTeacher,
+                        reason = reason,
+                        allApprovedTeachers = session.unifiedApprovedTeachers,
+                        absentTeachersForDate = absentList,
+                        notificationExpiry = expiry,
+                        onComplete = onDone
+                    )
+                },
+                onDeleteDailyArrangement = { arr ->
+                    session.academicViewModel.deleteDailyTeacherArrangement(session.permissions.actingAsPrincipal, arr)
                 }
             )
             return true
@@ -590,8 +641,14 @@ private fun renderAcademicAndCommSubScreens(
                 initialSubject = screen.initialSubject,
                 onBack = { nav.subScreen = SubScreen.None },
                 onOpenAdminTimetableEditor = if (session.permissions.actingAsPrincipal) {
-                    { nav.subScreen = SubScreen.TimetableAndSubjectMapping }
-                } else null
+                    { nav.subScreen = SubScreen.SchoolTimetableStudio }
+                } else null,
+                teacherArrangements = session.teacherArrangements,
+                selectedDateIso = session.selectedDateIso,
+                schoolName = session.settings.schoolName.ifBlank { com.example.data.model.SCHOOL_FULL_NAME_HI },
+                timetableConfig = session.timetableConfig,
+                onDownloadPdf = session.onSaveArtifactPdf,
+                onShowMessage = { session.viewModel.showMessage(it) }
             )
             return true
         }
@@ -859,6 +916,7 @@ private fun renderApprovalAndOpsSubScreens(
             val approvedUnified = remember(session.unifiedTeachers) {
                 session.unifiedTeachers.filter { it.isApprovedAndActive }
             }
+            val academicStatus by session.academicViewModel.statusMessage.collectAsStateWithLifecycle()
             TeacherClassSubjectMappingScreen(
                 approvedTeachers = approvedUnified,
                 settings = session.settings,
@@ -867,11 +925,11 @@ private fun renderApprovalAndOpsSubScreens(
                 teacherSubjectMappings = session.teacherSubjectMappings,
                 preselectedTeacherKey = screen.preselectedTeacherKey,
                 isBusy = session.academicIsBusy || session.isBusy,
-                statusMessage = null,
+                statusMessage = academicStatus,
                 onAddSectionToClass = { cls, sec, onDone ->
                     session.viewModel.addSectionToClass(cls, sec, onDone)
                 },
-                onSaveBatchAssignments = { teacher, ctPairs, subPairs, subjects, onDone ->
+                onSaveBatchAssignments = { teacher, ctPairs, subPairs, subjects, notificationExpiry, onDone ->
                     session.academicViewModel.saveTeacherClassSubjectAssignmentsBatch(
                         ownerId = session.settings.ownerId,
                         authorizedUids = session.settings.authorizedUids,
@@ -886,6 +944,7 @@ private fun renderApprovalAndOpsSubScreens(
                         classTeacherPairs = ctPairs,
                         subjectPairs = subPairs,
                         subjects = subjects,
+                        notificationExpiry = notificationExpiry,
                         onComplete = onDone
                     )
                 },
@@ -899,6 +958,65 @@ private fun renderApprovalAndOpsSubScreens(
                     session.academicViewModel.deleteTeacherSubjectMapping(
                         isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
                         mapping = mapping
+                    )
+                },
+                allTeacherGrants = session.allTeacherGrants,
+                timetableEntriesCount = session.timetableEntries.size,
+                onSavePermissionGrant = { grant, expiry ->
+                    session.advancedAttendanceViewModel.saveTeacherPermissionGrant(
+                        grant = grant,
+                        actorName = session.sessionDisplayName,
+                        actorRole = session.currentStaffRole
+                    )
+                    val now = System.currentTimeMillis()
+                    val isInf = expiry == NotificationExpiryPreset.INFINITE
+                    val expMillis = expiry.computeExpiresAtMillis(now)
+                    session.teacherApprovalViewModel.sendCustomAdminNotification(
+                        ownerId = session.settings.ownerId,
+                        targetAudience = if (grant.teacherUid.isNotBlank()) "USER" else "APPROVED_STAFF",
+                        targetUid = grant.teacherUid,
+                        type = AppNotificationType.TEACHER_PERMISSIONS_UPDATED,
+                        title = "शिक्षक अनुमतियाँ अपडेट (Permissions Updated)",
+                        message = "${grant.teacherName} (${grant.teacherUserId}) की ऐप अनुमतियाँ एडमिन द्वारा अपडेट की गई हैं।",
+                        actorName = session.sessionDisplayName,
+                        isInfinite = isInf,
+                        expiresAtMillis = expMillis,
+                        expiryLabel = expiry.hindiLabel
+                    )
+                },
+                onOpenFullPermissionMatrix = { nav.subScreen = SubScreen.TeacherPermissions },
+                onPrepareTimetableFromMappings = { preserveExisting, expiry, onDone ->
+                    session.academicViewModel.generateAndSaveTimetableFromMappings(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        preserveExisting = preserveExisting,
+                        notificationExpiry = expiry,
+                        onComplete = onDone
+                    )
+                },
+                onOpenTimetableAndArrangements = { nav.subScreen = SubScreen.SchoolTimetableStudio },
+                onSaveMultiSubjectBatch = { teacher, items, onDone ->
+                    session.academicViewModel.saveMultiSubjectBatchItems(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        teacher = teacher,
+                        items = items,
+                        onComplete = onDone
+                    )
+                },
+                timetableEntries = session.timetableEntries,
+                timetableConfig = session.timetableConfig,
+                onReconcileTeacherAllocations = { teacher, desiredItems, onDone ->
+                    session.academicViewModel.reconcileTeacherAllocations(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        actorRole = session.currentStaffRole,
+                        teacher = teacher,
+                        desiredItems = desiredItems,
+                        onComplete = onDone
                     )
                 },
                 onBack = { nav.subScreen = SubScreen.None }
@@ -1036,6 +1154,22 @@ private fun renderApprovalAndOpsSubScreens(
                 },
                 onDeleteNotification = { notif -> session.teacherApprovalViewModel.deleteNotification(notif) },
                 onOpenAnnouncements = { nav.subScreen = SubScreen.SchoolAnnouncements },
+                approvedTeachers = session.unifiedApprovedTeachers,
+                onSendAdminNotification = { audience, targetUid, title, message, isInf, expMillis, expLabel, onDone ->
+                    session.teacherApprovalViewModel.sendCustomAdminNotification(
+                        ownerId = session.settings.ownerId,
+                        targetAudience = audience,
+                        targetUid = targetUid,
+                        type = AppNotificationType.GENERAL_NOTICE,
+                        title = title,
+                        message = message,
+                        actorName = session.sessionDisplayName,
+                        isInfinite = isInf,
+                        expiresAtMillis = expMillis,
+                        expiryLabel = expLabel,
+                        onDone = onDone
+                    )
+                },
                 onBack = { nav.subScreen = SubScreen.None }
             )
             RenderPendingCredentialsDispatchDialog(session, clipboardManager)
@@ -1134,7 +1268,29 @@ private fun renderStudentAndAttendanceSubScreens(
                         context = session.context,
                         snapshotFileName = snapshotFileName
                     )
+                },
+                onSyncBundledMasterStudents = {
+                    session.viewModel.syncBundledMasterStudents(
+                        context = session.context,
+                        attendanceRecords = session.attendanceRecords,
+                        dakshataMarksSheets = session.dakshataMarksSheets,
+                        dakshataCompetencyRecords = session.dakshataCompetencyRecords,
+                        dakshataRemedialPlans = session.dakshataRemedialPlans,
+                        silentIfNoChanges = false
+                    )
                 }
+            )
+            return true
+        }
+
+        SubScreen.StudentEnrollmentReport -> {
+            StudentEnrollmentReportScreen(
+                schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                students = session.scopedStudents,
+                permissions = session.permissions,
+                snackbarHostState = session.snackbarHostState,
+                onBack = { nav.subScreen = SubScreen.None },
+                onShowMessage = { session.viewModel.showMessage(it) }
             )
             return true
         }
@@ -1416,9 +1572,517 @@ private fun renderStudentAndAttendanceSubScreens(
                 students = session.scopedStudents.ifEmpty { session.students },
                 initialStudentId = screen.studentId,
                 schoolNameHi = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                schoolAddress = session.settings.schoolAddress.ifBlank { com.example.data.model.SCHOOL_ADDRESS_HI },
                 academicSession = session.settings.academicSession.ifBlank { "2026-27" },
+                onOpenStaffIdCards = { nav.subScreen = SubScreen.StaffIdCard(null) },
                 onBack = { nav.subScreen = SubScreen.None },
                 onShowMessage = { session.viewModel.showMessage(it) }
+            )
+            return true
+        }
+
+        is SubScreen.StaffIdCard -> {
+            val canManageStaffPhoto = session.permissions.actingAsPrincipal || session.isActualPrincipal
+            StaffIdCardScreen(
+                staffRecords = session.staffDirectoryRecords,
+                staffProfiles = session.schoolStaffProfiles,
+                initialStaffId = screen.staffId,
+                canEditStaffPhoto = canManageStaffPhoto,
+                schoolNameHi = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                schoolAddress = session.settings.schoolAddress.ifBlank { com.example.data.model.SCHOOL_ADDRESS_HI },
+                academicSession = session.settings.academicSession.ifBlank { "2026-27" },
+                onSaveStaffPhoto = if (canManageStaffPhoto) {
+                    { member, base64 ->
+                        session.staffManagementViewModel.saveStaffRecord(
+                            record = member.copy(photoBase64 = base64),
+                            actorName = session.sessionDisplayName
+                        ) {}
+                    }
+                } else null,
+                onBack = { nav.subScreen = SubScreen.None },
+                onShowMessage = { session.viewModel.showMessage(it) }
+            )
+            return true
+        }
+
+        SubScreen.LowAttendanceAnalysis -> {
+            LowAttendanceAnalysisScreen(
+                schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                settings = session.settings,
+                students = session.scopedStudents.ifEmpty { session.students },
+                attendanceRecords = session.scopedAttendanceRecords,
+                notices = session.attendanceNotices,
+                canManageNotices = session.permissions.actingAsPrincipal,
+                isSuperAdmin = session.isSuperAdmin,
+                isBusy = session.lowAttendanceIsBusy,
+                statusMessage = session.lowAttendanceStatusMessage,
+                onBack = { nav.subScreen = SubScreen.None },
+                onOpenNoticeManagement = { stuId ->
+                    nav.subScreen = SubScreen.AttendanceNoticeManagement(studentIdFilter = stuId)
+                },
+                onGenerateSingleNotice = { row, lang, pStart, pEnd, forceAuth ->
+                    session.lowAttendanceViewModel.generateSingleNotice(
+                        row = row,
+                        academicSession = session.settings.academicSession.ifBlank { "2026-27" },
+                        policy = com.example.data.model.AttendancePolicyConfig.fromSettings(session.settings),
+                        language = lang,
+                        periodStartIso = pStart,
+                        periodEndIso = pEnd,
+                        forceAuthorized = forceAuth
+                    )
+                },
+                onBulkGenerateNotices = { rows, lang, pStart, pEnd ->
+                    session.lowAttendanceViewModel.bulkGenerateNotices(
+                        eligibleRows = rows,
+                        academicSession = session.settings.academicSession.ifBlank { "2026-27" },
+                        policy = com.example.data.model.AttendancePolicyConfig.fromSettings(session.settings),
+                        language = lang,
+                        periodStartIso = pStart,
+                        periodEndIso = pEnd
+                    )
+                },
+                onSavePolicy = { policy ->
+                    session.lowAttendanceViewModel.saveAttendancePolicy(
+                        policy = policy,
+                        isSuperAdmin = session.isSuperAdmin
+                    )
+                },
+                onShowToast = { session.viewModel.showMessage(it) }
+            )
+            return true
+        }
+
+        is SubScreen.AttendanceNoticeManagement -> {
+            StudentAttendanceNoticeScreen(
+                schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                notices = session.attendanceNotices,
+                initialStudentIdFilter = screen.studentIdFilter,
+                canManageNotices = session.permissions.actingAsPrincipal,
+                isBusy = session.lowAttendanceIsBusy,
+                statusMessage = session.lowAttendanceStatusMessage,
+                onBack = { nav.subScreen = SubScreen.None },
+                onUpdateNotice = { notice, newStatus, titleHi, titleEn, bodyHi, bodyEn, lang, commMethod, ack, followUp, remarks ->
+                    session.lowAttendanceViewModel.updateNotice(
+                        notice = notice,
+                        newStatus = newStatus,
+                        newTitleHi = titleHi,
+                        newTitleEn = titleEn,
+                        newBodyHi = bodyHi,
+                        newBodyEn = bodyEn,
+                        newLanguage = lang,
+                        communicationMethod = commMethod,
+                        parentAcknowledgement = ack,
+                        followUpDateIso = followUp,
+                        remarks = remarks
+                    )
+                },
+                onDeleteNotice = { noticeId ->
+                    session.lowAttendanceViewModel.deleteNotice(noticeId)
+                },
+                onShowToast = { session.viewModel.showMessage(it) }
+            )
+            return true
+        }
+
+        SubScreen.SchoolTimetableStudio -> {
+            val approvedUnified = remember(session.unifiedTeachers) {
+                session.unifiedTeachers.filter { it.isApprovedAndActive }
+            }
+            val academicStatus by session.academicViewModel.statusMessage.collectAsStateWithLifecycle()
+            SchoolTimetableStudioScreen(
+                settings = session.settings,
+                students = session.students,
+                approvedTeachers = approvedUnified,
+                mappings = session.teacherSubjectMappings,
+                timetableEntries = session.timetableEntries,
+                timetableConfig = session.timetableConfig,
+                isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                currentUserUid = session.currentUserId,
+                currentTeacherKey = session.currentTeacherIdentity.uniqueUserId,
+                isBusy = session.academicIsBusy,
+                statusMessage = academicStatus,
+                onClearStatusMessage = { session.academicViewModel.clearStatusMessage() },
+                onSaveConfig = { cfg, onDone ->
+                    session.academicViewModel.saveTimetableConfig(
+                        ownerId = session.settings.ownerId,
+                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        config = cfg,
+                        onComplete = onDone
+                    )
+                },
+                onAutoGenerateAndSave = { cfg, preserveExisting, onDone ->
+                    session.academicViewModel.generateConflictFreeTimetableWithConfig(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        config = cfg,
+                        preserveExisting = preserveExisting,
+                        onComplete = onDone
+                    )
+                },
+                onSwapOrMovePeriod = { src, day, period, cfg, onDone ->
+                    session.academicViewModel.swapOrMoveTimetablePeriod(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        sourceEntry = src,
+                        targetDay = day,
+                        targetPeriod = period,
+                        config = cfg,
+                        onComplete = onDone
+                    )
+                },
+                onSaveManualSlot = { cls, sec, day, period, start, end, subj, tId, tUid, tName, room, onDone ->
+                    session.academicViewModel.saveTimetableSlot(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        className = cls,
+                        section = sec,
+                        dayOfWeek = day,
+                        periodNumber = period,
+                        startTime = start,
+                        endTime = end,
+                        subjectName = subj,
+                        teacherUserId = tId,
+                        teacherAuthUid = tUid,
+                        teacherName = tName,
+                        roomNo = room,
+                        onComplete = onDone
+                    )
+                },
+                onDeleteSlot = { entry ->
+                    session.academicViewModel.deleteTimetableSlot(
+                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        entry = entry
+                    )
+                },
+                onOpenTeacherAllocation = { nav.subScreen = SubScreen.TeacherClassSubjectMapping() },
+                onAutoGenerateScopedAndSave = { cfg, preserveExisting, targetCls, targetSec, onDone ->
+                    session.academicViewModel.generateConflictFreeTimetableWithConfig(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        config = cfg,
+                        preserveExisting = preserveExisting,
+                        targetClassName = targetCls,
+                        targetSection = targetSec,
+                        onComplete = onDone
+                    )
+                },
+                classTeacherAssignments = session.classTeacherAssignments,
+                onDownloadPdf = session.onSaveArtifactPdf,
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        SubScreen.PratibhaParvModule -> {
+            val aiScanState by session.pratibhaParvViewModel.aiScanState.collectAsStateWithLifecycle()
+            val actorDisplayName = session.timetableTeacherDisplayName.ifBlank { session.sessionDisplayName }
+            val actingPrincipalOrAdmin = session.permissions.actingAsPrincipal || session.isActualPrincipal
+            com.example.ui.screens.pratibha.PratibhaParvHubScreen(
+                schoolNameHi = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                academicSession = session.settings.academicSession.ifBlank { "2026-27" },
+                effectiveRole = session.effectiveRole,
+                actorUid = session.currentUserId,
+                actorName = actorDisplayName,
+                isPrincipalOrAdmin = actingPrincipalOrAdmin,
+                isSuperAdmin = session.isSuperAdmin,
+                sections = session.settings.effectiveSections,
+                allStudents = session.students,
+                teachers = session.unifiedApprovedTeachers,
+                teacherAccessScope = session.teacherAccessScope,
+                teacherSubjectMappings = session.teacherSubjectMappings,
+                exams = session.pratibhaParvExams,
+                learningOutcomes = session.pratibhaParvLos,
+                sheets = session.pratibhaParvSheets,
+                remedialPlans = session.pratibhaParvRemedialPlans,
+                isBusy = session.pratibhaParvIsBusy,
+                statusMessage = session.pratibhaParvStatusMessage,
+                errorMessage = session.pratibhaParvErrorMessage,
+                aiScanState = aiScanState,
+                onAnalyzePaperPhotos = { uris, expectedClass, expectedSubject ->
+                    session.pratibhaParvViewModel.analyzeExamPaperPhotos(
+                        imageUris = uris,
+                        expectedClass = expectedClass,
+                        expectedSubject = expectedSubject
+                    )
+                },
+                onApplyAiPaperAnalysis = { exam, existingSheet, selectedQs, saveLos, applyQs, onDone ->
+                    session.pratibhaParvViewModel.applyAiPaperAnalysis(
+                        exam = exam,
+                        existingSheet = existingSheet,
+                        selectedQuestions = selectedQs,
+                        saveLosToMaster = saveLos,
+                        applyQuestionsToPaper = applyQs,
+                        isPrincipalOrAdmin = actingPrincipalOrAdmin,
+                        actorName = actorDisplayName,
+                        actorRole = session.effectiveRole.name,
+                        onCompleted = onDone
+                    )
+                },
+                onClearAiScanState = { session.pratibhaParvViewModel.clearAiScanState() },
+                onClearFeedback = { session.pratibhaParvViewModel.clearFeedback() },
+                onShowMessage = { session.pratibhaParvViewModel.showMessage(it) },
+                onSaveExam = { exam -> session.pratibhaParvViewModel.saveExam(exam) },
+                onDeleteExam = { examId -> session.pratibhaParvViewModel.deleteExam(examId) },
+                onSaveLo = { lo -> session.pratibhaParvViewModel.saveLearningOutcome(lo) },
+                onDeleteLo = { loId -> session.pratibhaParvViewModel.deleteLearningOutcome(loId) },
+                onSaveMarksSheet = { exam, existing, entries, notes, status, summary, remarks, silent ->
+                    session.pratibhaParvViewModel.saveMarksSheet(
+                        exam = exam,
+                        existingSheet = existing,
+                        studentEntries = entries,
+                        top10Notes = notes,
+                        targetStatus = status,
+                        actorName = actorDisplayName,
+                        actorRole = session.effectiveRole.name,
+                        auditSummary = summary,
+                        reviewRemarks = remarks,
+                        silentAutoSave = silent
+                    )
+                },
+                onSaveRemedialPlan = { plan -> session.pratibhaParvViewModel.saveRemedialPlan(plan) },
+                onDeleteRemedialPlan = { id -> session.pratibhaParvViewModel.deleteRemedialPlan(id) },
+                onSavePdfArtifact = { art -> session.onSaveArtifactPdf(art) },
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        SubScreen.CompetencyAssessmentModule -> {
+            val actorDisplayName = session.timetableTeacherDisplayName.ifBlank { session.sessionDisplayName }
+            com.example.ui.screens.competency.CompetencyAssessmentHubScreen(
+                schoolNameHi = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                effectiveRole = session.effectiveRole,
+                actorUid = session.currentUserId,
+                actorName = actorDisplayName,
+                isPrincipalOrAdmin = session.permissions.actingAsPrincipal || session.isActualPrincipal || session.isSuperAdmin,
+                teacherAccessScope = session.teacherAccessScope,
+                assignedSubjectsForTeacher = session.assignedSubjectsForTeacher,
+                allStudents = session.students,
+                masterItems = session.competencyMasterItems,
+                schedules = session.competencySchedules,
+                assessments = session.competencyAssessments,
+                writtenTests = session.competencyWrittenTests,
+                remedialPlans = session.competencyRemedialPlans,
+                isBusy = session.competencyIsBusy,
+                statusMessage = session.competencyStatusMessage,
+                errorMessage = session.competencyErrorMessage,
+                onClearFeedback = { session.competencyAssessmentViewModel.clearFeedback() },
+                onSeedDefaultFramework = { session.competencyAssessmentViewModel.seedDefaultCompetencyFramework() },
+                onSaveMasterItem = { item -> session.competencyAssessmentViewModel.saveMasterItem(item) },
+                onDeleteMasterItem = { id -> session.competencyAssessmentViewModel.deleteMasterItem(id) },
+                onSaveSchedule = { sc -> session.competencyAssessmentViewModel.saveSchedule(sc) },
+                onDeleteSchedule = { id -> session.competencyAssessmentViewModel.deleteSchedule(id) },
+                onSaveAssessment = { rec, silent ->
+                    session.competencyAssessmentViewModel.saveAssessment(
+                        assessment = rec,
+                        actorUid = session.currentUserId,
+                        actorName = actorDisplayName,
+                        actorRole = session.effectiveRole.name,
+                        silentAutoSave = silent
+                    )
+                },
+                onReviewAssessment = { rec, targetStatus, remarks ->
+                    session.competencyAssessmentViewModel.reviewAssessment(
+                        assessment = rec,
+                        targetStatus = targetStatus,
+                        reviewerUid = session.currentUserId,
+                        reviewerName = actorDisplayName,
+                        reviewerRole = session.effectiveRole.name,
+                        remarks = remarks
+                    )
+                },
+                onSaveWrittenTest = { wt, silent ->
+                    session.competencyAssessmentViewModel.saveWrittenTest(
+                        test = wt,
+                        actorUid = session.currentUserId,
+                        actorName = actorDisplayName,
+                        actorRole = session.effectiveRole.name,
+                        silentAutoSave = silent
+                    )
+                },
+                onSaveRemedialPlan = { plan ->
+                    session.competencyAssessmentViewModel.saveRemedialPlan(
+                        plan = plan,
+                        actorUid = session.currentUserId,
+                        actorName = actorDisplayName,
+                        actorRole = session.effectiveRole.name
+                    )
+                },
+                onSavePdfArtifact = { art -> session.onSaveArtifactPdf(art) },
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        SubScreen.AiLessonPlanGenerator -> {
+            val actorDisplayName = session.timetableTeacherDisplayName.ifBlank { session.sessionDisplayName }
+            com.example.ui.screens.lessonplan.LessonPlanHubScreen(
+                schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                academicSession = session.settings.academicSession.ifBlank { "2026-27" },
+                todayDateIso = session.selectedDateIso,
+                isPrincipalOrAdmin = session.permissions.actingAsPrincipal || session.isActualPrincipal || session.isSuperAdmin,
+                currentUid = session.currentUserId,
+                teacherName = actorDisplayName,
+                teacherUniqueId = session.currentTeacherIdentity.uniqueUserId,
+                availableSections = session.settings.effectiveSections,
+                teacherAccessScope = session.teacherAccessScope,
+                assignedSubjectsForTeacher = session.assignedSubjectsForTeacher,
+                ownPermissionGrant = session.ownPermissionGrant,
+                lessonPlans = session.lessonPlans,
+                customSyllabusChapters = session.customSyllabusChapters,
+                activePlan = session.activeLessonPlan,
+                aiState = session.lessonPlanAiState,
+                isBusy = session.lessonPlanIsBusy,
+                statusMessage = session.lessonPlanStatusMessage,
+                errorMessage = session.lessonPlanErrorMessage,
+                onClearFeedback = { session.lessonPlanViewModel.clearFeedback() },
+                onGeneratePlan = { req, imgs, pdf, onOk ->
+                    session.lessonPlanViewModel.generateLessonPlan(req, imgs, pdf, onOk)
+                },
+                onRegeneratePlan = { onOk -> session.lessonPlanViewModel.regenerateLastPlan(onOk) },
+                onSelectExistingPlan = { plan -> session.lessonPlanViewModel.selectExistingPlan(plan) },
+                onUpdateDraft = { updated -> session.lessonPlanViewModel.updateActivePlanDraft(updated) },
+                onSavePlan = { plan -> session.lessonPlanViewModel.saveActivePlan(plan) },
+                onDuplicatePlan = { plan, date -> session.lessonPlanViewModel.duplicatePlanForNewDate(plan, date) },
+                onDeletePlan = { id -> session.lessonPlanViewModel.deleteLessonPlan(id) },
+                onSaveSyllabusChapter = { ch -> session.lessonPlanViewModel.saveSyllabusChapter(ch) },
+                onDeleteSyllabusChapter = { id -> session.lessonPlanViewModel.deleteSyllabusChapter(id) },
+                onSaveArtifactPdf = { art -> session.onSaveArtifactPdf(art) },
+                onSaveArtifactDocx = { art -> session.onSaveArtifactDocx(art) },
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        SubScreen.FlnModule -> {
+            val actorDisplayName = session.timetableTeacherDisplayName.ifBlank { session.sessionDisplayName }
+            val ownerId = session.centralSchoolOwnerId.orEmpty().ifBlank { session.currentUserId }
+            val academicSession = session.settings.academicSession.ifBlank { "2026-27" }
+            com.example.ui.screens.fln.FlnHubScreen(
+                schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                academicSession = academicSession,
+                ownerId = ownerId,
+                currentUid = session.currentUserId,
+                currentUserName = actorDisplayName,
+                isPrincipalOrAdmin = session.permissions.actingAsPrincipal || session.isActualPrincipal || session.isSuperAdmin,
+                teacherAccessScope = session.teacherAccessScope,
+                assignedSubjectsForTeacher = session.assignedSubjectsForTeacher,
+                ownPermissionGrant = session.ownPermissionGrant,
+                allStudents = session.scopedStudents,
+                frameworks = session.flnFrameworks,
+                assessments = session.flnAssessments,
+                supportRecords = session.flnSupportRecords,
+                materialAiState = session.flnMaterialAiState,
+                remedialAiState = session.flnRemedialAiState,
+                savingStudentId = session.flnSavingStudentId,
+                statusMessage = session.flnStatusMessage,
+                onClearStatusMessage = { session.flnViewModel.clearStatusMessage() },
+                onRecordStudentCompetency = { period, dateDdMmYyyy, weekLabel, dayLabel, monthLabel, student, subject, highestLevel, evidenceNote, teacherRemarks, parentGuidance, nextAssessmentDate, existing ->
+                    session.flnViewModel.recordStudentCompetency(
+                        ownerId = ownerId,
+                        academicSession = academicSession,
+                        assessmentPeriod = period,
+                        assessmentDateDdMmYyyy = dateDdMmYyyy,
+                        weekLabel = weekLabel,
+                        dayLabel = dayLabel,
+                        monthLabel = monthLabel,
+                        student = student,
+                        subject = subject,
+                        highestLevel = highestLevel,
+                        teacherUid = session.currentUserId,
+                        teacherName = actorDisplayName,
+                        evidenceNote = evidenceNote,
+                        teacherRemarks = teacherRemarks,
+                        parentGuidance = parentGuidance,
+                        nextAssessmentDate = nextAssessmentDate,
+                        existingRecord = existing
+                    )
+                },
+                onGenerateMaterial = { req -> session.flnViewModel.generateAssessmentMaterial(req) },
+                onSaveMaterial = { material ->
+                    session.flnViewModel.saveAssessmentMaterial(
+                        ownerId = ownerId,
+                        academicSession = academicSession,
+                        material = material,
+                        teacherUid = session.currentUserId,
+                        teacherName = actorDisplayName
+                    )
+                },
+                onGenerateRemedial = { req -> session.flnViewModel.generateRemedialPlan(req) },
+                onSaveRemedial = { className, section, subject, studentId, targetLevel, plan ->
+                    session.flnViewModel.saveRemedialPlan(
+                        ownerId = ownerId,
+                        academicSession = academicSession,
+                        className = className,
+                        section = section,
+                        subject = subject,
+                        studentId = studentId,
+                        plan = plan,
+                        targetLevel = targetLevel,
+                        teacherUid = session.currentUserId,
+                        teacherName = actorDisplayName
+                    )
+                },
+                onSaveGroupOverride = { student, subject, groupKey, groupNameHi ->
+                    session.flnViewModel.saveLearningGroupOverride(
+                        ownerId = ownerId,
+                        academicSession = academicSession,
+                        student = student,
+                        subject = subject,
+                        groupKey = groupKey,
+                        groupNameHi = groupNameHi,
+                        teacherUid = session.currentUserId,
+                        teacherName = actorDisplayName
+                    )
+                },
+                onSaveReminder = { className, section, subject, title, category, dueDate, notes ->
+                    session.flnViewModel.saveReminder(
+                        ownerId = ownerId,
+                        academicSession = academicSession,
+                        className = className,
+                        section = section,
+                        subject = subject,
+                        title = title,
+                        categoryTag = category,
+                        dueDateDdMmYyyy = dueDate,
+                        notes = notes,
+                        teacherUid = session.currentUserId,
+                        teacherName = actorDisplayName
+                    )
+                },
+                onUpdateSupportStatus = { record, newStatus ->
+                    session.flnViewModel.updateSupportRecordStatus(ownerId, record, newStatus)
+                },
+                onDeleteSupportRecord = { recordId ->
+                    session.flnViewModel.deleteSupportRecord(recordId)
+                },
+                onSaveSchoolMeta = { jsk, janShikshak, week, day ->
+                    session.flnViewModel.saveSchoolFlnMetadata(
+                        ownerId = ownerId,
+                        academicSession = academicSession,
+                        janShikshaKendra = jsk,
+                        janShikshakName = janShikshak,
+                        defaultWeek = week,
+                        defaultDay = day
+                    )
+                },
+                onSaveClass45Framework = { className, subject, titleHi, cols ->
+                    session.flnViewModel.saveConfigurableClassFramework(
+                        ownerId = ownerId,
+                        academicSession = academicSession,
+                        className = className,
+                        subject = subject,
+                        titleHi = titleHi,
+                        columns = cols
+                    )
+                },
+                onSaveArtifactPdf = { art -> session.onSaveArtifactPdf(art) },
+                onSaveArtifactExcel = { art -> session.onSaveArtifactExcel(art) },
+                onBack = { nav.subScreen = SubScreen.None }
             )
             return true
         }

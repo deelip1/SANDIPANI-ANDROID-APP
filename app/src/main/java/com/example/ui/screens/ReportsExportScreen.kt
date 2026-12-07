@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.ReportProblem
@@ -83,6 +84,10 @@ fun ReportsExportScreen(
     onOpenMonthlyAttendancePdfExport: () -> Unit = {},
     onOpenAppPresentation: () -> Unit = {},
     onOpenDakshataExamSystem: () -> Unit = {},
+    onOpenEnrollmentReport: () -> Unit = {},
+    onOpenLowAttendanceAnalysis: () -> Unit = {},
+    onOpenAttendanceNotices: () -> Unit = {},
+    showAttendanceOptions: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     var activeTab by remember { mutableStateOf(ReportsSectionTab.EXPORT_CENTER) }
@@ -158,7 +163,11 @@ fun ReportsExportScreen(
                     onOpenMonthlyAttendancePdfExport = onOpenMonthlyAttendancePdfExport,
                     onOpenAppPresentation = onOpenAppPresentation,
                     onOpenDakshataExamSystem = onOpenDakshataExamSystem,
+                    onOpenEnrollmentReport = onOpenEnrollmentReport,
+                    onOpenLowAttendanceAnalysis = onOpenLowAttendanceAnalysis,
+                    onOpenAttendanceNotices = onOpenAttendanceNotices,
                     onExportStudents = onExportStudents,
+                    showAttendanceOptions = showAttendanceOptions,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -178,7 +187,11 @@ private fun ExportCenterContent(
     onOpenMonthlyAttendancePdfExport: () -> Unit,
     onOpenAppPresentation: () -> Unit,
     onOpenDakshataExamSystem: () -> Unit,
+    onOpenEnrollmentReport: () -> Unit,
+    onOpenLowAttendanceAnalysis: () -> Unit,
+    onOpenAttendanceNotices: () -> Unit,
     onExportStudents: (format: ExportFormat, title: String, slug: String, list: List<Student>, saveToDevice: Boolean) -> Unit,
+    showAttendanceOptions: Boolean,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -192,28 +205,15 @@ private fun ExportCenterContent(
             }
         }
 
-        // Principal PDF Export & External Sharing Hub (Daily, Weekly, Monthly Attendance + Class & Individual Student PDFs)
+        // 0. Class-Wise, Section-Wise & Gender-Wise Enrolled Students Report
         item {
-            PrincipalPdfExportHubCard(
-                students = students,
-                attendanceSummary = attendanceSummary,
-                canExportReports = permissions.canExportReports,
-                onExportDailyAttendancePdf = onExportAttendancePdf,
-                onExportWeeklyAttendancePdf = onExportWeeklyAttendancePdf,
-                onOpenMonthlyAttendancePdfExport = onOpenMonthlyAttendancePdfExport,
-                onExportStudentRosterPdf = { title, slug, list, saveToDevice ->
-                    onExportStudents(ExportFormat.PDF, title, slug, list, saveToDevice)
-                },
-                onExportIndividualStudentPdf = onExportIndividualStudentPdf
-            )
-        }
-
-        // 0. Monthly Attendance Register PDF Export (Full Month 1-31 Calendar Matrix)
-        item {
+            val enrollmentPreview = remember(students) {
+                com.example.util.StudentEnrollmentReportHelper.buildSummary(students)
+            }
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.52f)),
                 elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
                 Column(
@@ -221,53 +221,151 @@ private fun ExportCenterContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     SectionHeader(
-                        title = "मासिक उपस्थिति रजिस्टर PDF (Monthly Attendance PDF)",
-                        subtitle = "किसी भी माह एवं कक्षा/सेक्शन का 1–31 तारीख वार छात्र उपस्थिति रजिस्टर PDF में डाउनलोड या शेयर करें"
+                        title = "कक्षा-वार, सेक्शन-वार एवं लिंग-वार नामांकन रिपोर्ट",
+                        subtitle = "Class, Section & Gender-Wise Enrolled Students • कुल ${enrollmentPreview.grandTotal} विद्यार्थी (बालक ${enrollmentPreview.grandBoys} | बालिका ${enrollmentPreview.grandGirls}) • ${enrollmentPreview.totalClasses} कक्षाएं / ${enrollmentPreview.totalSections} सेक्शन"
                     )
                     Button(
-                        onClick = onOpenMonthlyAttendancePdfExport,
-                        enabled = permissions.canExportReports && students.isNotEmpty(),
+                        onClick = onOpenEnrollmentReport,
+                        enabled = students.isNotEmpty(),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 50.dp)
-                            .testTag("open_monthly_attendance_pdf_studio_btn")
+                            .testTag("reports_open_enrollment_report_btn")
                     ) {
-                        Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("मासिक PDF चुनें (डाउनलोड / शेयर करें)")
+                        Text("नामांकन रिपोर्ट देखें व PDF/Excel/CSV निकालें")
                     }
                 }
             }
         }
 
-        // 0.5 Official App Presentation Deck (PowerPoint .pptx & PDF Slides for DEO/BEO, Principals & Teachers)
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+        // 0.1 Low Attendance (<70%) Analysis & Notice Management Report Card
+        if (showAttendanceOptions) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
-                    SectionHeader(
-                        title = "ऐप प्रस्तुति PPT (PowerPoint Presentation)",
-                        subtitle = "शिक्षा अधिकारी (DEO/BEO), प्राचार्य व शिक्षकों के समक्ष ऐप की सभी सुविधाएँ, उपयोग विधि एवं लाभ प्रस्तुत करने हेतु 12-स्लाइड PPTX डेक"
-                    )
-                    Button(
-                        onClick = onOpenAppPresentation,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 50.dp)
-                            .testTag("reports_open_app_presentation_btn")
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Default.Slideshow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("PPT स्लाइड डेक देखें / .pptx डाउनलोड करें")
+                        SectionHeader(
+                            title = "न्यून उपस्थिति (<70%) विश्लेषण एवं अभिभावक सूचनाएं",
+                            subtitle = "Low Attendance Analysis (<70%) • PDF/Excel रिपोर्ट, 9 KPI कार्ड्स, हिंदी/अंग्रेज़ी औपचारिक नोटिस व व्हाट्सएप/प्रिंट"
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = onOpenLowAttendanceAnalysis,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("reports_open_low_attendance_btn")
+                            ) {
+                                Text("कम उपस्थिति विश्लेषण")
+                            }
+                            OutlinedButton(
+                                onClick = onOpenAttendanceNotices,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("reports_open_notices_btn")
+                            ) {
+                                Text("नोटिस प्रबंधन")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Principal PDF Export & External Sharing Hub (Daily, Weekly, Monthly Attendance + Class & Individual Student PDFs)
+            item {
+                PrincipalPdfExportHubCard(
+                    students = students,
+                    attendanceSummary = attendanceSummary,
+                    canExportReports = permissions.canExportReports,
+                    onExportDailyAttendancePdf = onExportAttendancePdf,
+                    onExportWeeklyAttendancePdf = onExportWeeklyAttendancePdf,
+                    onOpenMonthlyAttendancePdfExport = onOpenMonthlyAttendancePdfExport,
+                    onExportStudentRosterPdf = { title, slug, list, saveToDevice ->
+                        onExportStudents(ExportFormat.PDF, title, slug, list, saveToDevice)
+                    },
+                    onExportIndividualStudentPdf = onExportIndividualStudentPdf
+                )
+            }
+
+            // 0. Monthly Attendance Register PDF Export (Full Month 1-31 Calendar Matrix)
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SectionHeader(
+                            title = "मासिक उपस्थिति रजिस्टर PDF (Monthly Attendance PDF)",
+                            subtitle = "किसी भी माह एवं कक्षा/सेक्शन का 1–31 तारीख वार छात्र उपस्थिति रजिस्टर PDF में डाउनलोड या शेयर करें"
+                        )
+                        Button(
+                            onClick = onOpenMonthlyAttendancePdfExport,
+                            enabled = permissions.canExportReports && students.isNotEmpty(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("open_monthly_attendance_pdf_studio_btn")
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("मासिक PDF चुनें (डाउनलोड / शेयर करें)")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 0.5 Official App Presentation Deck (PowerPoint .pptx & In-App PDF View — STRICTLY ADMIN-ONLY)
+        if (permissions.actingAsPrincipal) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SectionHeader(
+                            title = "ऐप प्रस्तुति PPT एवं PDF व्यू (केवल एडमिन • Admin Only)",
+                            subtitle = "हिंदी व अंग्रेज़ी दोनों संस्करण • मॉड्यूल स्क्रीनशॉट, कार्यप्रणाली (Workflow) एवं विद्यालय, छात्र, शिक्षक व अभिभावक लाभ सहित 14-स्लाइड PPTX/PDF"
+                        )
+                        Button(
+                            onClick = onOpenAppPresentation,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("reports_open_app_presentation_btn")
+                        ) {
+                            Icon(Icons.Default.Slideshow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("PPT व PDF प्रीव्यू देखें / डाउनलोड करें")
+                        }
                     }
                 }
             }
@@ -306,61 +404,63 @@ private fun ExportCenterContent(
         }
 
         // 1. Printable Student Attendance Export (By Specific Date or Class)
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+        if (showAttendanceOptions) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
-                    SectionHeader(
-                        title = "प्रिंटेबल विद्यार्थी उपस्थिति पंजिका (Print / Export)",
-                        subtitle = "किसी भी दिनांक या कक्षा के विद्यार्थियों का नामवार उपस्थिति रिकॉर्ड प्रिंट, PDF, HTML व CSV में निकालें"
-                    )
-                    Button(
-                        onClick = onOpenPrintableAttendanceExport,
-                        enabled = permissions.canExportReports && students.isNotEmpty(),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 50.dp)
-                            .testTag("open_printable_attendance_studio_btn")
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("दिनांक / कक्षा अनुसार प्रिंट व एक्सपोर्ट चुनें")
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { onExportAttendancePdf(false) },
-                            enabled = permissions.canExportReports && attendanceSummary.totalSectionsCount > 0,
+                        SectionHeader(
+                            title = "प्रिंटेबल विद्यार्थी उपस्थिति पंजिका (Print / Export)",
+                            subtitle = "किसी भी दिनांक या कक्षा के विद्यार्थियों का नामवार उपस्थिति रिकॉर्ड प्रिंट, PDF, HTML व CSV में निकालें"
+                        )
+                        Button(
+                            onClick = onOpenPrintableAttendanceExport,
+                            enabled = permissions.canExportReports && students.isNotEmpty(),
+                            shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("export_attendance_pdf_share")
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("open_printable_attendance_studio_btn")
                         ) {
-                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("सारांश PDF (${attendanceSummary.dateIso})")
+                            Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("दिनांक / कक्षा अनुसार प्रिंट व एक्सपोर्ट चुनें")
                         }
-                        OutlinedButton(
-                            onClick = { onExportAttendancePdf(true) },
-                            enabled = permissions.canExportReports && attendanceSummary.totalSectionsCount > 0,
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("export_attendance_pdf_save")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("सारांश सेव")
+                            OutlinedButton(
+                                onClick = { onExportAttendancePdf(false) },
+                                enabled = permissions.canExportReports && attendanceSummary.totalSectionsCount > 0,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("export_attendance_pdf_share")
+                            ) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("सारांश PDF (${attendanceSummary.dateIso})")
+                            }
+                            OutlinedButton(
+                                onClick = { onExportAttendancePdf(true) },
+                                enabled = permissions.canExportReports && attendanceSummary.totalSectionsCount > 0,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("export_attendance_pdf_save")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("सारांश सेव")
+                            }
                         }
                     }
                 }

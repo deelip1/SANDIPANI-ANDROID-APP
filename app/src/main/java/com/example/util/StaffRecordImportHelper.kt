@@ -466,6 +466,7 @@ object StaffRecordImportHelper {
             combined.contains("principal") || combined.contains("प्राचार्य") -> StaffRole.PRINCIPAL
             combined.contains("admin") || combined.contains("एडमिन") -> StaffRole.ADMIN
             combined.contains("computer") || combined.contains("operator") || combined.contains("ऑपरेटर") -> StaffRole.COMPUTER_OPERATOR
+            combined.contains("bus staff") || combined.contains("bus_staff") || combined.contains("बस स्टाफ") -> StaffRole.BUS_STAFF
             combined.contains("bus incharge") || combined.contains("बस प्रभारी") -> StaffRole.BUS_INCHARGE
             combined.contains("driver") || combined.contains("चालक") -> StaffRole.DRIVER
             combined.contains("conductor") || combined.contains("कंडक्टर") || combined.contains("परिचालक") -> StaffRole.CONDUCTOR
@@ -490,7 +491,7 @@ object StaffRecordImportHelper {
             else -> when (role) {
                 StaffRole.TEACHER -> StaffCategory.TEACHING
                 StaffRole.PRINCIPAL, StaffRole.VICE_PRINCIPAL, StaffRole.ADMIN, StaffRole.SUPER_ADMIN, StaffRole.COMPUTER_OPERATOR, StaffRole.REPORT_VIEWER -> StaffCategory.ADMINISTRATION
-                StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR -> StaffCategory.TRANSPORT
+                StaffRole.BUS_STAFF, StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR -> StaffCategory.TRANSPORT
                 else -> fallback
             }
         }

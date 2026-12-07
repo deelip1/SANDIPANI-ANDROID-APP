@@ -11,6 +11,7 @@ import com.example.data.model.AccountStatus
 import com.example.data.model.RegisteredUser
 import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
+import com.example.data.model.TeacherRegistration
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -50,6 +51,35 @@ class UserLocalRepository(
 
     suspend fun getActiveSessionUserOnce(): UserEntity? = withContext(Dispatchers.IO) {
         userDao.getActiveSessionUserOnce()
+    }
+
+    suspend fun getCachedApprovedRegistration(authUid: String): TeacherRegistration? = withContext(Dispatchers.IO) {
+        val cleanUid = authUid.trim()
+        if (cleanUid.isBlank()) return@withContext null
+        val matched = userDao.getUserByAuthUid(cleanUid)
+            ?: userDao.getActiveSessionUserOnce()?.takeIf { it.authUid.equals(cleanUid, ignoreCase = false) }
+            ?: return@withContext null
+        if (matched.accountStatusEnum != AccountStatus.APPROVED || !matched.isAccountActive) return@withContext null
+        if (matched.ownerId.isBlank()) return@withContext null
+        TeacherRegistration(
+            id = matched.id,
+            authUid = matched.authUid,
+            ownerId = matched.ownerId,
+            fullName = matched.displayName,
+            email = matched.email,
+            mobileNumber = matched.mobileNumber,
+            designation = matched.designation,
+            employeeId = matched.employeeId.ifBlank { matched.staffUniqueId },
+            role = matched.role,
+            assignedClasses = matched.assignedClasses,
+            assignedSections = matched.assignedSections,
+            assignedSubjects = matched.assignedSubjects,
+            classTeacherClass = matched.classTeacherClass,
+            classTeacherSection = matched.classTeacherSection,
+            canMarkAttendance = matched.canMarkAttendance,
+            canAccessStudents = matched.canAccessStudents,
+            accountStatus = matched.accountStatus
+        )
     }
 
     suspend fun findUserByIdentifier(identifier: String): UserEntity? = withContext(Dispatchers.IO) {

@@ -263,6 +263,7 @@ class AttendanceViewModelTest {
                 "ownerId", "authorizedUids", "dateIso", "className", "section",
                 "totalStudents", "presentCount", "absentCount", "leaveCount",
                 "entries", "markedByUid", "markedByName", "markedByRole",
+                "markedBy", "role",
                 "createdAt", "updatedAt"
             ),
             createPayload.keys

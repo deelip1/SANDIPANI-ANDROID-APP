@@ -145,6 +145,12 @@ data class TeacherSubjectMapping(
     val className: String = "",
     val section: String = "A",
     val periodsPerWeek: Int = 6,
+    val maxPeriodsPerDay: Int = 2,
+    val preferredDays: List<String> = emptyList(),
+    val preferredPeriods: List<Int> = emptyList(),
+    val constraintsNote: String = "",
+    val academicSession: String = "2026-27",
+    val assignmentStatus: String = "ACTIVE",
     val active: Boolean = true,
     val createdByUid: String = "",
     val createdAt: Timestamp? = null,
@@ -173,12 +179,17 @@ data class TimetableEntry(
     val teacherAuthUid: String = "",
     val teacherName: String = "",
     val roomNo: String = "",
+    val assignmentId: String = "",
+    val syncStatus: String = "VALID",
+    val syncNote: String = "",
     val createdByUid: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
     val classSectionKey: String get() = "${className.trim()}-${section.trim()}"
     val dayEnum: SchoolDayOfWeek get() = SchoolDayOfWeek.safeValueOf(dayOfWeek)
+    val needsSyncReview: Boolean get() = syncStatus.equals("REVIEW_REQUIRED", ignoreCase = true) ||
+        syncStatus.equals("CONFLICT", ignoreCase = true)
 }
 
 /**
@@ -206,4 +217,40 @@ data class ClassWhatsAppGroup(
 ) {
     val classSectionKey: String get() = "${className.trim()}-${section.trim()}"
 }
+
+/**
+ * Daily substitute/arrangement period assignment (`daily_teacher_arrangements/{arrangementId}`)
+ * when a regular teacher is absent on a specific date. Strictly assigned to FREE teachers only.
+ */
+@Keep
+@IgnoreExtraProperties
+data class TeacherArrangement(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val authorizedUids: List<String> = emptyList(),
+    val dateIso: String = "",
+    val dayOfWeek: String = SchoolDayOfWeek.MONDAY.name,
+    val periodNumber: Int = 1,
+    val startTime: String = "08:00",
+    val endTime: String = "08:40",
+    val className: String = "",
+    val section: String = "A",
+    val subjectName: String = "",
+    val absentTeacherUserId: String = "",
+    val absentTeacherAuthUid: String = "",
+    val absentTeacherName: String = "",
+    val substituteTeacherUserId: String = "",
+    val substituteTeacherAuthUid: String = "",
+    val substituteTeacherName: String = "",
+    val substituteTeacherEmail: String = "",
+    val reason: String = "",
+    val active: Boolean = true,
+    val createdByUid: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    val classSectionKey: String get() = "${className.trim()}-${section.trim()}"
+    val dayEnum: SchoolDayOfWeek get() = SchoolDayOfWeek.safeValueOf(dayOfWeek)
+}
+
 

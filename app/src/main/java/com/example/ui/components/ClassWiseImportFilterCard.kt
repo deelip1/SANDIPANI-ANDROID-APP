@@ -49,7 +49,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.SCHOOL_SECTIONS
+import com.example.data.model.StudentCategory
 import com.example.data.model.StudentGender
+import com.example.data.model.TransportMode
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.CrimsonAbsentContainer
 import com.example.ui.theme.EmeraldPresent
@@ -240,7 +242,13 @@ fun ClassWiseImportFilterCard(
 
             // Gender + Bus + Completeness quick filters
             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(listOf(StudentGender.MALE to "बालक", StudentGender.FEMALE to "बालिका")) { (g, label) ->
+                items(
+                    listOf(
+                        StudentGender.MALE to "बालक",
+                        StudentGender.FEMALE to "बालिका",
+                        StudentGender.OTHER to "अन्य"
+                    )
+                ) { (g, label) ->
                     FilterChip(
                         selected = criteria.selectedGender == g,
                         onClick = {
@@ -499,6 +507,7 @@ fun ClassWiseImportFilterCard(
                                     val subLine = listOfNotNull(
                                         stu.rollNo.takeIf { it.isNotBlank() }?.let { "रोल: $it" },
                                         stu.fatherName.takeIf { it.isNotBlank() }?.let { "पिता: $it" },
+                                        stu.motherName.takeIf { it.isNotBlank() }?.let { "माता: $it" },
                                         stu.mobileNumber.takeIf { it.isNotBlank() }?.let { "मो.: $it" }
                                     ).joinToString(" • ")
                                     if (subLine.isNotBlank()) {
@@ -506,14 +515,42 @@ fun ClassWiseImportFilterCard(
                                             text = subLine,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    val genderLabel = StudentGender.safeValueOf(stu.gender).hindiLabel
+                                    val categoryLabel = StudentCategory.safeValueOf(stu.category).name
+                                    val transportLabel = TransportMode.safeValueOf(stu.transportMode).hindiLabel
                                     FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
+                                        Text(
+                                            text = "लिंग: $genderLabel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = "वर्ग: $categoryLabel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.secondary
+                                        )
+                                        if (stu.dateOfBirth.isNotBlank()) {
+                                            Text(
+                                                text = "जन्म: ${stu.dateOfBirth}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (stu.bloodGroup.isNotBlank()) {
+                                            Text(
+                                                text = "ब्लड: ${stu.bloodGroup}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = CrimsonAbsent
+                                            )
+                                        }
                                         if (stu.scholarNo.isNotBlank()) {
                                             Text(
                                                 text = "स्कॉलर: ${stu.scholarNo}",
@@ -521,11 +558,23 @@ fun ClassWiseImportFilterCard(
                                                 color = MaterialTheme.colorScheme.primary
                                             )
                                         }
+                                        Text(
+                                            text = "परिवहन: $transportLabel",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                         if (stu.busRouteNo.isNotBlank()) {
                                             Text(
                                                 text = "बस: ${stu.busRouteNo}",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = EmeraldPresent
+                                            )
+                                        }
+                                        if (stu.villageName.isNotBlank()) {
+                                            Text(
+                                                text = "गाँव: ${stu.villageName}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }

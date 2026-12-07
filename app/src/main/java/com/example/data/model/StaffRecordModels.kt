@@ -106,6 +106,7 @@ data class StaffRecord(
     val aadhaarLast4: String = "",
     val samagraId: String = "",
     val remarks: String = "",
+    val photoBase64: String = "",
     val updatedByUid: String = "",
     val updatedByName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,

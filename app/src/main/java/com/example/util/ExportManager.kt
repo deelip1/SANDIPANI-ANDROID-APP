@@ -615,30 +615,10 @@ object ExportManager {
     }
 
     fun generateImportTemplateCsv(context: Context): Result<ExportedArtifact> = runCatching {
-        val sb = StringBuilder()
-        sb.append('\uFEFF')
-        val templateHeaders = listOf(
-            "Scholar No", "Roll No", "Student Name", "Father Name", "Mother Name",
-            "Class", "Section", "DOB", "Gender", "Category", "Blood Group",
-            "Mobile", "Alt Mobile", "Email", "Village", "Address",
-            "Bus Route", "Transport Mode", "Aadhaar Number", "PEN Number",
-            "Samagra ID", "APAAR ID", "Previous School",
-            "UDISE Status", "Education Portal 3.0 Status"
-        )
-        sb.appendLine(templateHeaders.joinToString(",") { escapeCsv(it) })
-        sb.appendLine(
-            listOf(
-                "SVP-2026-101", "1", "Aarav Sharma", "Rajesh Sharma", "Sunita Sharma",
-                "8", "A", "15/08/2012", "MALE", "GEN", "O+",
-                "9876543210", "", "aarav@example.com", "Shajapur", "AB Road Shajapur",
-                "Route-03", "SCHOOL_BUS", "123456789012", "21234567890",
-                "123456789", "112233445566", "Govt Primary School Shajapur",
-                "COMPLETED", "MAPPED"
-            ).joinToString(",") { escapeCsv(it) }
-        )
+        val csv = StudentImportHelper.generateSampleTemplateCsv()
         val fileName = "SVP_Student_Import_Template.csv"
         val outFile = File(exportsDir(context), fileName)
-        outFile.writeText(sb.toString(), Charsets.UTF_8)
+        outFile.writeText(csv, Charsets.UTF_8)
         ExportedArtifact(outFile, "text/csv", fileName)
     }
 

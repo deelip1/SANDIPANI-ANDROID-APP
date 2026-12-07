@@ -58,6 +58,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.example.data.model.ClassSectionSubjectBatchItem
+import com.example.ui.components.MultiSubjectAssignmentWizardCard
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -79,9 +81,12 @@ import com.example.data.model.SchoolSettings
 import com.example.data.model.Student
 import com.example.data.model.TeacherPermissionGrant
 import com.example.data.model.TeacherSubjectMapping
+import com.example.data.model.TimetableConfig
+import com.example.data.model.TimetableEntry
 import com.example.ui.components.AutoPrepareTimetableFromMappingsCard
 import com.example.ui.components.CentralizedTeacherPermissionsTab
 import com.example.ui.components.NotificationExpirySelectorCard
+import com.example.ui.components.TeacherAllocationDashboardSection
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
 import com.example.ui.theme.OnSaffronContainer
@@ -186,6 +191,18 @@ fun TeacherClassSubjectMappingScreen(
         onDone: (Boolean, String) -> Unit
     ) -> Unit = { _, _, _ -> },
     onOpenTimetableAndArrangements: () -> Unit = {},
+    onSaveMultiSubjectBatch: (
+        teacher: UnifiedTeacherRecord,
+        items: List<ClassSectionSubjectBatchItem>,
+        onDone: (Boolean, String) -> Unit
+    ) -> Unit = { _, _, onDone -> onDone(false, "Multi-subject batch handler not wired") },
+    timetableEntries: List<TimetableEntry> = emptyList(),
+    timetableConfig: TimetableConfig = TimetableConfig(),
+    onReconcileTeacherAllocations: ((
+        teacher: UnifiedTeacherRecord,
+        desiredItems: List<ClassSectionSubjectBatchItem>,
+        onDone: (Boolean, String) -> Unit
+    ) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -224,6 +241,7 @@ fun TeacherClassSubjectMappingScreen(
     }
     var localFeedbackBanner by remember { mutableStateOf<String?>(null) }
     var selectedNotificationExpiry by remember { mutableStateOf(NotificationExpiryPreset.INFINITE) }
+    var wizardJumpToken by remember { mutableIntStateOf(0) }
 
     // Tab 2: Quick "Set as Class Teacher" card + Assignment Table filter state
     var quickCtClass by remember { mutableStateOf("6") }
@@ -559,6 +577,48 @@ fun TeacherClassSubjectMappingScreen(
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // TEACHER ALLOCATION DASHBOARD KPI STRIP + SEARCHABLE DIRECTORY
+                    item {
+                        TeacherAllocationDashboardSection(
+                            approvedTeachers = approvedTeachers,
+                            mappings = teacherSubjectMappings,
+                            classTeacherAssignments = classTeacherAssignments,
+                            timetableEntries = timetableEntries,
+                            timetableConfig = timetableConfig,
+                            onEditTeacherAllocation = { teacher ->
+                                selectedTeacherKey = teacher.canonicalKey
+                                wizardJumpToken++
+                            },
+                            onOpenTimetable = onOpenTimetableAndArrangements
+                        )
+                    }
+                    // 6-STEP MULTI-SUBJECT TEACHER ALLOCATION & TRANSACTIONAL EDIT WIZARD
+                    item {
+                        MultiSubjectAssignmentWizardCard(
+                            approvedTeachers = approvedTeachers,
+                            settings = settings,
+                            students = students,
+                            existingMappings = teacherSubjectMappings,
+                            isBusy = isBusy,
+                            preselectedTeacherKey = selectedTeacherKey,
+                            externalJumpStepToken = wizardJumpToken,
+                            timetableEntries = timetableEntries,
+                            onSaveMultiSubjectBatch = { teacher, items, onDone ->
+                                onSaveMultiSubjectBatch(teacher, items) { ok, msg ->
+                                    localFeedbackBanner = msg
+                                    onDone(ok, msg)
+                                }
+                            },
+                            onReconcileTeacherAllocations = onReconcileTeacherAllocations?.let { handler ->
+                                { teacher, desiredItems, onDone ->
+                                    handler(teacher, desiredItems) { ok, msg ->
+                                        localFeedbackBanner = msg
+                                        onDone(ok, msg)
+                                    }
+                                }
+                            }
+                        )
+                    }
                     // STEP 1: SELECT APPROVED TEACHER (Searchable Dropdown)
                     item {
                         StepCard(stepNumber = 1, title = "शिक्षक चुनें (Select Approved Teacher)") {

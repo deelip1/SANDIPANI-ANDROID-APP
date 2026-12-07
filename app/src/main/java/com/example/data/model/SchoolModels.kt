@@ -9,15 +9,17 @@ import com.google.firebase.firestore.ServerTimestamp
 
 const val SCHOOL_FULL_NAME_HI = "सरदार वल्लभभाई पटेल सांदीपनि विद्यालय शाजापुर"
 const val SCHOOL_FULL_NAME_EN = "Sardar Vallabhbhai Patel Sandipani Vidyalaya, Shajapur"
+const val SCHOOL_ADDRESS_HI = "ए.बी. रोड, शाजापुर, मध्य प्रदेश – 465001"
+const val SCHOOL_ADDRESS_EN = "A.B. Road, Shajapur, Madhya Pradesh – 465001"
 const val BOOTSTRAP_PRINCIPAL_EMAIL = "jaiswaldilip8@gmail.com"
 const val DEFAULT_SCHOOL_ID = "svpsv_shajapur_primary"
 
 val SCHOOL_CLASSES = listOf(
-    "Nursery", "KG-1", "KG-2",
+    "Nursery", "LKG", "UKG", "KG-1", "KG-2",
     "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"
 )
 
-val SCHOOL_SECTIONS = listOf("A", "B", "C", "D", "E")
+val SCHOOL_SECTIONS = listOf("A", "B", "C", "D", "E", "F")
 
 val BLOOD_GROUPS = listOf("", "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-")
 
@@ -44,6 +46,7 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
     COMPUTER_OPERATOR("कंप्यूटर ऑपरेटर (Computer Operator)", "Computer Operator"),
     REPORT_VIEWER("रिपोर्ट दर्शक (Report Viewer)", "Report Viewer"),
     STAFF("अन्य स्टाफ (Staff)", "Staff"),
+    BUS_STAFF("बस स्टाफ (Bus Staff)", "Bus Staff"),
     BUS_INCHARGE("बस प्रभारी (Bus In-Charge)", "Bus In-Charge"),
     DRIVER("बस चालक (Driver)", "Driver"),
     CONDUCTOR("बस कंडक्टर (Conductor)", "Conductor"),
@@ -60,19 +63,31 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
         get() = isAdminOrPrincipal || this == TEACHER || this == COMPUTER_OPERATOR
 
     val isTransportCrew: Boolean
-        get() = this == BUS_INCHARGE || this == DRIVER || this == CONDUCTOR
+        get() = this == BUS_STAFF || this == BUS_INCHARGE || this == DRIVER || this == CONDUCTOR
 
     val isStudentOrParent: Boolean
         get() = this == STUDENT || this == PARENT
 
+    /**
+     * Maps this staff role to the canonical attendance source role stored in Firestore
+     * (`"Bus Staff"` for transport crew roles, `"Teacher"` for classroom teachers/admins).
+     */
+    fun toAttendanceSourceRole(): String =
+        if (isTransportCrew) ATTENDANCE_SOURCE_BUS_STAFF else ATTENDANCE_SOURCE_TEACHER
+
     companion object {
+        const val ATTENDANCE_SOURCE_TEACHER = "Teacher"
+        const val ATTENDANCE_SOURCE_BUS_STAFF = "Bus Staff"
+
         fun safeValueOf(raw: String?): StaffRole {
-            val normalized = raw?.trim()?.uppercase() ?: return TEACHER
+            val normalized = raw?.trim()?.uppercase()?.replace('-', '_')?.replace(' ', '_')
+                ?: return TEACHER
             return entries.firstOrNull { it.name == normalized } ?: TEACHER
         }
 
         val ASSIGNABLE_SCHOOL_ROLES: List<StaffRole> = listOf(
             TEACHER,
+            BUS_STAFF,
             BUS_INCHARGE,
             DRIVER,
             CONDUCTOR,
@@ -92,6 +107,7 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
          */
         val SELF_REGISTERABLE_ROLES: List<StaffRole> = listOf(
             TEACHER,
+            BUS_STAFF,
             BUS_INCHARGE,
             DRIVER,
             CONDUCTOR,
@@ -378,6 +394,7 @@ data class SchoolSettings(
     val authorizedEmails: List<String> = emptyList(),
     val roleByEmail: Map<String, String> = emptyMap(),
     val schoolName: String = SCHOOL_FULL_NAME_HI,
+    val schoolAddress: String = SCHOOL_ADDRESS_HI,
     val academicSession: String = "2026-27",
     val schoolId: String = DEFAULT_SCHOOL_ID,
     val adminNotificationEmails: List<String> = emptyList(),
@@ -417,6 +434,14 @@ data class SchoolSettings(
     val customSections: List<String> = emptyList(),
     val classSectionsMap: Map<String, List<String>> = emptyMap(),
     val classWhatsAppGroups: Map<String, String> = emptyMap(),
+    val lowAttendanceThresholdPercent: Double = 70.0,
+    val watchAttendanceThresholdPercent: Double = 80.0,
+    val goodAttendanceThresholdPercent: Double = 90.0,
+    val excludeApprovedLeaveFromDenominator: Boolean = false,
+    val holidayDatesIso: List<String> = emptyList(),
+    val noticeFollowUpCooldownDays: Int = 7,
+    val birthdayAutoRemindersEnabled: Boolean = true,
+    val birthdayPosterApprovalRequired: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -505,6 +530,7 @@ data class StaffProfile(
             StaffRole.TEACHER -> "TCH"
             StaffRole.COMPUTER_OPERATOR -> "COP"
             StaffRole.REPORT_VIEWER -> "RPV"
+            StaffRole.BUS_STAFF -> "BST"
             StaffRole.BUS_INCHARGE -> "BUS"
             StaffRole.DRIVER -> "DRV"
             StaffRole.CONDUCTOR -> "CND"
@@ -643,6 +669,8 @@ data class AttendanceRecord(
     val markedByUid: String = "",
     val markedByName: String = "",
     val markedByRole: String = StaffRole.TEACHER.name,
+    val markedBy: String = "",
+    val role: String = "",
     val lockStatus: String = AttendanceLockStatus.DRAFT.name,
     val lockedByUid: String = "",
     val lockedByName: String = "",
@@ -653,6 +681,14 @@ data class AttendanceRecord(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    val resolvedMarkedByUid: String
+        get() = markedBy.ifBlank { markedByUid }
+
+    val resolvedAttendanceSourceRole: String
+        get() = role.trim().ifBlank {
+            StaffRole.safeValueOf(markedByRole).toAttendanceSourceRole()
+        }
+
     val resolvedLockStatus: AttendanceLockStatus
         get() = AttendanceLockStatus.safeValueOf(lockStatus)
 
@@ -810,7 +846,9 @@ data class TransportAttendanceRecord(
     val entryRemarks: Map<String, String> = emptyMap(),
     val markedByUid: String = "",
     val markedByName: String = "",
-    val markedByRole: String = StaffRole.CONDUCTOR.name,
+    val markedByRole: String = StaffRole.BUS_STAFF.name,
+    val markedBy: String = "",
+    val role: String = "",
     val lockStatus: String = AttendanceLockStatus.DRAFT.name,
     val lockedByUid: String = "",
     val lockedByName: String = "",
@@ -823,6 +861,12 @@ data class TransportAttendanceRecord(
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    val resolvedMarkedByUid: String
+        get() = markedBy.ifBlank { markedByUid }
+
+    val resolvedAttendanceSourceRole: String
+        get() = role.trim().ifBlank { StaffRole.ATTENDANCE_SOURCE_BUS_STAFF }
+
     val resolvedTripType: BusTripType
         get() = BusTripType.safeValueOf(tripType)
 
@@ -846,7 +890,9 @@ data class ClassSectionAttendanceSummary(
     val attendanceMarked: Boolean,
     val markedByName: String,
     val markedByRole: String,
-    val record: AttendanceRecord?
+    val record: AttendanceRecord?,
+    val markedByUid: String = "",
+    val attendanceSourceRole: String = ""
 ) {
     val presentPercent: Double
         get() = if (totalStudents > 0 && attendanceMarked) (presentCount * 100.0) / totalStudents else 0.0
@@ -1097,7 +1143,7 @@ data class EffectivePermissions(
                     isTransportOnlyUser = false
                 )
 
-                StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR -> EffectivePermissions(
+                StaffRole.BUS_STAFF, StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR -> EffectivePermissions(
                     activeRole = role,
                     actingAsPrincipal = false,
                     canAddStudent = false,

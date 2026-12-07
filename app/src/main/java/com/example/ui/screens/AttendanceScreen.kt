@@ -192,17 +192,29 @@ fun AttendanceScreen(
         }
     }
 
-    LaunchedEffect(defaultAssignedClass, defaultAssignedSection, students) {
+    LaunchedEffect(defaultAssignedClass, defaultAssignedSection, students, teacherAccessScope) {
         if (!userPickedClassManually && initialClass.isNullOrBlank()) {
             val targetClass = defaultAssignedClass?.takeIf { def ->
                 def.isNotBlank() && availableClasses.any { it.equals(def, ignoreCase = true) }
             }
             if (targetClass != null) {
                 selectedClass = targetClass
-                val targetSec = defaultAssignedSection?.takeIf { it.isNotBlank() } ?: selectedSection
-                selectedSection = AttendanceMarkingHelper.resolveBestSectionForClass(targetClass, targetSec, students)
+            }
+            val activeCls = targetClass ?: selectedClass
+            val allowedSecsForClass = if (teacherAccessScope.isRestrictedToAssignedClasses) {
+                teacherAccessScope.allowedClasses
+                    .filter { it.normalizedClass.equals(activeCls, ignoreCase = true) }
+                    .map { it.normalizedSection }
+                    .distinct()
             } else {
-                selectedSection = AttendanceMarkingHelper.resolveBestSectionForClass(selectedClass, selectedSection, students)
+                emptyList()
+            }
+            val preferredSec = defaultAssignedSection?.takeIf { it.isNotBlank() } ?: selectedSection
+            selectedSection = if (allowedSecsForClass.isNotEmpty()) {
+                allowedSecsForClass.firstOrNull { it.equals(preferredSec, ignoreCase = true) }
+                    ?: allowedSecsForClass.first()
+            } else {
+                AttendanceMarkingHelper.resolveBestSectionForClass(activeCls, preferredSec, students)
             }
         }
     }
@@ -333,19 +345,24 @@ fun AttendanceScreen(
     val activeCapabilities = remember(resolveClassCapabilities, selectedClass, selectedSection) {
         resolveClassCapabilities?.invoke(selectedClass, selectedSection)
     }
+    val isSelectedSectionInScope = remember(teacherAccessScope, selectedClass, selectedSection) {
+        !teacherAccessScope.isRestrictedToAssignedClasses ||
+            teacherAccessScope.canAccessClass(selectedClass, selectedSection)
+    }
     val isRecordLocked = existingRecord?.isLocked == true
     val canMarkBase = when {
         permissions.actingAsPrincipal -> true
+        !isSelectedSectionInScope -> false
         activeCapabilities != null -> activeCapabilities.canMarkAttendance &&
-            (permissions.canMarkAttendance ||
-                activeCapabilities.isClassTeacherForThisClass ||
-                activeCapabilities.isDelegatedSubstituteForThisClass)
-        else -> permissions.canMarkAttendance
+            (activeCapabilities.isClassTeacherForThisClass ||
+                activeCapabilities.isDelegatedSubstituteForThisClass ||
+                permissions.canMarkAttendance)
+        else -> permissions.canMarkAttendance &&
+            teacherAccessScope.isClassTeacherFor(selectedClass, selectedSection)
     }
     // Non-admin users CANNOT edit locked attendance (enforced both in UI and Firestore Rules)
     val canMark = canMarkBase && (!isRecordLocked || permissions.actingAsPrincipal)
-    val isViewOnlySubjectTeacher = !permissions.actingAsPrincipal &&
-        (activeCapabilities?.isViewOnlySubjectAccess == true || (activeCapabilities != null && !activeCapabilities.canMarkAttendance))
+    val isViewOnlySubjectTeacher = !permissions.actingAsPrincipal && !canMarkBase
 
     var showLockConfirmDialog by remember { mutableStateOf(false) }
     var showAdminModifyReasonDialog by remember { mutableStateOf(false) }

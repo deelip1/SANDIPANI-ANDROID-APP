@@ -10,6 +10,7 @@ import com.example.data.model.Student
 import com.example.data.model.TeacherRegistration
 import com.example.data.model.TeacherSubjectMapping
 import com.example.data.model.TimetableEntry
+import com.example.data.model.lessonPlanClassSortOrder
 import java.util.Calendar
 import java.util.Locale
 
@@ -181,6 +182,49 @@ object TimetableScheduleHelper {
     }
 
     /**
+     * Collects ALL assigned class-sections for a user across:
+     * 1. [teacherAccessScope] (Class Teacher + Delegated + Subject-Mapped + Granted classes),
+     * 2. Active [mappings] matching the teacher identity,
+     * 3. Scheduled [timetableEntries] matching the teacher identity/name,
+     * 4. [assignedGradeForUser] (for Students/Parents or fallback profile class).
+     */
+    fun resolveAllAssignedClassSections(
+        teacherAccessScope: TeacherClassAccessScope,
+        mappings: List<TeacherSubjectMapping>,
+        timetableEntries: List<TimetableEntry>,
+        teacherIdentity: TeacherIdentitySnapshot,
+        teacherDisplayName: String = "",
+        assignedGradeForUser: ClassSectionKey? = null
+    ): List<ClassSectionKey> {
+        val keys = LinkedHashSet<ClassSectionKey>()
+        if (teacherAccessScope.isRestrictedToAssignedClasses) {
+            keys.addAll(teacherAccessScope.allowedClasses)
+        }
+        mappings.filter { m ->
+            m.active && teacherIdentity.matches(m.teacherUserId, m.teacherAuthUid, m.teacherEmail)
+        }.forEach { m ->
+            if (m.className.isNotBlank()) {
+                keys.add(ClassSectionKey(m.className, m.section.ifBlank { "A" }))
+            }
+        }
+        timetableEntries.filter { entry ->
+            matchesTeacher(entry, teacherIdentity, teacherDisplayName)
+        }.forEach { entry ->
+            if (entry.className.isNotBlank()) {
+                keys.add(ClassSectionKey(entry.className, entry.section.ifBlank { "A" }))
+            }
+        }
+        if (assignedGradeForUser != null && assignedGradeForUser.normalizedClass.isNotBlank()) {
+            keys.add(assignedGradeForUser)
+        }
+        return keys.sortedWith(
+            compareBy<ClassSectionKey> { lessonPlanClassSortOrder(it.normalizedClass) }
+                .thenBy { it.normalizedClass }
+                .thenBy { it.normalizedSection }
+        )
+    }
+
+    /**
      * Collects all available subjects for the Subject filter bar — prioritizing the user's
      * assigned subjects, then subjects actually present in Firestore timetable entries & mappings.
      */
@@ -250,20 +294,34 @@ object TimetableScheduleHelper {
                 when {
                     effectiveRole == StaffRole.TEACHER -> {
                         val direct = entries.filter { matchesTeacher(it, teacherIdentity, teacherDisplayName) }
-                        if (direct.isNotEmpty()) {
-                            direct
-                        } else if (teacherAssignedSubjects.isNotEmpty()) {
+                        val subjectScoped = if (teacherAssignedSubjects.isNotEmpty()) {
                             entries.filter { entry ->
+                                val subjMatch = teacherAssignedSubjects.any { subjectMatches(entry.subjectName, it) }
+                                val classMatch = !teacherAccessScope.isRestrictedToAssignedClasses ||
+                                    teacherAccessScope.allowedClasses.isEmpty() ||
+                                    teacherAccessScope.canAccessClass(entry.className, entry.section)
+                                subjMatch && classMatch && entry.teacherName.isBlank()
+                            }
+                        } else emptyList()
+                        val combined = (direct + subjectScoped).distinctBy { entry ->
+                            entry.id.ifBlank {
+                                "${entry.dayOfWeek}|${entry.periodNumber}|${entry.className}|${entry.section}|${entry.subjectName}"
+                            }
+                        }
+                        when {
+                            combined.isNotEmpty() -> combined
+                            teacherAssignedSubjects.isNotEmpty() -> entries.filter { entry ->
                                 val subjMatch = teacherAssignedSubjects.any { subjectMatches(entry.subjectName, it) }
                                 val classMatch = !teacherAccessScope.isRestrictedToAssignedClasses ||
                                     teacherAccessScope.allowedClasses.isEmpty() ||
                                     teacherAccessScope.canAccessClass(entry.className, entry.section)
                                 subjMatch && classMatch
                             }
-                        } else if (assignedGradeForUser != null) {
-                            entries.filter { assignedGradeForUser.matches(it.className, it.section) }
-                        } else {
-                            emptyList()
+                            teacherAccessScope.isRestrictedToAssignedClasses && teacherAccessScope.allowedClasses.isNotEmpty() ->
+                                entries.filter { teacherAccessScope.canAccessClass(it.className, it.section) }
+                            assignedGradeForUser != null ->
+                                entries.filter { assignedGradeForUser.matches(it.className, it.section) }
+                            else -> emptyList()
                         }
                     }
 

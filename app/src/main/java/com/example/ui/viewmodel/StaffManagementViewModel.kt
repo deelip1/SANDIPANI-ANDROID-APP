@@ -184,6 +184,49 @@ class StaffManagementViewModel(
         }
     }
 
+    fun updateStaffPhoto(
+        staff: StaffRecord,
+        photoBase64: String,
+        thumbnailBase64: String,
+        actorName: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank() || staff.id.isBlank()) {
+            _errorMessage.value = "स्टाफ फोटो अपडेट के लिए वैध रिकॉर्ड उपलब्ध नहीं है।"
+            onComplete(false)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            val res = repository.updateStaffPhoto(
+                ownerId = ownerId,
+                staffRecordId = staff.id,
+                staffEmail = staff.email,
+                photoBase64 = photoBase64,
+                thumbnailBase64 = thumbnailBase64,
+                actorName = actorName
+            )
+            res.onSuccess {
+                offlineCacheRepository.upsertTeacherLocally(
+                    staff.copy(photoBase64 = photoBase64, updatedByName = actorName),
+                    syncPending = false
+                )
+                _statusMessage.value = if (photoBase64.isBlank()) {
+                    "${staff.fullName} की फोटो हटाई गई।"
+                } else {
+                    "${staff.fullName} की प्रोफ़ाइल फोटो सफलतापूर्वक अपडेट की गई।"
+                }
+                onComplete(true)
+            }.onFailure { err ->
+                _errorMessage.value = err.localizedMessage ?: "स्टाफ फोटो अपडेट विफल।"
+                onComplete(false)
+            }
+            _isBusy.value = false
+        }
+    }
+
     fun deleteStaffRecord(
         record: StaffRecord,
         onComplete: (Boolean) -> Unit = {}
@@ -238,6 +281,28 @@ class StaffManagementViewModel(
         }
     }
 
+    suspend fun bulkUpsertTransportStaffRecordsSuspend(
+        candidates: List<StaffRecord>,
+        actorName: String
+    ): Result<Pair<Int, Int>> {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank()) {
+            return Result.failure(IllegalStateException("विद्यालय डेटाबेस अभी जुड़ा नहीं है।"))
+        }
+        _isBusy.value = true
+        _errorMessage.value = null
+        return try {
+            repository.bulkUpsertTransportStaffRecords(
+                ownerId = ownerId,
+                candidates = candidates,
+                existingRecords = staffRecords.value,
+                actorName = actorName
+            )
+        } finally {
+            _isBusy.value = false
+        }
+    }
+
     fun deduplicateStaffDirectory(onComplete: (Int) -> Unit = {}) {
         val ownerId = _centralOwnerId.value
         if (ownerId.isBlank()) {
@@ -261,6 +326,46 @@ class StaffManagementViewModel(
                 .onFailure { err ->
                     _errorMessage.value = err.message ?: "डुप्लिकेट सफाई में त्रुटि हुई।"
                     onComplete(0)
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun mergeDuplicateStaffProfiles(
+        primary: com.example.util.DuplicateStaffCandidate,
+        duplicates: List<com.example.util.DuplicateStaffCandidate>,
+        actorName: String,
+        onComplete: (com.example.util.DuplicateStaffMergeReport?) -> Unit = {}
+    ) {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank()) {
+            _errorMessage.value = "विद्यालय डेटाबेस अभी जुड़ा नहीं है।"
+            onComplete(null)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            repository.mergeDuplicateStaffProfiles(
+                ownerId = ownerId,
+                primary = primary,
+                duplicates = duplicates,
+                actorName = actorName
+            )
+                .onSuccess { report ->
+                    val totalRelinked = report.relinkedMappings +
+                        report.relinkedClassTeachers +
+                        report.relinkedTimetablePeriods +
+                        report.relinkedAttendance +
+                        report.relinkedRubrics +
+                        report.relinkedExamSchedules
+                    _statusMessage.value =
+                        "'${report.primaryName}' (${report.primaryId}) में ${report.mergedDuplicateIds.size} डुप्लिकेट आईडी सुरक्षित रूप से मर्ज हुईं — $totalRelinked रिकॉर्ड री-लिंक किए गए।"
+                    onComplete(report)
+                }
+                .onFailure { err ->
+                    _errorMessage.value = err.message ?: "डुप्लिकेट प्रोफ़ाइल मर्ज करने में त्रुटि हुई।"
+                    onComplete(null)
                 }
             _isBusy.value = false
         }

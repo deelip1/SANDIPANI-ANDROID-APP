@@ -30,6 +30,8 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -53,6 +55,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -144,6 +147,36 @@ fun ClassWhatsAppGroupsScreen(
     var activeToggle by remember { mutableStateOf(true) }
     var searchQuery by remember { mutableStateOf("") }
     var pendingDeleteGroup by remember { mutableStateOf<ClassWhatsAppGroupLink?>(null) }
+
+    val existingGroupForSelection = remember(groups, selectedClass, selectedSection) {
+        groups.firstOrNull {
+            it.className.equals(selectedClass, ignoreCase = true) &&
+                it.section.equals(selectedSection, ignoreCase = true)
+        }
+    }
+    var isEditUnlocked by remember { mutableStateOf(false) }
+
+    // Whenever selected class/section changes (or saved group updates), hydrate & LOCK existing link to prevent accidental edits/deletion.
+    LaunchedEffect(selectedClass, selectedSection, existingGroupForSelection?.id, existingGroupForSelection?.inviteUrl) {
+        val existing = existingGroupForSelection
+        if (existing != null) {
+            editingGroup = existing
+            groupNameInput = existing.groupName
+            inviteUrlInput = existing.inviteUrl
+            descriptionInput = existing.description
+            activeToggle = existing.active
+            isEditUnlocked = false
+        } else {
+            editingGroup = null
+            groupNameInput = ""
+            inviteUrlInput = ""
+            descriptionInput = ""
+            activeToggle = true
+            isEditUnlocked = true
+        }
+    }
+
+    val isExistingLinkLocked = existingGroupForSelection != null && !isEditUnlocked
 
     val canEditSelected = CommunicationBroadcastHelper.canEditClassWhatsAppGroup(
         effectiveRole = effectiveRole,
@@ -282,15 +315,19 @@ fun ClassWhatsAppGroupsScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                if (editingGroup != null) {
-                                    TextButton(onClick = {
-                                        editingGroup = null
-                                        groupNameInput = ""
-                                        inviteUrlInput = ""
-                                        descriptionInput = ""
-                                        activeToggle = true
-                                    }) {
-                                        Text("नया")
+                                if (existingGroupForSelection != null && isEditUnlocked) {
+                                    TextButton(
+                                        onClick = {
+                                            val existing = existingGroupForSelection
+                                            groupNameInput = existing.groupName
+                                            inviteUrlInput = existing.inviteUrl
+                                            descriptionInput = existing.description
+                                            activeToggle = existing.active
+                                            isEditUnlocked = false
+                                        },
+                                        modifier = Modifier.testTag("cancel_wa_group_edit_button")
+                                    ) {
+                                        Text("लॉक करें")
                                     }
                                 }
                             }
@@ -304,20 +341,7 @@ fun ClassWhatsAppGroupsScreen(
                                 items(editableClasses) { cls ->
                                     FilterChip(
                                         selected = selectedClass.equals(cls, ignoreCase = true),
-                                        onClick = {
-                                            selectedClass = cls
-                                            val existing = groups.firstOrNull {
-                                                it.className.equals(cls, ignoreCase = true) &&
-                                                    it.section.equals(selectedSection, ignoreCase = true)
-                                            }
-                                            if (existing != null) {
-                                                editingGroup = existing
-                                                groupNameInput = existing.groupName
-                                                inviteUrlInput = existing.inviteUrl
-                                                descriptionInput = existing.description
-                                                activeToggle = existing.active
-                                            }
-                                        },
+                                        onClick = { selectedClass = cls },
                                         label = { Text("कक्षा $cls") }
                                     )
                                 }
@@ -332,28 +356,87 @@ fun ClassWhatsAppGroupsScreen(
                                 items(sections) { sec ->
                                     FilterChip(
                                         selected = selectedSection.equals(sec, ignoreCase = true),
-                                        onClick = {
-                                            selectedSection = sec
-                                            val existing = groups.firstOrNull {
-                                                it.className.equals(selectedClass, ignoreCase = true) &&
-                                                    it.section.equals(sec, ignoreCase = true)
-                                            }
-                                            if (existing != null) {
-                                                editingGroup = existing
-                                                groupNameInput = existing.groupName
-                                                inviteUrlInput = existing.inviteUrl
-                                                descriptionInput = existing.description
-                                                activeToggle = existing.active
-                                            }
-                                        },
+                                        onClick = { selectedSection = sec },
                                         label = { Text("सेक्शन $sec") }
                                     )
                                 }
                             }
 
+                            // Lock Guard Banner when a WhatsApp link already exists for this Class-Section
+                            if (existingGroupForSelection != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isExistingLinkLocked) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        EmeraldPresentContainer
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isExistingLinkLocked) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                        else EmeraldPresent
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("wa_group_lock_status_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isExistingLinkLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                            contentDescription = null,
+                                            tint = if (isExistingLinkLocked) MaterialTheme.colorScheme.primary else EmeraldPresent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (isExistingLinkLocked) {
+                                                    "लिंक पहले से सुरक्षित है (Locked)"
+                                                } else {
+                                                    "संपादन मोड चालू (Editing Unlocked)"
+                                                },
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isExistingLinkLocked) MaterialTheme.colorScheme.onSecondaryContainer else EmeraldPresent
+                                            )
+                                            Text(
+                                                text = if (isExistingLinkLocked) {
+                                                    "गलती से हटने या बदलने से बचाने हेतु लिंक लॉक है। बदलाव करने के लिए 'लिंक संपादित करें' दबाएँ।"
+                                                } else {
+                                                    "अब आप लिंक बदलकर सहेज सकते हैं। सहेजते ही लिंक पुनः लॉक हो जाएगा।"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        if (isExistingLinkLocked && canEditSelected) {
+                                            Button(
+                                                onClick = { isEditUnlocked = true },
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 44.dp)
+                                                    .testTag("unlock_wa_group_edit_button")
+                                            ) {
+                                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("लिंक संपादित करें", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
                             OutlinedTextField(
                                 value = groupNameInput,
-                                onValueChange = { groupNameInput = it },
+                                onValueChange = { if (!isExistingLinkLocked) groupNameInput = it },
+                                enabled = !isExistingLinkLocked && canEditSelected,
+                                readOnly = isExistingLinkLocked,
                                 label = { Text("ग्रुप का नाम (उदा. कक्षा $selectedClass-$selectedSection अभिभावक ग्रुप)") },
                                 singleLine = true,
                                 modifier = Modifier
@@ -363,14 +446,22 @@ fun ClassWhatsAppGroupsScreen(
 
                             OutlinedTextField(
                                 value = inviteUrlInput,
-                                onValueChange = { inviteUrlInput = it },
+                                onValueChange = { if (!isExistingLinkLocked) inviteUrlInput = it },
+                                enabled = !isExistingLinkLocked && canEditSelected,
+                                readOnly = isExistingLinkLocked,
                                 label = { Text("आधिकारिक WhatsApp इनवाइट लिंक *") },
                                 placeholder = { Text("https://chat.whatsapp.com/AbCdEfGhIjKlMnOpQrStUv") },
-                                leadingIcon = { Icon(Icons.Default.Link, contentDescription = null) },
-                                isError = inviteUrlInput.isNotBlank() && !urlIsValid,
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (isExistingLinkLocked) Icons.Default.Lock else Icons.Default.Link,
+                                        contentDescription = null
+                                    )
+                                },
+                                isError = !isExistingLinkLocked && inviteUrlInput.isNotBlank() && !urlIsValid,
                                 supportingText = {
                                     Text(
                                         text = when {
+                                            isExistingLinkLocked -> "🔒 लिंक सुरक्षित लॉक है — बदलने के लिए ऊपर 'लिंक संपादित करें' क्लिक करें"
                                             inviteUrlInput.isBlank() -> "WhatsApp ग्रुप → Invite via link → Copy link से प्राप्त लिंक पेस्ट करें"
                                             urlIsValid -> "✓ मान्य आधिकारिक WhatsApp इनवाइट लिंक"
                                             else -> "लिंक https://chat.whatsapp.com/ से शुरू होना आवश्यक है"
@@ -385,7 +476,9 @@ fun ClassWhatsAppGroupsScreen(
 
                             OutlinedTextField(
                                 value = descriptionInput,
-                                onValueChange = { descriptionInput = it },
+                                onValueChange = { if (!isExistingLinkLocked) descriptionInput = it },
+                                enabled = !isExistingLinkLocked && canEditSelected,
+                                readOnly = isExistingLinkLocked,
                                 label = { Text("ग्रुप विवरण / निर्देश (वैकल्पिक)") },
                                 placeholder = { Text("गृहकार्य, परीक्षा समय-सारिणी एवं कक्षा सूचनाओं हेतु आधिकारिक ग्रुप") },
                                 minLines = 2,
@@ -414,7 +507,8 @@ fun ClassWhatsAppGroupsScreen(
                                 }
                                 Switch(
                                     checked = activeToggle,
-                                    onCheckedChange = { activeToggle = it },
+                                    onCheckedChange = { if (!isExistingLinkLocked) activeToggle = it },
+                                    enabled = !isExistingLinkLocked && canEditSelected,
                                     modifier = Modifier.testTag("wa_group_active_switch")
                                 )
                             }
@@ -436,10 +530,7 @@ fun ClassWhatsAppGroupsScreen(
 
                             Button(
                                 onClick = {
-                                    val existing = groups.firstOrNull {
-                                        it.className.equals(selectedClass, ignoreCase = true) &&
-                                            it.section.equals(selectedSection, ignoreCase = true)
-                                    }
+                                    val existing = existingGroupForSelection
                                     onSaveGroupLink(
                                         selectedClass,
                                         selectedSection,
@@ -450,15 +541,11 @@ fun ClassWhatsAppGroupsScreen(
                                         existing
                                     ) { ok ->
                                         if (ok) {
-                                            editingGroup = null
-                                            groupNameInput = ""
-                                            inviteUrlInput = ""
-                                            descriptionInput = ""
-                                            activeToggle = true
+                                            isEditUnlocked = false
                                         }
                                     }
                                 },
-                                enabled = !isBusy && canEditSelected && urlIsValid,
+                                enabled = !isBusy && canEditSelected && !isExistingLinkLocked && urlIsValid,
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = EmeraldPresent,
@@ -469,10 +556,18 @@ fun ClassWhatsAppGroupsScreen(
                                     .height(50.dp)
                                     .testTag("save_wa_group_link_button")
                             ) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    imageVector = if (isExistingLinkLocked) Icons.Default.Lock else Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = "कक्षा $selectedClass-$selectedSection का लिंक Firestore में सहेजें",
+                                    text = if (isExistingLinkLocked) {
+                                        "लिंक लॉक है — संपादित करने हेतु 'लिंक संपादित करें' दबाएँ"
+                                    } else {
+                                        "कक्षा $selectedClass-$selectedSection का लिंक Firestore में सहेजें"
+                                    },
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -676,12 +771,13 @@ fun ClassWhatsAppGroupsScreen(
                                             inviteUrlInput = group.inviteUrl
                                             descriptionInput = group.description
                                             activeToggle = group.active
+                                            isEditUnlocked = true
                                         },
                                         modifier = Modifier.testTag("edit_wa_group_${group.classSectionKey}")
                                     ) {
                                         Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("संपादित करें")
+                                        Text("लिंक संपादित करें")
                                     }
                                     TextButton(
                                         onClick = { pendingDeleteGroup = group },

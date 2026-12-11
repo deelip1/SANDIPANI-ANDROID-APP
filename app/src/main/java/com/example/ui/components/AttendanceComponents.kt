@@ -527,16 +527,25 @@ fun StudentAttendanceRow(
     enabled: Boolean,
     onStatusSelected: (AttendanceStatus) -> Unit,
     busBadge: StudentBusAttendanceBadge? = null,
-    onOpenProfile: (() -> Unit)? = null
+    onOpenProfile: (() -> Unit)? = null,
+    earlyDeparturesToday: List<com.example.data.model.StudentEarlyDepartureRecord> = emptyList(),
+    canRecordEarlyDeparture: Boolean = false,
+    onMarkEarlyDeparture: (() -> Unit)? = null,
+    onMarkStudentReturned: ((com.example.data.model.StudentEarlyDepartureRecord) -> Unit)? = null
 ) {
     val isPresent = status == AttendanceStatus.PRESENT
-    val isLeave = status == AttendanceStatus.LEAVE
+    val isLeave = status.isLeaveVariant
+    val latestDeparture = earlyDeparturesToday.maxByOrNull { it.eventSequence }
+    val activeOutDeparture = earlyDeparturesToday.firstOrNull { it.isActiveOutOfSchool }
+    val pendingDeparture = earlyDeparturesToday.firstOrNull { it.isPendingApproval }
 
     val accentColor by animateColorAsState(
         targetValue = when (status) {
             AttendanceStatus.PRESENT -> EmeraldPresent
             AttendanceStatus.ABSENT -> CrimsonAbsent
             AttendanceStatus.LEAVE -> AmberLeave
+            AttendanceStatus.APPROVED_LEAVE -> MaterialTheme.colorScheme.tertiary
+            AttendanceStatus.SICK -> Color(0xFF7E22CE)
         },
         label = "row_accent_color"
     )
@@ -546,6 +555,8 @@ fun StudentAttendanceRow(
             AttendanceStatus.PRESENT -> MaterialTheme.colorScheme.surface
             AttendanceStatus.ABSENT -> CrimsonAbsentContainer.copy(alpha = 0.24f)
             AttendanceStatus.LEAVE -> AmberLeaveContainer.copy(alpha = 0.28f)
+            AttendanceStatus.APPROVED_LEAVE -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.35f)
+            AttendanceStatus.SICK -> Color(0xFFF3E8FF).copy(alpha = 0.45f)
         },
         label = "row_tint_color"
     )
@@ -624,6 +635,8 @@ fun StudentAttendanceRow(
                             AttendanceStatus.PRESENT -> EmeraldPresentContainer
                             AttendanceStatus.ABSENT -> CrimsonAbsentContainer
                             AttendanceStatus.LEAVE -> AmberLeaveContainer
+                            AttendanceStatus.APPROVED_LEAVE -> MaterialTheme.colorScheme.tertiaryContainer
+                            AttendanceStatus.SICK -> Color(0xFFF3E8FF)
                         },
                         shape = RoundedCornerShape(8.dp)
                     ) {
@@ -632,6 +645,8 @@ fun StudentAttendanceRow(
                                 AttendanceStatus.PRESENT -> "Present • उपस्थित"
                                 AttendanceStatus.ABSENT -> "Absent • अनुपस्थित"
                                 AttendanceStatus.LEAVE -> "Leave • अवकाश"
+                                AttendanceStatus.APPROVED_LEAVE -> "Approved Leave • स्वीकृत अवकाश"
+                                AttendanceStatus.SICK -> "Sick • बीमार"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
@@ -639,9 +654,41 @@ fun StudentAttendanceRow(
                                 AttendanceStatus.PRESENT -> OnEmeraldPresentContainer
                                 AttendanceStatus.ABSENT -> CrimsonAbsent
                                 AttendanceStatus.LEAVE -> AmberLeave
+                                AttendanceStatus.APPROVED_LEAVE -> MaterialTheme.colorScheme.onTertiaryContainer
+                                AttendanceStatus.SICK -> Color(0xFF7E22CE)
                             },
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
+                    }
+                    if (latestDeparture != null) {
+                        val depBg = when (latestDeparture.statusEnum) {
+                            com.example.data.model.EarlyDepartureStatus.LEFT_SCHOOL -> Color(0xFFFFEDD5)
+                            com.example.data.model.EarlyDepartureStatus.RETURNED_TO_SCHOOL -> Color(0xFFDCFCE7)
+                            com.example.data.model.EarlyDepartureStatus.PENDING_APPROVAL -> Color(0xFFFEF3C7)
+                            com.example.data.model.EarlyDepartureStatus.REJECTED -> Color(0xFFFEE2E2)
+                        }
+                        val depFg = when (latestDeparture.statusEnum) {
+                            com.example.data.model.EarlyDepartureStatus.LEFT_SCHOOL -> Color(0xFF9A3412)
+                            com.example.data.model.EarlyDepartureStatus.RETURNED_TO_SCHOOL -> Color(0xFF166534)
+                            com.example.data.model.EarlyDepartureStatus.PENDING_APPROVAL -> Color(0xFF92400E)
+                            com.example.data.model.EarlyDepartureStatus.REJECTED -> Color(0xFF991B1B)
+                        }
+                        Surface(
+                            color = depBg,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, depFg.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .padding(top = 3.dp)
+                                .testTag("early_dep_badge_${student.id}")
+                        ) {
+                            Text(
+                                text = latestDeparture.timelineDisplay(),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = depFg,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
                     }
                     if (busBadge != null) {
                         val isMismatch = busBadge.hasMismatchWith(status)
@@ -767,6 +814,43 @@ fun StudentAttendanceRow(
                         }
                         .testTag("att_switch_${student.id}")
                 )
+            }
+        }
+        if (canRecordEarlyDeparture && isPresent && (onMarkEarlyDeparture != null || onMarkStudentReturned != null)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 12.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (activeOutDeparture != null && onMarkStudentReturned != null) {
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = { onMarkStudentReturned(activeOutDeparture) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("mark_returned_btn_${student.id}")
+                    ) {
+                        Text(
+                            text = "Mark Student Returned to School",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                } else if (pendingDeparture == null && onMarkEarlyDeparture != null) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = onMarkEarlyDeparture,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("mark_early_dep_btn_${student.id}")
+                    ) {
+                        Text(
+                            text = "Mark as Left School with Parent",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
             }
         }
     }

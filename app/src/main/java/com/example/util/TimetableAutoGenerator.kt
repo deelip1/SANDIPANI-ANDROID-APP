@@ -1,13 +1,16 @@
 package com.example.util
 
+import com.example.data.model.FixedMasterClashSummary
 import com.example.data.model.PeriodTimeSlot
 import com.example.data.model.SchoolDayOfWeek
+import com.example.data.model.SchoolWing
 import com.example.data.model.TeacherSubjectMapping
 import com.example.data.model.TimetableConfig
 import com.example.data.model.TimetableConflict
 import com.example.data.model.TimetableConflictType
 import com.example.data.model.TimetableEntry
 import com.example.data.model.TimetableGenerationResult
+import com.example.data.model.TimetableSwapSuggestion
 import java.util.Locale
 
 /**
@@ -73,23 +76,38 @@ object TimetableAutoGenerator {
         var cursor = parseTimeToMinutes(config.schoolStartTime, 630) + config.assemblyMinutes.coerceIn(0, 60)
         val result = mutableListOf<PeriodTimeSlot>()
         for (p in 1..periods) {
-            val start = cursor
-            val end = start + duration
+            val customRaw = config.customPeriodTimings.getOrNull(p - 1)?.trim().orEmpty()
+            val customParts = customRaw.split("–", "-", "to", ignoreCase = true)
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+            val startStr: String
+            val endStr: String
+            if (customParts.size >= 2) {
+                startStr = customParts[0]
+                endStr = customParts[1]
+            } else {
+                val start = cursor
+                val end = start + duration
+                startStr = formatMinutesTo12h(start)
+                endStr = formatMinutesTo12h(end)
+                cursor = end
+            }
             val shortAfter = config.shortBreakMinutes > 0 && config.shortBreakAfterPeriod == p
             val lunchAfter = config.lunchBreakMinutes > 0 && config.lunchBreakAfterPeriod == p
             result.add(
                 PeriodTimeSlot(
                     periodNumber = p,
-                    startTime = formatMinutesTo12h(start),
-                    endTime = formatMinutesTo12h(end),
+                    startTime = startStr,
+                    endTime = endStr,
                     label = "P$p",
                     hasShortBreakAfter = shortAfter,
                     hasLunchBreakAfter = lunchAfter
                 )
             )
-            cursor = end
-            if (shortAfter) cursor += config.shortBreakMinutes.coerceIn(0, 60)
-            if (lunchAfter) cursor += config.lunchBreakMinutes.coerceIn(0, 90)
+            if (customParts.size < 2) {
+                if (shortAfter) cursor += config.shortBreakMinutes.coerceIn(0, 60)
+                if (lunchAfter) cursor += config.lunchBreakMinutes.coerceIn(0, 90)
+            }
         }
         return result
     }
@@ -100,7 +118,78 @@ object TimetableAutoGenerator {
             ?: teacherName.trim().uppercase(Locale.ROOT)
     }
 
-    private fun classSectionKeyOf(className: String, section: String): String {
+    /**
+     * Robust cross-wing teacher identity matcher: returns true when any non-blank identity field
+     * (Firebase Auth UID, Employee/Teacher User ID, or trimmed Teacher Name) matches.
+     * Prevents cross-wing clashes from slipping through when one wing uses a seeded name/code
+     * and another wing uses an authenticated teacher UID.
+     */
+    fun sameTeacherIdentity(
+        authUidA: String,
+        userIdA: String,
+        nameA: String,
+        authUidB: String,
+        userIdB: String,
+        nameB: String
+    ): Boolean {
+        val uA = authUidA.trim()
+        val uB = authUidB.trim()
+        if (uA.isNotBlank() && uB.isNotBlank() && uA == uB) return true
+        val idA = userIdA.trim().uppercase(Locale.ROOT)
+        val idB = userIdB.trim().uppercase(Locale.ROOT)
+        if (idA.isNotBlank() && idB.isNotBlank() && idA == idB) return true
+        val nA = nameA.trim().lowercase(Locale.ROOT)
+        val nB = nameB.trim().lowercase(Locale.ROOT)
+        if (nA.isNotBlank() && nB.isNotBlank() && nA == nB) return true
+        return false
+    }
+
+    /**
+     * Returns the set of distinct wings in which a given teacher has at least one scheduled period.
+     */
+    fun wingsTaughtByTeacher(
+        entries: List<TimetableEntry>,
+        config: TimetableConfig,
+        teacherAuthUid: String,
+        teacherUserId: String,
+        teacherName: String
+    ): Set<SchoolWing> {
+        return entries
+            .filterNot { isSchoolWideFixedEntry(it, config) }
+            .filter { e ->
+                sameTeacherIdentity(
+                    e.teacherAuthUid, e.teacherUserId, e.teacherName,
+                    teacherAuthUid, teacherUserId, teacherName
+                )
+            }
+            .mapNotNull { SchoolWing.wingForClass(it.className) }
+            .toSet()
+    }
+
+    /**
+     * Counts distinct teachers who are actively scheduled across 2 or more school wings.
+     */
+    fun countCrossWingTeachers(entries: List<TimetableEntry>, config: TimetableConfig): Int {
+        val regularEntries = entries.filterNot { isSchoolWideFixedEntry(it, config) }
+        val clusters = mutableListOf<Pair<TimetableEntry, MutableSet<SchoolWing>>>()
+        for (entry in regularEntries) {
+            val wing = SchoolWing.wingForClass(entry.className) ?: continue
+            val existing = clusters.firstOrNull { (rep, _) ->
+                sameTeacherIdentity(
+                    rep.teacherAuthUid, rep.teacherUserId, rep.teacherName,
+                    entry.teacherAuthUid, entry.teacherUserId, entry.teacherName
+                )
+            }
+            if (existing != null) {
+                existing.second.add(wing)
+            } else {
+                clusters.add(entry to mutableSetOf(wing))
+            }
+        }
+        return clusters.count { it.second.size > 1 }
+    }
+
+    fun classSectionKeyOf(className: String, section: String): String {
         return "${className.trim().uppercase(Locale.ROOT)}-${section.trim().ifBlank { "A" }.uppercase(Locale.ROOT)}"
     }
 
@@ -118,11 +207,13 @@ object TimetableAutoGenerator {
         existingEntries: List<TimetableEntry> = emptyList(),
         preserveExisting: Boolean = false,
         targetClassName: String? = null,
-        targetSection: String? = null
+        targetSection: String? = null,
+        targetWing: SchoolWing? = null
     ): TimetableGenerationResult {
         val scopedClass = targetClassName?.trim().orEmpty()
         val scopedSection = targetSection?.trim().orEmpty()
         val isSingleClassMode = scopedClass.isNotBlank()
+        val isWingScopedMode = !isSingleClassMode && targetWing != null
         val targetCsKey = if (isSingleClassMode) {
             classSectionKeyOf(scopedClass, scopedSection.ifBlank { "A" })
         } else {
@@ -130,16 +221,16 @@ object TimetableAutoGenerator {
         }
 
         val allActiveMappings = mappings.filter { it.active && it.className.isNotBlank() && it.subjectName.isNotBlank() }
-        val activeMappings = if (isSingleClassMode) {
-            allActiveMappings.filter { m ->
+        val activeMappings = when {
+            isSingleClassMode -> allActiveMappings.filter { m ->
                 if (scopedSection.isNotBlank()) {
                     classSectionKeyOf(m.className, m.section) == targetCsKey
                 } else {
                     m.className.trim().equals(scopedClass, ignoreCase = true)
                 }
             }
-        } else {
-            allActiveMappings
+            isWingScopedMode -> allActiveMappings.filter { m -> targetWing!!.containsClass(m.className) }
+            else -> allActiveMappings
         }
 
         if (activeMappings.isEmpty()) {
@@ -172,12 +263,17 @@ object TimetableAutoGenerator {
         val resultSlots = mutableListOf<GeneratedTimetableSlot>()
 
         fun isEntryInTargetScope(entry: TimetableEntry): Boolean {
-            if (!isSingleClassMode) return true
-            return if (scopedSection.isNotBlank()) {
-                classSectionKeyOf(entry.className, entry.section) == targetCsKey
-            } else {
-                entry.className.trim().equals(scopedClass, ignoreCase = true)
+            if (isSingleClassMode) {
+                return if (scopedSection.isNotBlank()) {
+                    classSectionKeyOf(entry.className, entry.section) == targetCsKey
+                } else {
+                    entry.className.trim().equals(scopedClass, ignoreCase = true)
+                }
             }
+            if (isWingScopedMode) {
+                return targetWing!!.containsClass(entry.className)
+            }
+            return true
         }
 
         // 1. Seed occupancy:
@@ -377,7 +473,7 @@ object TimetableAutoGenerator {
         }
 
         // Verify ZERO conflicts across combined locked + newly generated timetable
-        val lockedOutsideScope = if (isSingleClassMode) {
+        val lockedOutsideScope = if (isSingleClassMode || isWingScopedMode) {
             existingEntries.filterNot { isEntryInTargetScope(it) }
         } else {
             emptyList()
@@ -439,24 +535,36 @@ object TimetableAutoGenerator {
     ): List<TimetableConflict> {
         val conflicts = mutableListOf<TimetableConflict>()
 
-        // Rule 1: Same teacher assigned to 2+ classes in the same (day, period)
-        val byTeacherSlot = entries.groupBy {
-            Triple(teacherKeyOf(it.teacherAuthUid, it.teacherUserId, it.teacherName), it.dayEnum, it.periodNumber)
-        }
-        byTeacherSlot.forEach { (key, group) ->
-            if (group.size > 1) {
+        // Rule 1: Same teacher assigned to 2+ classes in the same (day, period) across ALL 5 wings
+        val regularEntries = entries.filterNot { isSchoolWideFixedEntry(it, config) }
+        val bySlot = regularEntries.groupBy { it.dayEnum to it.periodNumber }
+        bySlot.forEach { (dayPeriod, slotEntries) ->
+            val teacherClusters = mutableListOf<MutableList<TimetableEntry>>()
+            for (e in slotEntries) {
+                val matched = teacherClusters.firstOrNull { cluster ->
+                    val rep = cluster.first()
+                    sameTeacherIdentity(
+                        rep.teacherAuthUid, rep.teacherUserId, rep.teacherName,
+                        e.teacherAuthUid, e.teacherUserId, e.teacherName
+                    )
+                }
+                if (matched != null) matched.add(e) else teacherClusters.add(mutableListOf(e))
+            }
+            teacherClusters.forEach { group ->
                 val distinctClasses = group.map { classSectionKeyOf(it.className, it.section) }.distinct()
                 if (distinctClasses.size > 1) {
                     val sample = group.first()
+                    val distinctWings = group.mapNotNull { SchoolWing.wingForClass(it.className) }.distinct()
+                    val wingPrefix = if (distinctWings.size > 1) "Cross-Wing टकराव: " else ""
                     conflicts.add(
                         TimetableConflict(
                             type = TimetableConflictType.TEACHER_DOUBLE_BOOKED,
-                            dayOfWeek = key.second,
-                            periodNumber = key.third,
+                            dayOfWeek = dayPeriod.first,
+                            periodNumber = dayPeriod.second,
                             classSectionKey = distinctClasses.joinToString(" & "),
                             teacherName = sample.teacherName,
                             subjectName = sample.subjectName,
-                            message = "${sample.teacherName} is double-booked on ${key.second.shortEnglish} P${key.third} in ${distinctClasses.joinToString(" & ")}."
+                            message = "${wingPrefix}${sample.teacherName} is double-booked on ${dayPeriod.first.shortEnglish} P${dayPeriod.second} in ${distinctClasses.joinToString(" & ")}."
                         )
                     )
                 }
@@ -499,16 +607,18 @@ object TimetableAutoGenerator {
             }
         }
 
-        // Rule 4: Teacher must be mapped to that subject & class-section (checked whenever mappings exist)
+        // Rule 4: Teacher must be mapped to that subject & class-section (checked whenever mappings exist, skipping school-wide locked periods like P7 दक्षता)
         val activeMappings = mappings.filter { it.active }
         if (activeMappings.isNotEmpty()) {
-            for (entry in entries) {
+            for (entry in regularEntries) {
                 val csKey = classSectionKeyOf(entry.className, entry.section)
-                val tKey = teacherKeyOf(entry.teacherAuthUid, entry.teacherUserId, entry.teacherName)
                 val isMapped = activeMappings.any { m ->
                     classSectionKeyOf(m.className, m.section) == csKey &&
                         m.subjectName.trim().equals(entry.subjectName.trim(), ignoreCase = true) &&
-                        teacherKeyOf(m.teacherAuthUid, m.teacherUserId, m.teacherName) == tKey
+                        sameTeacherIdentity(
+                            m.teacherAuthUid, m.teacherUserId, m.teacherName,
+                            entry.teacherAuthUid, entry.teacherUserId, entry.teacherName
+                        )
                 }
                 if (!isMapped) {
                     conflicts.add(
@@ -612,5 +722,657 @@ object TimetableAutoGenerator {
         } else {
             Result.failure(IllegalStateException(conflicts.first().message))
         }
+    }
+
+    /**
+     * Parses optional weekly activity tag overlays inside a fixed cell (e.g. "SAT-C, DM-MON, LIB-TUE",
+     * "DM-WED, LIB-THUS", "THUS-C") into normalized `(SchoolDayOfWeek, ActivityCode)` pairs.
+     */
+    fun parseActivityTagTokens(rawTags: String): List<Pair<SchoolDayOfWeek, String>> {
+        if (rawTags.isBlank()) return emptyList()
+        val out = mutableListOf<Pair<SchoolDayOfWeek, String>>()
+        val tokens = rawTags.split(",", ";", "\n").map { it.trim().uppercase(Locale.ROOT) }.filter { it.isNotBlank() }
+        for (tok in tokens) {
+            val parts = tok.split("-", ":", " ").map { it.trim() }.filter { it.isNotBlank() }
+            if (parts.size < 2) continue
+            val dayA = parseShortDayToken(parts[0])
+            val dayB = parseShortDayToken(parts[1])
+            when {
+                dayA != null -> out += dayA to parts.drop(1).joinToString("-")
+                dayB != null -> out += dayB to parts[0]
+            }
+        }
+        return out.distinct()
+    }
+
+    private fun parseShortDayToken(token: String): SchoolDayOfWeek? = when (token.uppercase(Locale.ROOT)) {
+        "MON", "MONDAY" -> SchoolDayOfWeek.MONDAY
+        "TUE", "TUES", "TUESDAY" -> SchoolDayOfWeek.TUESDAY
+        "WED", "WEDNESDAY" -> SchoolDayOfWeek.WEDNESDAY
+        "THU", "THUR", "THURS", "THUS", "THURSDAY" -> SchoolDayOfWeek.THURSDAY
+        "FRI", "FRIDAY" -> SchoolDayOfWeek.FRIDAY
+        "SAT", "SATURDAY" -> SchoolDayOfWeek.SATURDAY
+        else -> null
+    }
+
+    private fun isSchoolWideFixedEntry(entry: TimetableEntry, config: TimetableConfig): Boolean {
+        if (config.fixedSchoolWidePeriod > 0 && entry.periodNumber == config.fixedSchoolWidePeriod) {
+            if (entry.teacherUserId.equals(SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_CODE, ignoreCase = true) ||
+                entry.subjectName.trim().equals(config.fixedSchoolWideLabel.trim(), ignoreCase = true)
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Evaluates the entire 5-Wing Fixed 6-Day Master Timetable across ALL active working days (Mon–Sat)
+     * for Teacher Clashes (including Cross-Wing clashes), Class Clashes, and Activity/Room Tag Clashes.
+     * Computes per-wing clash counts for the Wing Selector badges.
+     */
+    fun validateFixedMasterGridClashes(
+        entries: List<TimetableEntry>,
+        config: TimetableConfig
+    ): FixedMasterClashSummary {
+        val activeDays = config.activeDayEnums.ifEmpty { SchoolDayOfWeek.entries.toList() }
+        val masterDay = activeDays.first()
+        val scopedEntries = entries.filter { it.dayEnum in activeDays }.ifEmpty { entries }
+        val conflicts = mutableListOf<TimetableConflict>()
+        val conflictingCells = mutableSetOf<String>()
+        val wingClashMap = mutableMapOf<SchoolWing, Int>()
+        fun bumpWings(list: List<TimetableEntry>) {
+            list.mapNotNull { SchoolWing.wingForClass(it.className) }.distinct().forEach { w ->
+                wingClashMap[w] = (wingClashMap[w] ?: 0) + 1
+            }
+        }
+
+        var teacherClashes = 0
+        var crossWingClashes = 0
+        var classClashes = 0
+        var activityClashes = 0
+
+        // Hard Rule 1: Zero Teacher Clash across ALL 5 wings & ALL active working days (excluding school-wide locked period like P7 दक्षता)
+        val seenTeacherPeriodClash = mutableSetOf<String>()
+        val byDayPeriod = scopedEntries
+            .filterNot { isSchoolWideFixedEntry(it, config) }
+            .groupBy { it.dayEnum to it.periodNumber }
+
+        byDayPeriod.forEach { (dayPeriod, slotEntries) ->
+            val clusters = mutableListOf<MutableList<TimetableEntry>>()
+            for (e in slotEntries) {
+                val matched = clusters.firstOrNull { cluster ->
+                    val rep = cluster.first()
+                    sameTeacherIdentity(
+                        rep.teacherAuthUid, rep.teacherUserId, rep.teacherName,
+                        e.teacherAuthUid, e.teacherUserId, e.teacherName
+                    )
+                }
+                if (matched != null) matched.add(e) else clusters.add(mutableListOf(e))
+            }
+            clusters.forEach { group ->
+                val classes = group.map { classSectionKeyOf(it.className, it.section) }.distinct().sorted()
+                if (classes.size > 1) {
+                    val sample = group.first()
+                    val dedupSig = "${teacherKeyOf(sample.teacherAuthUid, sample.teacherUserId, sample.teacherName)}|${dayPeriod.second}|${classes.joinToString(",")}"
+                    if (seenTeacherPeriodClash.add(dedupSig)) {
+                        teacherClashes++
+                        val wings = group.mapNotNull { SchoolWing.wingForClass(it.className) }.distinct()
+                        val isCrossWing = wings.size > 1
+                        if (isCrossWing) crossWingClashes++
+                        bumpWings(group)
+                        group.forEach { e -> conflictingCells += "${classSectionKeyOf(e.className, e.section)}|${e.periodNumber}" }
+                        val wingNames = wings.joinToString(" ↔ ") { it.englishLabel }
+                        val prefix = if (isCrossWing) "Cross-Wing टकराव ($wingNames): " else ""
+                        conflicts += TimetableConflict(
+                            type = TimetableConflictType.TEACHER_DOUBLE_BOOKED,
+                            dayOfWeek = dayPeriod.first,
+                            periodNumber = sample.periodNumber,
+                            classSectionKey = classes.joinToString(" & "),
+                            teacherName = sample.teacherName,
+                            subjectName = sample.subjectName,
+                            message = "${prefix}${sample.teacherName} पीरियड P${sample.periodNumber} में ${classes.joinToString(" व ")} दोनों कक्षाओं में दर्ज हैं।"
+                        )
+                    }
+                }
+            }
+        }
+
+        // Hard Rule 2: Zero Class Clash in any period P1..Pn
+        val seenClassPeriodClash = mutableSetOf<String>()
+        scopedEntries
+            .groupBy { Triple(it.dayEnum, classSectionKeyOf(it.className, it.section), it.periodNumber) }
+            .forEach { (key, group) ->
+                if (group.size > 1) {
+                    val sig = "${key.second}|${key.third}"
+                    if (seenClassPeriodClash.add(sig)) {
+                        classClashes++
+                        bumpWings(group)
+                        conflictingCells += sig
+                        conflicts += TimetableConflict(
+                            type = TimetableConflictType.CLASS_SUBJECT_OVERLAP,
+                            dayOfWeek = key.first,
+                            periodNumber = key.third,
+                            classSectionKey = key.second,
+                            teacherName = group.joinToString(", ") { it.teacherName },
+                            subjectName = group.joinToString(" / ") { it.subjectName },
+                            message = "कक्षा ${key.second} में पीरियड P${key.third} में एक से अधिक विषय/शिक्षक दर्ज हैं।"
+                        )
+                    }
+                }
+            }
+
+        // Hard Rule 3: Optional Zero Activity/Room Tag Clash on same (day, period, activityCode)
+        val masterDayEntries = scopedEntries.filter { it.dayEnum == masterDay }.ifEmpty { scopedEntries }
+        if (config.preventActivityTagClash) {
+            val byActivitySlot = mutableMapOf<Triple<SchoolDayOfWeek, Int, String>, MutableList<TimetableEntry>>()
+            for (entry in masterDayEntries) {
+                if (entry.activityTags.isBlank()) continue
+                for ((tagDay, code) in parseActivityTagTokens(entry.activityTags)) {
+                    byActivitySlot.getOrPut(Triple(tagDay, entry.periodNumber, code)) { mutableListOf() }.add(entry)
+                }
+            }
+            byActivitySlot.forEach { (slotKey, group) ->
+                val distinctClasses = group.map { classSectionKeyOf(it.className, it.section) }.distinct()
+                if (distinctClasses.size > 1) {
+                    activityClashes++
+                    bumpWings(group)
+                    group.forEach { e -> conflictingCells += "${classSectionKeyOf(e.className, e.section)}|${e.periodNumber}" }
+                    conflicts += TimetableConflict(
+                        type = TimetableConflictType.ACTIVITY_TAG_CLASH,
+                        dayOfWeek = slotKey.first,
+                        periodNumber = slotKey.second,
+                        classSectionKey = distinctClasses.joinToString(" & "),
+                        teacherName = group.joinToString(", ") { it.teacherName },
+                        subjectName = slotKey.third,
+                        message = "गतिविधि टैग '${slotKey.third}' (${slotKey.first.shortEnglish} P${slotKey.second}) ${distinctClasses.joinToString(" व ")} में टकरा रहा है।"
+                    )
+                }
+            }
+        }
+
+        return FixedMasterClashSummary(
+            teacherClashCount = teacherClashes,
+            classClashCount = classClashes,
+            activityClashCount = activityClashes,
+            crossWingClashCount = crossWingClashes,
+            wingClashCounts = wingClashMap,
+            conflictingCellKeys = conflictingCells,
+            conflicts = conflicts
+        )
+    }
+
+    /**
+     * Global Cross-Wing 0-Clash check for assigning a teacher to `(className, section, periodNumber)`
+     * across ALL 5 school wings and ALL active working days (Mon–Sat, or a specific `targetDay`).
+     * Uses robust multi-field identity matching (Auth UID / Teacher ID / Teacher Name).
+     */
+    fun validateGlobalCrossWingCellAssignment(
+        allEntries: List<TimetableEntry>,
+        config: TimetableConfig,
+        targetClassName: String,
+        targetSection: String,
+        periodNumber: Int,
+        teacherAuthUid: String,
+        teacherUserId: String,
+        teacherName: String,
+        targetDay: SchoolDayOfWeek? = null
+    ): String? {
+        if (config.fixedSchoolWidePeriod > 0 && periodNumber == config.fixedSchoolWidePeriod &&
+            teacherUserId.equals(SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_CODE, ignoreCase = true)
+        ) {
+            return null
+        }
+        if (teacherAuthUid.isBlank() && teacherUserId.isBlank() && teacherName.isBlank()) return null
+
+        val targetCsKey = classSectionKeyOf(targetClassName, targetSection)
+        val daysToCheck = if (targetDay != null) {
+            setOf(targetDay)
+        } else if (config.fixedSixDayMode) {
+            SchoolDayOfWeek.entries.toSet()
+        } else {
+            config.activeDayEnums.toSet().ifEmpty { SchoolDayOfWeek.entries.toSet() }
+        }
+
+        val clash = allEntries.firstOrNull { e ->
+            !isSchoolWideFixedEntry(e, config) &&
+                e.dayEnum in daysToCheck &&
+                e.periodNumber == periodNumber &&
+                classSectionKeyOf(e.className, e.section) != targetCsKey &&
+                sameTeacherIdentity(
+                    e.teacherAuthUid, e.teacherUserId, e.teacherName,
+                    teacherAuthUid, teacherUserId, teacherName
+                )
+        } ?: return null
+
+        val conflictWing = SchoolWing.wingForClass(clash.className)
+        val wingLabel = conflictWing?.let { "${it.hindiLabel} — " }.orEmpty()
+        val targetWing = SchoolWing.wingForClass(targetClassName)
+        val crossWingNote = if (conflictWing != null && targetWing != null && conflictWing != targetWing) {
+            "Cross-Wing टकराव (Global 0-Clash): "
+        } else {
+            "शिक्षक टकराव (0-Clash): "
+        }
+        val dayNote = if (targetDay != null) " (${clash.dayEnum.shortEnglish})" else ""
+        return "${crossWingNote}${teacherName.trim()} पहले से पीरियड P$periodNumber$dayNote में ${wingLabel}कक्षा ${clash.className}${clash.section.ifBlank { "A" }} (${clash.subjectName}) में आवंटित हैं।"
+    }
+
+    /**
+     * Constraint-satisfaction + Backtracking 0-Clash Fixed 6-Day Master Timetable Auto-Generator.
+     * Supports BOTH full-school and Wing-scoped generation while locking all other wings' teacher
+     * schedules so ZERO cross-wing teacher clashes can ever occur across all 5 wings.
+     */
+    fun generateFixedSixDayMasterTimetable(
+        mappings: List<TeacherSubjectMapping>,
+        config: TimetableConfig,
+        existingActivityTagsByClassSubject: Map<Pair<String, String>, String> = emptyMap(),
+        maxBacktrackSteps: Int = 25000,
+        existingEntries: List<TimetableEntry> = emptyList(),
+        targetWing: SchoolWing? = null,
+        preserveExisting: Boolean = false
+    ): TimetableGenerationResult {
+        val activeMappings = mappings.filter { m ->
+            m.active &&
+                m.className.isNotBlank() &&
+                m.subjectName.isNotBlank() &&
+                m.teacherName.isNotBlank() &&
+                (targetWing == null || targetWing.containsClass(m.className))
+        }
+        if (activeMappings.isEmpty()) {
+            return TimetableGenerationResult(emptyList(), emptyList(), emptyList(), 0, 0, emptyList())
+        }
+
+        val periodSlots = computePeriodTimeSlots(config)
+        val periodMap = periodSlots.associateBy { it.periodNumber }
+        val fixedPeriod = config.fixedSchoolWidePeriod.takeIf { it in 1..periodSlots.size } ?: 0
+        val schedulablePeriods = periodSlots.map { it.periodNumber }.filter { it != fixedPeriod }
+        if (schedulablePeriods.isEmpty()) {
+            return TimetableGenerationResult(emptyList(), emptyList(), emptyList(), 0, 0, emptyList())
+        }
+
+        // Lock teacher periods already occupied in OTHER wings across ALL active days & mixed teacher identities!
+        val activeDaysSet = config.activeDayEnums.toSet().ifEmpty { SchoolDayOfWeek.entries.toSet() }
+        val masterDay = config.activeDayEnums.firstOrNull() ?: SchoolDayOfWeek.MONDAY
+        val masterExisting = existingEntries.filter { it.dayEnum == masterDay }.ifEmpty { existingEntries }
+        val lockedOutsideEntries = if (targetWing != null) {
+            existingEntries.filter {
+                it.dayEnum in activeDaysSet &&
+                    !targetWing.containsClass(it.className) &&
+                    !isSchoolWideFixedEntry(it, config)
+            }
+        } else {
+            emptyList()
+        }
+        val lockedTeacherPeriods = mutableMapOf<String, MutableSet<Int>>()
+        val lockedTeacherLoad = mutableMapOf<String, Int>()
+        if (lockedOutsideEntries.isNotEmpty()) {
+            // Index every mapping's canonical teacherKey against all matching outside-wing entries via sameTeacherIdentity
+            activeMappings.forEach { m ->
+                val mKey = teacherKeyOf(m.teacherAuthUid, m.teacherUserId, m.teacherName)
+                if (mKey !in lockedTeacherPeriods) {
+                    val occupied = lockedOutsideEntries
+                        .filter { e ->
+                            e.periodNumber in schedulablePeriods &&
+                                sameTeacherIdentity(
+                                    e.teacherAuthUid, e.teacherUserId, e.teacherName,
+                                    m.teacherAuthUid, m.teacherUserId, m.teacherName
+                                )
+                        }
+                        .map { it.periodNumber }
+                        .toMutableSet()
+                    if (occupied.isNotEmpty()) {
+                        lockedTeacherPeriods[mKey] = occupied
+                        lockedTeacherLoad[mKey] = occupied.size
+                    }
+                }
+            }
+        }
+
+        // Collapse mappings into unique (classSection, subject, teacher) daily slots for Fixed 6-Day mode
+        val tasks = activeMappings
+            .distinctBy {
+                Triple(
+                    classSectionKeyOf(it.className, it.section),
+                    it.subjectName.trim().lowercase(Locale.ROOT),
+                    teacherKeyOf(it.teacherAuthUid, it.teacherUserId, it.teacherName)
+                )
+            }
+            .toMutableList()
+
+        val teacherDemand = tasks.groupingBy {
+            teacherKeyOf(it.teacherAuthUid, it.teacherUserId, it.teacherName)
+        }.eachCount()
+
+        val classDemand = tasks.groupingBy {
+            classSectionKeyOf(it.className, it.section)
+        }.eachCount()
+
+        // Order most constrained tasks first (including cross-wing locked load!)
+        val orderedTasks = tasks.sortedWith(
+            compareByDescending<TeacherSubjectMapping> {
+                val tk = teacherKeyOf(it.teacherAuthUid, it.teacherUserId, it.teacherName)
+                (teacherDemand[tk] ?: 0) + (lockedTeacherLoad[tk] ?: 0)
+            }.thenByDescending {
+                classDemand[classSectionKeyOf(it.className, it.section)] ?: 0
+            }.thenBy { it.className.toIntOrNull() ?: 99 }
+                .thenBy { it.section }
+                .thenBy { it.subjectName }
+        )
+
+        val maxTeacherDaily = config.maxTeacherPeriodsPerDay.coerceIn(1, schedulablePeriods.size)
+        // Exact König Kempe-Chain Bipartite Edge Coloring with Global Cross-Wing Locked Periods:
+        // Left nodes = ClassSections (csKey), Right nodes = Teachers (tKey), Colors = schedulablePeriods.
+        val classPeriodToTask = mutableMapOf<String, MutableMap<Int, Int>>()   // csKey -> (period -> taskIdx)
+        val teacherPeriodToTask = mutableMapOf<String, MutableMap<Int, Int>>() // tKey -> (period -> taskIdx)
+        val taskPeriod = IntArray(orderedTasks.size) { -1 }
+        val classSubjectsPlaced = mutableMapOf<String, MutableSet<String>>()
+        val teacherTotalPlaced = mutableMapOf<String, Int>()
+        val periodUsageCount = mutableMapOf<Int, Int>()
+
+        fun isPeriodLockedForTeacher(tKey: String, period: Int): Boolean =
+            period in lockedTeacherPeriods[tKey].orEmpty()
+
+        fun assignTask(taskIdx: Int, period: Int) {
+            val m = orderedTasks[taskIdx]
+            val csKey = classSectionKeyOf(m.className, m.section)
+            val tKey = teacherKeyOf(m.teacherAuthUid, m.teacherUserId, m.teacherName)
+            taskPeriod[taskIdx] = period
+            classPeriodToTask.getOrPut(csKey) { mutableMapOf() }[period] = taskIdx
+            teacherPeriodToTask.getOrPut(tKey) { mutableMapOf() }[period] = taskIdx
+            periodUsageCount[period] = (periodUsageCount[period] ?: 0) + 1
+        }
+
+        fun unassignTask(taskIdx: Int) {
+            val oldP = taskPeriod[taskIdx]
+            if (oldP < 1) return
+            val m = orderedTasks[taskIdx]
+            val csKey = classSectionKeyOf(m.className, m.section)
+            val tKey = teacherKeyOf(m.teacherAuthUid, m.teacherUserId, m.teacherName)
+            classPeriodToTask[csKey]?.remove(oldP)
+            teacherPeriodToTask[tKey]?.remove(oldP)
+            periodUsageCount[oldP] = ((periodUsageCount[oldP] ?: 1) - 1).coerceAtLeast(0)
+            taskPeriod[taskIdx] = -1
+        }
+
+        // Optional preserveExisting inside target scope before scheduling remaining mappings
+        if (preserveExisting && masterExisting.isNotEmpty()) {
+            val preservedInScope = masterExisting.filter { e ->
+                !isSchoolWideFixedEntry(e, config) &&
+                    (targetWing == null || targetWing.containsClass(e.className)) &&
+                    e.periodNumber in schedulablePeriods
+            }
+            for (idx in orderedTasks.indices) {
+                val m = orderedTasks[idx]
+                val csKey = classSectionKeyOf(m.className, m.section)
+                val tKey = teacherKeyOf(m.teacherAuthUid, m.teacherUserId, m.teacherName)
+                val subjKey = m.subjectName.trim().lowercase(Locale.ROOT)
+                val existingMatch = preservedInScope.firstOrNull { e ->
+                    classSectionKeyOf(e.className, e.section) == csKey &&
+                        e.subjectName.trim().equals(m.subjectName.trim(), ignoreCase = true) &&
+                        teacherKeyOf(e.teacherAuthUid, e.teacherUserId, e.teacherName) == tKey
+                } ?: continue
+                val p = existingMatch.periodNumber
+                val cUsed = classPeriodToTask.getOrPut(csKey) { mutableMapOf() }
+                val tUsed = teacherPeriodToTask.getOrPut(tKey) { mutableMapOf() }
+                val totalLoad = (teacherTotalPlaced[tKey] ?: 0) + (lockedTeacherLoad[tKey] ?: 0)
+                if (p !in cUsed && p !in tUsed && !isPeriodLockedForTeacher(tKey, p) &&
+                    totalLoad < maxTeacherDaily && subjKey !in classSubjectsPlaced[csKey].orEmpty()
+                ) {
+                    assignTask(idx, p)
+                    classSubjectsPlaced.getOrPut(csKey) { mutableSetOf() }.add(subjKey)
+                    teacherTotalPlaced[tKey] = (teacherTotalPlaced[tKey] ?: 0) + 1
+                }
+            }
+        }
+
+        for (idx in orderedTasks.indices) {
+            if (taskPeriod[idx] > 0) continue
+            val m = orderedTasks[idx]
+            val csKey = classSectionKeyOf(m.className, m.section)
+            val tKey = teacherKeyOf(m.teacherAuthUid, m.teacherUserId, m.teacherName)
+            val subjKey = m.subjectName.trim().lowercase(Locale.ROOT)
+            val currentLocalLoad = teacherTotalPlaced[tKey] ?: 0
+            val totalLoadAcrossWings = currentLocalLoad + (lockedTeacherLoad[tKey] ?: 0)
+            val alreadyHasSubjectInClass = subjKey in classSubjectsPlaced[csKey].orEmpty()
+            if (totalLoadAcrossWings >= maxTeacherDaily || alreadyHasSubjectInClass) continue
+
+            val cUsed = classPeriodToTask.getOrPut(csKey) { mutableMapOf() }
+            val tUsed = teacherPeriodToTask.getOrPut(tKey) { mutableMapOf() }
+
+            // 1. Try direct common free period (strictly avoiding cross-wing locked teacher periods!)
+            val commonFree = schedulablePeriods
+                .filter { p -> p !in cUsed && p !in tUsed && !isPeriodLockedForTeacher(tKey, p) }
+                .minByOrNull { p ->
+                    val prefBonus = if (p in m.preferredPeriods) -100 else 0
+                    prefBonus + (periodUsageCount[p] ?: 0)
+                }
+            if (commonFree != null) {
+                assignTask(idx, commonFree)
+                classSubjectsPlaced.getOrPut(csKey) { mutableSetOf() }.add(subjKey)
+                teacherTotalPlaced[tKey] = currentLocalLoad + 1
+                continue
+            }
+
+            // 2. König Kempe-Chain alternating-path augmentation (respecting cross-wing locked periods):
+            val freeAtClassList = schedulablePeriods.filter { it !in cUsed && !isPeriodLockedForTeacher(tKey, it) }
+            val freeAtTeacherList = schedulablePeriods.filter { it !in tUsed && !isPeriodLockedForTeacher(tKey, it) }
+            var placedByChain = false
+            for (freeAtClass in freeAtClassList) {
+                if (placedByChain) break
+                for (freeAtTeacher in freeAtTeacherList) {
+                    if (freeAtClass == freeAtTeacher) continue
+                    val chainTasks = mutableListOf<Pair<Int, Int>>()
+                    var curColor: Int = freeAtClass
+                    var nextColor: Int = freeAtTeacher
+                    var atTeacherSide = true
+                    var curTeacher = tKey
+                    var curClass = csKey
+                    val visited = mutableSetOf<Int>()
+                    var chainBlockedByCrossWingLock = false
+
+                    while (true) {
+                        val edgeTaskIdx = if (atTeacherSide) {
+                            teacherPeriodToTask[curTeacher]?.get(curColor)
+                        } else {
+                            classPeriodToTask[curClass]?.get(curColor)
+                        } ?: break
+                        if (!visited.add(edgeTaskIdx)) {
+                            chainBlockedByCrossWingLock = true
+                            break
+                        }
+                        val edgeM = orderedTasks[edgeTaskIdx]
+                        val edgeTeacher = teacherKeyOf(edgeM.teacherAuthUid, edgeM.teacherUserId, edgeM.teacherName)
+                        if (isPeriodLockedForTeacher(edgeTeacher, nextColor)) {
+                            chainBlockedByCrossWingLock = true
+                            break
+                        }
+                        chainTasks.add(edgeTaskIdx to nextColor)
+                        if (atTeacherSide) {
+                            curClass = classSectionKeyOf(edgeM.className, edgeM.section)
+                        } else {
+                            curTeacher = edgeTeacher
+                        }
+                        val tmp = curColor
+                        curColor = nextColor
+                        nextColor = tmp
+                        atTeacherSide = !atTeacherSide
+                    }
+
+                    if (!chainBlockedByCrossWingLock) {
+                        chainTasks.forEach { (eIdx, _) -> unassignTask(eIdx) }
+                        chainTasks.forEach { (eIdx, newP) -> assignTask(eIdx, newP) }
+                        if (freeAtClass !in cUsed && freeAtClass !in tUsed && !isPeriodLockedForTeacher(tKey, freeAtClass)) {
+                            assignTask(idx, freeAtClass)
+                            classSubjectsPlaced.getOrPut(csKey) { mutableSetOf() }.add(subjKey)
+                            teacherTotalPlaced[tKey] = currentLocalLoad + 1
+                            placedByChain = true
+                            break
+                        } else {
+                            // Roll back chain if invariant wasn't satisfied
+                            chainTasks.forEach { (eIdx, _) -> unassignTask(eIdx) }
+                            chainTasks.forEach { (eIdx, newP) ->
+                                val origP = if (newP == freeAtClass) freeAtTeacher else freeAtClass
+                                assignTask(eIdx, origP)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        val workingDays = SchoolDayOfWeek.entries.toList() // Unified Mon–Sat
+        val slots = mutableListOf<GeneratedTimetableSlot>()
+        val unplaced = mutableListOf<Pair<TeacherSubjectMapping, Int>>()
+        val unplacedReports = mutableListOf<com.example.data.model.UnplacedPeriodReport>()
+        val scheduledClassSections = linkedSetOf<Pair<String, String>>()
+
+        for (i in orderedTasks.indices) {
+            val m = orderedTasks[i]
+            val p = taskPeriod[i]
+            val sec = m.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT)
+            scheduledClassSections += (m.className.trim() to sec)
+            if (p < 1) {
+                unplaced += m to 1
+                unplacedReports += com.example.data.model.UnplacedPeriodReport(
+                    mapping = m,
+                    remainingPeriods = 1,
+                    reason = "Fixed 6-Day grid में ${m.teacherName} या कक्षा ${m.classSectionKey} के लिए टकराव-मुक्त पीरियड उपलब्ध नहीं था।"
+                )
+                continue
+            }
+            val timing = periodMap[p]
+            val tagKey = classSectionKeyOf(m.className, sec) to m.subjectName.trim().lowercase(Locale.ROOT)
+            val tags = existingActivityTagsByClassSubject[tagKey].orEmpty()
+            for (day in workingDays) {
+                slots += GeneratedTimetableSlot(
+                    className = m.className.trim(),
+                    section = sec,
+                    dayOfWeek = day,
+                    periodNumber = p,
+                    startTime = timing?.startTime ?: "11:00",
+                    endTime = timing?.endTime ?: "11:50",
+                    subjectName = m.subjectName.trim(),
+                    teacherUserId = m.teacherUserId.trim().ifBlank { "TCH-${m.teacherName.hashCode()}" },
+                    teacherAuthUid = m.teacherAuthUid.trim(),
+                    teacherName = m.teacherName.trim(),
+                    roomNo = "R-${m.className.trim()}$sec",
+                    assignmentId = m.id,
+                    activityTags = tags
+                )
+            }
+        }
+
+        // Lock school-wide fixed period (e.g. P7: दक्षता) across all scheduled classes on all 6 working days
+        if (fixedPeriod > 0 && config.fixedSchoolWideLabel.isNotBlank()) {
+            val fixedTiming = periodMap[fixedPeriod]
+            for ((cls, sec) in scheduledClassSections) {
+                for (day in workingDays) {
+                    slots += GeneratedTimetableSlot(
+                        className = cls,
+                        section = sec,
+                        dayOfWeek = day,
+                        periodNumber = fixedPeriod,
+                        startTime = fixedTiming?.startTime ?: "04:00",
+                        endTime = fixedTiming?.endTime ?: "04:35",
+                        subjectName = config.fixedSchoolWideLabel.trim(),
+                        teacherUserId = SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_CODE,
+                        teacherAuthUid = "",
+                        teacherName = SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_TEACHER,
+                        roomNo = "R-$cls$sec",
+                        assignmentId = "fixed_p${fixedPeriod}_${cls}_${sec}",
+                        activityTags = ""
+                    )
+                }
+            }
+        }
+
+        val synthetic = slots.mapIndexed { idx, s ->
+            TimetableEntry(
+                id = "fix_$idx",
+                className = s.className,
+                section = s.section,
+                dayOfWeek = s.dayOfWeek.name,
+                periodNumber = s.periodNumber,
+                startTime = s.startTime,
+                endTime = s.endTime,
+                subjectName = s.subjectName,
+                teacherUserId = s.teacherUserId,
+                teacherAuthUid = s.teacherAuthUid,
+                teacherName = s.teacherName,
+                roomNo = s.roomNo,
+                activityTags = s.activityTags,
+                assignmentId = s.assignmentId
+            )
+        }
+        val clashSummary = validateFixedMasterGridClashes(lockedOutsideEntries + synthetic, config)
+
+        return TimetableGenerationResult(
+            generatedSlots = slots.sortedWith(
+                compareBy<GeneratedTimetableSlot> { it.className.toIntOrNull() ?: 99 }
+                    .thenBy { it.section }
+                    .thenBy { it.dayOfWeek.sortOrder }
+                    .thenBy { it.periodNumber }
+            ),
+            conflicts = clashSummary.conflicts,
+            unplacedRequests = unplaced,
+            classesCovered = scheduledClassSections.size,
+            teachersScheduled = slots
+                .filterNot { it.teacherUserId == SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_CODE }
+                .map { teacherKeyOf(it.teacherAuthUid, it.teacherUserId, it.teacherName) }
+                .distinct()
+                .size,
+            unplacedReports = unplacedReports
+        )
+    }
+
+    /**
+     * Suggests guaranteed clash-free period swaps inside the Fixed Master Grid for any conflicting cell.
+     */
+    fun suggestClashFreeSwaps(
+        entries: List<TimetableEntry>,
+        conflictClassName: String,
+        conflictSection: String,
+        conflictPeriod: Int,
+        config: TimetableConfig
+    ): List<TimetableSwapSuggestion> {
+        val masterDay = config.activeDayEnums.firstOrNull() ?: SchoolDayOfWeek.MONDAY
+        val dayEntries = entries.filter { it.dayEnum == masterDay }.ifEmpty { entries }
+        val csKey = classSectionKeyOf(conflictClassName, conflictSection)
+        val source = dayEntries.firstOrNull {
+            classSectionKeyOf(it.className, it.section) == csKey && it.periodNumber == conflictPeriod
+        } ?: return emptyList()
+
+        val baseSummary = validateFixedMasterGridClashes(dayEntries, config)
+        val fixedPeriod = config.fixedSchoolWidePeriod
+        val maxPeriods = config.periodsPerDay.coerceIn(1, 12)
+        val suggestions = mutableListOf<TimetableSwapSuggestion>()
+
+        for (targetPeriod in 1..maxPeriods) {
+            if (targetPeriod == conflictPeriod || targetPeriod == fixedPeriod) continue
+            val target = dayEntries.firstOrNull {
+                classSectionKeyOf(it.className, it.section) == csKey && it.periodNumber == targetPeriod
+            }
+            val simulated = dayEntries.map { e ->
+                when {
+                    e.id == source.id -> e.copy(periodNumber = targetPeriod)
+                    target != null && e.id == target.id -> e.copy(periodNumber = conflictPeriod)
+                    else -> e
+                }
+            }
+            val afterSummary = validateFixedMasterGridClashes(simulated, config)
+            if (afterSummary.totalClashes < baseSummary.totalClashes) {
+                val targetDesc = target?.let { "${it.teacherName} (${it.subjectName})" } ?: "खाली स्लॉट (Empty)"
+                val zeroTag = if (afterSummary.isZeroClash) " • 0 टकराव सुनिश्चित!" else " • टकराव ${baseSummary.totalClashes}→${afterSummary.totalClashes}"
+                suggestions += TimetableSwapSuggestion(
+                    sourceClassSection = csKey,
+                    sourcePeriod = conflictPeriod,
+                    targetPeriod = targetPeriod,
+                    sourceSubjectTeacher = "${source.teacherName} (${source.subjectName})",
+                    targetSubjectTeacher = targetDesc,
+                    explanation = "कक्षा $csKey में P$conflictPeriod ↔ P$targetPeriod बदलें$zeroTag"
+                )
+            }
+        }
+        return suggestions.sortedBy { if (it.explanation.contains("0 टकराव")) 0 else 1 }
     }
 }

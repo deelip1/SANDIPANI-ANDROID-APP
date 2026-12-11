@@ -25,19 +25,33 @@ data class TimetableConfig(
         SchoolDayOfWeek.SATURDAY.name
     ),
     val schoolStartTime: String = "10:30",
-    val schoolEndTime: String = "16:30",
-    val periodsPerDay: Int = 8,
-    val periodDurationMinutes: Int = 40,
-    val assemblyMinutes: Int = 20,
-    val shortBreakAfterPeriod: Int = 2,
-    val shortBreakMinutes: Int = 10,
-    val lunchBreakAfterPeriod: Int = 4,
+    val schoolEndTime: String = "16:35",
+    val periodsPerDay: Int = 7,
+    val periodDurationMinutes: Int = 45,
+    val assemblyMinutes: Int = 30,
+    val shortBreakAfterPeriod: Int = 0,
+    val shortBreakMinutes: Int = 0,
+    val lunchBreakAfterPeriod: Int = 3,
     val lunchBreakMinutes: Int = 30,
     val subjectWeeklyLimits: Map<String, Int> = emptyMap(),
-    val maxTeacherPeriodsPerWeek: Int = 32,
+    val maxTeacherPeriodsPerWeek: Int = 36,
     val maxTeacherPeriodsPerDay: Int = 6,
     val allowTeamTeaching: Boolean = false,
     val published: Boolean = true,
+    // Fixed 6-Day Master Timetable (Mon–Sat) & SVBP Sandipani Bell Schedule customization
+    val fixedSixDayMode: Boolean = false,
+    val headerTitle: String = "SVBP SANDIPANI HSS SHAJAPUR TIME TABLE",
+    val effectiveDate: String = "17/10/2026",
+    val prayerLabel: String = "PRAYER",
+    val prayerStartTime: String = "10:30",
+    val prayerEndTime: String = "11:00",
+    val lunchLabel: String = "LUNCH TIME",
+    val lunchStartTime: String = "01:20",
+    val lunchEndTime: String = "01:50",
+    val customPeriodTimings: List<String> = emptyList(),
+    val fixedSchoolWidePeriod: Int = 7,
+    val fixedSchoolWideLabel: String = "दक्षता",
+    val preventActivityTagClash: Boolean = true,
     val updatedByUid: String = "",
     val updatedByName: String = "",
     val createdAt: Timestamp? = null,
@@ -47,6 +61,11 @@ data class TimetableConfig(
         get() = workingDays.mapNotNull { raw ->
             SchoolDayOfWeek.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
         }.ifEmpty { SchoolDayOfWeek.entries.toList() }
+
+    val isAllSixWorkingDaysSelected: Boolean
+        get() = SchoolDayOfWeek.entries.all { day ->
+            workingDays.any { it.trim().equals(day.name, ignoreCase = true) }
+        }
 }
 
 /**
@@ -66,7 +85,8 @@ enum class TimetableConflictType(val hindiLabel: String, val englishLabel: Strin
     CLASS_SUBJECT_OVERLAP("कक्षा में दो विषय टकराव", "Class-Section Double Subject"),
     CLASS_TEACHER_OVERLAP("कक्षा में दो शिक्षक टकराव", "Class-Section Double Teacher"),
     UNMAPPED_SUBJECT_TEACHER("असंबद्ध विषय-शिक्षक", "Teacher Not Assigned to Subject/Class"),
-    WEEKLY_LIMIT_EXCEEDED("साप्ताहिक सीमा अधिक", "Weekly Subject Limit Exceeded")
+    WEEKLY_LIMIT_EXCEEDED("साप्ताहिक सीमा अधिक", "Weekly Subject Limit Exceeded"),
+    ACTIVITY_TAG_CLASH("गतिविधि / कक्ष समय टकराव", "Activity / Room Tag Clash")
 }
 
 data class TimetableConflict(
@@ -77,6 +97,34 @@ data class TimetableConflict(
     val teacherName: String,
     val subjectName: String,
     val message: String
+)
+
+data class FixedMasterClashSummary(
+    val teacherClashCount: Int = 0,
+    val classClashCount: Int = 0,
+    val activityClashCount: Int = 0,
+    val crossWingClashCount: Int = 0,
+    val wingClashCounts: Map<SchoolWing, Int> = emptyMap(),
+    val conflictingCellKeys: Set<String> = emptySet(),
+    val conflicts: List<TimetableConflict> = emptyList()
+) {
+    val totalClashes: Int get() = teacherClashCount + classClashCount + activityClashCount
+    val isZeroClash: Boolean get() = totalClashes == 0
+    val statusBarText: String
+        get() = if (crossWingClashCount > 0) {
+            "$teacherClashCount Teacher ($crossWingClashCount Cross-Wing) | $classClashCount Class | $activityClashCount Activity Clashes"
+        } else {
+            "$teacherClashCount Teacher Clashes | $classClashCount Class Clashes | $activityClashCount Activity Clashes"
+        }
+}
+
+data class TimetableSwapSuggestion(
+    val sourceClassSection: String,
+    val sourcePeriod: Int,
+    val targetPeriod: Int,
+    val sourceSubjectTeacher: String,
+    val targetSubjectTeacher: String,
+    val explanation: String
 )
 
 data class UnplacedPeriodReport(

@@ -63,13 +63,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AppNotification
 import com.example.data.model.BusBoardingStatus
+import com.example.data.model.BusCrossRouteRequest
 import com.example.data.model.BusRoute
 import com.example.data.model.BusTripType
+import com.example.data.model.CrossRouteRequestStatus
 import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
+import com.example.data.model.StudentBusAttendanceRecord
 import com.example.data.model.TransportAttendanceRecord
 import com.example.util.AdvancedAttendanceAndPermissionHelper
+import com.example.util.BusCrossRouteAndDuplicateEngine
+import com.example.util.IstDateTimeHelper
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -116,9 +121,20 @@ fun BusCrewDashboardScreen(
         routeStudents: List<Student>,
         lockImmediately: Boolean
     ) -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    crossRouteRequests: List<BusCrossRouteRequest> = emptyList(),
+    busAttendanceForDate: List<StudentBusAttendanceRecord> = emptyList(),
+    onSubmitCrossRouteRequest: (
+        student: Student,
+        route: BusRoute,
+        tripType: BusTripType,
+        dateIso: String,
+        reason: String,
+        onSuccess: () -> Unit
+    ) -> Unit = { _, _, _, _, _, _ -> },
+    onMarkApprovedCrossRoute: (BusCrossRouteRequest, BusBoardingStatus) -> Unit = { _, _ -> }
 ) {
-    val todayIso = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    val todayIso = remember { IstDateTimeHelper.todayIsoIst() }
     var selectedDateIso by remember { mutableStateOf(todayIso) }
     var selectedTabIndex by remember { mutableIntStateOf(0) }
 
@@ -268,18 +284,25 @@ fun BusCrewDashboardScreen(
                         route = activeRoute,
                         tripType = BusTripType.MORNING_PICKUP,
                         routeStudents = routeStudents,
+                        allSchoolStudents = allStudents,
                         existingRecord = transportRecords.firstOrNull {
                             it.dateIso == selectedDateIso &&
                                 it.routeNo.equals(activeRoute.routeNo, ignoreCase = true) &&
                                 it.resolvedTripType == BusTripType.MORNING_PICKUP
                         },
+                        crossRouteRequests = crossRouteRequests,
+                        busAttendanceForDate = busAttendanceForDate,
                         isBusy = isBusy,
                         onSubmit = { entries, times, remarks, lock ->
                             onSubmitBusAttendance(
                                 selectedDateIso, activeRoute, BusTripType.MORNING_PICKUP,
                                 entries, times, remarks, routeStudents, lock
                             )
-                        }
+                        },
+                        onSubmitCrossRouteRequest = { stu, reason, onDone ->
+                            onSubmitCrossRouteRequest(stu, activeRoute, BusTripType.MORNING_PICKUP, selectedDateIso, reason, onDone)
+                        },
+                        onMarkApprovedCrossRoute = onMarkApprovedCrossRoute
                     )
 
                     BusCrewTab.DEPARTURE -> BusEventAttendancePane(
@@ -287,18 +310,25 @@ fun BusCrewDashboardScreen(
                         route = activeRoute,
                         tripType = BusTripType.AFTERNOON_DROP,
                         routeStudents = routeStudents,
+                        allSchoolStudents = allStudents,
                         existingRecord = transportRecords.firstOrNull {
                             it.dateIso == selectedDateIso &&
                                 it.routeNo.equals(activeRoute.routeNo, ignoreCase = true) &&
                                 it.resolvedTripType == BusTripType.AFTERNOON_DROP
                         },
+                        crossRouteRequests = crossRouteRequests,
+                        busAttendanceForDate = busAttendanceForDate,
                         isBusy = isBusy,
                         onSubmit = { entries, times, remarks, lock ->
                             onSubmitBusAttendance(
                                 selectedDateIso, activeRoute, BusTripType.AFTERNOON_DROP,
                                 entries, times, remarks, routeStudents, lock
                             )
-                        }
+                        },
+                        onSubmitCrossRouteRequest = { stu, reason, onDone ->
+                            onSubmitCrossRouteRequest(stu, activeRoute, BusTripType.AFTERNOON_DROP, selectedDateIso, reason, onDone)
+                        },
+                        onMarkApprovedCrossRoute = onMarkApprovedCrossRoute
                     )
 
                     BusCrewTab.STUDENTS -> BusAssignedStudentsPane(activeRoute, routeStudents)
@@ -326,9 +356,14 @@ private fun BusEventAttendancePane(
     route: BusRoute,
     tripType: BusTripType,
     routeStudents: List<Student>,
+    allSchoolStudents: List<Student>,
     existingRecord: TransportAttendanceRecord?,
+    crossRouteRequests: List<BusCrossRouteRequest>,
+    busAttendanceForDate: List<StudentBusAttendanceRecord>,
     isBusy: Boolean,
-    onSubmit: (Map<String, String>, Map<String, String>, Map<String, String>, Boolean) -> Unit
+    onSubmit: (Map<String, String>, Map<String, String>, Map<String, String>, Boolean) -> Unit,
+    onSubmitCrossRouteRequest: (Student, String, () -> Unit) -> Unit,
+    onMarkApprovedCrossRoute: (BusCrossRouteRequest, BusBoardingStatus) -> Unit
 ) {
     val isLocked = existingRecord?.isLocked == true
     val statusOptions = remember(tripType) { BusBoardingStatus.optionsFor(tripType) }
@@ -336,8 +371,31 @@ private fun BusEventAttendancePane(
     val timeMap = remember(dateIso, route.id, tripType) { mutableStateMapOf<String, String>() }
     val remarkMap = remember(dateIso, route.id, tripType) { mutableStateMapOf<String, String>() }
     var showLockDialog by remember { mutableStateOf(false) }
+    var showCrossRouteDialog by remember { mutableStateOf(false) }
+    var crossRouteSearch by remember { mutableStateOf("") }
+    var selectedCrossStudent by remember { mutableStateOf<Student?>(null) }
+    var crossRouteReason by remember { mutableStateOf("") }
 
     val timeFmt = remember { SimpleDateFormat("hh:mm a", Locale.US) }
+    val routeStudentIds = remember(routeStudents) { routeStudents.map { it.id }.toSet() }
+    val otherRouteStudents = remember(allSchoolStudents, routeStudentIds) {
+        allSchoolStudents.filter { it.id !in routeStudentIds }
+    }
+    val tripCrossRequests = remember(crossRouteRequests, route.id, route.routeNo, tripType, dateIso) {
+        crossRouteRequests.filter {
+            it.dateIso == dateIso &&
+                it.tripTypeEnum == tripType &&
+                (it.requestedBusRouteId == route.id || it.requestedBusRouteNo.equals(route.routeNo, ignoreCase = true))
+        }
+    }
+    val usableApprovedCrossRequests = remember(tripCrossRequests, route.id, route.routeNo, tripType, dateIso) {
+        tripCrossRequests.filter { it.isUsableForTrip(route.id, route.routeNo, tripType, dateIso) }
+    }
+    val existingBusMarkByStudent = remember(busAttendanceForDate, dateIso, tripType) {
+        busAttendanceForDate
+            .filter { it.dateIso == dateIso && it.eventCode.equals(tripType.eventCode, ignoreCase = true) }
+            .associateBy { it.studentId }
+    }
 
     LaunchedEffect(existingRecord, routeStudents) {
         routeStudents.forEach { stu ->
@@ -402,6 +460,89 @@ private fun BusEventAttendancePane(
         )
     }
 
+    if (showCrossRouteDialog) {
+        val searchMatches = remember(otherRouteStudents, crossRouteSearch) {
+            val q = crossRouteSearch.trim().lowercase(Locale.ROOT)
+            if (q.isEmpty()) otherRouteStudents.take(40)
+            else otherRouteStudents.filter {
+                it.name.lowercase(Locale.ROOT).contains(q) ||
+                    it.className.lowercase(Locale.ROOT).contains(q) ||
+                    it.busRouteNo.lowercase(Locale.ROOT).contains(q) ||
+                    it.fatherName.lowercase(Locale.ROOT).contains(q)
+            }.take(40)
+        }
+        val reasonError = BusCrossRouteAndDuplicateEngine.validateRequestReason(crossRouteReason)
+        AlertDialog(
+            onDismissRequest = { showCrossRouteDialog = false },
+            icon = { Icon(Icons.Default.Route, contentDescription = null) },
+            title = { Text("अन्य रूट विशेष बस अनुरोध (Cross-Route Request)") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "नियम: प्राचार्य / एडमिन अनुमोदन के बिना अन्य रूट के विद्यार्थी की उपस्थिति दर्ज नहीं की जाएगी। अनुमोदन केवल इस एकल यात्रा (${tripType.eventCode}, $dateIso) के लिए मान्य होगा।",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    OutlinedTextField(
+                        value = crossRouteSearch,
+                        onValueChange = { crossRouteSearch = it },
+                        label = { Text("विद्यार्थी खोजें (नाम / कक्षा / रूट)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(150.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        items(searchMatches, key = { it.id }) { stu ->
+                            val picked = selectedCrossStudent?.id == stu.id
+                            FilterChip(
+                                selected = picked,
+                                onClick = { selectedCrossStudent = stu },
+                                label = {
+                                    Text("${stu.name} (${stu.className}-${stu.section} • मूल रूट: ${stu.busRouteNo.ifBlank { "कोई नहीं" }})")
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = crossRouteReason,
+                        onValueChange = { crossRouteReason = it.take(200) },
+                        label = { Text("अनिवार्य कारण (Mandatory Reason)") },
+                        placeholder = { Text("जैसे: मूल बस छूट गई / आपात स्थिति...") },
+                        minLines = 2,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("cross_route_reason_input")
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !isBusy && selectedCrossStudent != null && reasonError == null,
+                    onClick = {
+                        val stu = selectedCrossStudent ?: return@Button
+                        onSubmitCrossRouteRequest(stu, crossRouteReason.trim()) {
+                            selectedCrossStudent = null
+                            crossRouteReason = ""
+                            crossRouteSearch = ""
+                            showCrossRouteDialog = false
+                        }
+                    },
+                    modifier = Modifier.testTag("submit_cross_route_request_btn")
+                ) {
+                    Text("प्राचार्य अनुमोदन हेतु भेजें")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCrossRouteDialog = false }) { Text("रद्द करें") }
+            }
+        )
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
@@ -441,12 +582,94 @@ private fun BusEventAttendancePane(
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
                     }
+                    OutlinedButton(
+                        onClick = { showCrossRouteDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_cross_route_request_btn")
+                    ) {
+                        Icon(Icons.Default.Route, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("अन्य रूट विद्यार्थी हेतु विशेष अनुमति अनुरोध (Cross-Route Request)")
+                    }
+                }
+            }
+        }
+
+        if (usableApprovedCrossRequests.isNotEmpty() || tripCrossRequests.isNotEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "अन्य-रूट विशेष एकल-यात्रा अनुमतियाँ (Cross-Route Single Trip)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        usableApprovedCrossRequests.forEach { req ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = "${req.studentName} (${req.className}-${req.section}) • स्वीकृत (1 Trip Only)",
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                    Text(
+                                        text = "कारण: ${req.reason} • अनुमोदक: ${req.reviewedByName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Button(
+                                            enabled = !isBusy,
+                                            onClick = { onMarkApprovedCrossRoute(req, BusBoardingStatus.BOARDED) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("mark_cross_boarded_${req.id}")
+                                        ) {
+                                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(if (tripType == BusTripType.MORNING_PICKUP) "चढ़े (Boarded)" else "प्रस्थान दर्ज करें")
+                                        }
+                                        OutlinedButton(
+                                            enabled = !isBusy,
+                                            onClick = { onMarkApprovedCrossRoute(req, BusBoardingStatus.ARRIVED_DROPPED) },
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(if (tripType == BusTripType.MORNING_PICKUP) "पहुँचे" else "उतरे (Dropped)")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        tripCrossRequests
+                            .filter { req -> usableApprovedCrossRequests.none { it.id == req.id } }
+                            .forEach { req ->
+                                val st = req.effectiveStatusForDate(dateIso)
+                                Text(
+                                    text = "• ${req.studentName} (${req.className}-${req.section}): ${st.hindiLabel} (${st.englishLabel})" +
+                                        if (req.reviewerRemarks.isNotBlank()) " — ${req.reviewerRemarks}" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (st == CrossRouteRequestStatus.PENDING) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                    }
                 }
             }
         }
 
         items(routeStudents, key = { it.id }) { student ->
             val currentStatus = statusMap[student.id] ?: BusBoardingStatus.BOARDED
+            val existingGlobalMark = existingBusMarkByStudent[student.id]
+            val markedElsewhere = existingGlobalMark != null &&
+                !existingGlobalMark.busRouteNo.equals(route.routeNo, ignoreCase = true)
+            val rowReadOnly = isLocked || markedElsewhere
             Card(shape = RoundedCornerShape(14.dp)) {
                 Column(
                     modifier = Modifier
@@ -454,6 +677,33 @@ private fun BusEventAttendancePane(
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    if (markedElsewhere && existingGlobalMark != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Warning,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "अन्य बस/रूट पर पहले ही दर्ज (Duplicate Blocked): ${existingGlobalMark.boardingStatusEnum.shortLabel(tripType)} • बस ${existingGlobalMark.busNumber} (${existingGlobalMark.busRouteNo}) • दर्जकर्ता: ${existingGlobalMark.markedByName} (${existingGlobalMark.markedByRole}) • ${existingGlobalMark.dateIso} ${existingGlobalMark.markedTimeLabel}" +
+                                        (if (existingGlobalMark.reason.isNotBlank()) " • कारण: ${existingGlobalMark.reason}" else "") +
+                                        " — संशोधन केवल प्राचार्य/एडमिन द्वारा संभव है।",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -483,7 +733,7 @@ private fun BusEventAttendancePane(
                         statusOptions.forEach { option ->
                             FilterChip(
                                 selected = currentStatus == option,
-                                enabled = !isLocked,
+                                enabled = !rowReadOnly,
                                 onClick = {
                                     statusMap[student.id] = option
                                     timeMap[student.id] = timeFmt.format(Date())
@@ -494,11 +744,11 @@ private fun BusEventAttendancePane(
                         }
                     }
 
-                    if (!isLocked || !remarkMap[student.id].isNullOrBlank()) {
+                    if (!rowReadOnly || !remarkMap[student.id].isNullOrBlank()) {
                         OutlinedTextField(
                             value = remarkMap[student.id].orEmpty(),
-                            onValueChange = { if (!isLocked) remarkMap[student.id] = it.take(120) },
-                            readOnly = isLocked,
+                            onValueChange = { if (!rowReadOnly) remarkMap[student.id] = it.take(120) },
+                            readOnly = rowReadOnly,
                             label = { Text("टिप्पणी (Remarks — वैकल्पिक)") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()

@@ -87,6 +87,7 @@ import com.example.ui.theme.SaffronGold
 import com.example.ui.viewmodel.SchoolViewModel
 import com.example.util.AttendanceFilterMode
 import com.example.util.AttendanceMarkingHelper
+import com.example.data.model.StudentEarlyDepartureRecord
 import com.example.util.ClassAccessAndTimetableHelper
 import com.example.util.ResolvedClassCapabilities
 import com.example.util.TeacherClassAccessScope
@@ -129,6 +130,39 @@ fun AttendanceScreen(
     onConfirmBusAttendanceReviewed: ((className: String, section: String, eventCode: String, discrepancyCount: Int, remarks: String) -> Unit)? = null,
     onOpenQrScanner: (() -> Unit)? = null,
     onOpenMonthlyAttendancePdfExport: ((className: String, section: String) -> Unit)? = null,
+    earlyDepartures: List<com.example.data.model.StudentEarlyDepartureRecord> = emptyList(),
+    canRecordEarlyDeparture: Boolean = false,
+    canEditEarlyDepartureTime: Boolean = false,
+    isExecutiveAdmin: Boolean = false,
+    onRecordEarlyDeparture: ((
+        student: Student,
+        dateIso: String,
+        attendanceRecordId: String,
+        currentStatus: AttendanceStatus,
+        originalTimeLabel: String,
+        departureTimeMillis: Long,
+        departureTimeLabel: String,
+        reason: com.example.data.model.EarlyDepartureReason,
+        reasonDetail: String,
+        parentGuardianName: String,
+        collectorRelation: com.example.data.model.CollectorRelationship,
+        collectorName: String,
+        collectorMobile: String,
+        remarks: String,
+        teacherConfirmedHandover: Boolean,
+        onSaved: (com.example.data.model.StudentEarlyDepartureRecord) -> Unit
+    ) -> Unit)? = null,
+    onRecordStudentReturn: ((
+        record: com.example.data.model.StudentEarlyDepartureRecord,
+        student: Student,
+        returnDateIso: String,
+        returnTimeMillis: Long,
+        returnTimeLabel: String,
+        returnedByPersonName: String,
+        returnedByRelation: String,
+        returnRemarks: String
+    ) -> Unit)? = null,
+    onOpenEarlyDepartureReports: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scopedStudents = remember(students, teacherAccessScope) {
@@ -260,6 +294,71 @@ fun AttendanceScreen(
             it.className.equals(selectedClass, ignoreCase = true) &&
                 it.section.equals(selectedSection, ignoreCase = true)
         }
+    }
+
+    var earlyDepTargetStudent by remember { mutableStateOf<Student?>(null) }
+    var earlyReturnTarget by remember { mutableStateOf<Pair<Student, com.example.data.model.StudentEarlyDepartureRecord>?>(null) }
+    var shareAfterSaveRecord by remember { mutableStateOf<com.example.data.model.StudentEarlyDepartureRecord?>(null) }
+
+    val earlyDeparturesByStudentForDate = remember(earlyDepartures, dateIso) {
+        earlyDepartures.filter { it.dateIso == dateIso }.groupBy { it.studentId }
+    }
+
+    earlyDepTargetStudent?.let { stu ->
+        EarlyDepartureEntryDialog(
+            student = stu,
+            dateIso = dateIso,
+            canEditTime = canEditEarlyDepartureTime,
+            isExecutiveAdmin = isExecutiveAdmin,
+            onDismiss = { earlyDepTargetStudent = null },
+            onConfirmSubmit = { depMillis, depLabel, reason, detail, parentName, rel, colName, colMob, rem, confirmed ->
+                earlyDepTargetStudent = null
+                val recId = existingRecord?.id.orEmpty()
+                val origTime = existingRecord?.updatedAt?.toDate()?.time?.let {
+                    com.example.util.IstDateTimeHelper.formatTime12HrIst(it)
+                }.orEmpty()
+                onRecordEarlyDeparture?.invoke(
+                    stu,
+                    dateIso,
+                    recId,
+                    AttendanceStatus.PRESENT,
+                    origTime,
+                    depMillis,
+                    depLabel,
+                    reason,
+                    detail,
+                    parentName,
+                    rel,
+                    colName,
+                    colMob,
+                    rem,
+                    confirmed
+                ) { saved ->
+                    if (!saved.isPendingApproval) {
+                        shareAfterSaveRecord = saved
+                    }
+                }
+            }
+        )
+    }
+
+    earlyReturnTarget?.let { (stu, depRec) ->
+        StudentReturnDialog(
+            record = depRec,
+            canEditTime = canEditEarlyDepartureTime,
+            onDismiss = { earlyReturnTarget = null },
+            onConfirmReturn = { retDate, retMillis, retLabel, retPerson, retRel, retRemarks ->
+                earlyReturnTarget = null
+                onRecordStudentReturn?.invoke(depRec, stu, retDate, retMillis, retLabel, retPerson, retRel, retRemarks)
+            }
+        )
+    }
+
+    shareAfterSaveRecord?.let { savedRec ->
+        EarlyDepartureShareParentDialog(
+            record = savedRec,
+            onDismiss = { shareAfterSaveRecord = null }
+        )
     }
 
     val statusMap = remember { mutableStateMapOf<String, AttendanceStatus>() }
@@ -664,7 +763,11 @@ fun AttendanceScreen(
                         onAddStudentClick = onAddStudentClick,
                         statusMap = statusMap,
                         busCrossCheck = busCrossCheck,
-                        onOpenStudentProfile = onOpenStudentProfile
+                        onOpenStudentProfile = onOpenStudentProfile,
+                        earlyDeparturesByStudentForDate = earlyDeparturesByStudentForDate,
+                        canRecordEarlyDeparture = canRecordEarlyDeparture && canMark && onRecordEarlyDeparture != null,
+                        onMarkEarlyDeparture = { earlyDepTargetStudent = it },
+                        onMarkStudentReturned = { stu, dep -> earlyReturnTarget = stu to dep }
                     )
                 }
             }
@@ -839,7 +942,11 @@ fun AttendanceScreen(
                         onAddStudentClick = onAddStudentClick,
                         statusMap = statusMap,
                         busCrossCheck = busCrossCheck,
-                        onOpenStudentProfile = onOpenStudentProfile
+                        onOpenStudentProfile = onOpenStudentProfile,
+                        earlyDeparturesByStudentForDate = earlyDeparturesByStudentForDate,
+                        canRecordEarlyDeparture = canRecordEarlyDeparture && canMark && onRecordEarlyDeparture != null,
+                        onMarkEarlyDeparture = { earlyDepTargetStudent = it },
+                        onMarkStudentReturned = { stu, dep -> earlyReturnTarget = stu to dep }
                     )
 
                     item { Spacer(Modifier.height(12.dp)) }
@@ -1037,7 +1144,11 @@ private fun LazyListScope.studentRosterItems(
     onAddStudentClick: (() -> Unit)?,
     statusMap: MutableMap<String, AttendanceStatus>,
     busCrossCheck: ClassBusCrossCheckSummary,
-    onOpenStudentProfile: ((Student) -> Unit)?
+    onOpenStudentProfile: ((Student) -> Unit)?,
+    earlyDeparturesByStudentForDate: Map<String, List<StudentEarlyDepartureRecord>>,
+    canRecordEarlyDeparture: Boolean,
+    onMarkEarlyDeparture: (Student) -> Unit,
+    onMarkStudentReturned: (Student, StudentEarlyDepartureRecord) -> Unit
 ) {
     if (classStudents.isNotEmpty()) {
         item {
@@ -1144,13 +1255,18 @@ private fun LazyListScope.studentRosterItems(
         }
         items(visibleStudents, key = { it.id }) { student ->
             val currentStatus = statusMap[student.id] ?: AttendanceStatus.PRESENT
+            val stuDepsToday = earlyDeparturesByStudentForDate[student.id].orEmpty()
             StudentAttendanceRow(
                 student = student,
                 status = currentStatus,
                 enabled = canMark,
                 onStatusSelected = { statusMap[student.id] = it },
                 busBadge = busCrossCheck.studentBadges[student.id],
-                onOpenProfile = onOpenStudentProfile?.let { cb -> { cb(student) } }
+                onOpenProfile = onOpenStudentProfile?.let { cb -> { cb(student) } },
+                earlyDeparturesToday = stuDepsToday,
+                canRecordEarlyDeparture = canRecordEarlyDeparture,
+                onMarkEarlyDeparture = { onMarkEarlyDeparture(student) },
+                onMarkStudentReturned = { dep -> onMarkStudentReturned(student, dep) }
             )
         }
     }

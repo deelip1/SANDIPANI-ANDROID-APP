@@ -57,16 +57,20 @@ enum class DakshataExamStatus(val hindiLabel: String, val englishLabel: String) 
 enum class MarksSheetStatus(val hindiLabel: String, val englishLabel: String) {
     DRAFT("ड्राफ्ट (Draft)", "Draft"),
     SUBMITTED("अनुमोदन हेतु सबमिट", "Submitted"),
-    RETURNED("सुधार हेतु वापस", "Returned"),
+    RETURNED("सुधार हेतु वापस", "Returned for Correction"),
+    REJECTED("अस्वीकृत (Rejected)", "Rejected"),
     APPROVED("प्राचार्य स्वीकृत", "Approved"),
     PUBLISHED("परिणाम प्रकाशित", "Published"),
     LOCKED("लॉक (Locked)", "Locked");
 
     val isTeacherEditable: Boolean
-        get() = this == DRAFT || this == RETURNED
+        get() = this == DRAFT || this == RETURNED || this == REJECTED
 
     val isFinalized: Boolean
         get() = this == APPROVED || this == PUBLISHED || this == LOCKED
+
+    val isVisibleToStudentsAndParents: Boolean
+        get() = this == PUBLISHED
 
     companion object {
         fun safeValueOf(raw: String?): MarksSheetStatus =
@@ -428,6 +432,10 @@ data class DakshataMarksSheet(
     val reviewRemarks: String = "",
     val lockedByUid: String = "",
     val lockedAtMillis: Long = 0L,
+    val publishedByUid: String = "",
+    val publishedByName: String = "",
+    val publishedAtMillis: Long = 0L,
+    val versionNumber: Int = 1,
     val entries: Map<String, Map<String, Any>> = emptyMap(),
     val auditHistory: List<Map<String, Any>> = emptyList(),
     val updatedByUid: String = "",

@@ -24,6 +24,8 @@ import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -297,6 +299,7 @@ object PratibhaParvPaperAiAnalyzer {
             text to PRIMARY_MODEL
         } catch (ce: CancellationException) {
             if (ce is TimeoutCancellationException) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 Log.w(TAG, "Primary model $PRIMARY_MODEL timed out; failing over to $FALLBACK_MODEL")
                 onStatusUpdate("प्राथमिक मॉडल व्यस्त है — त्वरित बैकअप AI से विश्लेषण जारी है...")
                 val fallbackText = streamFrom(fallbackModel, FALLBACK_TIMEOUT_MS)
@@ -307,6 +310,7 @@ object PratibhaParvPaperAiAnalyzer {
             }
         } catch (e: Exception) {
             if (isTransientFailoverEligible(e)) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 Log.w(TAG, "Primary model $PRIMARY_MODEL hit transient error (${e.javaClass.simpleName}); failing over to $FALLBACK_MODEL")
                 onStatusUpdate("क्लाउड AI पर लोड अधिक है — वैकल्पिक मॉडल से विश्लेषण हो रहा है...")
                 val fallbackText = streamFrom(fallbackModel, FALLBACK_TIMEOUT_MS)
@@ -321,11 +325,14 @@ object PratibhaParvPaperAiAnalyzer {
     private fun isTransientFailoverEligible(error: Throwable): Boolean {
         if (error is RequestTimeoutException || error is QuotaExceededException) return true
         if (error is ServerException) {
-            val msg = error.message.orEmpty()
-            // Fail over only on transient 429 / 503 / 504 server responses; NEVER on 400/401/403
+            val msg = error.message.orEmpty().lowercase()
+            // Fail over only on transient 429 / 503 / 504 server responses; NEVER on 400/401/403 or App Check
+            if ("app check" in msg || "appcheck" in msg || Regex("\\b(?:400|401|403)\\b").containsMatchIn(msg)) {
+                return false
+            }
             return msg.contains("429") || msg.contains("503") || msg.contains("504") ||
-                msg.contains("UNAVAILABLE", ignoreCase = true) ||
-                msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true)
+                msg.contains("unavailable") || msg.contains("resource_exhausted") ||
+                msg.contains("overloaded") || msg.contains("high demand")
         }
         return false
     }
@@ -337,8 +344,11 @@ object PratibhaParvPaperAiAnalyzer {
                 "AI विश्लेषण में अधिक समय लगा (Timeout)। कृपया इंटरनेट कनेक्शन जांचें और कम पृष्ठों या स्पष्ट फोटो के साथ पुनः प्रयास करें।"
             e is QuotaExceededException || raw.contains("429") || raw.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ->
                 "AI सेवा अभी व्यस्त है (Quota/Rate limit)। कृपया कुछ सेकंड बाद पुनः प्रयास करें।"
-            raw.contains("403") || raw.contains("AppCheck", ignoreCase = true) || raw.contains("APP_CHECK", ignoreCase = true) ->
-                "ऐप सत्यापन (App Check) त्रुटि: कृपया सुनिश्चित करें कि डिवाइस ऑनलाइन है और ऐप सही रीलिज़/डीबग टोकन के साथ चल रहा है।"
+            raw.contains("403") ||
+                raw.contains("App Check", ignoreCase = true) ||
+                raw.contains("AppCheck", ignoreCase = true) ||
+                raw.contains("APP_CHECK", ignoreCase = true) ->
+                "ऐप सत्यापन (App Check) त्रुटि: कृपया सुनिश्चित करें कि डिवाइस में इंटरनेट व Google Play Services सक्रिय हैं और ऐप का नवीनतम संस्करण इंस्टॉल है। ($raw)"
             raw.contains("UnknownHostException", ignoreCase = true) || raw.contains("Unable to resolve host", ignoreCase = true) ->
                 "इंटरनेट कनेक्शन उपलब्ध नहीं है। AI प्रश्नपत्र विश्लेषण के लिए सक्रिय नेटवर्क आवश्यक है।"
             raw.isNotBlank() -> raw

@@ -131,8 +131,9 @@ fun NotificationsCenterScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
+                        val unreadCount = notifications.count { !it.isReadBy(currentUserUid) }
                         Text(
-                            text = "${notifications.count { !it.isReadBy(currentUserUid) }} अपठित (Unread)",
+                            text = if (unreadCount > 0) "$unreadCount अपठित (Unread)" else "सभी सूचनाएँ पढ़ी जा चुकी हैं (All Read)",
                             style = MaterialTheme.typography.labelSmall
                         )
                     }
@@ -328,7 +329,7 @@ fun NotificationsCenterScreen(
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
-                                    if (isAdminOrPrincipal && notif.id.isNotBlank()) {
+                                    if (notif.id.isNotBlank()) {
                                         IconButton(
                                             onClick = { onDeleteNotification(notif) },
                                             modifier = Modifier
@@ -338,7 +339,7 @@ fun NotificationsCenterScreen(
                                             Icon(
                                                 imageVector = Icons.Default.Delete,
                                                 contentDescription = "नोटिफिकेशन हटाएं",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }

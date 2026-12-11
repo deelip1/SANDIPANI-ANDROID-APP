@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -74,6 +75,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import com.example.data.model.BusRoute
 import com.example.data.model.StaffProfile
+import com.example.data.model.StaffRecord
 import com.example.data.model.Student
 import com.example.ui.components.PermissionLockedBanner
 import com.example.ui.theme.CrimsonAbsent
@@ -86,12 +88,17 @@ import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
 import com.example.ui.theme.SandipaniSchoolTheme
 import com.example.util.CommunicationAndLocationHelper
+import com.example.util.TransportFleetAnalytics
+import com.example.util.TransportFleetAnalyticsEngine
 
 enum class BusRouteFilterMode(val label: String, val tag: String) {
     ALL("सभी रूट (All)", "route_filter_all"),
     ACTIVE("सक्रिय (Active)", "route_filter_active"),
     INACTIVE("निष्क्रिय (Inactive)", "route_filter_inactive"),
-    MISSING_CONTACT("अधूरी जानकारी", "route_filter_missing")
+    MISSING_CONTACT("अधूरी जानकारी", "route_filter_missing"),
+    NO_DRIVER("बिना चालक", "route_filter_no_driver"),
+    NO_CONDUCTOR("बिना कंडक्टर", "route_filter_no_conductor"),
+    EXPIRING_DOCS("दस्तावेज़ समाप्ति", "route_filter_expiring_docs")
 }
 
 object BusRouteFilterHelper {
@@ -110,6 +117,16 @@ object BusRouteFilterHelper {
                     route.driverName.isBlank() ||
                         route.driverMobile.isBlank() ||
                         route.inchargeTeacherName.isBlank()
+                BusRouteFilterMode.NO_DRIVER -> route.active && route.driverName.isBlank()
+                BusRouteFilterMode.NO_CONDUCTOR -> route.active && route.conductorName.isBlank()
+                BusRouteFilterMode.EXPIRING_DOCS -> {
+                    val now = System.currentTimeMillis()
+                    val threshold = 30L * 24L * 60L * 60L * 1000L
+                    listOf(route.fitnessExpiry, route.insuranceExpiry, route.permitExpiry).any { raw ->
+                        val ms = TransportFleetAnalyticsEngine.parseFlexibleDateMillis(raw)
+                        ms != null && (ms - now) <= threshold
+                    }
+                }
             }
             val matchesQuery = q.isEmpty() ||
                 route.routeNo.lowercase().contains(q) ||
@@ -174,7 +191,9 @@ fun AdminBusRoutesScreen(
     onDeleteRoute: (BusRoute) -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
-    onOpenBusRouteMap: (() -> Unit)? = null
+    onOpenBusRouteMap: (() -> Unit)? = null,
+    onOpenTransportationImport: (() -> Unit)? = null,
+    staffRecords: List<StaffRecord> = emptyList()
 ) {
     BackHandler(onBack = onBack)
 
@@ -188,9 +207,12 @@ fun AdminBusRoutesScreen(
     val filteredRoutes = remember(routes, searchQuery, selectedFilter) {
         BusRouteFilterHelper.filterRoutes(routes, searchQuery, selectedFilter)
     }
-    val activeCount = remember(routes) { routes.count { it.active } }
+    val fleetAnalytics = remember(routes, students, staffRecords) {
+        TransportFleetAnalyticsEngine.compute(routes, students, staffRecords)
+    }
+    val activeCount = fleetAnalytics.activeBuses
     val mappedDriverCount = remember(routes) { routes.count { it.driverName.isNotBlank() } }
-    val totalBusStudents = remember(students) { students.count { it.busRouteNo.isNotBlank() } }
+    val totalBusStudents = fleetAnalytics.studentsUsingTransport
 
     if (showEditorDialog && canManageRoutes) {
         BusRouteEditorDialog(
@@ -261,6 +283,14 @@ fun AdminBusRoutesScreen(
                             modifier = Modifier.testTag("admin_bus_routes_open_map_button")
                         ) {
                             Icon(Icons.Default.Map, contentDescription = "लाइव बस मैप देखें")
+                        }
+                    }
+                    if (canManageRoutes && onOpenTransportationImport != null) {
+                        IconButton(
+                            onClick = onOpenTransportationImport,
+                            modifier = Modifier.testTag("admin_bus_routes_top_import_button")
+                        ) {
+                            Icon(Icons.Default.UploadFile, contentDescription = "परिवहन डेटा इम्पोर्ट (Excel / CSV)")
                         }
                     }
                     if (canManageRoutes) {
@@ -367,8 +397,27 @@ fun AdminBusRoutesScreen(
                             FleetStatPill("चालक मैप्ड", "$mappedDriverCount", Modifier.weight(1f))
                             FleetStatPill("बस छात्र", "$totalBusStudents", Modifier.weight(1f))
                         }
+
+                        if (canManageRoutes && onOpenTransportationImport != null) {
+                            Button(
+                                onClick = onOpenTransportationImport,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_bus_routes_hero_import_button")
+                            ) {
+                                Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("परिवहन डेटा इम्पोर्ट करें (Excel / CSV)")
+                            }
+                        }
                     }
                 }
+            }
+
+            // Comprehensive Transportation Fleet Analytics & Health Dashboard (Part 7.E)
+            item {
+                TransportationFleetDashboardCard(analytics = fleetAnalytics)
             }
 
             // Search Bar & Filter Chips
@@ -447,6 +496,16 @@ fun AdminBusRoutesScreen(
                                     Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("नया बस रूट जोड़ें")
+                                }
+                                if (onOpenTransportationImport != null) {
+                                    OutlinedButton(
+                                        onClick = onOpenTransportationImport,
+                                        modifier = Modifier.testTag("admin_bus_routes_empty_import_button")
+                                    ) {
+                                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Excel / CSV से बस व रूट इम्पोर्ट करें")
+                                    }
                                 }
                             }
                         }
@@ -555,6 +614,101 @@ private fun FleetStatPill(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.88f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun TransportationFleetDashboardCard(
+    analytics: TransportFleetAnalytics
+) {
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("transportation_fleet_dashboard_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "परिवहन डैशबोर्ड एवं स्वास्थ्य सारांश (Transportation Dashboard)",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DashboardMiniTile("सक्रिय / बंद बस", "${analytics.activeBuses}/${analytics.inactiveBuses}", RoyalIndigo, Modifier.weight(1f))
+                DashboardMiniTile("कुल स्टॉप", "${analytics.totalBusStops}", EmeraldPresent, Modifier.weight(1f))
+                DashboardMiniTile("सक्रिय चालक/कंड.", "${analytics.activeDrivers}/${analytics.activeConductors}", SaffronGold, Modifier.weight(1f))
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DashboardMiniTile("बस / गैर-बस छात्र", "${analytics.studentsUsingTransport}/${analytics.studentsNotUsingTransport}", RoyalIndigo, Modifier.weight(1f))
+                DashboardMiniTile("बिना चालक/कंड.", "${analytics.busesWithoutDriver}/${analytics.busesWithoutConductor}", if (analytics.busesWithoutDriver > 0) CrimsonAbsent else EmeraldPresent, Modifier.weight(1f))
+                DashboardMiniTile("चेतावनी / समाप्ति", "${analytics.incompleteOrConflictingMappings}/${analytics.expiringDocumentsCount}", if (analytics.expiringDocumentsCount > 0 || analytics.incompleteOrConflictingMappings > 0) CrimsonAbsent else EmeraldPresent, Modifier.weight(1f))
+            }
+            if (analytics.expiringAlerts.isNotEmpty() || analytics.conflictAlerts.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = CrimsonAbsentContainer.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "ध्यान दें: दस्तावेज़ समाप्ति / मैपिंग संघर्ष",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = CrimsonAbsent
+                        )
+                        (analytics.expiringAlerts + analytics.conflictAlerts).take(5).forEach { msg ->
+                            Text(
+                                text = "• $msg",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardMiniTile(
+    label: String,
+    value: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = accent.copy(alpha = 0.10f),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = accent,
+                maxLines = 1
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -695,6 +849,33 @@ private fun AdminBusRouteDetailCard(
                         text = route.stops,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            val metaParts = buildList {
+                if (route.busCapacity > 0) add("क्षमता: ${route.busCapacity}")
+                if (route.busType.isNotBlank()) add(route.busType)
+                if (route.startingPoint.isNotBlank() || route.destination.isNotBlank()) {
+                    add("${route.startingPoint} → ${route.destination}".trim())
+                }
+                if (route.estimatedDistance.isNotBlank()) add(route.estimatedDistance)
+                if (route.estimatedTravelTime.isNotBlank()) add(route.estimatedTravelTime)
+                if (route.fitnessExpiry.isNotBlank()) add("फिटनेस: ${route.fitnessExpiry}")
+                if (route.insuranceExpiry.isNotBlank()) add("बीमा: ${route.insuranceExpiry}")
+                if (route.stopTimings.isNotEmpty()) add("${route.stopTimings.size} स्टॉप शेड्यूल")
+            }
+            if (metaParts.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = metaParts.joinToString(" • "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }

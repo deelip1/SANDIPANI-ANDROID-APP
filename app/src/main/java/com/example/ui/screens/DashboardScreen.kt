@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -169,12 +170,12 @@ fun DashboardScreen(
     canPostNotices: Boolean = false,
     onOpenAnnouncements: () -> Unit = {},
     onOpenDakshataExamSystem: () -> Unit = {},
+    onOpenTermExaminationHub: () -> Unit = {},
     staffDirectoryCount: Int = 0,
     onOpenStaffDirectory: () -> Unit = {},
     classAssignmentsCount: Int = 0,
     subjectMappingsCount: Int = 0,
     onOpenTeacherClassMapping: () -> Unit = {},
-    onOpenSectionEAudit: () -> Unit = {},
     unreadNotificationsCount: Int = 0,
     todayArrangementsCount: Int = 0,
     onOpenDailyArrangements: () -> Unit = {},
@@ -191,7 +192,23 @@ fun DashboardScreen(
     onOpenPratibhaParv: () -> Unit = {},
     onOpenCompetencyAssessment: () -> Unit = {},
     onOpenAiLessonPlan: () -> Unit = {},
-    onOpenFlnModule: () -> Unit = {}
+    onOpenFlnModule: () -> Unit = {},
+    earlyDepartures: List<com.example.data.model.StudentEarlyDepartureRecord> = emptyList(),
+    onOpenDailyAttendanceRegister: () -> Unit = {},
+    onOpenEarlyDepartureReports: () -> Unit = {},
+    dailyTeacherAttendance: List<com.example.data.model.DailyTeacherAttendanceRecord> = emptyList(),
+    approvedTeachers: List<com.example.util.UnifiedTeacherRecord> = emptyList(),
+    timetableEntries: List<com.example.data.model.TimetableEntry> = emptyList(),
+    teacherArrangements: List<com.example.data.model.TeacherArrangement> = emptyList(),
+    timetableConfig: com.example.data.model.TimetableConfig = com.example.data.model.TimetableConfig(),
+    lastAttendanceSyncMillis: Long = System.currentTimeMillis(),
+    onOpenTeacherAttendanceAndProxy: () -> Unit = {},
+    isVerifiedSuperAdminOwner: Boolean = false,
+    pendingAttendanceApprovalsCount: Int = 0,
+    onOpenAttendanceApproval: () -> Unit = {},
+    onOpenOwnerSuperAdminConsole: (() -> Unit)? = null,
+    pendingRubricReviewsCount: Int = 0,
+    onOpenRubricHub: (Int) -> Unit = {}
 ) {
     val todayIso = remember { SchoolViewModel.todayIso() }
     val isToday = summary.dateIso == todayIso
@@ -227,6 +244,155 @@ fun DashboardScreen(
                 previewTeacherMode = previewTeacherMode,
                 onToggleTeacherPreview = onToggleTeacherPreview
             )
+        }
+
+        // 1.01 Owner / Super Admin Verified Identity & Dynamic RBAC / Principal Appointment Card
+        if (isVerifiedSuperAdminOwner && onOpenOwnerSuperAdminConsole != null) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_owner_super_admin_card"),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AdminPanelSettings,
+                                contentDescription = "Owner Super Admin",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = com.example.util.OWNER_ROLE_DISPLAY,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "प्राचार्य नियुक्ति • डायनामिक रोल व रिपोर्ट अनुमति मैट्रिक्स • ऑडिट लॉग",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenOwnerSuperAdminConsole,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("dashboard_open_owner_console_btn")
+                        ) {
+                            Text("Super Admin Console: Principal & Permission Matrix")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1.02 Dedicated Attendance Approval Notification Banner & Live Pending Count Badge
+        if (permissions.canApproveAttendance) {
+            item {
+                val hasPending = pendingAttendanceApprovalsCount > 0
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_attendance_approval_card"),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (hasPending) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
+                        }
+                    ),
+                    border = if (hasPending) BorderStroke(1.5.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)) else null
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "उपस्थिति अनुमोदन (Attendance Approval)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (hasPending) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                ) {
+                                    Text(
+                                        text = "$pendingAttendanceApprovalsCount Pending",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (hasPending) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (hasPending) {
+                                    "$pendingAttendanceApprovalsCount कक्षा उपस्थिति सबमिशन अनुमोदन के लिए लंबित हैं — समीक्षा कर Approve / Return / Reject करें।"
+                                } else {
+                                    "सभी सिंक की गई उपस्थिति समीक्षा की जा चुकी हैं। इतिहास व विवरण देखने के लिए खोलें।"
+                                },
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Button(
+                            onClick = onOpenAttendanceApproval,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("dashboard_open_attendance_approval_btn")
+                        ) {
+                            Text("खोलें")
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1.05 Live Attendance & Early Departure Summary Card (Date, Wing, Class, Section Filterable)
+        item {
+            PrincipalEarlyDepartureSummaryCard(
+                selectedDateIso = summary.dateIso,
+                students = students,
+                attendanceRecords = attendanceRecords,
+                earlyDepartures = earlyDepartures,
+                onOpenDailyAttendanceRegister = onOpenDailyAttendanceRegister,
+                onOpenEarlyDepartureReports = onOpenEarlyDepartureReports
+            )
+        }
+
+        // 1.08 Live Teacher Attendance & 0-Clash Proxy Status Widget (with Real-Time Last Updated Sync Badge)
+        if (permissions.actingAsPrincipal || approvedTeachers.isNotEmpty() || timetableEntries.isNotEmpty()) {
+            item {
+                com.example.ui.components.LiveTeacherStatusDashboardWidget(
+                    dateIso = summary.dateIso,
+                    lastSyncMillis = lastAttendanceSyncMillis,
+                    approvedTeachers = approvedTeachers,
+                    timetableEntries = timetableEntries,
+                    dailyTeacherAttendance = dailyTeacherAttendance,
+                    teacherArrangements = teacherArrangements,
+                    timetableConfig = timetableConfig,
+                    onOpenTeacherAttendanceAndProxy = onOpenTeacherAttendanceAndProxy
+                )
+            }
         }
 
         // 1.1 Main Student Attendance Statistics Spotlight Card (Above-the-Fold Hero Summary)
@@ -444,6 +610,63 @@ fun DashboardScreen(
             )
         }
 
+        // 1.54 Quick Access: 5-Wing Term-Wise Examination Scheduler, Marks Entry & Auto MP-Board Grade System
+        item {
+            Card(
+                onClick = onOpenTermExaminationHub,
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_term_exam_hub_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Assessment,
+                                contentDescription = "टर्म-वार परीक्षा एवं अंक प्रणाली",
+                                tint = MaterialTheme.colorScheme.onTertiary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "टर्म-वार परीक्षा एवं अंक प्रणाली (सभी 5 विंग)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Text(
+                            text = "प्री-प्राइमरी से हायर सेकेंडरी • समय-सारिणी, मोबाइल अंक प्रविष्टि, स्वतः ग्रेड (A+–E) व CSV",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenTermExaminationHub,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_term_exam_button")
+                    ) {
+                        Text("खोलें", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
         // 1.55 Quick Access: Dakshata Tracker & Student Examination Management System (Classes 1–8)
         item {
             Card(
@@ -551,6 +774,83 @@ fun DashboardScreen(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("dashboard_open_pratibha_parv_button")
+                    ) {
+                        Text("खोलें", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 1.565 Quick Access: MP Board / RSKMP Rubric Assessment, Learning Level & LO Analytics Hub
+        item {
+            Card(
+                onClick = { onOpenRubricHub(1) },
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_rubric_lo_hub_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Assessment,
+                                contentDescription = "MP Board / RSKMP रुब्रिक व LO विश्लेषण",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "MP Board / RSKMP रुब्रिक व LO विश्लेषण",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            if (pendingRubricReviewsCount > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.error
+                                ) {
+                                    Text(
+                                        text = "$pendingRubricReviewsCount समीक्षा",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onError,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = "4-स्तरीय लर्निंग लेवल डोनट चार्ट, A+–E ग्रेड वितरण, LO गैप विश्लेषण, होलिस्टिक कार्ड व उपचारात्मक सूची",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = { onOpenRubricHub(1) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_rubric_hub_button")
                     ) {
                         Text("खोलें", fontWeight = FontWeight.Bold)
                     }
@@ -839,63 +1139,6 @@ fun DashboardScreen(
                                 .testTag("open_teacher_class_mapping_button")
                         ) {
                             Text("असाइन करें", fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-
-            // 1.595 Quick Access: Section E Database Audit, Safe Correction & Class 1–8 Verification Report
-            item {
-                Card(
-                    onClick = onOpenSectionEAudit,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = EmeraldPresentContainer.copy(alpha = 0.72f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("dashboard_section_e_audit_banner")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = EmeraldPresent,
-                            modifier = Modifier.size(42.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = "Section E डेटाबेस जांच व सुधार",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Section E डेटाबेस जांच व सत्यापन (Classes 1–8)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "ID, उपस्थिति व परीक्षा अंक सुरक्षित रखकर Section E सुधार एवं रिपोर्ट",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        FilledTonalButton(
-                            onClick = onOpenSectionEAudit,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("open_section_e_audit_button")
-                        ) {
-                            Text("जांचें", fontWeight = FontWeight.Bold)
                         }
                     }
                 }

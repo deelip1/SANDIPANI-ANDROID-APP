@@ -461,8 +461,11 @@ object LessonPlanAiGenerator {
                 "पाठ योजना तैयार करने में अधिक समय लगा (Timeout)। कृपया नेटवर्क जांचें और पुनः प्रयास करें।"
             e is QuotaExceededException || raw.contains("429") || raw.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ->
                 "AI सेवा अभी व्यस्त है (Rate Limit)। कृपया कुछ सेकंड बाद पुनः प्रयास करें।"
-            raw.contains("403") || raw.contains("AppCheck", ignoreCase = true) || raw.contains("APP_CHECK", ignoreCase = true) ->
-                "ऐप सत्यापन (App Check) त्रुटि: कृपया सुनिश्चित करें कि डिवाइस ऑनलाइन है और वैध ऐप सत्र सक्रिय है।"
+            raw.contains("403") ||
+                raw.contains("App Check", ignoreCase = true) ||
+                raw.contains("AppCheck", ignoreCase = true) ||
+                raw.contains("APP_CHECK", ignoreCase = true) ->
+                "ऐप सत्यापन (App Check) त्रुटि: कृपया सुनिश्चित करें कि डिवाइस में इंटरनेट व Google Play Services सक्रिय हैं और ऐप का नवीनतम संस्करण इंस्टॉल है। ($raw)"
             raw.contains("UnknownHostException", ignoreCase = true) || raw.contains("Unable to resolve host", ignoreCase = true) ->
                 "इंटरनेट कनेक्शन उपलब्ध नहीं है। AI पाठ योजना निर्माण के लिए नेटवर्क आवश्यक है।"
             raw.isNotBlank() -> raw

@@ -8,9 +8,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -201,11 +204,50 @@ fun MultiSubjectAssignmentWizardCard(
         }
     }
 
-    val allClasses = remember(settings, students) {
-        val base = listOf("Nursery", "LKG", "UKG", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12")
-        (base + settings.customClasses + students.map { it.className.trim() })
+    // Pre-index all class -> sections in ONE O(S) pass (eliminates repeated 1500+ student scans on every tap!)
+    val sectionsByClassCache = remember(settings, students) {
+        val studentSectionsByClass = mutableMapOf<String, MutableSet<String>>()
+        for (st in students) {
+            val c = st.className.trim()
+            val s = st.section.trim().uppercase(Locale.ROOT)
+            if (c.isNotBlank() && s.isNotBlank()) {
+                studentSectionsByClass.getOrPut(c) { linkedSetOf() }.add(s)
+            }
+        }
+        val baseClasses = listOf("Nursery", "LKG", "UKG", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12")
+        val allCls = (baseClasses + settings.customClasses + studentSectionsByClass.keys)
+            .map { it.trim() }
             .filter { it.isNotBlank() }
             .distinct()
+        allCls.associateWith { cls ->
+            val fromSettings = settings.classSectionsMap[cls].orEmpty()
+                .map { it.trim().uppercase(Locale.ROOT) }
+                .filter { it.isNotBlank() }
+            val fromStudents = studentSectionsByClass[cls].orEmpty()
+            val merged = (fromSettings + fromStudents).distinct().sorted()
+            merged.ifEmpty { settings.effectiveSections.ifEmpty { listOf("A", "B", "C", "D") } }
+        }
+    }
+
+    val allClasses = remember(sectionsByClassCache) {
+        sectionsByClassCache.keys.toList()
+    }
+
+    // Pre-compute saved active mapping count per teacher ONCE (eliminates O(T*M) inside LazyColumn items!)
+    val savedMappingCountByTeacherKey = remember(approvedTeachers, existingMappings) {
+        val activeMaps = existingMappings.filter { it.active }
+        if (activeMaps.isEmpty()) return@remember emptyMap<String, Int>()
+        val byUid = activeMaps.filter { it.teacherAuthUid.isNotBlank() }.groupingBy { it.teacherAuthUid.trim() }.eachCount()
+        val byUserId = activeMaps.filter { it.teacherUserId.isNotBlank() }.groupingBy { it.teacherUserId.trim().lowercase(Locale.ROOT) }.eachCount()
+        val byEmail = activeMaps.filter { it.teacherEmail.isNotBlank() }.groupingBy { it.teacherEmail.trim().lowercase(Locale.ROOT) }.eachCount()
+        approvedTeachers.associate { t ->
+            val count = maxOf(
+                if (t.authUid.isNotBlank()) byUid[t.authUid.trim()] ?: 0 else 0,
+                if (t.displayTeacherId.isNotBlank()) byUserId[t.displayTeacherId.trim().lowercase(Locale.ROOT)] ?: 0 else 0,
+                if (t.normalizedEmail.isNotBlank()) byEmail[t.normalizedEmail.trim().lowercase(Locale.ROOT)] ?: 0 else 0
+            )
+            t.canonicalKey to count
+        }
     }
 
     val filteredTeachers = remember(approvedTeachers, teacherQuery) {
@@ -214,7 +256,9 @@ fun MultiSubjectAssignmentWizardCard(
         else approvedTeachers.filter { t ->
             t.fullName.lowercase(Locale.ROOT).contains(q) ||
                 t.displayTeacherId.lowercase(Locale.ROOT).contains(q) ||
-                t.normalizedEmail.contains(q)
+                t.normalizedEmail.contains(q) ||
+                t.assignedSubjects.any { it.lowercase(Locale.ROOT).contains(q) } ||
+                t.designation.lowercase(Locale.ROOT).contains(q)
         }
     }
 
@@ -360,39 +404,96 @@ fun MultiSubjectAssignmentWizardCard(
                     OutlinedTextField(
                         value = teacherQuery,
                         onValueChange = { teacherQuery = it },
-                        label = { Text("शिक्षक का नाम / ID / ईमेल खोजें") },
+                        label = { Text("शिक्षक का नाम / Employee ID / विषय खोजें") },
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("wizard_teacher_search")
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    Text(
+                        text = "कुल ${filteredTeachers.size} / ${approvedTeachers.size} सक्रिय शिक्षक उपलब्ध (सभी विंग)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        filteredTeachers.take(24).forEach { teacher ->
+                        items(filteredTeachers, key = { it.canonicalKey }) { teacher ->
                             val isSel = teacher.canonicalKey == selectedTeacherKey
-                            val savedCount = existingMappings.count {
-                                it.active && TeacherAllocationEngine.matchesMappingTeacher(it, teacher)
-                            }
-                            FilterChip(
-                                selected = isSel,
+                            val savedCount = savedMappingCountByTeacherKey[teacher.canonicalKey] ?: 0
+                            Surface(
                                 onClick = { selectedTeacherKey = teacher.canonicalKey },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = if (isSel) Icons.Rounded.CheckCircle else Icons.Rounded.Person,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        if (savedCount > 0) "${teacher.fullName} ($savedCount विषय)" else teacher.fullName
-                                    )
-                                },
-                                modifier = Modifier.testTag("wizard_teacher_${teacher.canonicalKey}")
-                            )
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("wizard_teacher_${teacher.canonicalKey}")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isSel) Icons.Rounded.CheckCircle else Icons.Rounded.Person,
+                                            contentDescription = null,
+                                            tint = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = teacher.fullName,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = buildString {
+                                                    append(teacher.displayTeacherId)
+                                                    if (teacher.assignedSubjects.isNotEmpty()) {
+                                                        append(" • ")
+                                                        append(teacher.assignedSubjects.take(2).joinToString(", "))
+                                                    }
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    if (savedCount > 0) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = EmeraldPresent.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = "$savedCount विषय",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = EmeraldPresent,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                     if (selectedTeacher != null && existingForSelectedTeacher.isNotEmpty()) {
@@ -433,7 +534,7 @@ fun MultiSubjectAssignmentWizardCard(
                                 onClick = {
                                     selectedClasses = if (isSel) selectedClasses - cls else selectedClasses + cls
                                     if (!isSel && sectionsByClass[cls].isNullOrEmpty()) {
-                                        val defaultSecs = settings.effectiveSectionsForClass(cls, students)
+                                        val defaultSecs = sectionsByClassCache[cls] ?: listOf("A")
                                         sectionsByClass = sectionsByClass + (cls to setOf(defaultSecs.firstOrNull() ?: "A"))
                                     } else if (isSel) {
                                         sectionsByClass = sectionsByClass - cls
@@ -454,7 +555,7 @@ fun MultiSubjectAssignmentWizardCard(
                         fontWeight = FontWeight.SemiBold
                     )
                     selectedClasses.sortedWith(compareBy<String> { it.toIntOrNull() ?: 99 }.thenBy { it }).forEach { cls ->
-                        val availSecs = settings.effectiveSectionsForClass(cls, students)
+                        val availSecs = sectionsByClassCache[cls] ?: listOf("A", "B", "C", "D")
                         val chosenSecs = sectionsByClass[cls].orEmpty()
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(

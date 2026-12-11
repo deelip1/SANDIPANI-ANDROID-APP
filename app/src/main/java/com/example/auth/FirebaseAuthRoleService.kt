@@ -62,6 +62,11 @@ data class UserAuthRoleProfile(
     val assignedBusRouteNos: List<String> = emptyList(),
     val canMarkClassAttendance: Boolean = false,
     val canMarkBusAttendance: Boolean = false,
+    val linkedStudentIds: List<String> = emptyList(),
+    val preferredTheme: String = "",
+    val photoBase64: String = "",
+    val photoThumbnailBase64: String = "",
+    val photoURL: String = "",
     val updatedByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -114,7 +119,8 @@ data class RoleAssignmentSpec(
     val assignedBusRouteIds: List<String> = emptyList(),
     val assignedBusRouteNos: List<String> = emptyList(),
     val canMarkClassAttendance: Boolean = role.isAdminOrPrincipal || isClassTeacher,
-    val canMarkBusAttendance: Boolean = role.isAdminOrPrincipal || role.isTransportCrew
+    val canMarkBusAttendance: Boolean = role.isAdminOrPrincipal || role.isTransportCrew,
+    val linkedStudentIds: List<String> = emptyList()
 )
 
 /**
@@ -248,6 +254,7 @@ class FirebaseAuthRoleService(
             "assignedBusRouteNos" to emptyList<String>(),
             "canMarkClassAttendance" to isPriv,
             "canMarkBusAttendance" to (isPriv || resolvedRole.isTransportCrew),
+            "linkedStudentIds" to emptyList<String>(),
             "updatedByUid" to uid,
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
@@ -294,6 +301,7 @@ class FirebaseAuthRoleService(
         val docRef = usersCol.document(cleanTarget)
         val existingSnap = runCatching { docRef.get().await() }.getOrNull()
 
+        val cleanLinkedStudents = spec.linkedStudentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(20)
         val payload = hashMapOf<String, Any>(
             "uid" to cleanTarget,
             "ownerId" to cleanOwner,
@@ -309,8 +317,9 @@ class FirebaseAuthRoleService(
             "assignedClassSections" to computedClassSections,
             "assignedBusRouteIds" to cleanRouteIds,
             "assignedBusRouteNos" to cleanRouteNos,
-            "canMarkClassAttendance" to (spec.role.isAdminOrPrincipal || spec.isClassTeacher || spec.canMarkClassAttendance),
-            "canMarkBusAttendance" to (spec.role.isAdminOrPrincipal || spec.role.isTransportCrew || spec.canMarkBusAttendance || cleanRouteIds.isNotEmpty() || cleanRouteNos.isNotEmpty()),
+            "canMarkClassAttendance" to (if (spec.role.isStudentOrParent) false else (spec.role.isAdminOrPrincipal || spec.isClassTeacher || spec.canMarkClassAttendance)),
+            "canMarkBusAttendance" to (if (spec.role.isStudentOrParent) false else (spec.role.isAdminOrPrincipal || spec.role.isTransportCrew || spec.canMarkBusAttendance || cleanRouteIds.isNotEmpty() || cleanRouteNos.isNotEmpty())),
+            "linkedStudentIds" to cleanLinkedStudents,
             "updatedByUid" to actorUid,
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -336,7 +345,8 @@ class FirebaseAuthRoleService(
                             "assignedClasses" to cleanClasses,
                             "assignedSections" to cleanSections,
                             "assignedBusRoutes" to (cleanRouteIds + cleanRouteNos).distinct().take(30),
-                            "canMarkAttendance" to (spec.role.isAdminOrPrincipal || spec.isClassTeacher || spec.canMarkClassAttendance),
+                            "canMarkAttendance" to (if (spec.role.isStudentOrParent) false else (spec.role.isAdminOrPrincipal || spec.isClassTeacher || spec.canMarkClassAttendance)),
+                            "linkedStudentIds" to cleanLinkedStudents,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     ).await()
@@ -472,6 +482,142 @@ class FirebaseAuthRoleService(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
+            }
+        }
+    }
+
+    /**
+     * Principal / Admin-only operation that links verified student ID(s) to a Parent or Student
+     * account across `/users/{uid}`, `/staff_profiles/{uid}`, and `/students/{studentId}` so
+     * database-level Firestore Security Rules strictly isolate Parent/Student access.
+     */
+    suspend fun updateVerifiedLinkedStudents(
+        ownerId: String,
+        targetUid: String,
+        targetEmail: String,
+        targetDisplayName: String,
+        targetRole: StaffRole,
+        linkedStudentIds: List<String>,
+        previousStudentIds: List<String> = emptyList(),
+        actorName: String = "Principal"
+    ): Result<Unit> = runCatching {
+        val actorUid = requireActorUid()
+        require(targetRole.isStudentOrParent) { "केवल Student या Parent खाते से ही विद्यार्थी लिंक किए जा सकते हैं।" }
+        val cleanOwner = ownerId.trim()
+        val cleanTarget = targetUid.trim()
+        require(cleanOwner.isNotBlank() && cleanTarget.isNotBlank()) { "ownerId और targetUid आवश्यक हैं।" }
+        val cleanIds = linkedStudentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().let {
+            if (targetRole == StaffRole.STUDENT) it.take(1) else it.take(20)
+        }
+
+        val userRef = usersCol.document(cleanTarget)
+        val userSnap = runCatching { userRef.get().await() }.getOrNull()
+        if (userSnap != null && userSnap.exists()) {
+            userRef.update(
+                mapOf(
+                    "role" to targetRole.name,
+                    "accountStatus" to AccountStatus.APPROVED.name,
+                    "linkedStudentIds" to cleanIds,
+                    "canMarkClassAttendance" to false,
+                    "canMarkBusAttendance" to false,
+                    "updatedByUid" to actorUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } else {
+            val payload = hashMapOf<String, Any>(
+                "uid" to cleanTarget,
+                "ownerId" to cleanOwner,
+                "email" to targetEmail.trim().lowercase(Locale.ROOT).take(150),
+                "displayName" to targetDisplayName.trim().ifBlank { targetRole.englishLabel }.take(120),
+                "role" to targetRole.name,
+                "accountStatus" to AccountStatus.APPROVED.name,
+                "isClassTeacher" to false,
+                "classTeacherClass" to "",
+                "classTeacherSection" to "",
+                "assignedClasses" to emptyList<String>(),
+                "assignedSections" to emptyList<String>(),
+                "assignedClassSections" to emptyList<String>(),
+                "assignedBusRouteIds" to emptyList<String>(),
+                "assignedBusRouteNos" to emptyList<String>(),
+                "canMarkClassAttendance" to false,
+                "canMarkBusAttendance" to false,
+                "linkedStudentIds" to cleanIds,
+                "updatedByUid" to actorUid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            userRef.set(payload).await()
+        }
+
+        // Mirror to staff_profiles/{targetUid} if present
+        runCatching {
+            val staffRef = staffProfilesCol.document(cleanTarget)
+            val staffSnap = staffRef.get().await()
+            if (staffSnap.exists()) {
+                staffRef.update(
+                    mapOf(
+                        "role" to targetRole.name,
+                        "linkedStudentIds" to cleanIds,
+                        "canMarkAttendance" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+        }
+
+        // Sync back-references onto each linked & unlinked student document
+        val studentsCol = db.collection("students")
+        val removedIds = previousStudentIds.map { it.trim() }.filter { it.isNotBlank() && it !in cleanIds }.distinct()
+        removedIds.forEach { oldStuId ->
+            runCatching {
+                val stuRef = studentsCol.document(oldStuId)
+                val stuSnap = stuRef.get().await()
+                if (stuSnap.exists()) {
+                    if (targetRole == StaffRole.PARENT) {
+                        stuRef.update(
+                            mapOf(
+                                "linkedParentUids" to FieldValue.arrayRemove(cleanTarget),
+                                "updatedByUid" to actorUid,
+                                "updatedByName" to actorName.take(100),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    } else if (stuSnap.getString("linkedStudentUid") == cleanTarget) {
+                        stuRef.update(
+                            mapOf(
+                                "linkedStudentUid" to "",
+                                "updatedByUid" to actorUid,
+                                "updatedByName" to actorName.take(100),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+        }
+        cleanIds.forEach { stuId ->
+            runCatching {
+                val stuRef = studentsCol.document(stuId)
+                val stuSnap = stuRef.get().await()
+                if (stuSnap.exists()) {
+                    val updateMap = if (targetRole == StaffRole.PARENT) {
+                        mapOf(
+                            "linkedParentUids" to FieldValue.arrayUnion(cleanTarget),
+                            "updatedByUid" to actorUid,
+                            "updatedByName" to actorName.take(100),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    } else {
+                        mapOf(
+                            "linkedStudentUid" to cleanTarget,
+                            "updatedByUid" to actorUid,
+                            "updatedByName" to actorName.take(100),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    }
+                    stuRef.update(updateMap).await()
+                }
             }
         }
     }

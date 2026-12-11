@@ -44,6 +44,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -117,6 +118,7 @@ fun TeacherDashboardScreen(
     onOpenMonthlyAttendancePdfExport: (() -> Unit)? = null,
     todayTimetableSnapshot: DailyScheduleSnapshot? = null,
     onOpenDakshataExamSystem: () -> Unit = {},
+    onOpenTermExaminationHub: () -> Unit = {},
     onOpenPratibhaParv: () -> Unit = {},
     onOpenCompetencyAssessment: () -> Unit = {},
     onOpenAiLessonPlan: () -> Unit = {},
@@ -124,7 +126,15 @@ fun TeacherDashboardScreen(
     onOpenUserManual: () -> Unit = {},
     todayTransportRecords: List<TransportAttendanceRecord> = emptyList(),
     selectedDateIso: String = "",
-    canMarkAnyClassAttendance: Boolean = true
+    canMarkAnyClassAttendance: Boolean = true,
+    pendingLeaveCount: Int = 0,
+    onOpenStudentLeaves: () -> Unit = {},
+    earlyDepartures: List<com.example.data.model.StudentEarlyDepartureRecord> = emptyList(),
+    onOpenDailyAttendanceRegister: () -> Unit = {},
+    onOpenEarlyDepartureReports: () -> Unit = {},
+    onOpenRubricHub: (Int) -> Unit = {},
+    userPhotoBase64: String = "",
+    onOpenProfilePhotoEditor: (() -> Unit)? = null
 ) {
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showAssignedClassesDialog by remember { mutableStateOf(false) }
@@ -183,6 +193,85 @@ fun TeacherDashboardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 0.5 Assigned Class Early Departure & Attendance Register Summary
+        item {
+            val effDate = selectedDateIso.ifBlank { com.example.util.DailyAttendanceRegisterEngine.todayIsoIst() }
+            val scopedDeps = remember(earlyDepartures, effDate, teacherAccessScope) {
+                earlyDepartures.filter { dep ->
+                    dep.dateIso == effDate &&
+                        (!teacherAccessScope.isRestrictedToAssignedClasses ||
+                            teacherAccessScope.allowedClasses.any {
+                                it.normalizedClass.equals(dep.className.trim(), ignoreCase = true) &&
+                                    it.normalizedSection.equals(dep.section.trim(), ignoreCase = true)
+                            })
+                }
+            }
+            val leftToday = scopedDeps.count {
+                it.statusEnum == com.example.data.model.EarlyDepartureStatus.LEFT_SCHOOL ||
+                    it.statusEnum == com.example.data.model.EarlyDepartureStatus.RETURNED_TO_SCHOOL
+            }
+            val returnedToday = scopedDeps.count { it.isReturnedToday }
+            val notReturnedToday = scopedDeps.count { it.isActiveOutOfSchool }
+
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "My Class Early Departure & Attendance Register (${com.example.util.DailyAttendanceRegisterEngine.formatDateDdMmYyyy(effDate)})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("$leftToday", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFFB45309))
+                                Text("Left Early", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("$returnedToday", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFF15803D))
+                                Text("Returned", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("$notReturnedToday", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color(0xFFB91C1C))
+                                Text("Not Returned", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = onOpenDailyAttendanceRegister,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Attendance Register", style = MaterialTheme.typography.labelSmall) }
+                        FilledTonalButton(
+                            onClick = onOpenEarlyDepartureReports,
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Early Departures", style = MaterialTheme.typography.labelSmall) }
+                    }
+                }
+            }
+        }
+
         // 1. Teacher Profile Hero Card
         item {
             Card(
@@ -204,20 +293,16 @@ fun TeacherDashboardScreen(
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color.White.copy(alpha = 0.2f),
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Person,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(28.dp)
-                                    )
-                                }
-                            }
+                            com.example.ui.components.UserProfileAvatar(
+                                name = teacherName,
+                                photoBase64 = userPhotoBase64.ifBlank { teacherProfile?.photoBase64.orEmpty() },
+                                size = 56.dp,
+                                onClick = onOpenProfilePhotoEditor,
+                                showEditBadge = onOpenProfilePhotoEditor != null,
+                                borderColor = Color.White.copy(alpha = 0.75f),
+                                contentDescription = "शिक्षक प्रोफ़ाइल फ़ोटो बदलें",
+                                modifier = Modifier.testTag("teacher_dashboard_avatar")
+                            )
                             Spacer(Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -389,6 +474,17 @@ fun TeacherDashboardScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Button(
+                        onClick = onOpenTermExaminationHub,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("teacher_dash_term_exam_cta"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Assessment, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("टर्म-वार परीक्षा शेड्यूल व अंक प्रविष्टि (सभी 5 विंग • स्वतः ग्रेड)")
+                    }
+                    Button(
                         onClick = onOpenDakshataExamSystem,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -409,6 +505,17 @@ fun TeacherDashboardScreen(
                         Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("प्रतिभा पर्व 2026 — प्रश्नवार अंक एवं LO विश्लेषण (कक्षा 3–8)")
+                    }
+                    Button(
+                        onClick = { onOpenRubricHub(0) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("teacher_dash_rubric_lo_cta"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Assessment, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("MP Board / RSKMP रुब्रिक मूल्यांकन, लर्निंग लेवल व LO (कक्षा 6–8)")
                     }
                     OutlinedButton(
                         onClick = onOpenCompetencyAssessment,
@@ -442,6 +549,20 @@ fun TeacherDashboardScreen(
                         Icon(Icons.Default.Checklist, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("FLN – बुनियादी साक्षरता एवं संख्यात्मक ज्ञान (प्रपत्र H1–M3, कक्षा 1–5)")
+                    }
+                    OutlinedButton(
+                        onClick = onOpenStudentLeaves,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("teacher_dash_student_leaves_cta"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            if (pendingLeaveCount > 0) "विद्यार्थी अवकाश आवेदन स्वीकृति ($pendingLeaveCount लंबित)"
+                            else "विद्यार्थी अवकाश आवेदन एवं स्वीकृति (Student Leaves)"
+                        )
                     }
                 }
             }
@@ -550,6 +671,14 @@ fun TeacherDashboardScreen(
                         onClick = onOpenMonthlyAttendancePdfExport ?: onOpenReports
                     ))
                 }
+                add(TeacherMenuTile(
+                    hindiTitle = if (pendingLeaveCount > 0) "अवकाश आवेदन ($pendingLeaveCount)" else "अवकाश आवेदन",
+                    englishTitle = "Student Leave Approvals",
+                    icon = Icons.AutoMirrored.Filled.Assignment,
+                    tint = Color(0xFF0D9488),
+                    testTag = "tmenu_student_leaves",
+                    onClick = onOpenStudentLeaves
+                ))
                 add(TeacherMenuTile("शैक्षणिक / समय-सारणी", "Academic Info & Timetable", Icons.Default.CalendarMonth, Color(0xFFB45309), "tmenu_academic", onOpenTimetable))
                 add(TeacherMenuTile("सूचनाएं व घोषणाएं", "Notices & Announcements", Icons.Default.Campaign, Color(0xFFDC2626), "tmenu_notices", onOpenAnnouncements))
                 add(TeacherMenuTile("नोटिफिकेशन ($unreadNotificationCount)", "Notifications", Icons.Default.Notifications, Color(0xFFD97706), "tmenu_notifications", onOpenNotifications))

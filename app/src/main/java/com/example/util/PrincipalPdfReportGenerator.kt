@@ -586,11 +586,15 @@ object PrincipalPdfReportGenerator {
                     AttendanceStatus.PRESENT -> "उपस्थित (Present)"
                     AttendanceStatus.ABSENT -> "अनुपस्थित (Absent)"
                     AttendanceStatus.LEAVE -> "अवकाश (Leave)"
+                    AttendanceStatus.APPROVED_LEAVE -> "स्वीकृत अवकाश (Approved Leave)"
+                    AttendanceStatus.SICK -> "बीमार (Sick)"
                 }
                 val statusColor = when (statusEnum) {
                     AttendanceStatus.PRESENT -> greenPaint.color
                     AttendanceStatus.ABSENT -> redPaint.color
                     AttendanceStatus.LEAVE -> amberPaint.color
+                    AttendanceStatus.APPROVED_LEAVE -> android.graphics.Color.rgb(15, 118, 110)
+                    AttendanceStatus.SICK -> android.graphics.Color.rgb(126, 34, 206)
                 }
                 val rH = 20f
                 if (idx % 2 == 1) canvas.drawRect(margin, y, pageWidth - margin, y + rH, altRowPaint)

@@ -42,6 +42,7 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
     ADMIN("एडमिन (Admin)", "Admin"),
     PRINCIPAL("प्राचार्य (Principal)", "Principal"),
     VICE_PRINCIPAL("उप-प्राचार्य (Vice Principal)", "Vice Principal"),
+    WING_INCHARGE("विंग प्रभारी (Wing In-Charge)", "Wing In-Charge"),
     TEACHER("शिक्षक (Teacher)", "Teacher"),
     COMPUTER_OPERATOR("कंप्यूटर ऑपरेटर (Computer Operator)", "Computer Operator"),
     REPORT_VIEWER("रिपोर्ट दर्शक (Report Viewer)", "Report Viewer"),
@@ -59,11 +60,17 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
     val isAdminOrPrincipal: Boolean
         get() = this == SUPER_ADMIN || this == ADMIN || this == PRINCIPAL || this == VICE_PRINCIPAL
 
+    val isWingIncharge: Boolean
+        get() = this == WING_INCHARGE
+
     val isTeacherOrHigher: Boolean
-        get() = isAdminOrPrincipal || this == TEACHER || this == COMPUTER_OPERATOR
+        get() = isAdminOrPrincipal || this == TEACHER || this == COMPUTER_OPERATOR || this == WING_INCHARGE
 
     val isTransportCrew: Boolean
         get() = this == BUS_STAFF || this == BUS_INCHARGE || this == DRIVER || this == CONDUCTOR
+
+    val isTransportStaff: Boolean
+        get() = isTransportCrew
 
     val isStudentOrParent: Boolean
         get() = this == STUDENT || this == PARENT
@@ -87,6 +94,7 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
 
         val ASSIGNABLE_SCHOOL_ROLES: List<StaffRole> = listOf(
             TEACHER,
+            WING_INCHARGE,
             BUS_STAFF,
             BUS_INCHARGE,
             DRIVER,
@@ -218,11 +226,19 @@ enum class BusBoardingStatus(val hindiLabel: String, val englishLabel: String, v
 enum class AttendanceStatus(val hindiLabel: String, val shortCode: String, val englishLabel: String) {
     PRESENT("उपस्थित", "P", "Present"),
     ABSENT("अनुपस्थित", "A", "Absent"),
-    LEAVE("अवकाश", "L", "Leave");
+    LEAVE("अवकाश", "L", "Leave"),
+    APPROVED_LEAVE("स्वीकृत अवकाश", "AL", "Approved Leave"),
+    SICK("बीमार", "S", "Sick");
+
+    val isLeaveVariant: Boolean
+        get() = this == LEAVE || this == APPROVED_LEAVE
+
+    val isSickVariant: Boolean
+        get() = this == SICK
 
     companion object {
         fun safeValueOf(raw: String?): AttendanceStatus =
-            entries.firstOrNull { it.name == raw } ?: PRESENT
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: PRESENT
     }
 }
 
@@ -442,9 +458,46 @@ data class SchoolSettings(
     val noticeFollowUpCooldownDays: Int = 7,
     val birthdayAutoRemindersEnabled: Boolean = true,
     val birthdayPosterApprovalRequired: Boolean = false,
+    // Centralized Dynamic Role & Permission Management (Super Admin controlled)
+    val rolePermissionsMatrix: Map<String, Map<String, Boolean>> = emptyMap(),
+    val userPermissionOverrides: Map<String, Map<String, Boolean>> = emptyMap(),
+    val documentRbacMatrix: Map<String, Map<String, Boolean>> = emptyMap(),
+    val principalAppointments: List<Map<String, Any>> = emptyList(),
+    // MP Board / RSKMP Grading Bands (editable by Super Admin)
+    val mpBoardGradingBands: List<Map<String, Any>> = emptyList(),
+    // School-wide default theme & Super Admin task notification master switch
+    val defaultSchoolTheme: String = "CLASSIC_LIGHT",
+    val superAdminNotificationsEnabled: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    val parsedPrincipalAppointments: List<com.example.util.PrincipalAppointmentRecord>
+        get() = principalAppointments
+            .map { com.example.util.PrincipalAppointmentRecord.fromMap(it) }
+            .sortedByDescending { it.appointedAtMillis }
+
+    val parsedMpBoardGradingBands: List<MpBoardGradeBand>
+        get() = mpBoardGradingBands
+            .map { MpBoardGradeBand.fromMap(it) }
+            .takeIf { it.isNotEmpty() }
+            ?: com.example.util.MpBoardRubricEngine.DEFAULT_MP_BOARD_BANDS
+
+    fun roleForUser(uid: String, email: String = ""): StaffRole {
+        val cleanEmail = email.trim().lowercase()
+        if (cleanEmail.isNotBlank() && com.example.util.DynamicRbacEngine.isVerifiedOwnerEmail(cleanEmail)) {
+            return StaffRole.SUPER_ADMIN
+        }
+        val cleanUid = uid.trim()
+        if (cleanUid.isNotBlank()) {
+            roleByUid[cleanUid]?.takeIf { it.isNotBlank() }?.let { return StaffRole.safeValueOf(it) }
+            if (cleanUid == ownerId) return StaffRole.SUPER_ADMIN
+        }
+        if (cleanEmail.isNotBlank()) {
+            roleByEmail[cleanEmail]?.takeIf { it.isNotBlank() }?.let { return StaffRole.safeValueOf(it) }
+        }
+        return StaffRole.TEACHER
+    }
+
     val effectiveClasses: List<String>
         get() = customClasses.filter { it.isNotBlank() }.ifEmpty { SCHOOL_CLASSES }
 
@@ -497,6 +550,8 @@ data class StaffProfile(
     val mobileNumber: String = "",
     val photoBase64: String = "",
     val photoThumbnailBase64: String = "",
+    val photoURL: String = "",
+    val preferredTheme: String = "",
     val accountStatus: String = AccountStatus.APPROVED.name,
     val employeeId: String = "",
     val assignedClasses: List<String> = emptyList(),
@@ -510,6 +565,7 @@ data class StaffProfile(
     val responsibilities: String = "",
     val canMarkAttendance: Boolean = true,
     val canAccessStudents: Boolean = true,
+    val linkedStudentIds: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -521,11 +577,21 @@ data class StaffProfile(
     val resolvedAccountStatus: AccountStatus
         get() = AccountStatus.safeValueOf(accountStatus.ifBlank { AccountStatus.APPROVED.name })
 
+    val roleEnum: StaffRole
+        get() = StaffRole.safeValueOf(role)
+
+    val accountStatusEnum: AccountStatus
+        get() = resolvedAccountStatus
+
+    val uniqueStaffId: String
+        get() = resolvedUniqueId
+
     companion object {
         fun rolePrefix(role: StaffRole): String = when (role) {
             StaffRole.SUPER_ADMIN -> "SUP"
             StaffRole.PRINCIPAL -> "PRN"
             StaffRole.VICE_PRINCIPAL -> "VPN"
+            StaffRole.WING_INCHARGE -> "WIC"
             StaffRole.ADMIN -> "ADM"
             StaffRole.TEACHER -> "TCH"
             StaffRole.COMPUTER_OPERATOR -> "COP"
@@ -626,11 +692,19 @@ data class Student(
     val previousMarksheetDocRef: String = "",
     val documentRefs: Map<String, String> = emptyMap(),
     val documentCount: Long = 0L,
+    val linkedParentUids: List<String> = emptyList(),
+    val linkedStudentUid: String = "",
+    val admissionDateIso: String = "",
+    val struckOffDateIso: String = "",
+    val authorizedPickupGuardians: List<String> = emptyList(),
     val updatedByUid: String = "",
     val updatedByName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    val transportModeEnum: TransportMode
+        get() = TransportMode.safeValueOf(transportMode)
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -678,6 +752,18 @@ data class AttendanceRecord(
     val lastEditedByUid: String = "",
     val lastEditedByName: String = "",
     val lastEditReason: String = "",
+    // Attendance Approval Workflow & Server-Sync Tracking (backward-compatible defaults)
+    val approvalStatus: String = "",
+    val autoApproved: Boolean = false,
+    val submittedAtMillis: Long = 0L,
+    val syncStatus: String = "SYNCED",
+    val approvedByUid: String = "",
+    val approvedByName: String = "",
+    val approvedByRole: String = "",
+    val approvedAtMillis: Long = 0L,
+    val approvalRemark: String = "",
+    val academicYear: String = "",
+    val approvalHistory: List<Map<String, Any>> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -694,6 +780,14 @@ data class AttendanceRecord(
 
     val isLocked: Boolean
         get() = resolvedLockStatus.isLockedForNonAdmin
+
+    val resolvedApprovalStatus: com.example.util.AttendanceApprovalStatus
+        get() = com.example.util.AttendanceApprovalEngine.resolveApprovalStatus(this)
+
+    val parsedApprovalHistory: List<com.example.util.AttendanceApprovalHistoryEntry>
+        get() = approvalHistory
+            .map { com.example.util.AttendanceApprovalHistoryEntry.fromMap(it) }
+            .sortedByDescending { it.timestampMillis }
 }
 
 @Keep
@@ -743,6 +837,23 @@ data class BusRoute(
     val inchargeTeacher2Mobile: String = "",
     val inchargeTeacher2Uid: String = "",
     val inchargeTeacher2StaffId: String = "",
+    val busId: String = "",
+    val busName: String = "",
+    val busCapacity: Int = 0,
+    val busType: String = "",
+    val fitnessExpiry: String = "",
+    val insuranceExpiry: String = "",
+    val permitExpiry: String = "",
+    val gpsTrackingId: String = "",
+    val routeDescription: String = "",
+    val startingPoint: String = "",
+    val destination: String = "",
+    val estimatedDistance: String = "",
+    val estimatedTravelTime: String = "",
+    val stopTimings: List<String> = emptyList(),
+    val effectiveFromDate: String = "",
+    val effectiveToDate: String = "",
+    val remarks: String = "",
     val active: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
@@ -1001,7 +1112,30 @@ data class EffectivePermissions(
     val canManageBusRoutes: Boolean = false,
     val canMarkTransportAttendance: Boolean = false,
     val canAssignStudentRoutes: Boolean = false,
-    val isTransportOnlyUser: Boolean = false
+    val isTransportOnlyUser: Boolean = false,
+    // Dynamic Super-Admin-Controlled Granular Permissions
+    val isSuperAdminOwner: Boolean = false,
+    val canApproveAttendance: Boolean = false,
+    val canViewReports: Boolean = true,
+    val canPrintReports: Boolean = false,
+    val canExportPdfReports: Boolean = false,
+    val canExportExcelReports: Boolean = false,
+    val canManagePrincipalRole: Boolean = false,
+    val canManageDynamicPermissions: Boolean = false,
+    val canEditTimetable: Boolean = false,
+    val canManageExams: Boolean = false,
+    // MP Board / RSKMP Rubric & LO Dynamic Permissions
+    val canCreateEditRubrics: Boolean = false,
+    val canEvaluateRubrics: Boolean = false,
+    val canApproveRubrics: Boolean = false,
+    val canViewRubricReports: Boolean = false,
+    val canPrintExportRubricReports: Boolean = false,
+    // Class 9-12 MPBSE Examination, CCLE & UMANG Dynamic Permissions
+    val canManageStreamsSubjects: Boolean = false,
+    val canEnterMarks9To12: Boolean = false,
+    val canManageCcleUmang: Boolean = false,
+    val canApproveExamResults: Boolean = false,
+    val canPrintMarksheet9To12: Boolean = false
 ) {
     val canEditAnyStudentField: Boolean
         get() = canEditBasicInfo || canEditContactAddress || canEditGovernmentIds ||
@@ -1013,6 +1147,9 @@ data class EffectivePermissions(
     val isStudentOrParent: Boolean
         get() = activeRole.isStudentOrParent
 
+    val hasAnyReportOutputPermission: Boolean
+        get() = canPrintReports || canExportPdfReports || canExportExcelReports
+
     fun canAccessDocType(docTypeName: String): Boolean =
         actingAsPrincipal || docTypeName !in restrictedDocTypes
 
@@ -1020,25 +1157,58 @@ data class EffectivePermissions(
         fun from(
             settings: SchoolSettings,
             role: StaffRole,
-            staffProfile: StaffProfile? = null
+            staffProfile: StaffProfile? = null,
+            userUid: String = staffProfile?.userId?.ifBlank { staffProfile.id }.orEmpty(),
+            userEmail: String = staffProfile?.email.orEmpty()
         ): EffectivePermissions {
-            return when (role) {
+            val isOwnerSuperAdmin = com.example.util.DynamicRbacEngine.isVerifiedSuperAdmin(role, userEmail)
+            val resolvedRole = if (isOwnerSuperAdmin) StaffRole.SUPER_ADMIN else role
+            val dyn = com.example.util.DynamicRbacEngine.resolveEffectivePermissions(
+                settings = settings,
+                role = resolvedRole,
+                userUid = userUid,
+                userEmail = userEmail
+            )
+            val dynSubmitAtt = dyn[com.example.util.DynamicPermissionKey.ATTENDANCE_SUBMIT] == true
+            val dynApproveAtt = dyn[com.example.util.DynamicPermissionKey.ATTENDANCE_APPROVE] == true
+            val dynViewReports = dyn[com.example.util.DynamicPermissionKey.REPORTS_VIEW] == true
+            val dynPrint = dyn[com.example.util.DynamicPermissionKey.REPORTS_PRINT] == true
+            val dynPdf = dyn[com.example.util.DynamicPermissionKey.REPORTS_EXPORT_PDF] == true
+            val dynExcel = dyn[com.example.util.DynamicPermissionKey.REPORTS_EXPORT_EXCEL] == true
+            val dynAnyExport = dynPrint || dynPdf || dynExcel
+            val dynTimetable = dyn[com.example.util.DynamicPermissionKey.TIMETABLE_EDIT] == true
+            val dynStudents = dyn[com.example.util.DynamicPermissionKey.STUDENTS_MANAGE] == true
+            val dynTransport = dyn[com.example.util.DynamicPermissionKey.TRANSPORT_MANAGE] == true
+            val dynExams = dyn[com.example.util.DynamicPermissionKey.EXAMS_MANAGE] == true
+            val dynUsers = dyn[com.example.util.DynamicPermissionKey.USERS_MANAGE] == true
+            val dynRubricCreate = dyn[com.example.util.DynamicPermissionKey.RUBRIC_CREATE_EDIT] == true
+            val dynRubricEval = dyn[com.example.util.DynamicPermissionKey.RUBRIC_EVALUATE] == true
+            val dynRubricApprove = dyn[com.example.util.DynamicPermissionKey.RUBRIC_APPROVE] == true
+            val dynRubricView = dyn[com.example.util.DynamicPermissionKey.RUBRIC_VIEW_REPORTS] == true
+            val dynRubricExport = dyn[com.example.util.DynamicPermissionKey.RUBRIC_PRINT_EXPORT] == true
+            val dynManageStreams = dyn[com.example.util.DynamicPermissionKey.EXAM_MANAGE_STREAMS_SUBJECTS] == true
+            val dynMarks9To12 = dyn[com.example.util.DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12] == true
+            val dynCcleUmang = dyn[com.example.util.DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE] == true
+            val dynApproveResults = dyn[com.example.util.DynamicPermissionKey.EXAM_APPROVE_RESULTS] == true
+            val dynPrintMarksheet = dyn[com.example.util.DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12] == true
+
+            return when (resolvedRole) {
                 StaffRole.SUPER_ADMIN,
                 StaffRole.ADMIN,
                 StaffRole.PRINCIPAL,
                 StaffRole.VICE_PRINCIPAL -> EffectivePermissions(
-                    activeRole = role,
+                    activeRole = resolvedRole,
                     actingAsPrincipal = true,
-                    canAddStudent = true,
-                    canDeleteStudent = true,
-                    canEditBasicInfo = true,
-                    canEditContactAddress = true,
-                    canEditGovernmentIds = true,
-                    canEditAcademicTransport = true,
-                    canUploadPhotoDocs = true,
-                    canMarkAttendance = true,
-                    canExportReports = true,
-                    canManagePermissions = true,
+                    canAddStudent = isOwnerSuperAdmin || dynStudents,
+                    canDeleteStudent = isOwnerSuperAdmin || dynStudents,
+                    canEditBasicInfo = isOwnerSuperAdmin || dynStudents,
+                    canEditContactAddress = isOwnerSuperAdmin || dynStudents,
+                    canEditGovernmentIds = isOwnerSuperAdmin || dynStudents,
+                    canEditAcademicTransport = isOwnerSuperAdmin || dynStudents || dynTransport,
+                    canUploadPhotoDocs = isOwnerSuperAdmin || dynStudents,
+                    canMarkAttendance = isOwnerSuperAdmin || dynSubmitAtt,
+                    canExportReports = isOwnerSuperAdmin || dynAnyExport,
+                    canManagePermissions = isOwnerSuperAdmin || dynUsers,
                     canSendWhatsApp = true,
                     canTrackLocation = true,
                     canShareOwnLocation = true,
@@ -1046,30 +1216,51 @@ data class EffectivePermissions(
                     canUseAiAssistant = true,
                     canViewDocuments = true,
                     canUploadDocuments = true,
-                    canDeleteDocuments = true,
+                    canDeleteDocuments = isOwnerSuperAdmin || dynStudents,
                     restrictedDocTypes = emptySet(),
-                    canManageBusRoutes = true,
+                    canManageBusRoutes = isOwnerSuperAdmin || dynTransport,
                     canMarkTransportAttendance = true,
-                    canAssignStudentRoutes = true,
-                    isTransportOnlyUser = false
+                    canAssignStudentRoutes = isOwnerSuperAdmin || dynTransport,
+                    isTransportOnlyUser = false,
+                    isSuperAdminOwner = isOwnerSuperAdmin,
+                    canApproveAttendance = isOwnerSuperAdmin || dynApproveAtt,
+                    canViewReports = isOwnerSuperAdmin || dynViewReports,
+                    canPrintReports = isOwnerSuperAdmin || dynPrint,
+                    canExportPdfReports = isOwnerSuperAdmin || dynPdf,
+                    canExportExcelReports = isOwnerSuperAdmin || dynExcel,
+                    canManagePrincipalRole = isOwnerSuperAdmin,
+                    canManageDynamicPermissions = isOwnerSuperAdmin,
+                    canEditTimetable = isOwnerSuperAdmin || dynTimetable,
+                    canManageExams = isOwnerSuperAdmin || dynExams,
+                    canCreateEditRubrics = isOwnerSuperAdmin || dynRubricCreate,
+                    canEvaluateRubrics = isOwnerSuperAdmin || dynRubricEval,
+                    canApproveRubrics = isOwnerSuperAdmin || dynRubricApprove,
+                    canViewRubricReports = isOwnerSuperAdmin || dynRubricView,
+                    canPrintExportRubricReports = isOwnerSuperAdmin || dynRubricExport,
+                    canManageStreamsSubjects = isOwnerSuperAdmin || dynManageStreams,
+                    canEnterMarks9To12 = isOwnerSuperAdmin || dynMarks9To12,
+                    canManageCcleUmang = isOwnerSuperAdmin || dynCcleUmang,
+                    canApproveExamResults = isOwnerSuperAdmin || dynApproveResults,
+                    canPrintMarksheet9To12 = isOwnerSuperAdmin || dynPrintMarksheet
                 )
 
                 StaffRole.TEACHER -> {
-                    val teacherAttendanceEnabled = settings.teacherCanMarkAttendance &&
+                    val teacherAttendanceEnabled = dynSubmitAtt &&
+                        settings.teacherCanMarkAttendance &&
                         (staffProfile?.canMarkAttendance ?: true)
                     val teacherStudentsEnabled = staffProfile?.canAccessStudents ?: true
                     EffectivePermissions(
                         activeRole = StaffRole.TEACHER,
                         actingAsPrincipal = false,
-                        canAddStudent = teacherStudentsEnabled && settings.teacherCanAddStudent,
+                        canAddStudent = teacherStudentsEnabled && (settings.teacherCanAddStudent || dynStudents),
                         canDeleteStudent = teacherStudentsEnabled && settings.teacherCanDeleteStudent,
-                        canEditBasicInfo = teacherStudentsEnabled && settings.teacherCanEditBasicInfo,
-                        canEditContactAddress = teacherStudentsEnabled && settings.teacherCanEditContactAddress,
+                        canEditBasicInfo = teacherStudentsEnabled && (settings.teacherCanEditBasicInfo || dynStudents),
+                        canEditContactAddress = teacherStudentsEnabled && (settings.teacherCanEditContactAddress || dynStudents),
                         canEditGovernmentIds = teacherStudentsEnabled && settings.teacherCanEditGovernmentIds,
-                        canEditAcademicTransport = teacherStudentsEnabled && settings.teacherCanEditAcademicTransport,
+                        canEditAcademicTransport = teacherStudentsEnabled && (settings.teacherCanEditAcademicTransport || dynTransport),
                         canUploadPhotoDocs = teacherStudentsEnabled && settings.teacherCanUploadDocuments && settings.teacherCanUploadPhotoDocs,
                         canMarkAttendance = teacherAttendanceEnabled,
-                        canExportReports = teacherStudentsEnabled && settings.teacherCanExportReports,
+                        canExportReports = dynAnyExport,
                         canManagePermissions = false,
                         canSendWhatsApp = settings.teacherCanSendWhatsApp,
                         canTrackLocation = settings.teacherCanTrackLocation,
@@ -1080,25 +1271,45 @@ data class EffectivePermissions(
                         canUploadDocuments = teacherStudentsEnabled && settings.teacherCanUploadDocuments,
                         canDeleteDocuments = teacherStudentsEnabled && settings.teacherCanDeleteDocuments,
                         restrictedDocTypes = settings.restrictedDocTypesForTeachers.toSet(),
-                        canManageBusRoutes = false,
+                        canManageBusRoutes = dynTransport,
                         canMarkTransportAttendance = true,
-                        canAssignStudentRoutes = teacherStudentsEnabled,
-                        isTransportOnlyUser = false
+                        canAssignStudentRoutes = teacherStudentsEnabled || dynTransport,
+                        isTransportOnlyUser = false,
+                        isSuperAdminOwner = false,
+                        canApproveAttendance = dynApproveAtt,
+                        canViewReports = dynViewReports,
+                        canPrintReports = dynPrint,
+                        canExportPdfReports = dynPdf,
+                        canExportExcelReports = dynExcel,
+                        canManagePrincipalRole = false,
+                        canManageDynamicPermissions = false,
+                        canEditTimetable = dynTimetable,
+                        canManageExams = dynExams,
+                        canCreateEditRubrics = dynRubricCreate,
+                        canEvaluateRubrics = dynRubricEval,
+                        canApproveRubrics = dynRubricApprove,
+                        canViewRubricReports = dynRubricView,
+                        canPrintExportRubricReports = dynRubricExport,
+                        canManageStreamsSubjects = dynManageStreams,
+                        canEnterMarks9To12 = dynMarks9To12,
+                        canManageCcleUmang = dynCcleUmang,
+                        canApproveExamResults = dynApproveResults,
+                        canPrintMarksheet9To12 = dynPrintMarksheet
                     )
                 }
 
                 StaffRole.COMPUTER_OPERATOR -> EffectivePermissions(
                     activeRole = StaffRole.COMPUTER_OPERATOR,
                     actingAsPrincipal = false,
-                    canAddStudent = true,
+                    canAddStudent = dynStudents,
                     canDeleteStudent = false,
-                    canEditBasicInfo = true,
-                    canEditContactAddress = true,
-                    canEditGovernmentIds = true,
-                    canEditAcademicTransport = true,
-                    canUploadPhotoDocs = true,
-                    canMarkAttendance = settings.teacherCanMarkAttendance,
-                    canExportReports = true,
+                    canEditBasicInfo = dynStudents,
+                    canEditContactAddress = dynStudents,
+                    canEditGovernmentIds = dynStudents,
+                    canEditAcademicTransport = dynStudents || dynTransport,
+                    canUploadPhotoDocs = dynStudents,
+                    canMarkAttendance = dynSubmitAtt && settings.teacherCanMarkAttendance,
+                    canExportReports = dynAnyExport,
                     canManagePermissions = false,
                     canSendWhatsApp = false,
                     canTrackLocation = false,
@@ -1109,10 +1320,72 @@ data class EffectivePermissions(
                     canUploadDocuments = true,
                     canDeleteDocuments = false,
                     restrictedDocTypes = emptySet(),
-                    canManageBusRoutes = false,
+                    canManageBusRoutes = dynTransport,
                     canMarkTransportAttendance = false,
-                    canAssignStudentRoutes = true,
-                    isTransportOnlyUser = false
+                    canAssignStudentRoutes = dynStudents || dynTransport,
+                    isTransportOnlyUser = false,
+                    canApproveAttendance = dynApproveAtt,
+                    canViewReports = dynViewReports,
+                    canPrintReports = dynPrint,
+                    canExportPdfReports = dynPdf,
+                    canExportExcelReports = dynExcel,
+                    canEditTimetable = dynTimetable,
+                    canManageExams = dynExams,
+                    canCreateEditRubrics = dynRubricCreate,
+                    canEvaluateRubrics = dynRubricEval,
+                    canApproveRubrics = dynRubricApprove,
+                    canViewRubricReports = dynRubricView,
+                    canPrintExportRubricReports = dynRubricExport,
+                    canManageStreamsSubjects = dynManageStreams,
+                    canEnterMarks9To12 = dynMarks9To12,
+                    canManageCcleUmang = dynCcleUmang,
+                    canApproveExamResults = dynApproveResults,
+                    canPrintMarksheet9To12 = dynPrintMarksheet
+                )
+
+                StaffRole.WING_INCHARGE -> EffectivePermissions(
+                    activeRole = StaffRole.WING_INCHARGE,
+                    actingAsPrincipal = false,
+                    canAddStudent = dynStudents,
+                    canDeleteStudent = false,
+                    canEditBasicInfo = dynStudents,
+                    canEditContactAddress = dynStudents,
+                    canEditGovernmentIds = false,
+                    canEditAcademicTransport = dynTransport,
+                    canUploadPhotoDocs = false,
+                    canMarkAttendance = dynSubmitAtt,
+                    canExportReports = dynAnyExport,
+                    canManagePermissions = false,
+                    canSendWhatsApp = false,
+                    canTrackLocation = false,
+                    canShareOwnLocation = false,
+                    canViewAttendance = true,
+                    canUseAiAssistant = false,
+                    canViewDocuments = false,
+                    canUploadDocuments = false,
+                    canDeleteDocuments = false,
+                    restrictedDocTypes = emptySet(),
+                    canManageBusRoutes = dynTransport,
+                    canMarkTransportAttendance = false,
+                    canAssignStudentRoutes = dynTransport,
+                    isTransportOnlyUser = false,
+                    canApproveAttendance = dynApproveAtt,
+                    canViewReports = dynViewReports,
+                    canPrintReports = dynPrint,
+                    canExportPdfReports = dynPdf,
+                    canExportExcelReports = dynExcel,
+                    canEditTimetable = dynTimetable,
+                    canManageExams = dynExams,
+                    canCreateEditRubrics = dynRubricCreate,
+                    canEvaluateRubrics = dynRubricEval,
+                    canApproveRubrics = dynRubricApprove,
+                    canViewRubricReports = dynRubricView,
+                    canPrintExportRubricReports = dynRubricExport,
+                    canManageStreamsSubjects = dynManageStreams,
+                    canEnterMarks9To12 = dynMarks9To12,
+                    canManageCcleUmang = dynCcleUmang,
+                    canApproveExamResults = dynApproveResults,
+                    canPrintMarksheet9To12 = dynPrintMarksheet
                 )
 
                 StaffRole.REPORT_VIEWER -> EffectivePermissions(
@@ -1126,7 +1399,7 @@ data class EffectivePermissions(
                     canEditAcademicTransport = false,
                     canUploadPhotoDocs = false,
                     canMarkAttendance = false,
-                    canExportReports = true,
+                    canExportReports = dynAnyExport,
                     canManagePermissions = false,
                     canSendWhatsApp = false,
                     canTrackLocation = false,
@@ -1140,11 +1413,23 @@ data class EffectivePermissions(
                     canManageBusRoutes = false,
                     canMarkTransportAttendance = false,
                     canAssignStudentRoutes = false,
-                    isTransportOnlyUser = false
+                    isTransportOnlyUser = false,
+                    canApproveAttendance = dynApproveAtt,
+                    canViewReports = dynViewReports,
+                    canPrintReports = dynPrint,
+                    canExportPdfReports = dynPdf,
+                    canExportExcelReports = dynExcel,
+                    canViewRubricReports = dynRubricView,
+                    canPrintExportRubricReports = dynRubricExport,
+                    canManageStreamsSubjects = dynManageStreams,
+                    canEnterMarks9To12 = dynMarks9To12,
+                    canManageCcleUmang = dynCcleUmang,
+                    canApproveExamResults = dynApproveResults,
+                    canPrintMarksheet9To12 = dynPrintMarksheet
                 )
 
                 StaffRole.BUS_STAFF, StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR -> EffectivePermissions(
-                    activeRole = role,
+                    activeRole = resolvedRole,
                     actingAsPrincipal = false,
                     canAddStudent = false,
                     canDeleteStudent = false,
@@ -1154,7 +1439,7 @@ data class EffectivePermissions(
                     canEditAcademicTransport = false,
                     canUploadPhotoDocs = false,
                     canMarkAttendance = false,
-                    canExportReports = true,
+                    canExportReports = dynAnyExport,
                     canManagePermissions = false,
                     canSendWhatsApp = true,
                     canTrackLocation = true,
@@ -1165,10 +1450,15 @@ data class EffectivePermissions(
                     canUploadDocuments = false,
                     canDeleteDocuments = false,
                     restrictedDocTypes = DocumentType.entries.map { it.name }.toSet(),
-                    canManageBusRoutes = false,
+                    canManageBusRoutes = dynTransport,
                     canMarkTransportAttendance = true,
-                    canAssignStudentRoutes = true,
-                    isTransportOnlyUser = true
+                    canAssignStudentRoutes = dynTransport,
+                    isTransportOnlyUser = true,
+                    canApproveAttendance = dynApproveAtt,
+                    canViewReports = dynViewReports,
+                    canPrintReports = dynPrint,
+                    canExportPdfReports = dynPdf,
+                    canExportExcelReports = dynExcel
                 )
 
                 StaffRole.STAFF -> EffectivePermissions(
@@ -1182,7 +1472,7 @@ data class EffectivePermissions(
                     canEditAcademicTransport = false,
                     canUploadPhotoDocs = settings.staffCanUploadDocuments,
                     canMarkAttendance = false,
-                    canExportReports = settings.staffCanViewStudents,
+                    canExportReports = dynAnyExport,
                     canManagePermissions = false,
                     canSendWhatsApp = settings.staffCanSendWhatsApp,
                     canTrackLocation = settings.staffCanTrackLocation,
@@ -1196,11 +1486,16 @@ data class EffectivePermissions(
                     canManageBusRoutes = false,
                     canMarkTransportAttendance = false,
                     canAssignStudentRoutes = false,
-                    isTransportOnlyUser = false
+                    isTransportOnlyUser = false,
+                    canApproveAttendance = dynApproveAtt,
+                    canViewReports = dynViewReports,
+                    canPrintReports = dynPrint,
+                    canExportPdfReports = dynPdf,
+                    canExportExcelReports = dynExcel
                 )
 
                 StaffRole.STUDENT, StaffRole.PARENT -> EffectivePermissions(
-                    activeRole = role,
+                    activeRole = resolvedRole,
                     actingAsPrincipal = false,
                     canAddStudent = false,
                     canDeleteStudent = false,
@@ -1210,7 +1505,7 @@ data class EffectivePermissions(
                     canEditAcademicTransport = false,
                     canUploadPhotoDocs = settings.studentCanUploadDocuments,
                     canMarkAttendance = false,
-                    canExportReports = false,
+                    canExportReports = dynAnyExport,
                     canManagePermissions = false,
                     canSendWhatsApp = false,
                     canTrackLocation = settings.studentParentCanShareLocation,
@@ -1224,7 +1519,17 @@ data class EffectivePermissions(
                     canManageBusRoutes = false,
                     canMarkTransportAttendance = false,
                     canAssignStudentRoutes = false,
-                    isTransportOnlyUser = false
+                    isTransportOnlyUser = false,
+                    canApproveAttendance = false,
+                    canViewReports = dynViewReports,
+                    canPrintReports = dynPrint,
+                    canExportPdfReports = dynPdf,
+                    canExportExcelReports = dynExcel,
+                    canManageStreamsSubjects = dynManageStreams,
+                    canEnterMarks9To12 = dynMarks9To12,
+                    canManageCcleUmang = dynCcleUmang,
+                    canApproveExamResults = dynApproveResults,
+                    canPrintMarksheet9To12 = dynPrintMarksheet
                 )
             }
         }

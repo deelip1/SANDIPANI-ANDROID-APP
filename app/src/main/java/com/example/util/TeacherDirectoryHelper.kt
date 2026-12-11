@@ -124,22 +124,39 @@ object TeacherDirectoryMerger {
         val emailToBucket = mutableMapOf<String, Bucket>()
         val codeToBucket = mutableMapOf<String, Bucket>()
         val uidToBucket = mutableMapOf<String, Bucket>()
+        val namePhoneToBucket = mutableMapOf<String, Bucket>()
 
-        fun registerAliases(bucket: Bucket, email: String, code: String, uid: String) {
+        fun buildNamePhoneKey(nameRaw: String?, phoneRaw: String?): String {
+            val normName = StaffDuplicateMergeEngine.normalizeFullNameKey(nameRaw)
+            val normPhone = StaffDuplicateMergeEngine.normalizePhone10(phoneRaw)
+            return if (normName.length >= 4 && normPhone.length == 10) "$normName|$normPhone" else ""
+        }
+
+        fun registerAliases(bucket: Bucket, email: String, code: String, uid: String, namePhoneKey: String) {
             if (email.isNotBlank()) emailToBucket[email] = bucket
             if (code.length >= 2) codeToBucket[code] = bucket
             if (uid.isNotBlank()) uidToBucket[uid] = bucket
+            if (namePhoneKey.isNotBlank()) namePhoneToBucket[namePhoneKey] = bucket
         }
 
-        fun findOrCreate(emailRaw: String?, codeRaw: String?, uidRaw: String?, fallbackKey: String): Bucket {
+        fun findOrCreate(
+            emailRaw: String?,
+            codeRaw: String?,
+            uidRaw: String?,
+            nameRaw: String?,
+            phoneRaw: String?,
+            fallbackKey: String
+        ): Bucket {
             val email = normalizeEmail(emailRaw)
             val code = normalizeCode(codeRaw)
             val uid = uidRaw?.trim().orEmpty()
+            val namePhoneKey = buildNamePhoneKey(nameRaw, phoneRaw)
             val existing = (if (email.isNotBlank()) emailToBucket[email] else null)
                 ?: (if (code.length >= 2) codeToBucket[code] else null)
                 ?: (if (uid.isNotBlank()) uidToBucket[uid] else null)
+                ?: (if (namePhoneKey.isNotBlank()) namePhoneToBucket[namePhoneKey] else null)
             if (existing != null) {
-                registerAliases(existing, email, code, uid)
+                registerAliases(existing, email, code, uid, namePhoneKey)
                 return existing
             }
             val canonical = when {
@@ -150,7 +167,7 @@ object TeacherDirectoryMerger {
             }
             val created = Bucket(key = canonical)
             buckets.add(created)
-            registerAliases(created, email, code, uid)
+            registerAliases(created, email, code, uid, namePhoneKey)
             return created
         }
 
@@ -160,6 +177,8 @@ object TeacherDirectoryMerger {
                 emailRaw = rec.email,
                 codeRaw = rec.employeeCode,
                 uidRaw = null,
+                nameRaw = rec.fullName,
+                phoneRaw = rec.mobileNumber,
                 fallbackKey = rec.id.ifBlank { "staff_$idx" }
             )
             if (bucket.staffRecord == null) bucket.staffRecord = rec
@@ -171,6 +190,8 @@ object TeacherDirectoryMerger {
                 emailRaw = user.email,
                 codeRaw = user.userId,
                 uidRaw = user.linkedAuthUid,
+                nameRaw = user.fullName,
+                phoneRaw = user.mobileNumber,
                 fallbackKey = user.id.ifBlank { "reguser_$idx" }
             )
             if (bucket.registeredUser == null) bucket.registeredUser = user
@@ -182,6 +203,8 @@ object TeacherDirectoryMerger {
                 emailRaw = prof.email,
                 codeRaw = prof.employeeId.ifBlank { prof.staffUniqueId },
                 uidRaw = prof.userId.ifBlank { prof.id },
+                nameRaw = prof.displayName,
+                phoneRaw = prof.mobileNumber,
                 fallbackKey = prof.id.ifBlank { "prof_$idx" }
             )
             if (bucket.staffProfile == null) bucket.staffProfile = prof
@@ -193,6 +216,8 @@ object TeacherDirectoryMerger {
                 emailRaw = reg.email,
                 codeRaw = reg.employeeId,
                 uidRaw = reg.resolvedUid,
+                nameRaw = reg.fullName,
+                phoneRaw = reg.mobileNumber,
                 fallbackKey = reg.id.ifBlank { "treg_$idx" }
             )
             if (bucket.registration == null) bucket.registration = reg

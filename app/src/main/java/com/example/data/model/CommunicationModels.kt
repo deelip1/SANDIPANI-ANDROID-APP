@@ -38,6 +38,7 @@ enum class AnnouncementAudience(
     fun matchesRole(role: StaffRole): Boolean = when (this) {
         ALL -> true
         TEACHERS -> role.isAdminOrPrincipal ||
+            role == StaffRole.WING_INCHARGE ||
             role == StaffRole.TEACHER || role == StaffRole.STAFF ||
             role == StaffRole.COMPUTER_OPERATOR || role == StaffRole.REPORT_VIEWER
         STUDENTS_PARENTS -> role.isAdminOrPrincipal ||

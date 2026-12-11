@@ -5,13 +5,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -55,6 +59,7 @@ import com.example.ui.theme.EmeraldPresentContainer
 import com.example.ui.theme.OnSaffronContainer
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
+import com.example.util.AllocationDashboardMetrics
 import com.example.util.TeacherAllocationEngine
 import com.example.util.TeacherAllocationStatus
 import com.example.util.TeacherAllocationSummary
@@ -84,10 +89,11 @@ fun TeacherAllocationDashboardSection(
     timetableEntries: List<TimetableEntry>,
     timetableConfig: TimetableConfig,
     onEditTeacherAllocation: (UnifiedTeacherRecord) -> Unit,
-    onOpenTimetable: () -> Unit,
+    onOpenTeacherTimetable: (UnifiedTeacherRecord) -> Unit,
+    precomputedMetrics: AllocationDashboardMetrics? = null,
     modifier: Modifier = Modifier
 ) {
-    val metrics = remember(approvedTeachers, mappings, classTeacherAssignments, timetableEntries, timetableConfig) {
+    val metrics = precomputedMetrics ?: remember(approvedTeachers, mappings, classTeacherAssignments, timetableEntries, timetableConfig) {
         TeacherAllocationEngine.computeDashboardMetrics(
             teachers = approvedTeachers,
             mappings = mappings,
@@ -115,6 +121,8 @@ fun TeacherAllocationDashboardSection(
             val matchesQuery = q.isBlank() ||
                 s.teacher.fullName.lowercase(Locale.ROOT).contains(q) ||
                 s.teacher.displayTeacherId.lowercase(Locale.ROOT).contains(q) ||
+                s.teacher.normalizedEmail.lowercase(Locale.ROOT).contains(q) ||
+                s.teacher.assignedSubjects.any { it.lowercase(Locale.ROOT).contains(q) } ||
                 s.distinctSubjects.any { it.lowercase(Locale.ROOT).contains(q) } ||
                 s.distinctClassSections.any { it.lowercase(Locale.ROOT).contains(q) }
             matchesFilter && matchesQuery
@@ -212,7 +220,7 @@ fun TeacherAllocationDashboardSection(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("शिक्षक, विषय या कक्षा खोजें...") },
+                    placeholder = { Text("शिक्षक नाम, Employee ID (TR...), विषय या कक्षा खोजें...") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
@@ -235,6 +243,13 @@ fun TeacherAllocationDashboardSection(
                     }
                 }
 
+                Text(
+                    text = "कुल ${filteredSummaries.size} / ${metrics.totalTeachers} सक्रिय शिक्षक प्रदर्शित (सभी स्क्रॉल करने योग्य)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+
                 if (filteredSummaries.isEmpty()) {
                     Text(
                         text = "चयनित फ़िल्टर के लिए कोई शिक्षक नहीं मिला।",
@@ -242,19 +257,17 @@ fun TeacherAllocationDashboardSection(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        filteredSummaries.take(20).forEach { summary ->
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 520.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(filteredSummaries, key = { it.teacher.canonicalKey }) { summary ->
                             TeacherAllocationDirectoryCard(
                                 summary = summary,
                                 onEdit = { onEditTeacherAllocation(summary.teacher) },
-                                onOpenTimetable = onOpenTimetable
-                            )
-                        }
-                        if (filteredSummaries.size > 20) {
-                            Text(
-                                text = "शीर्ष 20 / ${filteredSummaries.size} शिक्षक प्रदर्शित — अधिक के लिए ऊपर खोजें।",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                onOpenTimetable = { onOpenTeacherTimetable(summary.teacher) }
                             )
                         }
                     }
@@ -400,16 +413,22 @@ private fun TeacherAllocationDirectoryCard(
                 )
             }
 
-            // Weekly workload progress bar
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
+            // Weekly workload progress bar (clean spacing, zero collision on narrow phones)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
                         text = "साप्ताहिक भार: ${summary.allocatedPeriodsPerWeek} आवंटित / ${summary.maxPeriodsPerWeek} अधिकतम",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "|",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outlineVariant
                     )
                     Text(
                         text = "शेड्यूल्ड: ${summary.scheduledPeriodsPerWeek}p",
@@ -434,21 +453,39 @@ private fun TeacherAllocationDirectoryCard(
             ) {
                 OutlinedButton(
                     onClick = onEdit,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.18f)
+                        .heightIn(min = 44.dp)
                         .testTag("edit_alloc_${summary.teacher.canonicalKey}")
                 ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Edit Allocation", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = "Edit Allocation",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
                 OutlinedButton(
                     onClick = onOpenTimetable,
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(0.82f)
+                        .heightIn(min = 44.dp)
+                        .testTag("open_timetable_${summary.teacher.canonicalKey}")
                 ) {
-                    Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("Timetable", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        text = "Timetable",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }

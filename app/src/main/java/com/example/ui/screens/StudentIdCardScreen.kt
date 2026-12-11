@@ -104,6 +104,9 @@ fun StudentIdCardScreen(
     schoolAddress: String = SCHOOL_ADDRESS_HI,
     academicSession: String = "2026-27",
     onOpenStaffIdCards: (() -> Unit)? = null,
+    onSyncBundledIdCards: (() -> Unit)? = null,
+    isSyncingIdCards: Boolean = false,
+    lastIdCardSyncResult: com.example.util.StudentIdCardSyncResult? = null,
     onBack: () -> Unit,
     onShowMessage: (String) -> Unit
 ) {
@@ -223,6 +226,53 @@ fun StudentIdCardScreen(
                         )
                     }
                 } else {
+                    if (onSyncBundledIdCards != null) {
+                        item {
+                            Card(
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "ID कार्ड डेटा व छात्र फोटो अपडेट (170 सत्यापित कार्ड)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (lastIdCardSyncResult != null) {
+                                            "सिंक पूर्ण: ${lastIdCardSyncResult.matchedExistingStudents}/${lastIdCardSyncResult.totalCards} मौजूदा छात्र मिले • ${lastIdCardSyncResult.photosAttachedCount} फोटो व ${lastIdCardSyncResult.mobilesUpdatedCount} मोबाइल नंबर अपडेट।"
+                                        } else {
+                                            "मौजूदा छात्रों के रिकॉर्ड में सत्यापित पासपोर्ट फोटो, पूरा 10-अंकीय मोबाइल नंबर, जन्मतिथि व ग्राम/पता एक क्लिक में अपडेट करें।"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Button(
+                                        onClick = onSyncBundledIdCards,
+                                        enabled = !isSyncingIdCards,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("id_card_screen_sync_photos_button")
+                                    ) {
+                                        if (isSyncingIdCards) {
+                                            Text("फोटो व डेटा अपडेट हो रहा है...")
+                                        } else {
+                                            Text("ID कार्ड डेटा व फोटो सिंक करें")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Live Student ID Card Visual Preview
                     if (activeStudent != null) {
                         item {

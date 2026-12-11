@@ -54,6 +54,10 @@ import java.util.Locale
  */
 class TeacherApprovalRepository(context: Context) {
 
+    private val appContext = context.applicationContext
+    private val notifPrefs by lazy {
+        appContext.getSharedPreferences("sandipani_notif_state_v1", Context.MODE_PRIVATE)
+    }
     private val auth: FirebaseAuth = Firebase.auth
     private val db: FirebaseFirestore = FirebaseFirestore.getInstance(
         context.getString(R.string.firestore_database_id)
@@ -1366,6 +1370,30 @@ class TeacherApprovalRepository(context: Context) {
         )
     }
 
+    fun loadLocallyReadNotificationIds(uid: String): Set<String> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return emptySet()
+        return notifPrefs.getStringSet("read_$cleanUid", emptySet()).orEmpty().toSet()
+    }
+
+    fun persistLocallyReadNotificationIds(uid: String, ids: Set<String>) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return
+        notifPrefs.edit().putStringSet("read_$cleanUid", ids.take(500).toSet()).apply()
+    }
+
+    fun loadLocallyDismissedNotificationIds(uid: String): Set<String> {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return emptySet()
+        return notifPrefs.getStringSet("dismissed_$cleanUid", emptySet()).orEmpty().toSet()
+    }
+
+    fun persistLocallyDismissedNotificationIds(uid: String, ids: Set<String>) {
+        val cleanUid = uid.trim()
+        if (cleanUid.isBlank()) return
+        notifPrefs.edit().putStringSet("dismissed_$cleanUid", ids.take(500).toSet()).apply()
+    }
+
     suspend fun markNotificationRead(notification: AppNotification, readerUid: String): Result<Unit> =
         runCatching {
             val cleanId = notification.id.trim()
@@ -1377,6 +1405,24 @@ class TeacherApprovalRepository(context: Context) {
             val updated = (notification.readByUids + cleanUid).distinct().take(100)
             val updates = mutableMapOf<String, Any>(
                 "readByUids" to updated,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (notification.targetAudience == "USER") {
+                updates["isRead"] = true
+            }
+            notificationsCol.document(cleanId).update(updates).await()
+        }
+
+    suspend fun dismissNotificationForUser(notification: AppNotification, uid: String): Result<Unit> =
+        runCatching {
+            val cleanId = notification.id.trim()
+            val cleanUid = uid.trim()
+            if (cleanId.isBlank() || cleanUid.isBlank()) return@runCatching
+            val updatedRead = (notification.readByUids + cleanUid).distinct().take(100)
+            val updatedDismissed = (notification.dismissedByUids + cleanUid).distinct().take(100)
+            val updates = mutableMapOf<String, Any>(
+                "readByUids" to updatedRead,
+                "dismissedByUids" to updatedDismissed,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (notification.targetAudience == "USER") {

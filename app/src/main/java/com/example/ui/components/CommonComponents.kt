@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -65,44 +67,112 @@ fun StudentAvatar(
     modifier: Modifier = Modifier,
     thumbnailBase64: String = ""
 ) {
+    UserProfileAvatar(
+        name = name,
+        photoBase64 = photoBase64,
+        thumbnailBase64 = thumbnailBase64,
+        size = size,
+        modifier = modifier
+    )
+}
+
+/**
+ * Clean, background-free user portrait avatar used across Header Bar, Profile cards,
+ * Staff Directory, Student Directory, and Dashboards. Transparent portrait cutouts
+ * render cleanly on a neutral transparent/subtle ring without cluttered boxes or dark backdrops.
+ */
+@Composable
+fun UserProfileAvatar(
+    name: String,
+    photoBase64: String,
+    size: Dp = 44.dp,
+    modifier: Modifier = Modifier,
+    thumbnailBase64: String = "",
+    borderColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+    onClick: (() -> Unit)? = null,
+    showEditBadge: Boolean = false,
+    contentDescription: String? = null
+) {
     val effectiveSource = remember(thumbnailBase64, photoBase64) {
         thumbnailBase64.ifBlank { photoBase64 }
     }
     val bitmap = remember(effectiveSource) {
         MediaStorageHelper.decodeBase64ToImageBitmap(effectiveSource)
     }
-    if (bitmap != null) {
-        Image(
-            bitmap = bitmap,
-            contentDescription = "$name की फोटो",
-            contentScale = ContentScale.Crop,
-            modifier = modifier
-                .size(size)
-                .clip(CircleShape)
-                .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), CircleShape)
-        )
+    val resolvedDescription = contentDescription ?: "$name की प्रोफ़ाइल फोटो"
+    val containerModifier = if (onClick != null) {
+        modifier
+            .size(size)
+            .clickable(onClick = onClick)
     } else {
-        val initials = remember(name) {
-            name.trim().split(Regex("\\s+"))
-                .filter { it.isNotEmpty() }
-                .take(2)
-                .joinToString("") { it.first().uppercaseChar().toString() }
-                .ifBlank { "?" }
+        modifier.size(size)
+    }
+
+    Box(
+        modifier = containerModifier,
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .clip(CircleShape)
+                    .background(Color.Transparent)
+                    .border(1.25.dp, borderColor, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = resolvedDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(size)
+                        .clip(CircleShape)
+                )
+            }
+        } else {
+            val initials = remember(name) {
+                name.trim().split(Regex("\\s+"))
+                    .filter { it.isNotEmpty() }
+                    .take(2)
+                    .joinToString("") { it.first().uppercaseChar().toString() }
+                    .ifBlank { "?" }
+            }
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .border(1.25.dp, borderColor, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initials,
+                    style = if (size < 36.dp) MaterialTheme.typography.labelMedium else MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
-        Box(
-            modifier = modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primaryContainer)
-                .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), CircleShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = initials,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
-            )
+
+        if (showEditBadge) {
+            val badgeSize = (size * 0.34f).coerceIn(16.dp, 22.dp)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(badgeSize)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.PhotoCamera,
+                    contentDescription = "फोटो बदलें",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size((badgeSize * 0.6f).coerceAtLeast(10.dp))
+                )
+            }
         }
     }
 }

@@ -96,28 +96,8 @@ import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
 import com.example.ui.theme.SandipaniSchoolTheme
 
-private val PRIMARY_ROLE_CHOICES = listOf(
-    StaffRole.STUDENT,
-    StaffRole.TEACHER,
-    StaffRole.PRINCIPAL,
-    StaffRole.BUS_STAFF,
-    StaffRole.DRIVER,
-    StaffRole.CONDUCTOR,
-    StaffRole.STAFF,
-    StaffRole.PARENT,
-    StaffRole.ADMIN
-)
-
-private val INLINE_ROLE_SWITCH_CHOICES = listOf(
-    StaffRole.STUDENT,
-    StaffRole.TEACHER,
-    StaffRole.PRINCIPAL,
-    StaffRole.BUS_STAFF,
-    StaffRole.DRIVER,
-    StaffRole.CONDUCTOR,
-    StaffRole.STAFF,
-    StaffRole.PARENT
-)
+private val PRIMARY_ROLE_CHOICES: List<StaffRole>
+    get() = com.example.ui.components.ALL_CREATED_ASSIGNABLE_ROLES
 
 private data class ManagedSchoolUser(
     val uid: String,
@@ -145,7 +125,10 @@ fun RoleAndDocumentAccessScreen(
     onUpdateMemberRole: (uid: String, newRole: StaffRole) -> Unit,
     onRevokeMember: (uid: String) -> Unit,
     onSelectPreviewRole: (StaffRole?) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isVerifiedSuperAdminOwner: Boolean = false,
+    onOpenOwnerSuperAdminConsole: (() -> Unit)? = null,
+    onUpdateSettingsWithResult: ((SchoolSettings, (Boolean, String?) -> Unit) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -157,6 +140,7 @@ fun RoleAndDocumentAccessScreen(
 
     var pendingRoleChange by remember { mutableStateOf<Pair<ManagedSchoolUser, StaffRole>?>(null) }
     var pendingRevokeUser by remember { mutableStateOf<ManagedSchoolUser?>(null) }
+    var rolePickerTargetUser by remember { mutableStateOf<ManagedSchoolUser?>(null) }
 
     val managedUsers = remember(settings, schoolStaffProfiles, currentUserId) {
         val profileByUid = schoolStaffProfiles.associateBy { it.userId.ifBlank { it.id } }
@@ -168,9 +152,10 @@ fun RoleAndDocumentAccessScreen(
         }
         allUids.map { uid ->
             val profile = profileByUid[uid]
-            val isOwner = uid == settings.ownerId
+            val isOwner = uid == settings.ownerId ||
+                com.example.util.DynamicRbacEngine.isVerifiedOwnerEmail(profile?.email)
             val resolvedRole = when {
-                isOwner -> StaffRole.PRINCIPAL
+                isOwner -> StaffRole.SUPER_ADMIN
                 settings.roleByUid.containsKey(uid) -> StaffRole.safeValueOf(settings.roleByUid[uid])
                 profile != null -> StaffRole.safeValueOf(profile.role)
                 else -> StaffRole.TEACHER
@@ -179,7 +164,7 @@ fun RoleAndDocumentAccessScreen(
                 uid = uid,
                 staffUniqueId = profile?.resolvedUniqueId ?: StaffProfile.generateUniqueId(resolvedRole, uid),
                 displayName = profile?.displayName?.ifBlank { null }
-                    ?: if (isOwner) "प्राचार्य (Workspace Owner)" else "पंजीकृत सदस्य",
+                    ?: if (isOwner) com.example.util.OWNER_ROLE_DISPLAY else "पंजीकृत सदस्य",
                 email = profile?.email.orEmpty(),
                 role = resolvedRole,
                 isWorkspaceOwner = isOwner,
@@ -193,16 +178,17 @@ fun RoleAndDocumentAccessScreen(
                         StaffRole.PRINCIPAL -> 1
                         StaffRole.ADMIN -> 2
                         StaffRole.VICE_PRINCIPAL -> 3
-                        StaffRole.TEACHER -> 4
-                        StaffRole.COMPUTER_OPERATOR -> 5
-                        StaffRole.REPORT_VIEWER -> 6
-                        StaffRole.BUS_STAFF -> 7
-                        StaffRole.BUS_INCHARGE -> 8
-                        StaffRole.DRIVER -> 9
-                        StaffRole.CONDUCTOR -> 10
-                        StaffRole.STAFF -> 11
-                        StaffRole.STUDENT -> 12
-                        StaffRole.PARENT -> 13
+                        StaffRole.WING_INCHARGE -> 4
+                        StaffRole.TEACHER -> 5
+                        StaffRole.COMPUTER_OPERATOR -> 6
+                        StaffRole.REPORT_VIEWER -> 7
+                        StaffRole.BUS_STAFF -> 8
+                        StaffRole.BUS_INCHARGE -> 9
+                        StaffRole.DRIVER -> 10
+                        StaffRole.CONDUCTOR -> 11
+                        StaffRole.STAFF -> 12
+                        StaffRole.STUDENT -> 13
+                        StaffRole.PARENT -> 14
                     }
                 }
                 .thenBy { it.displayName.lowercase() }
@@ -335,6 +321,8 @@ fun RoleAndDocumentAccessScreen(
                     newMemberRole = newMemberRole,
                     onNewMemberRoleChange = { newMemberRole = it },
                     isBusy = isBusy,
+                    isVerifiedSuperAdminOwner = isVerifiedSuperAdminOwner,
+                    onOpenOwnerSuperAdminConsole = onOpenOwnerSuperAdminConsole,
                     onAuthorize = {
                         val cleaned = newMemberUid.trim()
                         if (cleaned.length >= 6) {
@@ -349,18 +337,21 @@ fun RoleAndDocumentAccessScreen(
                             onUpdateMemberRole(user.uid, targetRole)
                         }
                     },
+                    onOpenRolePicker = { user -> rolePickerTargetUser = user },
                     onRequestRevoke = { user -> pendingRevokeUser = user }
                 )
 
                 1 -> DocumentAccessMatrixTab(
                     settings = settings,
                     isBusy = isBusy,
-                    onUpdateSettings = onUpdateSettings
+                    onUpdateSettings = onUpdateSettings,
+                    onUpdateSettingsWithResult = onUpdateSettingsWithResult
                 )
 
                 else -> FirestoreRulesPolicyTab(
                     settings = settings,
                     previewRoleOverride = previewRoleOverride,
+                    isVerifiedSuperAdminOwner = isVerifiedSuperAdminOwner,
                     onSelectPreviewRole = onSelectPreviewRole
                 )
             }
@@ -431,6 +422,27 @@ fun RoleAndDocumentAccessScreen(
             }
         )
     }
+
+    // Unified Searchable Change-Role Dialog (supports all 14 created roles in app)
+    val pickerTarget = rolePickerTargetUser
+    if (pickerTarget != null) {
+        com.example.ui.components.ChangeUserRoleDialog(
+            userName = pickerTarget.displayName,
+            userIdentifier = pickerTarget.email.ifBlank { pickerTarget.staffUniqueId },
+            currentRole = pickerTarget.role,
+            isVerifiedSuperAdminOwner = isVerifiedSuperAdminOwner,
+            isBusy = isBusy,
+            onConfirmRoleChange = { newRole ->
+                rolePickerTargetUser = null
+                if (newRole == StaffRole.PRINCIPAL || newRole == StaffRole.ADMIN) {
+                    pendingRoleChange = pickerTarget to newRole
+                } else {
+                    onUpdateMemberRole(pickerTarget.uid, newRole)
+                }
+            },
+            onDismiss = { rolePickerTargetUser = null }
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -449,8 +461,11 @@ private fun UserRolesManagementTab(
     newMemberRole: StaffRole,
     onNewMemberRoleChange: (StaffRole) -> Unit,
     isBusy: Boolean,
+    isVerifiedSuperAdminOwner: Boolean = false,
+    onOpenOwnerSuperAdminConsole: (() -> Unit)? = null,
     onAuthorize: () -> Unit,
     onRequestRoleSwitch: (ManagedSchoolUser, StaffRole) -> Unit,
+    onOpenRolePicker: (ManagedSchoolUser) -> Unit,
     onRequestRevoke: (ManagedSchoolUser) -> Unit
 ) {
     LazyColumn(
@@ -570,11 +585,28 @@ private fun UserRolesManagementTab(
                         }
                     }
 
+                    if (isVerifiedSuperAdminOwner && onOpenOwnerSuperAdminConsole != null) {
+                        Button(
+                            onClick = onOpenOwnerSuperAdminConsole,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("rbac_open_owner_super_admin_btn")
+                        ) {
+                            Text("Principal Appointment & Dynamic Permission Matrix (Super Admin)")
+                        }
+                    }
+
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        PRIMARY_ROLE_CHOICES.forEach { role ->
+                        val allowedChoices = if (isVerifiedSuperAdminOwner) {
+                            PRIMARY_ROLE_CHOICES
+                        } else {
+                            PRIMARY_ROLE_CHOICES.filter { it != StaffRole.PRINCIPAL && it != StaffRole.SUPER_ADMIN }
+                        }
+                        allowedChoices.forEach { role ->
                             FilterChip(
                                 selected = newMemberRole == role,
                                 onClick = { onNewMemberRoleChange(role) },
@@ -678,6 +710,8 @@ private fun UserRolesManagementTab(
                 ManagedUserRoleCard(
                     user = user,
                     isBusy = isBusy,
+                    isVerifiedSuperAdminOwner = isVerifiedSuperAdminOwner,
+                    onOpenRolePicker = { onOpenRolePicker(user) },
                     onSelectRole = { targetRole -> onRequestRoleSwitch(user, targetRole) },
                     onRevoke = { onRequestRevoke(user) }
                 )
@@ -728,6 +762,8 @@ private fun RoleMetricPill(
 private fun ManagedUserRoleCard(
     user: ManagedSchoolUser,
     isBusy: Boolean,
+    isVerifiedSuperAdminOwner: Boolean = false,
+    onOpenRolePicker: () -> Unit,
     onSelectRole: (StaffRole) -> Unit,
     onRevoke: () -> Unit
 ) {
@@ -735,6 +771,7 @@ private fun ManagedUserRoleCard(
         StaffRole.SUPER_ADMIN, StaffRole.PRINCIPAL, StaffRole.ADMIN, StaffRole.VICE_PRINCIPAL ->
             MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
         StaffRole.TEACHER -> EmeraldPresentContainer to EmeraldPresent
+        StaffRole.WING_INCHARGE -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
         StaffRole.COMPUTER_OPERATOR, StaffRole.REPORT_VIEWER ->
             MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary
         StaffRole.BUS_STAFF, StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR ->
@@ -832,7 +869,10 @@ private fun ManagedUserRoleCard(
                     }
                 }
 
-                if (!user.isWorkspaceOwner) {
+                val canRevokeTarget = !user.isWorkspaceOwner &&
+                    user.role != StaffRole.SUPER_ADMIN &&
+                    (isVerifiedSuperAdminOwner || user.role != StaffRole.PRINCIPAL)
+                if (canRevokeTarget) {
                     IconButton(
                         onClick = onRevoke,
                         enabled = !isBusy,
@@ -860,7 +900,8 @@ private fun ManagedUserRoleCard(
                 )
             }
 
-            if (user.isWorkspaceOwner) {
+            val isProtectedPrincipalForNonOwner = user.role == StaffRole.PRINCIPAL && !isVerifiedSuperAdminOwner
+            if (user.isWorkspaceOwner || user.role == StaffRole.SUPER_ADMIN) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -872,33 +913,45 @@ private fun ManagedUserRoleCard(
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = "प्राथमिक प्राचार्य (Owner) भूमिका लॉकआउट सुरक्षा हेतु स्थायी है।",
+                        text = "${com.example.util.OWNER_ROLE_DISPLAY} खाता स्थायी रूप से सुरक्षित है।",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            } else if (isProtectedPrincipalForNonOwner) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Principal भूमिका केवल Owner / Super Admin (${com.example.util.OWNER_DISPLAY_NAME}) द्वारा संशोधित की जा सकती है।",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
             } else {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                Text(
-                    text = "1-टैप भूमिका बदलें (Switch Role):",
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                Button(
+                    onClick = onOpenRolePicker,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rbac_open_change_role_${user.uid}")
                 ) {
-                    INLINE_ROLE_SWITCH_CHOICES.forEach { roleOption ->
-                        val isCurrent = user.role == roleOption
-                        FilterChip(
-                            selected = isCurrent,
-                            enabled = !isBusy && !isCurrent,
-                            onClick = { onSelectRole(roleOption) },
-                            label = { Text(roleOption.englishLabel) },
-                            modifier = Modifier.testTag("rbac_switch_${user.uid}_${roleOption.name}")
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.AdminPanelSettings,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("भूमिका बदलें (Change Role — सभी ${com.example.ui.components.assignableRolesForActor(isVerifiedSuperAdminOwner).size} रोल)")
                 }
             }
         }
@@ -910,12 +963,44 @@ private fun ManagedUserRoleCard(
 private fun DocumentAccessMatrixTab(
     settings: SchoolSettings,
     isBusy: Boolean,
-    onUpdateSettings: (SchoolSettings) -> Unit
+    onUpdateSettings: (SchoolSettings) -> Unit,
+    onUpdateSettingsWithResult: ((SchoolSettings, (Boolean, String?) -> Unit) -> Unit)? = null
 ) {
+    var draftMatrix by remember(
+        settings.documentRbacMatrix,
+        settings.teacherCanViewDocuments,
+        settings.teacherCanUploadDocuments,
+        settings.teacherCanDeleteDocuments,
+        settings.studentCanViewDocuments,
+        settings.studentCanUploadDocuments,
+        settings.studentCanDeleteDocuments,
+        settings.staffCanViewDocuments,
+        settings.staffCanUploadDocuments,
+        settings.staffCanDeleteDocuments
+    ) {
+        mutableStateOf(com.example.util.DocumentRbacEngine.hydrateMatrix(settings))
+    }
+    var roleSearch by remember { mutableStateOf("") }
+    var isSavingBatch by remember { mutableStateOf(false) }
+    var saveFeedbackBanner by remember { mutableStateOf<Pair<Boolean, String>?>(null) }
+
+    val visibleRoles = remember(roleSearch) {
+        val q = roleSearch.trim().lowercase()
+        if (q.isBlank()) {
+            com.example.util.DocumentRbacEngine.ALL_ROLES
+        } else {
+            com.example.util.DocumentRbacEngine.ALL_ROLES.filter { role ->
+                role.labelEn.lowercase().contains(q) ||
+                    role.labelHi.lowercase().contains(q) ||
+                    role.key.lowercase().contains(q)
+            }
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Overview Notice
         item {
@@ -939,13 +1024,13 @@ private fun DocumentAccessMatrixTab(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "दस्तावेज़ एक्सेस मैट्रिक्स (/student_documents)",
+                            text = "दस्तावेज़ RBAC मैट्रिक्स — सभी ${com.example.util.DocumentRbacEngine.ALL_ROLES.size} भूमिकाएँ",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "नीचे किए गए हर बदलाव को Cloud Firestore Security Rules तुरंत सर्वर-साइड पर लागू करते हैं।",
+                            text = "Principal, Vice Principal, Wing In-charge सहित सभी 14 भूमिकाओं के View / Upload / Edit / Delete / Download अधिकार एक साथ सेट और सेव करें।",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -954,15 +1039,122 @@ private fun DocumentAccessMatrixTab(
             }
         }
 
-        // Principal (Always Full Access)
+        saveFeedbackBanner?.let { (isSuccess, message) ->
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (isSuccess) EmeraldPresentContainer else MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("doc_rbac_feedback_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isSuccess) EmeraldPresent else MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { saveFeedbackBanner = null }) {
+                            Text("बंद करें")
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quick Search & Batch Save CTA
         item {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = roleSearch,
+                    onValueChange = { roleSearch = it },
+                    placeholder = { Text("भूमिका खोजें (जैसे Vice Principal, Wing In-charge, Librarian)...") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (roleSearch.isNotBlank()) {
+                            IconButton(onClick = { roleSearch = "" }) {
+                                Icon(Icons.Default.Close, contentDescription = "साफ़ करें")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("doc_rbac_role_search")
+                )
+
+                Button(
+                    onClick = {
+                        saveFeedbackBanner = null
+                        val updatedSettings = com.example.util.DocumentRbacEngine.applyMatrixToSettings(
+                            settings = settings,
+                            matrix = draftMatrix
+                        )
+                        if (onUpdateSettingsWithResult != null) {
+                            isSavingBatch = true
+                            onUpdateSettingsWithResult(updatedSettings) { ok, err ->
+                                isSavingBatch = false
+                                saveFeedbackBanner = if (ok) {
+                                    true to "सभी 14 भूमिकाओं की दस्तावेज़ RBAC अनुमतियाँ सफलतापूर्वक सेव की गईं (Saved)।"
+                                } else {
+                                    false to "सेव विफल: ${err ?: "त्रुटि"}"
+                                }
+                            }
+                        } else {
+                            onUpdateSettings(updatedSettings)
+                            saveFeedbackBanner = true to "दस्तावेज़ RBAC अनुमतियाँ सेव की जा रही हैं।"
+                        }
+                    },
+                    enabled = !isBusy && !isSavingBatch,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("save_document_rbac_matrix_btn")
+                ) {
+                    if (isSavingBatch || isBusy) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("दस्तावेज़ RBAC सेव हो रहा है...")
+                    } else {
+                        Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("सभी 14 भूमिकाओं की दस्तावेज़ RBAC सेव करें (Save Document RBAC)")
+                    }
+                }
+            }
+        }
+
+        // All 14 Roles from Central Role Registry
+        items(visibleRoles, key = { it.key }) { roleEntry ->
+            val rolePerms = draftMatrix[roleEntry.key].orEmpty()
+            val lockedFull = roleEntry.lockedFullAccess
             Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("doc_rbac_role_card_${roleEntry.key.lowercase()}"),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = if (lockedFull) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    }
+                )
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
@@ -970,156 +1162,67 @@ private fun DocumentAccessMatrixTab(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Default.AdminPanelSettings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "प्राचार्य / एडमिन (Principal & Admin)",
+                                text = "${roleEntry.labelHi} (${roleEntry.labelEn})",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
-                        }
-                        Surface(
-                            color = EmeraldPresentContainer,
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
                             Text(
-                                text = "FULL ACCESS",
+                                text = "Role Key: ${roleEntry.key}",
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = EmeraldPresent,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (lockedFull) {
+                            Surface(
+                                color = EmeraldPresentContainer,
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "LOCKED FULL ACCESS",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = EmeraldPresent,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.example.util.DocumentRbacAction.entries.forEach { action ->
+                            val isChecked = if (lockedFull) true else (rolePerms[action.key] == true)
+                            FilterChip(
+                                selected = isChecked,
+                                enabled = !lockedFull && !isBusy && !isSavingBatch,
+                                onClick = {
+                                    val nextVal = !isChecked
+                                    val updatedRoleMap = rolePerms.toMutableMap()
+                                    updatedRoleMap[action.key] = nextVal
+                                    // Smart consistency: disabling View clears Upload/Edit/Delete/Download;
+                                    // enabling Upload/Edit/Delete/Download automatically enables View
+                                    if (action == com.example.util.DocumentRbacAction.VIEW && !nextVal) {
+                                        com.example.util.DocumentRbacAction.entries.forEach {
+                                            updatedRoleMap[it.key] = false
+                                        }
+                                    } else if (action != com.example.util.DocumentRbacAction.VIEW && nextVal) {
+                                        updatedRoleMap[com.example.util.DocumentRbacAction.VIEW.key] = true
+                                    }
+                                    draftMatrix = draftMatrix + (roleEntry.key to updatedRoleMap)
+                                },
+                                label = {
+                                    Text("${action.labelEn} (${action.labelHi})")
+                                },
+                                modifier = Modifier.testTag("doc_rbac_${roleEntry.key.lowercase()}_${action.key}")
                             )
                         }
                     }
-                    Text(
-                        text = "View/List • Upload/Edit • Delete • सभी संवेदनशील श्रेणियां (Aadhaar, Marksheet, Caste, TC) हमेशा खुली रहती हैं।",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
-        }
-
-        // Teacher Document Permissions
-        item {
-            RoleDocPermissionCard(
-                title = "शिक्षक दस्तावेज़ अधिकार (Teacher)",
-                subtitle = "Firestore Rule: canRoleListDocuments / canRoleUploadDocument / canRoleDeleteDocument",
-                accentColor = EmeraldPresent,
-                canView = settings.teacherCanViewDocuments,
-                canUpload = settings.teacherCanUploadDocuments,
-                canDelete = settings.teacherCanDeleteDocuments,
-                enabled = !isBusy,
-                tagPrefix = "doc_perm_teacher",
-                onViewChange = { checked ->
-                    onUpdateSettings(
-                        settings.copy(
-                            teacherCanViewDocuments = checked,
-                            teacherCanUploadDocuments = if (!checked) false else settings.teacherCanUploadDocuments,
-                            teacherCanUploadPhotoDocs = if (!checked) false else settings.teacherCanUploadDocuments,
-                            teacherCanDeleteDocuments = if (!checked) false else settings.teacherCanDeleteDocuments
-                        )
-                    )
-                },
-                onUploadChange = { checked ->
-                    onUpdateSettings(
-                        settings.copy(
-                            teacherCanViewDocuments = if (checked) true else settings.teacherCanViewDocuments,
-                            teacherCanUploadDocuments = checked,
-                            teacherCanUploadPhotoDocs = checked
-                        )
-                    )
-                },
-                onDeleteChange = { checked ->
-                    onUpdateSettings(
-                        settings.copy(
-                            teacherCanViewDocuments = if (checked) true else settings.teacherCanViewDocuments,
-                            teacherCanDeleteDocuments = checked
-                        )
-                    )
-                }
-            )
-        }
-
-        // Student / Parent Document Permissions
-        item {
-            RoleDocPermissionCard(
-                title = "विद्यार्थी / अभिभावक दस्तावेज़ अधिकार (Student & Parent)",
-                subtitle = "संवेदनशील दस्तावेज़ नीचे श्रेणी लॉक द्वारा अलग से रोके जा सकते हैं",
-                accentColor = MaterialTheme.colorScheme.secondary,
-                canView = settings.studentCanViewDocuments,
-                canUpload = settings.studentCanUploadDocuments,
-                canDelete = settings.studentCanDeleteDocuments,
-                enabled = !isBusy,
-                tagPrefix = "doc_perm_student",
-                onViewChange = { checked ->
-                    onUpdateSettings(
-                        settings.copy(
-                            studentCanViewDocuments = checked,
-                            studentCanUploadDocuments = if (!checked) false else settings.studentCanUploadDocuments,
-                            studentCanDeleteDocuments = if (!checked) false else settings.studentCanDeleteDocuments
-                        )
-                    )
-                },
-                onUploadChange = { checked ->
-                    onUpdateSettings(
-                        settings.copy(
-                            studentCanViewDocuments = if (checked) true else settings.studentCanViewDocuments,
-                            studentCanUploadDocuments = checked
-                        )
-                    )
-                },
-                onDeleteChange = { checked ->
-                    onUpdateSettings(
-                        settings.copy(
-                            studentCanViewDocuments = if (checked) true else settings.studentCanViewDocuments,
-                            studentCanDeleteDocuments = checked
-                        )
-                    )
-                }
-            )
-        }
-
-        // Other Staff Document Permissions
-        item {
-            RoleDocPermissionCard(
-                title = "अन्य स्टाफ दस्तावेज़ अधिकार (Other Staff)",
-                subtitle = "कार्यालय सहायक / लेखापाल के लिए न्यूनतम-अधिकार (Least Privilege) नियंत्रण",
-                accentColor = SaffronGold,
-                canView = settings.staffCanViewDocuments,
-                canUpload = settings.staffCanUploadDocuments,
-                canDelete = settings.staffCanDeleteDocuments,
-                enabled = !isBusy,
-                tagPrefix = "doc_perm_staff",
-                onViewChange = { checked ->
-                    onUpdateSettings(
-                        settings.copy(
-                            staffCanViewDocuments = checked,
-                            staffCanUploadDocuments = if (!checked) false else settings.staffCanUploadDocuments,
-                            staffCanDeleteDocuments = if (!checked) false else settings.staffCanDeleteDocuments
-                        )
-                    )
-                },
-                onUploadChange = { checked ->
-                    onUpdateSettings(
-                        settings.copy(
-                            staffCanViewDocuments = if (checked) true else settings.staffCanViewDocuments,
-                            staffCanUploadDocuments = checked
-                        )
-                    )
-                },
-                onDeleteChange = { checked ->
-                    onUpdateSettings(
-                        settings.copy(
-                            staffCanViewDocuments = if (checked) true else settings.staffCanViewDocuments,
-                            staffCanDeleteDocuments = checked
-                        )
-                    )
-                }
-            )
         }
 
         // Sensitive Document Category Restrictions for Students
@@ -1335,12 +1438,18 @@ private fun DocCategoryRestrictionCard(
 private fun FirestoreRulesPolicyTab(
     settings: SchoolSettings,
     previewRoleOverride: StaffRole?,
+    isVerifiedSuperAdminOwner: Boolean = false,
     onSelectPreviewRole: (StaffRole?) -> Unit
 ) {
     val principalPerms = remember(settings) { EffectivePermissions.from(settings, StaffRole.PRINCIPAL) }
     val teacherPerms = remember(settings) { EffectivePermissions.from(settings, StaffRole.TEACHER) }
     val studentPerms = remember(settings) { EffectivePermissions.from(settings, StaffRole.STUDENT) }
     val staffPerms = remember(settings) { EffectivePermissions.from(settings, StaffRole.STAFF) }
+    val previewableRoles = remember(isVerifiedSuperAdminOwner) {
+        com.example.ui.components.previewableRolesFor(
+            if (isVerifiedSuperAdminOwner) StaffRole.SUPER_ADMIN else StaffRole.PRINCIPAL
+        )
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1364,30 +1473,32 @@ private fun FirestoreRulesPolicyTab(
                     ) {
                         Icon(Icons.Default.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text(
-                            text = "लाइव सुरक्षा नीति परीक्षण (Preview Role)",
+                            text = "लाइव भूमिका प्रीव्यू (Live Role Experience — सभी ${previewableRoles.size} रोल)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
                     Text(
-                        text = "किसी भी भूमिका को चुनकर विद्यार्थी दस्तावेज़ वॉल्ट खोलें और देखें कि Firestore नीतियां वास्तविक रूप से क्या दिखाती/रोकती हैं:",
+                        text = "किसी भी भूमिका को चुनकर पूरे ऐप का वास्तविक अनुभव देखें। ऊपर बने प्रीव्यू बैनर से कभी भी सामान्य मोड पर लौटें:",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val options = listOf(
-                            null to "Principal (Actual)",
-                            StaffRole.TEACHER to "Teacher Preview",
-                            StaffRole.STUDENT to "Student Preview",
-                            StaffRole.STAFF to "Staff Preview"
-                        )
-                        items(options) { (role, label) ->
+                        item {
+                            FilterChip(
+                                selected = previewRoleOverride == null,
+                                onClick = { onSelectPreviewRole(null) },
+                                label = { Text(if (isVerifiedSuperAdminOwner) "Super Admin (Actual)" else "Principal (Actual)") },
+                                modifier = Modifier.testTag("rbac_preview_ACTUAL")
+                            )
+                        }
+                        items(previewableRoles, key = { it.name }) { role ->
                             FilterChip(
                                 selected = previewRoleOverride == role,
                                 onClick = { onSelectPreviewRole(role) },
-                                label = { Text(label) },
-                                modifier = Modifier.testTag("rbac_preview_${role?.name ?: "PRINCIPAL"}")
+                                label = { Text("${role.englishLabel} Preview") },
+                                modifier = Modifier.testTag("rbac_preview_${role.name}")
                             )
                         }
                     }

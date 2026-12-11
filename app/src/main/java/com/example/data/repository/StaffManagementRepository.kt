@@ -567,6 +567,66 @@ class StaffManagementRepository(
         }
     }
 
+    /**
+     * Allows Super Admin / Admin to update or clear any staff/teacher profile photo from the
+     * Staff Directory and immediately mirror it to any matching `staff_profiles` doc.
+     */
+    suspend fun updateStaffPhoto(
+        ownerId: String,
+        staffRecordId: String,
+        staffEmail: String,
+        photoBase64: String,
+        thumbnailBase64: String,
+        actorName: String
+    ): Result<Unit> = runCatching {
+        requireUserId()
+        val cleanOwner = ownerId.trim()
+        val cleanId = staffRecordId.trim()
+        require(cleanOwner.isNotBlank() && cleanId.isNotBlank()) { "अमान्य स्टाफ रिकॉर्ड।" }
+        val cleanPhoto = photoBase64.trim().take(340000)
+        val cleanThumb = thumbnailBase64.trim().take(60000)
+
+        try {
+            val staffRef = staffCol.document(cleanId)
+            if (staffRef.get().await().exists()) {
+                staffRef.update(
+                    mapOf(
+                        "photoBase64" to cleanPhoto,
+                        "updatedByName" to actorName.trim().take(100),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            val cleanEmail = staffEmail.trim().lowercase(Locale.ROOT)
+            if (cleanEmail.isNotBlank()) {
+                runCatching {
+                    val profiles = db.collection("staff_profiles")
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .whereEqualTo("email", cleanEmail)
+                        .limit(5)
+                        .get()
+                        .await()
+                    profiles.documents.forEach { doc ->
+                        runCatching {
+                            doc.reference.update(
+                                mapOf(
+                                    "photoBase64" to cleanPhoto,
+                                    "photoThumbnailBase64" to cleanThumb,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "$COLLECTION_STAFF_RECORDS/$cleanId")
+            throw e
+        }
+    }
+
     suspend fun bulkImportStaffRecords(
         ownerId: String,
         candidates: List<StaffRecord>,
@@ -673,6 +733,114 @@ class StaffManagementRepository(
         )
     }
 
+    /**
+     * Upserts Transport Staff (Driver / Conductor) into `/staff_records` safely.
+     * Matches existing records by employeeCode, 10-digit mobile number, or exact fullName + role
+     * to update assigned route/licence/address without creating duplicates.
+     * Returns Pair(createdCount, updatedCount).
+     */
+    suspend fun bulkUpsertTransportStaffRecords(
+        ownerId: String,
+        candidates: List<StaffRecord>,
+        existingRecords: List<StaffRecord>,
+        actorName: String
+    ): Result<Pair<Int, Int>> = runCatching {
+        val uid = requireUserId()
+        val cleanOwner = ownerId.trim()
+        require(cleanOwner.isNotBlank()) { "विद्यालय डेटाबेस अभी तैयार नहीं है।" }
+        if (candidates.isEmpty()) return@runCatching (0 to 0)
+
+        val liveRecords = runCatching { fetchLiveStaffRecords(cleanOwner) }.getOrDefault(emptyList())
+        val combined = (liveRecords + existingRecords).distinctBy { it.id.ifBlank { it.employeeCode } }
+
+        val byCode = combined
+            .filter { it.id.isNotBlank() && it.employeeCode.isNotBlank() }
+            .associateBy { StaffRecordDeduplicator.normalizeEmployeeCode(it.employeeCode) }
+            .toMutableMap()
+        val byMobile = combined
+            .filter { it.id.isNotBlank() && it.mobileNumber.filter { c -> c.isDigit() }.length >= 10 }
+            .associateBy { it.mobileNumber.filter { c -> c.isDigit() }.takeLast(10) }
+            .toMutableMap()
+        val byNameRole = combined
+            .filter { it.id.isNotBlank() && it.fullName.isNotBlank() }
+            .associateBy { "${it.fullName.trim().lowercase(Locale.ROOT)}|${it.role.trim().uppercase(Locale.ROOT)}" }
+            .toMutableMap()
+
+        var createdCount = 0
+        var updatedCount = 0
+        val createdOrUpdated = mutableListOf<StaffRecord>()
+
+        candidates.forEach { rec ->
+            val nameClean = rec.fullName.trim()
+            if (nameClean.isBlank()) return@forEach
+
+            val codeKey = StaffRecordDeduplicator.normalizeEmployeeCode(rec.employeeCode)
+            val mobKey = rec.mobileNumber.filter { it.isDigit() }.takeLast(10)
+            val nameRoleKey = "${nameClean.lowercase(Locale.ROOT)}|${rec.role.trim().uppercase(Locale.ROOT)}"
+
+            val existing = (if (codeKey.length >= 2) byCode[codeKey] else null)
+                ?: (if (mobKey.length == 10) byMobile[mobKey] else null)
+                ?: byNameRole[nameRoleKey]
+
+            if (existing != null && existing.id.isNotBlank()) {
+                val merged = existing.copy(
+                    fullName = nameClean,
+                    mobileNumber = rec.mobileNumber.ifBlank { existing.mobileNumber },
+                    address = rec.address.ifBlank { existing.address },
+                    busRouteNo = rec.busRouteNo.ifBlank { existing.busRouteNo },
+                    qualification = rec.qualification.ifBlank { existing.qualification },
+                    designation = rec.designation.ifBlank { existing.designation },
+                    department = rec.department.ifBlank { existing.department.ifBlank { "Transport & Bus Fleet" } },
+                    staffCategory = StaffCategory.TRANSPORT.name,
+                    role = rec.role.ifBlank { existing.role },
+                    status = rec.status.ifBlank { existing.status },
+                    remarks = rec.remarks.ifBlank { existing.remarks }
+                )
+                val payload = buildMutablePayload(cleanOwner, merged, uid, actorName)
+                payload.remove("ownerId")
+                staffCol.document(existing.id).update(payload).await()
+                updatedCount++
+                createdOrUpdated.add(merged)
+                byCode[StaffRecordDeduplicator.normalizeEmployeeCode(merged.employeeCode)] = merged
+                if (mobKey.length == 10) byMobile[mobKey] = merged
+                byNameRole[nameRoleKey] = merged
+            } else {
+                val safeCode = if (codeKey.length >= 2) codeKey else {
+                    val prefix = if (rec.role == StaffRole.CONDUCTOR.name) "CND" else "DRV"
+                    "$prefix-${(1000 + combined.size + createdCount + 1)}"
+                }
+                val docId = StaffRecordDeduplicator.canonicalDocId(cleanOwner, safeCode)
+                val toCreate = rec.copy(
+                    id = docId,
+                    ownerId = cleanOwner,
+                    employeeCode = safeCode,
+                    staffCategory = StaffCategory.TRANSPORT.name,
+                    department = rec.department.ifBlank { "Transport & Bus Fleet" }
+                )
+                val payload = buildMutablePayload(cleanOwner, toCreate, uid, actorName)
+                val existingSnap = runCatching { staffCol.document(docId).get().await() }.getOrNull()
+                if (existingSnap != null && existingSnap.exists()) {
+                    payload.remove("ownerId")
+                    staffCol.document(docId).update(payload).await()
+                    updatedCount++
+                } else {
+                    payload["createdAt"] = FieldValue.serverTimestamp()
+                    staffCol.document(docId).set(payload).await()
+                    createdCount++
+                }
+                createdOrUpdated.add(toCreate)
+                byCode[safeCode] = toCreate
+                if (mobKey.length == 10) byMobile[mobKey] = toCreate
+                byNameRole[nameRoleKey] = toCreate
+            }
+        }
+
+        if (createdOrUpdated.isNotEmpty()) {
+            syncStaffEmailsToSchoolSettings(cleanOwner, liveRecords + createdOrUpdated)
+        }
+        createdCount to updatedCount
+    }
+
     private fun buildMutablePayload(
         ownerId: String,
         record: StaffRecord,
@@ -728,6 +896,224 @@ class StaffManagementRepository(
             "updatedByUid" to uid,
             "updatedByName" to actorName.trim().ifBlank { "Principal" }.take(120),
             "updatedAt" to FieldValue.serverTimestamp()
+        )
+    }
+
+    /**
+     * Safe Super Admin Duplicate Staff/Teacher Merge:
+     * 1. Re-links ALL existing Teacher-Subject Mappings, Class Teacher Assignments,
+     *    Master Timetable periods, Rubric evaluations, and Term Exam schedules from every
+     *    duplicate ID/UID/email to the chosen Primary (canonical) ID.
+     * 2. Archives/deactivates each duplicate record (`status = RESIGNED`, `active = false`,
+     *    annotated with `Merged into Primary ID`) so ZERO historical data is lost and no
+     *    duplicate appears in Teacher-Subject Mapping or Timetable dropdowns.
+     */
+    suspend fun mergeDuplicateStaffProfiles(
+        ownerId: String,
+        primary: com.example.util.DuplicateStaffCandidate,
+        duplicates: List<com.example.util.DuplicateStaffCandidate>,
+        actorName: String
+    ): Result<com.example.util.DuplicateStaffMergeReport> = runCatching {
+        val uid = requireUserId()
+        val cleanOwner = ownerId.trim()
+        require(cleanOwner.isNotBlank()) { "स्कूल आईडी उपलब्ध नहीं है।" }
+        val cleanDups = duplicates.filter { it.candidateKey != primary.candidateKey }
+        require(cleanDups.isNotEmpty()) { "मर्ज करने के लिए कम से कम एक डुप्लिकेट रिकॉर्ड चुनें।" }
+
+        val primaryCode = primary.employeeCode.ifBlank { primary.primaryId }.trim()
+        val primaryAuthUid = primary.authUid.trim()
+        val primaryEmail = primary.email.trim().lowercase(Locale.ROOT)
+        val primaryName = primary.fullName.trim()
+
+        val dupCodes = cleanDups.mapNotNull { c ->
+            c.employeeCode.trim().uppercase(Locale.ROOT).takeIf { it.isNotBlank() && !it.equals(primaryCode, ignoreCase = true) }
+        }.toSet()
+        val dupIds = cleanDups.mapNotNull { c ->
+            c.primaryId.trim().uppercase(Locale.ROOT).takeIf { it.isNotBlank() && !it.equals(primaryCode, ignoreCase = true) }
+        }.toSet()
+        val dupUids = cleanDups.mapNotNull { c ->
+            c.authUid.trim().takeIf { it.isNotBlank() && it != primaryAuthUid }
+        }.toSet()
+        val dupEmails = cleanDups.mapNotNull { c ->
+            c.email.trim().lowercase(Locale.ROOT).takeIf { it.contains("@") && it != primaryEmail }
+        }.toSet()
+
+        fun matchesDup(userId: String?, authUid: String?, email: String? = null): Boolean {
+            val u = userId?.trim()?.uppercase(Locale.ROOT).orEmpty()
+            val a = authUid?.trim().orEmpty()
+            val e = email?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            return (u.isNotBlank() && (u in dupCodes || u in dupIds)) ||
+                (a.isNotBlank() && a in dupUids) ||
+                (e.contains("@") && e in dupEmails)
+        }
+
+        val pendingOps = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+        var relinkedMappings = 0
+        var relinkedCt = 0
+        var relinkedTimetable = 0
+        var relinkedAttendance = 0
+        var relinkedRubrics = 0
+        var relinkedExams = 0
+        var archivedCount = 0
+
+        // 1. Re-link teacher_subject_mappings
+        runCatching {
+            val snap = db.collection("teacher_subject_mappings").whereEqualTo("ownerId", cleanOwner).get().await()
+            snap.documents.forEach { doc ->
+                if (matchesDup(doc.getString("teacherUserId"), doc.getString("teacherAuthUid"), doc.getString("teacherEmail"))) {
+                    val upd = hashMapOf<String, Any>(
+                        "teacherUserId" to primaryCode,
+                        "teacherName" to primaryName,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (primaryAuthUid.isNotBlank()) upd["teacherAuthUid"] = primaryAuthUid
+                    if (primaryEmail.isNotBlank()) upd["teacherEmail"] = primaryEmail
+                    pendingOps += doc.reference to upd
+                    relinkedMappings++
+                }
+            }
+        }
+
+        // 2. Re-link class_teacher_assignments
+        runCatching {
+            val snap = db.collection("class_teacher_assignments").whereEqualTo("ownerId", cleanOwner).get().await()
+            snap.documents.forEach { doc ->
+                if (matchesDup(doc.getString("teacherUserId"), doc.getString("teacherAuthUid"), doc.getString("teacherEmail"))) {
+                    val upd = hashMapOf<String, Any>(
+                        "teacherUserId" to primaryCode,
+                        "teacherName" to primaryName,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (primaryAuthUid.isNotBlank()) upd["teacherAuthUid"] = primaryAuthUid
+                    if (primaryEmail.isNotBlank()) upd["teacherEmail"] = primaryEmail
+                    pendingOps += doc.reference to upd
+                    relinkedCt++
+                }
+            }
+        }
+
+        // 3. Re-link timetable_entries
+        runCatching {
+            val snap = db.collection("timetable_entries").whereEqualTo("ownerId", cleanOwner).get().await()
+            snap.documents.forEach { doc ->
+                if (matchesDup(doc.getString("teacherUserId"), doc.getString("teacherAuthUid"))) {
+                    val upd = hashMapOf<String, Any>(
+                        "teacherUserId" to primaryCode,
+                        "teacherName" to primaryName,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (primaryAuthUid.isNotBlank()) upd["teacherAuthUid"] = primaryAuthUid
+                    pendingOps += doc.reference to upd
+                    relinkedTimetable++
+                }
+            }
+        }
+
+        // 4. Re-link student_rubric_evaluations (where teacherUid matches duplicate authUid)
+        if (primaryAuthUid.isNotBlank() && dupUids.isNotEmpty()) {
+            runCatching {
+                val snap = db.collection("student_rubric_evaluations").whereEqualTo("ownerId", cleanOwner).get().await()
+                snap.documents.forEach { doc ->
+                    val tUid = doc.getString("teacherUid").orEmpty()
+                    if (tUid in dupUids) {
+                        pendingOps += doc.reference to mapOf(
+                            "teacherUid" to primaryAuthUid,
+                            "teacherName" to primaryName,
+                            "updatedByUid" to uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        relinkedRubrics++
+                    }
+                }
+            }
+        }
+
+        // 5. Re-link term_exam_schedules invigilator assignments
+        runCatching {
+            val snap = db.collection("term_exam_schedules").whereEqualTo("ownerId", cleanOwner).get().await()
+            snap.documents.forEach { doc ->
+                val invUid = doc.getString("invigilatorUid").orEmpty()
+                if (matchesDup(invUid, invUid)) {
+                    pendingOps += doc.reference to mapOf(
+                        "invigilatorUid" to primaryAuthUid.ifBlank { primaryCode },
+                        "invigilatorName" to primaryName,
+                        "updatedByUid" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    relinkedExams++
+                }
+            }
+        }
+
+        // 6. Re-link attendance_records (if duplicate had a distinct authUid)
+        if (primaryAuthUid.isNotBlank() && dupUids.isNotEmpty()) {
+            runCatching {
+                val snap = db.collection("attendance_records").whereEqualTo("ownerId", cleanOwner).get().await()
+                snap.documents.forEach { doc ->
+                    val mUid = doc.getString("markedByUid").orEmpty()
+                    if (mUid in dupUids) {
+                        pendingOps += doc.reference to mapOf(
+                            "markedByUid" to primaryAuthUid,
+                            "markedBy" to primaryAuthUid,
+                            "markedByName" to primaryName,
+                            "lastEditedByUid" to uid,
+                            "lastEditedByName" to actorName.ifBlank { "Super Admin" },
+                            "lastEditReason" to "Merged duplicate teacher ID into $primaryCode",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        relinkedAttendance++
+                    }
+                }
+            }
+        }
+
+        // 7. Archive/deactivate every duplicate source document (preserving full historical audit)
+        val mergeNote = "Merged into Primary ID: $primaryCode ($primaryName) by $actorName"
+        cleanDups.forEach { dup ->
+            if (dup.staffRecordId.isNotBlank() && dup.staffRecordId != primary.staffRecordId) {
+                pendingOps += db.collection(COLLECTION_STAFF_RECORDS).document(dup.staffRecordId) to mapOf(
+                    "status" to StaffServiceStatus.RESIGNED.name,
+                    "remarks" to mergeNote.take(400),
+                    "updatedByUid" to uid,
+                    "updatedByName" to actorName.ifBlank { "Super Admin" }.take(120),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                archivedCount++
+            }
+            if (dup.registeredUserId.isNotBlank() && dup.registeredUserId != primary.registeredUserId) {
+                pendingOps += db.collection("registered_users").document(dup.registeredUserId) to mapOf(
+                    "active" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                archivedCount++
+            }
+            if (dup.staffProfileId.isNotBlank() && dup.staffProfileId != primary.staffProfileId) {
+                pendingOps += db.collection("staff_profiles").document(dup.staffProfileId) to mapOf(
+                    "accountStatus" to AccountStatus.INACTIVE.name,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                archivedCount++
+            }
+        }
+
+        // Commit all updates in fast atomic batches
+        pendingOps.chunked(BATCH_CHUNK_SIZE).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { (ref, data) -> batch.update(ref, data) }
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+        }
+
+        com.example.util.DuplicateStaffMergeReport(
+            primaryId = primaryCode,
+            primaryName = primaryName,
+            mergedDuplicateIds = cleanDups.map { it.primaryId },
+            relinkedMappings = relinkedMappings,
+            relinkedClassTeachers = relinkedCt,
+            relinkedTimetablePeriods = relinkedTimetable,
+            relinkedAttendance = relinkedAttendance,
+            relinkedRubrics = relinkedRubrics,
+            relinkedExamSchedules = relinkedExams,
+            archivedRecordsCount = archivedCount
         )
     }
 

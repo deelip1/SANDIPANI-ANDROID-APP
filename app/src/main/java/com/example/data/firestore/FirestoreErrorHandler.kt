@@ -55,3 +55,23 @@ fun handleFirestoreError(
     Log.e("FirestoreError", "Firestore Error: $jsonString")
     return jsonString
 }
+
+fun Throwable.isFirestorePermissionDenied(): Boolean {
+    val causes = generateSequence(this) { it.cause }
+    return causes.any { err ->
+        (err is FirebaseFirestoreException && err.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) ||
+            err.message.orEmpty().contains("PERMISSION_DENIED", ignoreCase = true) ||
+            err.message.orEmpty().contains("Missing or insufficient permissions", ignoreCase = true)
+    }
+}
+
+fun Throwable.toFriendlyAdminFirestoreError(
+    fallbackMessage: String,
+    collectionHint: String? = null
+): String {
+    if (isFirestorePermissionDenied()) {
+        val hintSuffix = collectionHint?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+        return "Firestore अनुमति त्रुटि / Permission Denied$hintSuffix: कृपया Principal/Admin खाते से लॉग-इन सुनिश्चित करें तथा Firebase Console → Firestore Database → Rules में नवीनतम firestore.rules प्रकाशित (Publish) करें।"
+    }
+    return localizedMessage?.takeIf { it.isNotBlank() } ?: fallbackMessage
+}

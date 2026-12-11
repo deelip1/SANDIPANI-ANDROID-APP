@@ -50,6 +50,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
 import com.example.auth.FirebaseAuthRoleService
@@ -1347,7 +1348,7 @@ class SchoolRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (photoBase64 != null) {
-                updates["photoBase64"] = photoBase64.take(150000)
+                updates["photoBase64"] = photoBase64.take(340000)
             }
             db.collection("staff_profiles").document(uid).update(updates).await()
             Result.success(Unit)
@@ -1355,6 +1356,145 @@ class SchoolRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Persists the authenticated user's selected eye-friendly theme (`preferredTheme`)
+     * to both `users/{uid}` and `staff_profiles/{uid}` (whichever exists) so it stays
+     * synchronized across logins and devices for every user role.
+     */
+    suspend fun saveUserPreferredTheme(themeOption: com.example.util.AppThemeOption): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        return try {
+            val payload = mapOf(
+                "preferredTheme" to themeOption.name,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            var updatedAny = false
+            runCatching {
+                val userRef = db.collection("users").document(uid)
+                if (userRef.get().await().exists()) {
+                    userRef.update(payload).await()
+                    updatedAny = true
+                }
+            }
+            runCatching {
+                val staffRef = db.collection("staff_profiles").document(uid)
+                if (staffRef.get().await().exists()) {
+                    staffRef.update(payload).await()
+                    updatedAny = true
+                }
+            }
+            if (!updatedAny) {
+                // Best-effort offline/cache write if document hasn't been fetched yet
+                runCatching {
+                    com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                        db.collection("staff_profiles").document(uid).update(payload)
+                    )
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$uid")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Enables ANY authenticated user role (Super Admin, Principal, Vice Principal, Wing In-charge,
+     * Teacher, Staff, Student, Parent) to upload, update (with background removal), or remove
+     * their own profile photo cleanly across `staff_profiles/{uid}` and `users/{uid}`.
+     */
+    suspend fun saveOwnProfilePhoto(
+        photoBase64: String,
+        thumbnailBase64: String,
+        ownerId: String = "",
+        email: String = ""
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanPhoto = photoBase64.trim().take(340000)
+        val cleanThumb = thumbnailBase64.trim().take(60000)
+        return try {
+            val payload = mapOf(
+                "photoBase64" to cleanPhoto,
+                "photoThumbnailBase64" to cleanThumb,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            var wroteAny = false
+            var lastErr: Exception? = null
+
+            val staffRef = db.collection("staff_profiles").document(uid)
+            try {
+                if (staffRef.get().await().exists()) {
+                    staffRef.update(payload).await()
+                    wroteAny = true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastErr = e
+            }
+
+            val userRef = db.collection("users").document(uid)
+            try {
+                if (userRef.get().await().exists()) {
+                    userRef.update(payload).await()
+                    wroteAny = true
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (lastErr == null) lastErr = e
+            }
+
+            // If user is also in staff_records and is authorized to update it (e.g. Admin/SuperAdmin),
+            // best-effort mirror so Staff Directory & Staff ID Card stay in sync immediately.
+            val cleanOwner = ownerId.trim()
+            val cleanEmail = email.trim().lowercase()
+            if (cleanOwner.isNotBlank() && cleanEmail.isNotBlank()) {
+                runCatching {
+                    val staffDocs = db.collection("staff_records")
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .whereEqualTo("email", cleanEmail)
+                        .limit(3)
+                        .get()
+                        .await()
+                    staffDocs.documents.forEach { doc ->
+                        runCatching {
+                            doc.reference.update(
+                                mapOf(
+                                    "photoBase64" to cleanPhoto,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                    }
+                }
+            }
+
+            if (wroteAny) {
+                Result.success(Unit)
+            } else {
+                val err = lastErr ?: IllegalStateException("प्रोफ़ाइल दस्तावेज़ नहीं मिला। कृपया पुनः लॉगिन करें।")
+                handleFirestoreError(err, OperationType.UPDATE, "staff_profiles/$uid")
+                Result.failure(err)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "staff_profiles/$uid")
             Result.failure(e)
         }
     }
@@ -1442,6 +1582,13 @@ class SchoolRepository(
         classSections: List<com.example.util.ClassSectionKey>
     ): Flow<List<Student>> =
         studentRepository.observeStudentsForClassSections(userId, schoolOwnerId, classSections)
+
+    fun observeStudentsByIds(
+        userId: String,
+        schoolOwnerId: String,
+        studentIds: List<String>
+    ): Flow<List<Student>> =
+        studentRepository.observeStudentsByIds(userId, schoolOwnerId, studentIds)
 
     fun observeAttendanceForSchool(userId: String, schoolOwnerId: String): Flow<List<AttendanceRecord>> =
         attendanceRepository.observeAttendanceForSchool(userId, schoolOwnerId)
@@ -1659,7 +1806,8 @@ class SchoolRepository(
         className: String,
         section: String,
         entries: Map<String, String>,
-        markedByRole: StaffRole
+        markedByRole: StaffRole,
+        canApproveAttendance: Boolean = false
     ): Result<Unit> = attendanceRepository.saveAttendance(
         ownerId = ownerId,
         authorizedUids = authorizedUids,
@@ -1667,7 +1815,8 @@ class SchoolRepository(
         className = className,
         section = section,
         entries = entries,
-        markedByRole = markedByRole
+        markedByRole = markedByRole,
+        canApproveAttendance = canApproveAttendance
     )
 
     suspend fun saveSingleStudentAttendance(
@@ -1676,14 +1825,16 @@ class SchoolRepository(
         student: Student,
         dateIso: String,
         status: AttendanceStatus,
-        markedByRole: StaffRole
+        markedByRole: StaffRole,
+        canApproveAttendance: Boolean = false
     ): Result<Unit> = attendanceRepository.saveSingleStudentAttendance(
         ownerId = ownerId,
         authorizedUids = authorizedUids,
         student = student,
         dateIso = dateIso,
         status = status,
-        markedByRole = markedByRole
+        markedByRole = markedByRole,
+        canApproveAttendance = canApproveAttendance
     )
 
     suspend fun deleteAttendanceRecord(recordId: String): Result<Unit> =
@@ -1696,48 +1847,57 @@ class SchoolRepository(
         return try {
             requireUserId()
             require(settings.ownerId.isNotBlank()) { "स्कूल आईडी उपलब्ध नहीं है।" }
-            db.collection("school_settings").document(settings.ownerId).update(
-                mapOf(
-                    "schoolName" to settings.schoolName.trim().ifBlank { SCHOOL_FULL_NAME_HI }.take(160),
-                    "academicSession" to settings.academicSession.trim().ifBlank { "2026-27" }.take(30),
-                    "teacherCanAddStudent" to settings.teacherCanAddStudent,
-                    "teacherCanDeleteStudent" to settings.teacherCanDeleteStudent,
-                    "teacherCanEditBasicInfo" to settings.teacherCanEditBasicInfo,
-                    "teacherCanEditContactAddress" to settings.teacherCanEditContactAddress,
-                    "teacherCanEditGovernmentIds" to settings.teacherCanEditGovernmentIds,
-                    "teacherCanEditAcademicTransport" to settings.teacherCanEditAcademicTransport,
-                    "teacherCanUploadPhotoDocs" to settings.teacherCanUploadDocuments,
-                    "teacherCanMarkAttendance" to settings.teacherCanMarkAttendance,
-                    "teacherCanExportReports" to settings.teacherCanExportReports,
-                    "teacherCanSendWhatsApp" to settings.teacherCanSendWhatsApp,
-                    "teacherCanTrackLocation" to settings.teacherCanTrackLocation,
-                    "staffCanViewStudents" to settings.staffCanViewStudents,
-                    "staffCanEditContact" to settings.staffCanEditContact,
-                    "staffCanSendWhatsApp" to settings.staffCanSendWhatsApp,
-                    "staffCanTrackLocation" to settings.staffCanTrackLocation,
-                    "studentParentCanViewAttendance" to settings.studentParentCanViewAttendance,
-                    "studentParentCanShareLocation" to settings.studentParentCanShareLocation,
-                    "studentParentCanEditContact" to settings.studentParentCanEditContact,
-                    "teacherCanViewDocuments" to settings.teacherCanViewDocuments,
-                    "teacherCanUploadDocuments" to settings.teacherCanUploadDocuments,
-                    "teacherCanDeleteDocuments" to settings.teacherCanDeleteDocuments,
-                    "studentCanViewDocuments" to settings.studentCanViewDocuments,
-                    "studentCanUploadDocuments" to settings.studentCanUploadDocuments,
-                    "studentCanDeleteDocuments" to settings.studentCanDeleteDocuments,
-                    "staffCanViewDocuments" to settings.staffCanViewDocuments,
-                    "staffCanUploadDocuments" to settings.staffCanUploadDocuments,
-                    "staffCanDeleteDocuments" to settings.staffCanDeleteDocuments,
-                    "restrictedDocTypesForStudents" to settings.restrictedDocTypesForStudents.distinct().take(10),
-                    "restrictedDocTypesForTeachers" to settings.restrictedDocTypesForTeachers.distinct().take(10),
-                    "customClasses" to settings.effectiveClasses.distinct().take(30),
-                    "customSections" to settings.effectiveSections.distinct().take(20),
-                    "classSectionsMap" to settings.classSectionsMap.entries
-                        .take(30)
-                        .associate { (k, v) -> k.trim().take(20) to v.map { it.trim().uppercase().take(10) }.filter { it.isNotBlank() }.distinct().sorted().take(20) },
-                    "classWhatsAppGroups" to settings.classWhatsAppGroups,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
+            val syncedSettings = if (settings.documentRbacMatrix.isNotEmpty()) {
+                com.example.util.DocumentRbacEngine.applyMatrixToSettings(settings, settings.documentRbacMatrix)
+            } else {
+                settings
+            }
+            val payload = hashMapOf<String, Any>(
+                "schoolName" to syncedSettings.schoolName.trim().ifBlank { SCHOOL_FULL_NAME_HI }.take(160),
+                "academicSession" to syncedSettings.academicSession.trim().ifBlank { "2026-27" }.take(30),
+                "teacherCanAddStudent" to syncedSettings.teacherCanAddStudent,
+                "teacherCanDeleteStudent" to syncedSettings.teacherCanDeleteStudent,
+                "teacherCanEditBasicInfo" to syncedSettings.teacherCanEditBasicInfo,
+                "teacherCanEditContactAddress" to syncedSettings.teacherCanEditContactAddress,
+                "teacherCanEditGovernmentIds" to syncedSettings.teacherCanEditGovernmentIds,
+                "teacherCanEditAcademicTransport" to syncedSettings.teacherCanEditAcademicTransport,
+                "teacherCanUploadPhotoDocs" to syncedSettings.teacherCanUploadDocuments,
+                "teacherCanMarkAttendance" to syncedSettings.teacherCanMarkAttendance,
+                "teacherCanExportReports" to syncedSettings.teacherCanExportReports,
+                "teacherCanSendWhatsApp" to syncedSettings.teacherCanSendWhatsApp,
+                "teacherCanTrackLocation" to syncedSettings.teacherCanTrackLocation,
+                "staffCanViewStudents" to syncedSettings.staffCanViewStudents,
+                "staffCanEditContact" to syncedSettings.staffCanEditContact,
+                "staffCanSendWhatsApp" to syncedSettings.staffCanSendWhatsApp,
+                "staffCanTrackLocation" to syncedSettings.staffCanTrackLocation,
+                "studentParentCanViewAttendance" to syncedSettings.studentParentCanViewAttendance,
+                "studentParentCanShareLocation" to syncedSettings.studentParentCanShareLocation,
+                "studentParentCanEditContact" to syncedSettings.studentParentCanEditContact,
+                "teacherCanViewDocuments" to syncedSettings.teacherCanViewDocuments,
+                "teacherCanUploadDocuments" to syncedSettings.teacherCanUploadDocuments,
+                "teacherCanDeleteDocuments" to syncedSettings.teacherCanDeleteDocuments,
+                "studentCanViewDocuments" to syncedSettings.studentCanViewDocuments,
+                "studentCanUploadDocuments" to syncedSettings.studentCanUploadDocuments,
+                "studentCanDeleteDocuments" to syncedSettings.studentCanDeleteDocuments,
+                "staffCanViewDocuments" to syncedSettings.staffCanViewDocuments,
+                "staffCanUploadDocuments" to syncedSettings.staffCanUploadDocuments,
+                "staffCanDeleteDocuments" to syncedSettings.staffCanDeleteDocuments,
+                "restrictedDocTypesForStudents" to syncedSettings.restrictedDocTypesForStudents.distinct().take(10),
+                "restrictedDocTypesForTeachers" to syncedSettings.restrictedDocTypesForTeachers.distinct().take(10),
+                "customClasses" to syncedSettings.effectiveClasses.distinct().take(30),
+                "customSections" to syncedSettings.effectiveSections.distinct().take(20),
+                "classSectionsMap" to syncedSettings.classSectionsMap.entries
+                    .take(30)
+                    .associate { (k, v) -> k.trim().take(20) to v.map { it.trim().uppercase().take(10) }.filter { it.isNotBlank() }.distinct().sorted().take(20) },
+                "classWhatsAppGroups" to syncedSettings.classWhatsAppGroups,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (syncedSettings.documentRbacMatrix.isNotEmpty()) {
+                payload["documentRbacMatrix"] = syncedSettings.documentRbacMatrix
+            }
+            val batch = db.batch()
+            batch.update(db.collection("school_settings").document(syncedSettings.ownerId), payload)
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1844,21 +2004,21 @@ class SchoolRepository(
         ownerId: String,
         memberUidRaw: String,
         newRole: StaffRole,
-        existingRoleMap: Map<String, String>
+        existingRoleMap: Map<String, String>,
+        actorRole: StaffRole = StaffRole.ADMIN,
+        actorEmail: String = auth.currentUser?.email.orEmpty(),
+        actorName: String = auth.currentUser?.displayName.orEmpty()
     ): Result<Unit> {
         val memberUid = memberUidRaw.trim()
         val docPath = "school_settings/$ownerId"
         return try {
-            requireUserId()
+            val actorUid = requireUserId()
             require(memberUid.matches(Regex("^[a-zA-Z0-9_\\-]{6,128}$"))) {
                 "अमान्य यूज़र UID प्रारूप।"
             }
-            require(memberUid != ownerId) {
-                "प्राथमिक प्राचार्य (Workspace Owner) की भूमिका बदली नहीं जा सकती।"
-            }
 
             // Read existing profile & /users/{uid} doc FIRST so we preserve class/bus assignments
-            // and never auto-grant attendance to a pure Subject Teacher.
+            // and enforce strict Owner / Principal role security before mutating anything.
             val profileRef = db.collection("staff_profiles").document(memberUid)
             val profileSnap = runCatching { profileRef.get().await() }.getOrNull()
             val profileEmail = profileSnap?.getString("email").orEmpty().trim().lowercase()
@@ -1872,6 +2032,35 @@ class SchoolRepository(
             val settingsSnap = runCatching { settingsRef.get().await() }.getOrNull()
             @Suppress("UNCHECKED_CAST")
             val liveRoleByUid = (settingsSnap?.get("roleByUid") as? Map<String, String>).orEmpty()
+            val existingRoleRaw = liveRoleByUid[memberUid]
+                ?: existingUserDoc?.getString("role")
+                ?: profileSnap?.getString("role")
+            val existingRole = existingRoleRaw?.let { StaffRole.safeValueOf(it) }
+
+            val guard = com.example.util.DynamicRbacEngine.validateRoleMutation(
+                actorRole = actorRole,
+                actorEmail = actorEmail,
+                actorUid = actorUid,
+                ownerId = ownerId,
+                targetUid = memberUid,
+                targetEmail = profileEmail,
+                targetExistingRole = existingRole,
+                proposedRole = newRole
+            )
+            if (!guard.allowed) {
+                recordSecurityAuditLog(
+                    ownerId = ownerId,
+                    action = com.example.data.model.AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT,
+                    actorRole = actorRole,
+                    actorName = actorName,
+                    targetUid = memberUid,
+                    targetName = profileName.ifBlank { memberUid },
+                    targetEmail = profileEmail,
+                    details = "Blocked role change ${existingRole?.name ?: "NONE"} -> ${newRole.name}: ${guard.denialReason.orEmpty()}"
+                )
+                return Result.failure(SecurityException(guard.denialReason ?: "Unauthorized role change blocked."))
+            }
+
             val updatedRoles = (if (liveRoleByUid.isNotEmpty()) liveRoleByUid else existingRoleMap)
                 .toMutableMap().apply {
                     put(memberUid, newRole.name)
@@ -1889,6 +2078,16 @@ class SchoolRepository(
                 settingsPatch["authorizedEmails"] = FieldValue.arrayUnion(profileEmail)
             }
             settingsRef.update(settingsPatch).await()
+            recordSecurityAuditLog(
+                ownerId = ownerId,
+                action = com.example.data.model.AuditLogAction.ROLE_CHANGED,
+                actorRole = actorRole,
+                actorName = actorName,
+                targetUid = memberUid,
+                targetName = profileName.ifBlank { memberUid },
+                targetEmail = profileEmail,
+                details = "Role changed from ${existingRole?.name ?: "UNSET"} to ${newRole.name}"
+            )
 
             runCatching {
                 val existingIsCt = existingUserDoc?.getBoolean("isClassTeacher") == true
@@ -2018,12 +2217,39 @@ class SchoolRepository(
         ownerId: String,
         teacherUidRaw: String,
         assignedRole: StaffRole = StaffRole.TEACHER,
-        existingRoleMap: Map<String, String> = emptyMap()
+        existingRoleMap: Map<String, String> = emptyMap(),
+        actorRole: StaffRole = StaffRole.ADMIN,
+        actorEmail: String = auth.currentUser?.email.orEmpty(),
+        actorName: String = auth.currentUser?.displayName.orEmpty()
     ): Result<Unit> {
         val rawInput = teacherUidRaw.trim()
         val docPath = "school_settings/$ownerId"
         return try {
-            requireUserId()
+            val actorUid = requireUserId()
+            // Enforce strict Owner-only Principal / Super Admin assignment guard
+            val guard = com.example.util.DynamicRbacEngine.validateRoleMutation(
+                actorRole = actorRole,
+                actorEmail = actorEmail,
+                actorUid = actorUid,
+                ownerId = ownerId,
+                targetUid = rawInput,
+                targetEmail = null,
+                targetExistingRole = null,
+                proposedRole = assignedRole
+            )
+            if (!guard.allowed) {
+                recordSecurityAuditLog(
+                    ownerId = ownerId,
+                    action = com.example.data.model.AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT,
+                    actorRole = actorRole,
+                    actorName = actorName,
+                    targetUid = rawInput.take(128),
+                    targetName = rawInput.take(120),
+                    targetEmail = "",
+                    details = "Blocked unauthorized role grant (${assignedRole.name}): ${guard.denialReason.orEmpty()}"
+                )
+                return Result.failure(SecurityException(guard.denialReason ?: "Unauthorized role assignment blocked."))
+            }
             // Allow Principal to enter either a human-readable Unique Staff ID (e.g., TCH-4821) or Firebase UID
             var teacherUid = rawInput
             if (rawInput.matches(Regex("^[a-zA-Z]{2,5}-[0-9]{3,8}$"))) {
@@ -2181,8 +2407,9 @@ class SchoolRepository(
     ): Result<Unit> {
         val docPath = "school_settings/$ownerId"
         return try {
-            requireUserId()
-            require(teacherUid != ownerId) { "प्रिंसिपल का स्वयं का एक्सेस हटाया नहीं जा सकता।" }
+            val actorUid = requireUserId()
+            val actorEmail = auth.currentUser?.email.orEmpty().trim().lowercase()
+            require(teacherUid != ownerId) { "Owner / Super Admin का एक्सेस हटाया नहीं जा सकता।" }
             val profileSnap = runCatching {
                 db.collection("staff_profiles").document(teacherUid).get().await()
             }.getOrNull()
@@ -2198,6 +2425,40 @@ class SchoolRepository(
                 db.collection("school_settings").document(ownerId).get().await()
             }.getOrNull()
             val currentSettings = settingsSnap?.toObject(SchoolSettings::class.java)
+
+            val existingTargetRoleRaw = currentSettings?.roleByUid?.get(teacherUid)
+                ?: profileSnap?.getString("role")
+            val existingTargetRole = existingTargetRoleRaw?.let { StaffRole.safeValueOf(it) }
+            val isActorOwner = com.example.util.DynamicRbacEngine.isVerifiedOwnerEmail(actorEmail) ||
+                actorUid == ownerId
+            if (com.example.util.DynamicRbacEngine.isVerifiedOwnerEmail(targetEmail) ||
+                existingTargetRole == StaffRole.SUPER_ADMIN
+            ) {
+                recordSecurityAuditLog(
+                    ownerId = ownerId,
+                    action = com.example.data.model.AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT,
+                    actorRole = currentSettings?.roleForUser(actorUid, actorEmail) ?: StaffRole.ADMIN,
+                    actorName = currentUserName(),
+                    targetUid = teacherUid,
+                    targetName = profileSnap?.getString("fullName").orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                    targetEmail = targetEmail,
+                    details = "Blocked attempt to revoke Owner / Super Admin account."
+                )
+                return Result.failure(SecurityException("Owner / Super Admin (${com.example.util.OWNER_DISPLAY_NAME}) का अकाउंट हटाया या बदला नहीं जा सकता।"))
+            }
+            if (existingTargetRole == StaffRole.PRINCIPAL && !isActorOwner) {
+                recordSecurityAuditLog(
+                    ownerId = ownerId,
+                    action = com.example.data.model.AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT,
+                    actorRole = currentSettings?.roleForUser(actorUid, actorEmail) ?: StaffRole.ADMIN,
+                    actorName = currentUserName(),
+                    targetUid = teacherUid,
+                    targetName = profileSnap?.getString("fullName").orEmpty().ifBlank { teacherUid },
+                    targetEmail = targetEmail,
+                    details = "Blocked non-SuperAdmin attempt to revoke Principal account."
+                )
+                return Result.failure(SecurityException("केवल Owner / Super Admin ही Principal अकाउंट हटा या संशोधित कर सकते हैं।"))
+            }
 
             val updates = mutableMapOf<String, Any>(
                 "authorizedUids" to FieldValue.arrayRemove(teacherUid),
@@ -2346,6 +2607,642 @@ class SchoolRepository(
         }
     }
 
+    /**
+     * Owner / Super Admin ONLY: updates the centralized database-backed dynamic role permission
+     * matrix (`rolePermissionsMatrix`) and per-user overrides (`userPermissionOverrides`).
+     * Changes propagate immediately to all active user sessions via Firestore real-time listeners.
+     */
+    suspend fun saveDynamicPermissionMatrix(
+        ownerId: String,
+        actorRole: StaffRole,
+        actorEmail: String,
+        actorName: String,
+        roleMatrix: Map<String, Map<String, Boolean>>,
+        userOverrides: Map<String, Map<String, Boolean>>,
+        changeSummary: String,
+        notifyUsers: Boolean = true,
+        broadcastToAllUsers: Boolean = false,
+        affectedUserUids: List<String> = emptyList()
+    ): Result<Unit> {
+        val docPath = "school_settings/$ownerId"
+        return try {
+            val actorUid = requireUserId()
+            val isOwner = com.example.util.DynamicRbacEngine.isVerifiedOwnerEmail(actorEmail) ||
+                actorRole == StaffRole.SUPER_ADMIN ||
+                actorUid == ownerId
+            if (!isOwner) {
+                recordSecurityAuditLog(
+                    ownerId = ownerId,
+                    action = com.example.data.model.AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT,
+                    actorRole = actorRole,
+                    actorName = actorName,
+                    targetUid = ownerId,
+                    targetName = "Dynamic Permission Matrix",
+                    targetEmail = actorEmail,
+                    details = "Blocked non-SuperAdmin permission matrix update: ${changeSummary.take(200)}"
+                )
+                return Result.failure(
+                    SecurityException("केवल Owner / Super Admin (${com.example.util.OWNER_DISPLAY_NAME}) ही डायनामिक भूमिका और अनुमति मैट्रिक्स बदल सकते हैं।")
+                )
+            }
+
+            // Normalize every role key case-insensitively and auto-hydrate missing defaults
+            // (including Wing In-charge) without overwriting any custom toggles from the Super Admin.
+            val sanitizedRoleMatrix = com.example.util.DynamicRbacEngine.hydrateMissingRoleDefaults(roleMatrix)
+            val sanitizedUserOverrides = userOverrides
+                .filterKeys { it.isNotBlank() && it != ownerId }
+                .mapValues { (_, perms) ->
+                    perms.entries.mapNotNull { (k, v) ->
+                        com.example.util.DynamicPermissionKey.fromKey(k)?.let { it.key to v }
+                    }.toMap()
+                }
+                .filterValues { it.isNotEmpty() }
+
+            // Single atomic WriteBatch commit for sub-second save confirmation (offline-safe)
+            val batch = db.batch()
+            batch.update(
+                db.collection("school_settings").document(ownerId),
+                mapOf(
+                    "rolePermissionsMatrix" to sanitizedRoleMatrix,
+                    "userPermissionOverrides" to sanitizedUserOverrides,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+
+            // Run Audit Log + optional Notification dispatch asynchronously so slow writes
+            // NEVER block or stall the Super Admin save confirmation!
+            kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob()
+            ).launch {
+                runCatching {
+                    recordSecurityAuditLog(
+                        ownerId = ownerId,
+                        action = com.example.data.model.AuditLogAction.PERMISSIONS_UPDATED,
+                        actorRole = StaffRole.SUPER_ADMIN,
+                        actorName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                        targetUid = ownerId,
+                        targetName = "Dynamic RBAC Matrix",
+                        targetEmail = actorEmail,
+                        details = buildString {
+                            append(changeSummary.trim().ifBlank {
+                                "Updated rolePermissionsMatrix (${sanitizedRoleMatrix.size} roles) and userPermissionOverrides (${sanitizedUserOverrides.size} users)."
+                            })
+                            append(" [NotifyUsers=$notifyUsers, Broadcast=$broadcastToAllUsers]")
+                        }.take(500)
+                    )
+                }
+                if (notifyUsers) {
+                    runCatching {
+                        dispatchSuperAdminActionNotification(
+                            ownerId = ownerId,
+                            actorName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                            type = com.example.data.model.AppNotificationType.TEACHER_PERMISSIONS_UPDATED,
+                            title = "अनुमतियाँ अपडेट की गईं (Permissions Updated)",
+                            message = changeSummary.trim().ifBlank {
+                                "Super Admin द्वारा भूमिका व यूज़र अनुमतियाँ अपडेट कर दी गई हैं।"
+                            },
+                            notifyUsers = true,
+                            broadcastToAllUsers = broadcastToAllUsers || affectedUserUids.isEmpty(),
+                            targetUids = affectedUserUids
+                        )
+                    }
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Owner / Super Admin ONLY: updates school-wide default theme (`defaultSchoolTheme`)
+     * and the master Super Admin Task Notification toggle (`superAdminNotificationsEnabled`).
+     */
+    suspend fun updateSuperAdminGovernanceSettings(
+        ownerId: String,
+        actorRole: StaffRole,
+        actorEmail: String,
+        actorName: String,
+        defaultSchoolTheme: String? = null,
+        superAdminNotificationsEnabled: Boolean? = null,
+        notifyAllUsers: Boolean = false
+    ): Result<Unit> {
+        val docPath = "school_settings/$ownerId"
+        return try {
+            val actorUid = requireUserId()
+            val isOwner = com.example.util.DynamicRbacEngine.isVerifiedOwnerEmail(actorEmail) ||
+                actorRole == StaffRole.SUPER_ADMIN ||
+                actorUid == ownerId
+            if (!isOwner) {
+                return Result.failure(SecurityException("केवल Owner / Super Admin ही यह सेटिंग बदल सकते हैं।"))
+            }
+            val updates = hashMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
+            val detailParts = mutableListOf<String>()
+            if (!defaultSchoolTheme.isNullOrBlank()) {
+                val parsed = com.example.util.AppThemeOption.fromName(defaultSchoolTheme)
+                updates["defaultSchoolTheme"] = parsed.name
+                detailParts.add("defaultSchoolTheme=${parsed.name}")
+            }
+            if (superAdminNotificationsEnabled != null) {
+                updates["superAdminNotificationsEnabled"] = superAdminNotificationsEnabled
+                detailParts.add("superAdminNotificationsEnabled=$superAdminNotificationsEnabled")
+            }
+            if (detailParts.isEmpty()) return Result.success(Unit)
+
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection("school_settings").document(ownerId).update(updates)
+            )
+
+            kotlinx.coroutines.CoroutineScope(
+                kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.SupervisorJob()
+            ).launch {
+                runCatching {
+                    recordSecurityAuditLog(
+                        ownerId = ownerId,
+                        action = com.example.data.model.AuditLogAction.PERMISSIONS_UPDATED,
+                        actorRole = StaffRole.SUPER_ADMIN,
+                        actorName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                        targetUid = ownerId,
+                        targetName = "Super Admin Governance Settings",
+                        targetEmail = actorEmail,
+                        details = "Updated ${detailParts.joinToString(", ")} [NotifyAll=$notifyAllUsers]".take(500)
+                    )
+                }
+                if (notifyAllUsers && !defaultSchoolTheme.isNullOrBlank()) {
+                    val parsed = com.example.util.AppThemeOption.fromName(defaultSchoolTheme)
+                    runCatching {
+                        dispatchSuperAdminActionNotification(
+                            ownerId = ownerId,
+                            actorName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                            type = com.example.data.model.AppNotificationType.GENERAL_NOTICE,
+                            title = "विद्यालय डिफ़ॉल्ट थीम अपडेट (School Default Theme)",
+                            message = "Super Admin ने विद्यालय की डिफ़ॉल्ट थीम '${parsed.titleEn} (${parsed.titleHi})' सेट की है। आप टॉप बार से अपनी पसंद की थीम कभी भी चुन सकते हैं।",
+                            notifyUsers = true,
+                            broadcastToAllUsers = true,
+                            targetUids = emptyList()
+                        )
+                    }
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Centralized Super Admin action notification dispatcher.
+     * - When [notifyUsers] is TRUE: creates persistent Firestore notification document(s) in
+     *   `app_notifications` for affected users (or broadcasts to `APPROVED_STAFF`), updating
+     *   their notification bell immediately.
+     * - When [notifyUsers] is FALSE: executes silently and sends ZERO user notifications.
+     */
+    suspend fun dispatchSuperAdminActionNotification(
+        ownerId: String,
+        actorName: String,
+        type: com.example.data.model.AppNotificationType,
+        title: String,
+        message: String,
+        notifyUsers: Boolean,
+        broadcastToAllUsers: Boolean = false,
+        targetUids: List<String> = emptyList()
+    ): Int {
+        if (!notifyUsers) return 0
+        val cleanOwner = ownerId.trim()
+        val actorUid = auth.currentUser?.uid.orEmpty()
+        if (cleanOwner.isBlank() || actorUid.isBlank()) return 0
+
+        val cleanActor = actorName.trim().ifBlank { com.example.util.OWNER_DISPLAY_NAME }.take(120)
+        val cleanTitle = title.trim().take(160)
+        val cleanMsg = message.trim().take(1200)
+        val nowMillis = System.currentTimeMillis()
+        val distinctTargets = targetUids.map { it.trim() }.filter { it.isNotBlank() && it != actorUid }.distinct()
+
+        val batch = db.batch()
+        var createdCount = 0
+
+        if (broadcastToAllUsers || distinctTargets.isEmpty()) {
+            val docRef = db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS).document()
+            batch.set(
+                docRef,
+                hashMapOf<String, Any>(
+                    "ownerId" to cleanOwner,
+                    "type" to type.name,
+                    "targetAudience" to "APPROVED_STAFF",
+                    "targetUid" to cleanOwner,
+                    "title" to cleanTitle,
+                    "message" to cleanMsg,
+                    "applicantUid" to actorUid,
+                    "applicantName" to cleanActor,
+                    "applicantEmail" to "",
+                    "applicantMobile" to "",
+                    "applicantDesignation" to "Super Admin",
+                    "applicantSubject" to "",
+                    "registrationStatus" to "",
+                    "actorUid" to actorUid,
+                    "actorName" to cleanActor,
+                    "readByUids" to listOf(actorUid),
+                    "dismissedByUids" to emptyList<String>(),
+                    "isRead" to false,
+                    "isInfinite" to true,
+                    "expiresAtMillis" to 0L,
+                    "expiryLabel" to "स्थायी (Infinite)",
+                    "createdAtMillis" to nowMillis,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            createdCount = 1
+        } else {
+            distinctTargets.take(25).forEach { targetUid ->
+                val docRef = db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS).document()
+                batch.set(
+                    docRef,
+                    hashMapOf<String, Any>(
+                        "ownerId" to cleanOwner,
+                        "type" to type.name,
+                        "targetAudience" to "USER",
+                        "targetUid" to targetUid,
+                        "title" to cleanTitle,
+                        "message" to cleanMsg,
+                        "applicantUid" to targetUid,
+                        "applicantName" to cleanActor,
+                        "applicantEmail" to "",
+                        "applicantMobile" to "",
+                        "applicantDesignation" to "Super Admin Update",
+                        "applicantSubject" to "",
+                        "registrationStatus" to "",
+                        "actorUid" to actorUid,
+                        "actorName" to cleanActor,
+                        "readByUids" to emptyList<String>(),
+                        "dismissedByUids" to emptyList<String>(),
+                        "isRead" to false,
+                        "isInfinite" to true,
+                        "expiresAtMillis" to 0L,
+                        "expiryLabel" to "स्थायी (Infinite)",
+                        "createdAtMillis" to nowMillis,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                createdCount++
+            }
+        }
+
+        if (createdCount > 0) {
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+        }
+        return createdCount
+    }
+
+    /**
+     * Owner / Super Admin ONLY: appoints a verified user to the Principal role with effective dates,
+     * preserves appointment history, assigns `StaffRole.PRINCIPAL`, and writes an immutable audit log.
+     */
+    suspend fun appointPrincipalByOwner(
+        ownerId: String,
+        actorRole: StaffRole,
+        actorEmail: String,
+        actorName: String,
+        targetUid: String,
+        targetName: String,
+        targetEmail: String,
+        employeeId: String,
+        designation: String,
+        effectiveFromDate: String,
+        effectiveToDate: String,
+        remarks: String,
+        notifyUsers: Boolean = true
+    ): Result<Unit> {
+        val docPath = "school_settings/$ownerId"
+        return try {
+            val actorUid = requireUserId()
+            val cleanTargetUid = targetUid.trim()
+            val cleanTargetEmail = targetEmail.trim().lowercase()
+            require(cleanTargetUid.isNotBlank()) { "मान्य स्टाफ सदस्य चुनें।" }
+
+            val guard = com.example.util.DynamicRbacEngine.validateRoleMutation(
+                actorRole = actorRole,
+                actorEmail = actorEmail,
+                actorUid = actorUid,
+                ownerId = ownerId,
+                targetUid = cleanTargetUid,
+                targetEmail = cleanTargetEmail,
+                targetExistingRole = null,
+                proposedRole = StaffRole.PRINCIPAL
+            )
+            if (!guard.allowed) {
+                recordSecurityAuditLog(
+                    ownerId = ownerId,
+                    action = com.example.data.model.AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT,
+                    actorRole = actorRole,
+                    actorName = actorName,
+                    targetUid = cleanTargetUid,
+                    targetName = targetName.ifBlank { cleanTargetUid },
+                    targetEmail = cleanTargetEmail,
+                    details = "Blocked Principal appointment: ${guard.denialReason.orEmpty()}"
+                )
+                return Result.failure(SecurityException(guard.denialReason ?: "केवल Owner / Super Admin ही प्राचार्य नियुक्त कर सकते हैं।"))
+            }
+
+            val settingsRef = db.collection("school_settings").document(ownerId)
+            val snap = settingsRef.get().await()
+            val currentSettings = snap.toObject(SchoolSettings::class.java)
+                ?: SchoolSettings(ownerId = ownerId, authorizedUids = listOf(ownerId))
+
+            val updatedRoleByUid = currentSettings.roleByUid.toMutableMap().apply {
+                put(cleanTargetUid, StaffRole.PRINCIPAL.name)
+            }
+            val updatedRoleByEmail = currentSettings.roleByEmail.toMutableMap().apply {
+                if (cleanTargetEmail.isNotBlank() && cleanTargetEmail.contains("@")) {
+                    put(cleanTargetEmail, StaffRole.PRINCIPAL.name)
+                }
+            }
+
+            val nowMillis = System.currentTimeMillis()
+            val newAppointment = com.example.util.PrincipalAppointmentRecord(
+                id = "princ_${nowMillis}_${cleanTargetUid.take(8)}",
+                userUid = cleanTargetUid,
+                userName = targetName.trim().take(120),
+                userEmail = cleanTargetEmail.take(120),
+                employeeId = employeeId.trim().take(40),
+                designation = designation.trim().ifBlank { "Principal" }.take(80),
+                effectiveFromDate = effectiveFromDate.trim().take(20),
+                effectiveToDate = effectiveToDate.trim().take(20),
+                status = com.example.util.PrincipalAppointmentStatus.ACTIVE.name,
+                appointedByUid = actorUid,
+                appointedByName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME }.take(100),
+                appointedAtMillis = nowMillis,
+                revokedAtMillis = 0L,
+                remarks = remarks.trim().take(240)
+            )
+            val updatedAppointments = (currentSettings.parsedPrincipalAppointments + newAppointment)
+                .takeLast(40)
+                .map { it.toMap() }
+
+            val patch = hashMapOf<String, Any>(
+                "authorizedUids" to FieldValue.arrayUnion(cleanTargetUid),
+                "roleByUid" to updatedRoleByUid,
+                "roleByEmail" to updatedRoleByEmail,
+                "principalAppointments" to updatedAppointments,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (cleanTargetEmail.isNotBlank() && cleanTargetEmail.contains("@")) {
+                patch["authorizedEmails"] = FieldValue.arrayUnion(cleanTargetEmail)
+            }
+            settingsRef.update(patch).await()
+
+            runCatching {
+                val userDocRef = db.collection("users").document(cleanTargetUid)
+                if (userDocRef.get().await().exists()) {
+                    userDocRef.update(
+                        mapOf(
+                            "role" to StaffRole.PRINCIPAL.name,
+                            "accountStatus" to AccountStatus.APPROVED.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+            runCatching {
+                val profileDocRef = db.collection("staff_profiles").document(cleanTargetUid)
+                if (profileDocRef.get().await().exists()) {
+                    profileDocRef.update(
+                        mapOf(
+                            "role" to StaffRole.PRINCIPAL.name,
+                            "accountStatus" to AccountStatus.APPROVED.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            recordSecurityAuditLog(
+                ownerId = ownerId,
+                action = com.example.data.model.AuditLogAction.PRINCIPAL_APPOINTED,
+                actorRole = StaffRole.SUPER_ADMIN,
+                actorName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                targetUid = cleanTargetUid,
+                targetName = targetName.trim().ifBlank { cleanTargetUid },
+                targetEmail = cleanTargetEmail,
+                details = "Appointed Principal (EmpID=${employeeId.ifBlank { "-" }}, From=${effectiveFromDate.ifBlank { "Immediate" }}, To=${effectiveToDate.ifBlank { "Ongoing" }}, NotifyUsers=$notifyUsers). Remarks: ${remarks.ifBlank { "-" }}"
+            )
+            if (notifyUsers) {
+                runCatching {
+                    dispatchSuperAdminActionNotification(
+                        ownerId = ownerId,
+                        actorName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                        type = com.example.data.model.AppNotificationType.ROLE_CHANGED,
+                        title = "प्राचार्य नियुक्ति (Principal Appointed)",
+                        message = "बधाई हो $targetName! Super Admin ने आपको विद्यालय का प्राचार्य (Principal) नियुक्त किया है।",
+                        notifyUsers = true,
+                        broadcastToAllUsers = false,
+                        targetUids = listOf(cleanTargetUid)
+                    )
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Owner / Super Admin ONLY: activates, deactivates, or revokes an existing Principal appointment
+     * while preserving full appointment history and logging an immutable audit record.
+     */
+    suspend fun updatePrincipalAppointmentStatus(
+        ownerId: String,
+        actorRole: StaffRole,
+        actorEmail: String,
+        actorName: String,
+        appointmentId: String,
+        targetUid: String,
+        newStatus: com.example.util.PrincipalAppointmentStatus,
+        fallbackRoleOnRevoke: StaffRole = StaffRole.TEACHER,
+        remarks: String,
+        notifyUsers: Boolean = true
+    ): Result<Unit> {
+        val docPath = "school_settings/$ownerId"
+        return try {
+            val actorUid = requireUserId()
+            val isOwner = com.example.util.DynamicRbacEngine.isVerifiedOwnerEmail(actorEmail) ||
+                actorRole == StaffRole.SUPER_ADMIN ||
+                actorUid == ownerId
+            if (!isOwner) {
+                recordSecurityAuditLog(
+                    ownerId = ownerId,
+                    action = com.example.data.model.AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT,
+                    actorRole = actorRole,
+                    actorName = actorName,
+                    targetUid = targetUid,
+                    targetName = targetUid,
+                    targetEmail = actorEmail,
+                    details = "Blocked non-SuperAdmin attempt to change Principal status to ${newStatus.name}."
+                )
+                return Result.failure(
+                    SecurityException("केवल Owner / Super Admin ही प्राचार्य नियुक्ति सक्रिय/निष्क्रिय या निरस्त कर सकते हैं।")
+                )
+            }
+
+            val settingsRef = db.collection("school_settings").document(ownerId)
+            val snap = settingsRef.get().await()
+            val currentSettings = snap.toObject(SchoolSettings::class.java)
+                ?: return Result.failure(IllegalStateException("स्कूल सेटिंग्स उपलब्ध नहीं हैं।"))
+
+            val nowMillis = System.currentTimeMillis()
+            val targetEntry = currentSettings.parsedPrincipalAppointments.firstOrNull { it.id == appointmentId }
+            val resolvedTargetUid = targetEntry?.userUid?.ifBlank { targetUid } ?: targetUid
+            val resolvedTargetEmail = targetEntry?.userEmail.orEmpty().trim().lowercase()
+            val resolvedTargetName = targetEntry?.userName.orEmpty().ifBlank { resolvedTargetUid }
+
+            val updatedAppointments = currentSettings.parsedPrincipalAppointments.map { rec ->
+                if (rec.id == appointmentId) {
+                    rec.copy(
+                        status = newStatus.name,
+                        revokedAtMillis = if (newStatus == com.example.util.PrincipalAppointmentStatus.ACTIVE) 0L else nowMillis,
+                        remarks = remarks.trim().ifBlank { rec.remarks }.take(240)
+                    )
+                } else {
+                    rec
+                }
+            }.map { it.toMap() }
+
+            val newRole = if (newStatus == com.example.util.PrincipalAppointmentStatus.ACTIVE) {
+                StaffRole.PRINCIPAL
+            } else {
+                fallbackRoleOnRevoke
+            }
+            val updatedRoleByUid = currentSettings.roleByUid.toMutableMap().apply {
+                if (resolvedTargetUid.isNotBlank() && resolvedTargetUid != ownerId) {
+                    put(resolvedTargetUid, newRole.name)
+                }
+            }
+            val updatedRoleByEmail = currentSettings.roleByEmail.toMutableMap().apply {
+                if (resolvedTargetEmail.isNotBlank() &&
+                    !com.example.util.DynamicRbacEngine.isVerifiedOwnerEmail(resolvedTargetEmail)
+                ) {
+                    put(resolvedTargetEmail, newRole.name)
+                }
+            }
+
+            settingsRef.update(
+                mapOf(
+                    "principalAppointments" to updatedAppointments,
+                    "roleByUid" to updatedRoleByUid,
+                    "roleByEmail" to updatedRoleByEmail,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            if (resolvedTargetUid.isNotBlank() && resolvedTargetUid != ownerId) {
+                runCatching {
+                    val userDocRef = db.collection("users").document(resolvedTargetUid)
+                    if (userDocRef.get().await().exists()) {
+                        userDocRef.update(
+                            mapOf(
+                                "role" to newRole.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+                runCatching {
+                    val profileDocRef = db.collection("staff_profiles").document(resolvedTargetUid)
+                    if (profileDocRef.get().await().exists()) {
+                        profileDocRef.update(
+                            mapOf(
+                                "role" to newRole.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+
+            recordSecurityAuditLog(
+                ownerId = ownerId,
+                action = if (newStatus == com.example.util.PrincipalAppointmentStatus.ACTIVE) {
+                    com.example.data.model.AuditLogAction.PRINCIPAL_APPOINTED
+                } else {
+                    com.example.data.model.AuditLogAction.PRINCIPAL_REVOKED
+                },
+                actorRole = StaffRole.SUPER_ADMIN,
+                actorName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                targetUid = resolvedTargetUid,
+                targetName = resolvedTargetName,
+                targetEmail = resolvedTargetEmail,
+                details = "Principal appointment $appointmentId set to ${newStatus.name} (effective role=${newRole.name}, NotifyUsers=$notifyUsers). Remarks: ${remarks.ifBlank { "-" }}"
+            )
+            if (notifyUsers && resolvedTargetUid.isNotBlank()) {
+                runCatching {
+                    dispatchSuperAdminActionNotification(
+                        ownerId = ownerId,
+                        actorName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                        type = com.example.data.model.AppNotificationType.ROLE_CHANGED,
+                        title = "प्राचार्य नियुक्ति स्थिति अपडेट (${newStatus.labelHi})",
+                        message = "$resolvedTargetName की प्राचार्य नियुक्ति स्थिति '${newStatus.labelEn}' (प्रभावी भूमिका: ${newRole.hindiLabel}) कर दी गई है।",
+                        notifyUsers = true,
+                        broadcastToAllUsers = false,
+                        targetUids = listOf(resolvedTargetUid)
+                    )
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Writes an immutable security/governance audit record to `audit_logs`.
+     */
+    suspend fun recordSecurityAuditLog(
+        ownerId: String,
+        action: com.example.data.model.AuditLogAction,
+        actorRole: StaffRole,
+        actorName: String,
+        targetUid: String,
+        targetName: String,
+        targetEmail: String,
+        details: String
+    ) {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return
+        runCatching {
+            val actorUid = auth.currentUser?.uid.orEmpty()
+            if (actorUid.isBlank()) return@runCatching
+            db.collection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS).document().set(
+                mapOf(
+                    "ownerId" to cleanOwner,
+                    "action" to action.name,
+                    "actorUid" to actorUid,
+                    "actorName" to actorName.trim().ifBlank { currentUserName() }.take(120),
+                    "actorRole" to actorRole.name,
+                    "targetUid" to targetUid.trim().take(128),
+                    "targetName" to targetName.trim().take(120),
+                    "targetEmail" to targetEmail.trim().lowercase().take(120),
+                    "details" to details.trim().take(500),
+                    "timestampMillis" to System.currentTimeMillis(),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
+
     // --- BUS ROUTE MASTER, TRANSPORT ATTENDANCE & CLASSES/SECTIONS MASTER ---
 
     suspend fun saveBusRoute(
@@ -2381,69 +3278,77 @@ class SchoolRepository(
             val cleanedWaypoints = route.routeWaypoints
                 .map { it.trim().take(120) }
                 .filter { it.isNotBlank() }
-                .take(30)
+                .take(40)
+            val cleanedStopTimings = route.stopTimings
+                .map { it.trim().take(180) }
+                .filter { it.isNotBlank() }
+                .take(60)
+
+            val commonPayload = mutableMapOf<String, Any>(
+                "authorizedUids" to safeAuthorized,
+                "routeNo" to cleanedRouteNo,
+                "routeName" to cleanedRouteName,
+                "busNumber" to cleanedBusNumber,
+                "stops" to route.stops.trim().take(600),
+                "routeWaypoints" to cleanedWaypoints,
+                "driverName" to route.driverName.trim().take(100),
+                "driverMobile" to route.driverMobile.trim().take(20),
+                "driverUid" to route.driverUid.trim().take(128),
+                "driverStaffId" to route.driverStaffId.trim().uppercase().take(32),
+                "conductorName" to route.conductorName.trim().take(100),
+                "conductorMobile" to route.conductorMobile.trim().take(20),
+                "conductorUid" to route.conductorUid.trim().take(128),
+                "conductorStaffId" to route.conductorStaffId.trim().uppercase().take(32),
+                "inchargeTeacherName" to route.inchargeTeacherName.trim().take(100),
+                "inchargeTeacherMobile" to route.inchargeTeacherMobile.trim().take(20),
+                "inchargeTeacherUid" to route.inchargeTeacherUid.trim().take(128),
+                "inchargeTeacherStaffId" to route.inchargeTeacherStaffId.trim().uppercase().take(32),
+                "inchargeTeacher2Name" to route.inchargeTeacher2Name.trim().take(100),
+                "inchargeTeacher2Mobile" to route.inchargeTeacher2Mobile.trim().take(20),
+                "inchargeTeacher2Uid" to route.inchargeTeacher2Uid.trim().take(128),
+                "inchargeTeacher2StaffId" to route.inchargeTeacher2StaffId.trim().uppercase().take(32),
+                "busId" to route.busId.trim().take(40),
+                "busName" to route.busName.trim().take(80),
+                "busCapacity" to route.busCapacity.coerceIn(0, 200),
+                "busType" to route.busType.trim().take(50),
+                "fitnessExpiry" to route.fitnessExpiry.trim().take(30),
+                "insuranceExpiry" to route.insuranceExpiry.trim().take(30),
+                "permitExpiry" to route.permitExpiry.trim().take(30),
+                "gpsTrackingId" to route.gpsTrackingId.trim().take(60),
+                "routeDescription" to route.routeDescription.trim().take(240),
+                "startingPoint" to route.startingPoint.trim().take(120),
+                "destination" to route.destination.trim().take(120),
+                "estimatedDistance" to route.estimatedDistance.trim().take(40),
+                "estimatedTravelTime" to route.estimatedTravelTime.trim().take(40),
+                "stopTimings" to cleanedStopTimings,
+                "effectiveFromDate" to route.effectiveFromDate.trim().take(30),
+                "effectiveToDate" to route.effectiveToDate.trim().take(30),
+                "remarks" to route.remarks.trim().take(240),
+                "active" to route.active,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
 
             val existing = docRef.get().await()
             if (existing.exists()) {
-                docRef.update(
-                    mapOf(
-                        "authorizedUids" to safeAuthorized,
-                        "routeNo" to cleanedRouteNo,
-                        "routeName" to cleanedRouteName,
-                        "busNumber" to cleanedBusNumber,
-                        "stops" to route.stops.trim().take(300),
-                        "routeWaypoints" to cleanedWaypoints,
-                        "driverName" to route.driverName.trim().take(100),
-                        "driverMobile" to route.driverMobile.trim().take(20),
-                        "driverUid" to route.driverUid.trim().take(128),
-                        "driverStaffId" to route.driverStaffId.trim().uppercase().take(32),
-                        "conductorName" to route.conductorName.trim().take(100),
-                        "conductorMobile" to route.conductorMobile.trim().take(20),
-                        "conductorUid" to route.conductorUid.trim().take(128),
-                        "conductorStaffId" to route.conductorStaffId.trim().uppercase().take(32),
-                        "inchargeTeacherName" to route.inchargeTeacherName.trim().take(100),
-                        "inchargeTeacherMobile" to route.inchargeTeacherMobile.trim().take(20),
-                        "inchargeTeacherUid" to route.inchargeTeacherUid.trim().take(128),
-                        "inchargeTeacherStaffId" to route.inchargeTeacherStaffId.trim().uppercase().take(32),
-                        "inchargeTeacher2Name" to route.inchargeTeacher2Name.trim().take(100),
-                        "inchargeTeacher2Mobile" to route.inchargeTeacher2Mobile.trim().take(20),
-                        "inchargeTeacher2Uid" to route.inchargeTeacher2Uid.trim().take(128),
-                        "inchargeTeacher2StaffId" to route.inchargeTeacher2StaffId.trim().uppercase().take(32),
-                        "active" to route.active,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                val prevBus = existing.getString("busNumber").orEmpty()
+                val prevDriver = existing.getString("driverName").orEmpty()
+                val prevConductor = existing.getString("conductorName").orEmpty()
+                docRef.update(commonPayload).await()
+                if (prevBus != cleanedBusNumber || prevDriver != route.driverName.trim() || prevConductor != route.conductorName.trim()) {
+                    appendTransportAuditLog(
+                        ownerId = ownerId,
+                        action = com.example.data.model.AuditLogAction.TRANSPORT_MAPPING_UPDATED,
+                        actorUid = uid,
+                        actorRole = StaffRole.ADMIN,
+                        targetId = docRef.id,
+                        targetName = "$cleanedRouteNo ($cleanedBusNumber)",
+                        details = "Bus: $prevBus->$cleanedBusNumber | Driver: $prevDriver->${route.driverName.trim()} | Conductor: $prevConductor->${route.conductorName.trim()}"
                     )
-                ).await()
+                }
             } else {
-                docRef.set(
-                    mapOf(
-                        "ownerId" to ownerId,
-                        "authorizedUids" to safeAuthorized,
-                        "routeNo" to cleanedRouteNo,
-                        "routeName" to cleanedRouteName,
-                        "busNumber" to cleanedBusNumber,
-                        "stops" to route.stops.trim().take(300),
-                        "routeWaypoints" to cleanedWaypoints,
-                        "driverName" to route.driverName.trim().take(100),
-                        "driverMobile" to route.driverMobile.trim().take(20),
-                        "driverUid" to route.driverUid.trim().take(128),
-                        "driverStaffId" to route.driverStaffId.trim().uppercase().take(32),
-                        "conductorName" to route.conductorName.trim().take(100),
-                        "conductorMobile" to route.conductorMobile.trim().take(20),
-                        "conductorUid" to route.conductorUid.trim().take(128),
-                        "conductorStaffId" to route.conductorStaffId.trim().uppercase().take(32),
-                        "inchargeTeacherName" to route.inchargeTeacherName.trim().take(100),
-                        "inchargeTeacherMobile" to route.inchargeTeacherMobile.trim().take(20),
-                        "inchargeTeacherUid" to route.inchargeTeacherUid.trim().take(128),
-                        "inchargeTeacherStaffId" to route.inchargeTeacherStaffId.trim().uppercase().take(32),
-                        "inchargeTeacher2Name" to route.inchargeTeacher2Name.trim().take(100),
-                        "inchargeTeacher2Mobile" to route.inchargeTeacher2Mobile.trim().take(20),
-                        "inchargeTeacher2Uid" to route.inchargeTeacher2Uid.trim().take(128),
-                        "inchargeTeacher2StaffId" to route.inchargeTeacher2StaffId.trim().uppercase().take(32),
-                        "active" to route.active,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
+                commonPayload["ownerId"] = ownerId
+                commonPayload["createdAt"] = FieldValue.serverTimestamp()
+                docRef.set(commonPayload).await()
             }
             val savedRouteId = docRef.id
             val cleanRouteNo = route.routeNo.trim().take(40)
@@ -2493,6 +3398,140 @@ class SchoolRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docPath)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Bulk upserts BusRoute documents safely without deleting or duplicating existing routes.
+     * Returns Pair(createdCount, updatedCount).
+     */
+    suspend fun bulkUpsertBusRoutes(
+        routes: List<BusRoute>,
+        ownerId: String,
+        authorizedUids: List<String>
+    ): Result<Pair<Int, Int>> {
+        if (routes.isEmpty()) return Result.success(0 to 0)
+        return try {
+            requireUserId()
+            var created = 0
+            var updated = 0
+            for (route in routes) {
+                val isExisting = route.id.isNotBlank()
+                val res = saveBusRoute(route, ownerId, authorizedUids)
+                if (res.isSuccess) {
+                    if (isExisting) updated++ else created++
+                } else {
+                    res.exceptionOrNull()?.let { throw it }
+                }
+            }
+            Result.success(created to updated)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "bus_routes/bulk_upsert")
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Bulk updates existing students' busRouteNo, transportMode, and optional stop/village
+     * without ever creating duplicate student records.
+     */
+    suspend fun bulkAssignStudentsToBusRoutes(
+        allocations: List<Triple<String, String, String>>, // Triple(studentId, routeNo, transportModeName)
+        optionalVillageByStudentId: Map<String, String> = emptyMap()
+    ): Result<Int> {
+        if (allocations.isEmpty()) return Result.success(0)
+        val docPath = "students"
+        return try {
+            val uid = requireUserId()
+            val deduped = allocations
+                .filter { it.first.isNotBlank() }
+                .associateBy { it.first }
+                .values
+                .toList()
+            deduped.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (studentId, rawRouteNo, rawMode) ->
+                    val cleanedRoute = rawRouteNo.trim().take(40)
+                    val mode = TransportMode.safeValueOf(rawMode)
+                    val ref = db.collection("students").document(studentId)
+                    val updates = mutableMapOf<String, Any>(
+                        "busRouteNo" to if (mode == TransportMode.SCHOOL_BUS) cleanedRoute else "",
+                        "transportMode" to mode.name,
+                        "updatedByUid" to uid,
+                        "updatedByName" to currentUserName(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    val stopName = optionalVillageByStudentId[studentId]?.trim().orEmpty()
+                    if (stopName.isNotBlank()) {
+                        updates["villageName"] = stopName.take(80)
+                    }
+                    batch.update(ref, updates)
+                }
+                batch.commit().await()
+            }
+            Result.success(deduped.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun recordTransportImportAuditLog(
+        ownerId: String,
+        actorRole: StaffRole,
+        fileName: String,
+        datasetLabel: String,
+        createdRoutes: Int,
+        updatedRoutes: Int,
+        staffUpserted: Int,
+        studentsMapped: Int,
+        skippedCount: Int
+    ) {
+        val uid = runCatching { requireUserId() }.getOrNull() ?: return
+        val summary = "File: ${fileName.take(80)} | Dataset: $datasetLabel | +$createdRoutes new, ~$updatedRoutes updated, $staffUpserted staff, $studentsMapped students, $skippedCount skipped"
+        appendTransportAuditLog(
+            ownerId = ownerId,
+            action = com.example.data.model.AuditLogAction.TRANSPORT_DATA_IMPORT,
+            actorUid = uid,
+            actorRole = actorRole,
+            targetId = "transport_import_${System.currentTimeMillis()}",
+            targetName = fileName.ifBlank { datasetLabel }.take(120),
+            details = summary
+        )
+    }
+
+    private suspend fun appendTransportAuditLog(
+        ownerId: String,
+        action: com.example.data.model.AuditLogAction,
+        actorUid: String,
+        actorRole: StaffRole,
+        targetId: String,
+        targetName: String,
+        details: String
+    ) {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank() || actorUid.isBlank()) return
+        val logId = "aud_tr_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(6)}"
+        runCatching {
+            db.collection("audit_logs").document(logId).set(
+                mapOf(
+                    "ownerId" to cleanOwner,
+                    "action" to action.name,
+                    "actorUid" to actorUid.trim(),
+                    "actorName" to currentUserName().take(120),
+                    "actorRole" to actorRole.name,
+                    "targetUid" to targetId.trim().take(128),
+                    "targetName" to targetName.trim().take(120),
+                    "targetEmail" to "",
+                    "details" to details.trim().take(580),
+                    "timestampMillis" to System.currentTimeMillis(),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
         }
     }
 

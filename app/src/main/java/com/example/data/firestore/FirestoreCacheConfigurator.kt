@@ -2,41 +2,96 @@ package com.example.data.firestore
 
 import android.content.Context
 import android.util.Log
-import com.google.firebase.Firebase
-import com.google.firebase.firestore.firestore
+import com.example.R
+import com.example.util.NetworkConnectivityMonitor
+import com.google.android.gms.tasks.Task
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreSettings
 import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.persistentCacheSettings
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
 
 /**
- * Configures Firestore's local disk persistence cache once on app startup (100 MB cap) so
- * returning users load students, attendance, timetable, and settings immediately while offline.
+ * Configures Firestore's local persistent disk cache (UNLIMITED size) once on app startup so ALL
+ * modules (Attendance, Term Examinations, Pratibha Parv, Timetable, Students, Staff, Rubrics,
+ * WhatsApp Groups, Notifications) work seamlessly offline and automatically sync in the background
+ * as soon as internet connectivity is restored.
  */
 object FirestoreCacheConfigurator {
     private const val TAG = "FirestoreCacheConfig"
-    private const val CACHE_SIZE_BYTES = 100L * 1024L * 1024L // 100 MB
     @Volatile
     private var configured = false
+    @Volatile
+    private var appContextRef: Context? = null
+
+    fun getDatabase(context: Context): FirebaseFirestore {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        val databaseId = appContext.getString(R.string.firestore_database_id).trim()
+        return if (databaseId.isNotBlank()) {
+            FirebaseFirestore.getInstance(databaseId)
+        } else {
+            FirebaseFirestore.getInstance()
+        }
+    }
 
     fun ensureConfigured(context: Context) {
+        appContextRef = context.applicationContext
         if (configured) return
         synchronized(this) {
             if (configured) return
             runCatching {
-                val db = Firebase.firestore
+                val db = getDatabase(context)
                 db.firestoreSettings = firestoreSettings {
                     setLocalCacheSettings(
                         persistentCacheSettings {
-                            setSizeBytes(CACHE_SIZE_BYTES)
+                            setSizeBytes(FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED)
                         }
                     )
                 }
                 configured = true
-                Log.d(TAG, "Firestore persistent offline cache configured (${CACHE_SIZE_BYTES / (1024 * 1024)} MB)")
+                Log.d(TAG, "Firestore unlimited persistent offline cache configured.")
             }.onFailure { err ->
-                // Firestore may already have been initialized earlier in the process; mark configured to avoid retries
                 configured = true
                 Log.w(TAG, "Firestore cache already active or skipped: ${err.message}")
             }
+        }
+    }
+
+    /**
+     * Nudges Firestore's background sync engine to immediately reconnect and flush queued offline writes
+     * across every collection when Android network connectivity returns.
+     */
+    fun ensureNetworkEnabled(context: Context) {
+        appContextRef = context.applicationContext
+        runCatching {
+            getDatabase(context).enableNetwork()
+        }.onFailure { err ->
+            Log.w(TAG, "Firestore enableNetwork skipped: ${err.message}")
+        }
+    }
+
+    /**
+     * Awaits a Firestore write/batch task safely for offline-first UX:
+     * - Firestore persists the write to its local disk cache immediately before returning [task].
+     * - When the device is offline, returns immediately so the UI never hangs while offline;
+     *   Firestore automatically syncs the queued write in the background on reconnect.
+     * - When online, awaits server confirmation (surfacing real security/validation errors) with
+     *   a bounded timeout so spotty rural connections still fall back smoothly to background sync.
+     */
+    suspend fun awaitOfflineSafe(task: Task<Void>, onlineTimeoutMs: Long = 4500L) {
+        val ctx = appContextRef
+        if (ctx != null && !NetworkConnectivityMonitor.isOnlineNow(ctx)) {
+            return
+        }
+        try {
+            withTimeout(onlineTimeoutMs) {
+                task.await()
+            }
+        } catch (_: TimeoutCancellationException) {
+            Log.d(TAG, "Firestore write queued locally for background sync after ${onlineTimeoutMs}ms.")
         }
     }
 }

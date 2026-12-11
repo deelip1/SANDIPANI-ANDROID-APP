@@ -92,6 +92,21 @@ data class TeacherPermissionGrant(
     val globalExportReports: Boolean = false,
     val globalManageAssignedClasses: Boolean = false,
     val classSpecificGrants: Map<String, ClassPermissionFlags> = emptyMap(),
+    // --- Upgraded Wing In-Charge Custom Permission Management (Unified in TeacherPermissionGrant) ---
+    val wingAccessEnabled: Boolean = false,
+    val wingAccessStatus: String = WingAccessStatus.REVOKED.name, // ACTIVE | SUSPENDED | REVOKED | EXPIRED
+    val wingAccessLevel: String = WingAccessLevel.VIEWER_ONLY.name, // VIEWER_ONLY | LIMITED_CLASS | SELECTED_MODULE | REPORT_ONLY | CUSTOM
+    val assignedWings: List<String> = emptyList(), // e.g. ["PRIMARY", "MIDDLE"]
+    val wingAllowedClassSections: List<String> = emptyList(), // Explicit e.g. ["1_A", "1_B", "2_A", "3_B"]
+    val wingModulePermissions: Map<String, Map<String, Boolean>> = emptyMap(), // WingModuleKey.name -> action map (all default false)
+    val wingReportScopes: List<String> = emptyList(), // WingReportScope.name values
+    val wingCrossWingReportWings: List<String> = emptyList(), // e.g. ["MIDDLE"] for consolidated reports ONLY
+    val wingCrossWingReportModules: List<String> = emptyList(), // e.g. ["ATTENDANCE_REPORTS", "EXAMINATION_REPORTS"]
+    val wingStartDateIso: String = "",
+    val wingExpiryDateIso: String = "",
+    val wingStartAtMillis: Long = 0L,
+    val wingExpiresAtMillis: Long = 0L,
+    val wingPermissionHistory: List<Map<String, Any>> = emptyList(),
     val updatedByUid: String = "",
     val updatedByName: String = "",
     val updatedAtMillis: Long = 0L,
@@ -102,6 +117,28 @@ data class TeacherPermissionGrant(
         val key = normalizeClassSectionKey(className, section)
         return classSpecificGrants[key]
     }
+
+    val wingStatusEnum: WingAccessStatus
+        get() = WingAccessStatus.safeValueOf(wingAccessStatus)
+
+    val wingLevelEnum: WingAccessLevel
+        get() = WingAccessLevel.safeValueOf(wingAccessLevel)
+
+    val assignedWingEnums: List<SchoolWing>
+        get() = assignedWings.mapNotNull { SchoolWing.safeValueOf(it) }.distinct()
+
+    val crossWingReportWingEnums: List<SchoolWing>
+        get() = wingCrossWingReportWings.mapNotNull { SchoolWing.safeValueOf(it) }.distinct()
+
+    val reportScopeEnums: Set<WingReportScope>
+        get() = wingReportScopes.mapNotNull { WingReportScope.safeValueOf(it) }.toSet()
+
+    fun modulePermissionSet(module: WingModuleKey): WingModulePermissionSet =
+        WingModulePermissionSet.fromMap(wingModulePermissions[module.name])
+
+    val parsedWingPermissionHistory: List<WingPermissionChangeEntry>
+        get() = wingPermissionHistory.map { WingPermissionChangeEntry.fromMap(it) }
+            .sortedByDescending { it.changedAtMillis }
 
     companion object {
         fun normalizeClassSectionKey(className: String, section: String): String {

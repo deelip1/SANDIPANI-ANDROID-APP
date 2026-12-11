@@ -712,7 +712,7 @@ fun OfficialStaffIdCardPreview(
                         .padding(3.dp)
                         .border(2.dp, RoyalIndigoDark, RoundedCornerShape(11.dp))
                         .clip(RoundedCornerShape(11.dp))
-                        .background(Color(0xFFE0E7FF)),
+                        .background(Color.White),
                     contentAlignment = Alignment.Center
                 ) {
                     StaffPhotoThumb(

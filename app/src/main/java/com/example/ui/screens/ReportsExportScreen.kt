@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -63,7 +64,8 @@ enum class ExportFormat(val label: String, val extension: String) {
 
 private enum class ReportsSectionTab(val label: String, val testTag: String) {
     EXPORT_CENTER("PDF व एक्सपोर्ट", "reports_tab_exports"),
-    MISSING_INFO("अपूर्ण डेटा स्कैन", "reports_tab_missing_info")
+    PERFORMANCE_ANALYTICS("प्रदर्शन ग्राफ", "reports_tab_performance_analytics"),
+    MISSING_INFO("अपूर्ण डेटा", "reports_tab_missing_info")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -84,16 +86,34 @@ fun ReportsExportScreen(
     onOpenMonthlyAttendancePdfExport: () -> Unit = {},
     onOpenAppPresentation: () -> Unit = {},
     onOpenDakshataExamSystem: () -> Unit = {},
+    onOpenTermExamHub: () -> Unit = {},
+    onOpenPratibhaParv: () -> Unit = {},
     onOpenEnrollmentReport: () -> Unit = {},
     onOpenLowAttendanceAnalysis: () -> Unit = {},
     onOpenAttendanceNotices: () -> Unit = {},
+    onOpenDailyAttendanceRegister: () -> Unit = {},
+    onOpenEarlyDepartureReports: () -> Unit = {},
     showAttendanceOptions: Boolean = true,
+    attendanceRecords: List<com.example.data.model.AttendanceRecord> = emptyList(),
+    dailyTeacherAttendance: List<com.example.data.model.DailyTeacherAttendanceRecord> = emptyList(),
+    approvedTeachers: List<com.example.util.UnifiedTeacherRecord> = emptyList(),
+    timetableEntries: List<com.example.data.model.TimetableEntry> = emptyList(),
+    termExamSchedules: List<com.example.data.model.TermExamSchedule> = emptyList(),
+    termExamMarks: List<com.example.data.model.TermExamMarkRecord> = emptyList(),
+    dakshataExams: List<com.example.data.model.DakshataExam> = emptyList(),
+    dakshataMarksSheets: List<com.example.data.model.DakshataMarksSheet> = emptyList(),
+    pratibhaParvExams: List<com.example.data.model.PratibhaParvExam> = emptyList(),
+    pratibhaParvSheets: List<com.example.data.model.PratibhaParvSheet> = emptyList(),
+    selectedDateIso: String = attendanceSummary.dateIso,
+    lastAttendanceSyncMillis: Long = System.currentTimeMillis(),
+    onDownloadPdf: ((com.example.util.ExportedArtifact) -> Unit)? = null,
+    onDownloadCsv: ((com.example.util.ExportedArtifact) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var activeTab by remember { mutableStateOf(ReportsSectionTab.EXPORT_CENTER) }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Top Segmented Switcher between Missing Info Scanner & Export Center
+        // Top Segmented Switcher between Export Center, Performance Analytics & Missing Info Scanner
         Surface(
             tonalElevation = 2.dp,
             color = MaterialTheme.colorScheme.surface
@@ -116,10 +136,10 @@ fun ReportsExportScreen(
                             icon = {
                                 SegmentedButtonDefaults.Icon(active = activeTab == tab) {
                                     Icon(
-                                        imageVector = if (tab == ReportsSectionTab.MISSING_INFO) {
-                                            Icons.Default.ReportProblem
-                                        } else {
-                                            Icons.Default.Download
+                                        imageVector = when (tab) {
+                                            ReportsSectionTab.MISSING_INFO -> Icons.Default.ReportProblem
+                                            ReportsSectionTab.PERFORMANCE_ANALYTICS -> Icons.AutoMirrored.Filled.ShowChart
+                                            ReportsSectionTab.EXPORT_CENTER -> Icons.Default.Download
                                         },
                                         contentDescription = null,
                                         modifier = Modifier.size(16.dp)
@@ -131,7 +151,11 @@ fun ReportsExportScreen(
                             val badge = if (tab == ReportsSectionTab.MISSING_INFO && missingInfoReport.studentsWithCriticalMissing > 0) {
                                 " (${missingInfoReport.studentsWithCriticalMissing})"
                             } else ""
-                            Text("${tab.label}$badge", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                text = "${tab.label}$badge",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
@@ -139,6 +163,22 @@ fun ReportsExportScreen(
         }
 
         when (activeTab) {
+            ReportsSectionTab.PERFORMANCE_ANALYTICS -> {
+                StudentPerformanceAnalyticsSection(
+                    students = students,
+                    termExamSchedules = termExamSchedules,
+                    termExamMarks = termExamMarks,
+                    dakshataExams = dakshataExams,
+                    dakshataMarksSheets = dakshataMarksSheets,
+                    pratibhaParvExams = pratibhaParvExams,
+                    pratibhaParvSheets = pratibhaParvSheets,
+                    onOpenTermExamHub = onOpenTermExamHub,
+                    onOpenDakshataExamSystem = onOpenDakshataExamSystem,
+                    onOpenPratibhaParv = onOpenPratibhaParv,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
             ReportsSectionTab.MISSING_INFO -> {
                 MissingInfoReportScreen(
                     report = missingInfoReport,
@@ -166,8 +206,19 @@ fun ReportsExportScreen(
                     onOpenEnrollmentReport = onOpenEnrollmentReport,
                     onOpenLowAttendanceAnalysis = onOpenLowAttendanceAnalysis,
                     onOpenAttendanceNotices = onOpenAttendanceNotices,
+                    onOpenDailyAttendanceRegister = onOpenDailyAttendanceRegister,
+                    onOpenEarlyDepartureReports = onOpenEarlyDepartureReports,
+                    onOpenPerformanceCharts = { activeTab = ReportsSectionTab.PERFORMANCE_ANALYTICS },
                     onExportStudents = onExportStudents,
                     showAttendanceOptions = showAttendanceOptions,
+                    attendanceRecords = attendanceRecords,
+                    dailyTeacherAttendance = dailyTeacherAttendance,
+                    approvedTeachers = approvedTeachers,
+                    timetableEntries = timetableEntries,
+                    selectedDateIso = selectedDateIso,
+                    lastAttendanceSyncMillis = lastAttendanceSyncMillis,
+                    onDownloadPdf = onDownloadPdf,
+                    onDownloadCsv = onDownloadCsv,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -190,8 +241,19 @@ private fun ExportCenterContent(
     onOpenEnrollmentReport: () -> Unit,
     onOpenLowAttendanceAnalysis: () -> Unit,
     onOpenAttendanceNotices: () -> Unit,
+    onOpenDailyAttendanceRegister: () -> Unit,
+    onOpenEarlyDepartureReports: () -> Unit,
+    onOpenPerformanceCharts: () -> Unit,
     onExportStudents: (format: ExportFormat, title: String, slug: String, list: List<Student>, saveToDevice: Boolean) -> Unit,
     showAttendanceOptions: Boolean,
+    attendanceRecords: List<com.example.data.model.AttendanceRecord> = emptyList(),
+    dailyTeacherAttendance: List<com.example.data.model.DailyTeacherAttendanceRecord> = emptyList(),
+    approvedTeachers: List<com.example.util.UnifiedTeacherRecord> = emptyList(),
+    timetableEntries: List<com.example.data.model.TimetableEntry> = emptyList(),
+    selectedDateIso: String = attendanceSummary.dateIso,
+    lastAttendanceSyncMillis: Long = System.currentTimeMillis(),
+    onDownloadPdf: ((com.example.util.ExportedArtifact) -> Unit)? = null,
+    onDownloadCsv: ((com.example.util.ExportedArtifact) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -199,9 +261,114 @@ private fun ExportCenterContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        if (!permissions.canExportReports) {
+        val anyReportOutputAllowed = permissions.canPrintReports ||
+            permissions.canExportPdfReports ||
+            permissions.canExportExcelReports
+        if (!anyReportOutputAllowed) {
             item {
-                PermissionLockedBanner("प्रिंसिपल द्वारा शिक्षकों के लिए रिपोर्ट डाउनलोड/एक्सपोर्ट बंद किया गया है।")
+                PermissionLockedBanner(com.example.util.REPORT_EXPORT_DENIED_MESSAGE)
+            }
+        } else if (!permissions.canPrintReports || !permissions.canExportPdfReports || !permissions.canExportExcelReports) {
+            item {
+                val allowedParts = buildList {
+                    if (permissions.canViewReports) add("View")
+                    if (permissions.canPrintReports) add("Print")
+                    if (permissions.canExportPdfReports) add("PDF")
+                    if (permissions.canExportExcelReports) add("Excel/CSV")
+                }.joinToString(" • ")
+                PermissionLockedBanner("सक्रिय रिपोर्ट अनुमतियाँ: $allowedParts (बाकी विकल्प Super Admin द्वारा नियंत्रित हैं)")
+            }
+        }
+
+        // Student Performance Trend & Grade Distribution Vico Charts CTA Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SectionHeader(
+                        title = "छात्र प्रदर्शन ट्रेंड एवं ग्रेड वितरण ग्राफ (Vico Charts)",
+                        subtitle = "टर्म परीक्षा, दक्षता व प्रतिभा पर्व के अंकों का इंटरएक्टिव ट्रेंड लाइन ग्राफ, A+–E ग्रेड बार चार्ट, विषयवार तुलना एवं छात्र विश्लेषण"
+                    )
+                    Button(
+                        onClick = onOpenPerformanceCharts,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("reports_open_performance_charts_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ShowChart,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("प्रदर्शन ट्रेंड व ग्रेड ग्राफ देखें")
+                    }
+                }
+            }
+        }
+
+        if (showAttendanceOptions) {
+            item {
+                com.example.ui.components.LiveAutoUpdatingAttendanceReportCard(
+                    selectedDateIso = selectedDateIso,
+                    lastSyncMillis = lastAttendanceSyncMillis,
+                    students = students,
+                    attendanceRecords = attendanceRecords,
+                    approvedTeachers = approvedTeachers,
+                    timetableEntries = timetableEntries,
+                    dailyTeacherAttendance = dailyTeacherAttendance,
+                    canExport = permissions.canExportPdfReports || permissions.canExportExcelReports,
+                    onDownloadPdf = onDownloadPdf,
+                    onDownloadCsv = onDownloadCsv
+                )
+            }
+        }
+
+        if (showAttendanceOptions) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SectionHeader(
+                            title = "Daily Student Attendance Register (दैनिक छात्र उपस्थिति रजिस्टर)",
+                            subtitle = "Official 17-Column Printed Register Format • Category Totals (SC/ST/OBC/Other), Admission, Struck Off, Sick & % Present • Preview, Print, PDF (A4 Landscape) & Excel"
+                        )
+                        Button(
+                            onClick = onOpenDailyAttendanceRegister,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reports_open_daily_register_btn")
+                        ) {
+                            Text("Open Daily Student Attendance Register")
+                        }
+                        androidx.compose.material3.FilledTonalButton(
+                            onClick = onOpenEarlyDepartureReports,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reports_open_early_departure_btn")
+                        ) {
+                            Text("Student Early Departure & Return Reports (7 Reports)")
+                        }
+                    }
+                }
             }
         }
 

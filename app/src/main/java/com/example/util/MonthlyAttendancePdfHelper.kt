@@ -155,7 +155,7 @@ object MonthlyAttendancePdfHelper {
                 when (status) {
                     AttendanceStatus.PRESENT -> p++
                     AttendanceStatus.ABSENT -> a++
-                    AttendanceStatus.LEAVE -> l++
+                    AttendanceStatus.LEAVE, AttendanceStatus.APPROVED_LEAVE, AttendanceStatus.SICK -> l++
                 }
             }
             val marked = p + a + l
@@ -541,6 +541,8 @@ object MonthlyAttendancePdfHelper {
                         AttendanceStatus.PRESENT -> "P" to presentPaint
                         AttendanceStatus.ABSENT -> "A" to absentPaint
                         AttendanceStatus.LEAVE -> "L" to leavePaint
+                        AttendanceStatus.APPROVED_LEAVE -> "AL" to leavePaint
+                        AttendanceStatus.SICK -> "S" to leavePaint
                         null -> "·" to mutedPaint
                     }
                     drawCenteredText(c, code, x, dayColW, baseY, paint)

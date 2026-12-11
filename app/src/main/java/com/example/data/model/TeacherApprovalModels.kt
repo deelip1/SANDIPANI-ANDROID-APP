@@ -109,6 +109,17 @@ enum class AppNotificationType(val hindiLabel: String, val englishLabel: String)
     TEACHER_ARRANGEMENT_ASSIGNED("दैनिक अरेंजमेंट पीरियड", "Daily Arrangement Assigned"),
     CLASS_SUBJECT_MAPPING_UPDATED("कक्षा–विषय आवंटन अपडेट", "Class & Subject Mapping Updated"),
     CLASS_TEACHER_ASSIGNED("कक्षा शिक्षक नियुक्ति", "Class Teacher Assigned"),
+    BUS_CROSS_ROUTE_REQUEST("अन्य बस रूट विशेष अनुरोध", "Cross-Route Bus Request"),
+    STUDENT_LEAVE_APPLICATION("विद्यार्थी अवकाश आवेदन", "Student Leave Application"),
+    EXAM_RESULT_PUBLISHED("परीक्षा परिणाम प्रकाशित", "Exam Result Published"),
+    WING_PERMISSION_UPDATED("विंग प्रभारी अनुमतियाँ अपडेट", "Wing In-Charge Permissions Updated"),
+    ATTENDANCE_PENDING_APPROVAL("उपस्थिति अनुमोदन लंबित", "Attendance Pending Approval"),
+    ATTENDANCE_APPROVED("उपस्थिति स्वीकृत", "Attendance Approved"),
+    ATTENDANCE_RETURNED("उपस्थिति सुधार हेतु वापस", "Attendance Returned for Correction"),
+    ATTENDANCE_REJECTED("उपस्थिति अस्वीकृत", "Attendance Rejected"),
+    RUBRIC_ASSESSMENT_SUBMITTED("रुब्रिक मूल्यांकन समीक्षा हेतु प्रस्तुत", "Rubric Assessment Submitted"),
+    RUBRIC_ASSESSMENT_APPROVED("रुब्रिक मूल्यांकन अनुमोदित", "Rubric Assessment Approved"),
+    RUBRIC_ASSESSMENT_RETURNED("रुब्रिक मूल्यांकन सुधार हेतु वापस", "Rubric Assessment Returned"),
     GENERAL_NOTICE("प्रशासनिक सूचना", "School Admin Notice");
 
     companion object {
@@ -174,6 +185,7 @@ data class AppNotification(
     val actorUid: String = "",
     val actorName: String = "",
     val readByUids: List<String> = emptyList(),
+    val dismissedByUids: List<String> = emptyList(),
     @get:PropertyName("isRead") @PropertyName("isRead") val readFlag: Boolean = false,
     val isInfinite: Boolean = true,
     val expiresAtMillis: Long = 0L,
@@ -195,6 +207,8 @@ data class AppNotification(
         get() = registrationStatus
 
     fun isReadBy(uid: String): Boolean = uid.isNotBlank() && (uid in readByUids || readFlag)
+
+    fun isDismissedBy(uid: String): Boolean = uid.isNotBlank() && uid in dismissedByUids
 
     fun isExpiredAt(nowMillis: Long = System.currentTimeMillis()): Boolean {
         if (isInfinite || expiresAtMillis <= 0L) return false
@@ -221,7 +235,24 @@ enum class AuditLogAction(val hindiLabel: String, val englishLabel: String) {
     TEACHER_ACCOUNT_ACTIVATED("इम्पोर्टेड शिक्षक खाता सक्रिय", "Imported Teacher Account Activated"),
     TEACHER_ALLOCATION_UPDATED("शिक्षक आवंटन अपडेट", "Teacher Allocation Updated"),
     TIMETABLE_UPDATED("समय-सारिणी अपडेट", "Timetable Updated"),
-    TIMETABLE_SYNC_FLAGGED("समय-सारिणी समीक्षा चिह्नित", "Timetable Sync Review Flagged");
+    TIMETABLE_SYNC_FLAGGED("समय-सारिणी समीक्षा चिह्नित", "Timetable Sync Review Flagged"),
+    PARENT_STUDENT_LINKED("अभिभावक–विद्यार्थी लिंकिंग अपडेट", "Parent-Student Linking Updated"),
+    BUS_CROSS_ROUTE_DECISION("विशेष बस रूट अनुरोध निर्णय", "Cross-Route Bus Request Decision"),
+    BUS_ATTENDANCE_CORRECTION("बस उपस्थिति संशोधन", "Bus Attendance Correction"),
+    LEAVE_APPLICATION_DECISION("अवकाश आवेदन निर्णय", "Student Leave Decision"),
+    LEAVE_ATTENDANCE_UPDATED("अवकाश उपस्थिति अपडेट", "Leave Attendance Updated"),
+    EXAM_RESULT_WORKFLOW("परीक्षा परिणाम अनुमोदन/प्रकाशन", "Exam Result Approval/Publication"),
+    WING_PERMISSION_UPDATED("विंग प्रभारी कस्टम अनुमति परिवर्तन", "Wing In-Charge Permission Changed"),
+    TRANSPORT_DATA_IMPORT("परिवहन डेटा बल्क इम्पोर्ट", "Transportation Data Bulk Import"),
+    TRANSPORT_MAPPING_UPDATED("बस–रूट–स्टाफ मैपिंग परिवर्तन", "Transport Mapping Updated"),
+    PRINCIPAL_APPOINTED("प्राचार्य नियुक्ति (Owner द्वारा)", "Principal Appointed by Owner"),
+    PRINCIPAL_REVOKED("प्राचार्य नियुक्ति निरस्त/निष्क्रिय", "Principal Appointment Revoked"),
+    ATTENDANCE_APPROVED("उपस्थिति अनुमोदित", "Attendance Approved"),
+    ATTENDANCE_RETURNED("उपस्थिति सुधार हेतु वापस", "Attendance Returned for Correction"),
+    ATTENDANCE_REJECTED("उपस्थिति अस्वीकृत", "Attendance Rejected"),
+    UNAUTHORIZED_ACCESS_ATTEMPT("अनाधिकृत प्रयास अवरुद्ध", "Unauthorized Access Attempt Blocked"),
+    REPORT_EXPORT_DENIED("रिपोर्ट प्रिंट/डाउनलोड अवरुद्ध", "Report Print/Download Denied"),
+    RUBRIC_ASSESSMENT_WORKFLOW("रुब्रिक / LO मूल्यांकन कार्यवाही", "Rubric & LO Assessment Workflow");
 
     companion object {
         fun safeValueOf(raw: String?): AuditLogAction =

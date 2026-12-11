@@ -114,6 +114,7 @@ object AuthRolePolicy {
                         accessDeniedReason = null
                     )
                     authoritativeRole == StaffRole.TEACHER ||
+                        authoritativeRole == StaffRole.WING_INCHARGE ||
                         authoritativeRole == StaffRole.COMPUTER_OPERATOR ||
                         authoritativeRole == StaffRole.REPORT_VIEWER ||
                         authoritativeRole == StaffRole.STAFF -> RoleAccessDecision(

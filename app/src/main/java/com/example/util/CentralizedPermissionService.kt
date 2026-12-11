@@ -243,6 +243,78 @@ object CentralizedPermissionService {
             )
         }
 
+        // Wing In-charge: strictly evaluated via custom WingPermissionEngine (NEVER implicit all-class or write access!)
+        if (effectiveRole == StaffRole.WING_INCHARGE) {
+            val wingAccess = WingPermissionEngine.evaluate(
+                role = effectiveRole,
+                grant = permissionGrant,
+                todayIsoIst = dateIso
+            )
+            if (!wingAccess.isActiveNow) {
+                return CentralizedAccessDecision(
+                    authUid = authUid,
+                    effectiveRole = effectiveRole,
+                    permissionTier = AttendancePermissionTier.READ_ONLY_USER,
+                    isApprovedAndActive = false,
+                    isUnrestrictedSchoolWide = false,
+                    assignedClassTeacherSections = emptyList(),
+                    delegatedClassSections = emptyList(),
+                    activeDelegationsForTeacher = emptyList(),
+                    subjectAndGrantClassSections = emptyList(),
+                    allAccessibleClassSections = emptyList(),
+                    canAccessStudentManagement = false,
+                    canAccessAttendanceModule = false,
+                    canAccessDakshataAndExams = false,
+                    canAccessMarksheetAndReports = false,
+                    isUnassignedTeacher = true,
+                    unassignedWarningMessage = wingAccess.inactiveReason.ifBlank { UNASSIGNED_CLASS_MESSAGE },
+                    markableClassSections = emptyList(),
+                    canMarkAnyClassAttendance = false
+                )
+            }
+            val wingClasses = wingAccess.authorizedClassSections
+            val canMarkAtt = wingAccess.canMarkOrSubmitAttendance
+            val markableClasses = if (canMarkAtt) wingClasses else emptyList()
+            val canViewStudents = !wingAccess.isReportOnly &&
+                wingAccess.canPerform(com.example.data.model.WingModuleKey.STUDENT_INFORMATION, com.example.data.model.WingModuleAction.VIEW)
+            val canViewAtt = wingAccess.canPerform(com.example.data.model.WingModuleKey.ATTENDANCE_DASHBOARD, com.example.data.model.WingModuleAction.VIEW)
+            val canViewExams = wingAccess.canAccessModule(com.example.data.model.WingModuleKey.DAKSHATA) ||
+                wingAccess.canAccessModule(com.example.data.model.WingModuleKey.EXAMINATION_REPORTS) ||
+                wingAccess.canAccessModule(com.example.data.model.WingModuleKey.PRATIBHA_PARV) ||
+                wingAccess.canAccessModule(com.example.data.model.WingModuleKey.PUBLISHED_RESULTS)
+            val canViewReports = wingAccess.canAccessModule(com.example.data.model.WingModuleKey.ATTENDANCE_REPORTS) ||
+                wingAccess.canAccessModule(com.example.data.model.WingModuleKey.EXAMINATION_REPORTS) ||
+                wingAccess.canAccessModule(com.example.data.model.WingModuleKey.TRANSPORT_REPORTS) ||
+                wingAccess.canAccessModule(com.example.data.model.WingModuleKey.LEAVE_REPORTS) ||
+                wingAccess.canDownloadOrExportAnyReport
+            return CentralizedAccessDecision(
+                authUid = authUid,
+                effectiveRole = effectiveRole,
+                permissionTier = if (wingAccess.isViewerOnly || wingAccess.isReportOnly) {
+                    AttendancePermissionTier.READ_ONLY_USER
+                } else {
+                    AttendancePermissionTier.SUBJECT_TEACHER
+                },
+                isApprovedAndActive = true,
+                isUnrestrictedSchoolWide = false,
+                assignedClassTeacherSections = emptyList(),
+                delegatedClassSections = emptyList(),
+                activeDelegationsForTeacher = emptyList(),
+                subjectAndGrantClassSections = wingClasses,
+                allAccessibleClassSections = wingClasses,
+                canAccessStudentManagement = canViewStudents && wingClasses.isNotEmpty(),
+                canAccessAttendanceModule = canViewAtt && wingClasses.isNotEmpty(),
+                canAccessDakshataAndExams = canViewExams,
+                canAccessMarksheetAndReports = canViewReports,
+                isUnassignedTeacher = wingClasses.isEmpty() && !canViewReports,
+                unassignedWarningMessage = if (wingClasses.isEmpty() && !canViewReports) {
+                    "कोई विंग कक्षा या मॉड्यूल आवंटित नहीं है। कृपया प्राचार्य/एडमिन से संपर्क करें।"
+                } else null,
+                markableClassSections = markableClasses,
+                canMarkAnyClassAttendance = markableClasses.isNotEmpty()
+            )
+        }
+
         // Strict class-section resolution for TEACHER, COMPUTER_OPERATOR, REPORT_VIEWER, STAFF
         val classTeacherKeys = collectClassTeacherSections(
             identity = identity,
@@ -441,7 +513,54 @@ object CentralizedPermissionService {
 
         val targetKey = ClassSectionKey(normClass, normSec)
 
-        // 2. Read-only user (REPORT_VIEWER / STUDENT / PARENT): NEVER mark or edit attendance
+        // 2a. Wing In-charge: strictly bounded by custom WingPermissionEngine (NO implicit writes or extra classes!)
+        if (role == StaffRole.WING_INCHARGE) {
+            val wingAccess = WingPermissionEngine.evaluate(
+                role = role,
+                grant = permissionGrant,
+                todayIsoIst = dateIso
+            )
+            val inClass = wingAccess.canAccessClassSection(normClass, normSec)
+            val canViewStu = inClass && !wingAccess.isReportOnly &&
+                wingAccess.canPerform(com.example.data.model.WingModuleKey.STUDENT_INFORMATION, com.example.data.model.WingModuleAction.VIEW)
+            val canViewAtt = inClass && (
+                wingAccess.canPerform(com.example.data.model.WingModuleKey.ATTENDANCE_DASHBOARD, com.example.data.model.WingModuleAction.VIEW) ||
+                    wingAccess.canPerform(com.example.data.model.WingModuleKey.ATTENDANCE_REPORTS, com.example.data.model.WingModuleAction.VIEW)
+                )
+            val canMark = inClass && wingAccess.canMarkOrSubmitAttendance
+            val canEditAtt = inClass && !wingAccess.isViewerOnly && !wingAccess.isReportOnly &&
+                wingAccess.canPerform(com.example.data.model.WingModuleKey.ATTENDANCE_DASHBOARD, com.example.data.model.WingModuleAction.EDIT)
+            val canEditStu = inClass && !wingAccess.isViewerOnly && !wingAccess.isReportOnly &&
+                wingAccess.canPerform(com.example.data.model.WingModuleKey.STUDENT_INFORMATION, com.example.data.model.WingModuleAction.EDIT)
+            val canViewRep = inClass && (
+                wingAccess.canPerform(com.example.data.model.WingModuleKey.ATTENDANCE_REPORTS, com.example.data.model.WingModuleAction.VIEW) ||
+                    wingAccess.canPerform(com.example.data.model.WingModuleKey.EXAMINATION_REPORTS, com.example.data.model.WingModuleAction.VIEW)
+                )
+            val canExportRep = inClass && wingAccess.canDownloadOrExportAnyReport
+            return ResolvedClassCapabilities(
+                className = normClass,
+                section = normSec,
+                isClassTeacherForThisClass = false,
+                isDelegatedSubstituteForThisClass = false,
+                isSubjectTeacherForThisClass = false,
+                isViewOnlySubjectAccess = !canMark && !canEditStu,
+                canViewStudents = canViewStu,
+                canViewAttendance = canViewAtt,
+                canMarkAttendance = canMark,
+                canEditAttendanceBeforeLock = canEditAtt,
+                canModifyLockedAttendance = false,
+                canEditStudentProfile = canEditStu,
+                canUpdateStudentMobile = canEditStu,
+                canUpdateStudentAddress = canEditStu,
+                canUpdateStudentInfo = canEditStu,
+                canViewReports = canViewRep,
+                canExportReports = canExportRep,
+                canManageAssignedClasses = false,
+                isPeriodAssignedForThisClass = false
+            )
+        }
+
+        // 2b. Read-only user (REPORT_VIEWER / STUDENT / PARENT): NEVER mark or edit attendance
         if (role == StaffRole.REPORT_VIEWER || role == StaffRole.STUDENT || role == StaffRole.PARENT) {
             val assigned = collectSubjectAndGrantSections(
                 identity, subjectMappings, permissionGrant, userAuthRole, timetableEntries, teacherDisplayName

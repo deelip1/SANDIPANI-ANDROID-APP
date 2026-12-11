@@ -49,6 +49,8 @@ class DakshataRepository(
     private val competenciesCol get() = db.collection(COL_COMPETENCIES)
     private val competencyRecordsCol get() = db.collection(COL_COMPETENCY_RECORDS)
     private val remedialPlansCol get() = db.collection(COL_REMEDIAL_PLANS)
+    private val publishedResultsCol get() = db.collection(COL_PUBLISHED_RESULTS)
+    private val familyNotifsCol get() = db.collection(FirestoreAttendanceRepository.COLLECTION_FAMILY_NOTIFICATIONS)
 
     private fun requireUserId(): String =
         auth.currentUser?.uid?.takeIf { it.isNotBlank() }
@@ -350,19 +352,33 @@ class DakshataRepository(
         val submittedName = if (targetStatus == MarksSheetStatus.SUBMITTED) actorName.take(120) else existingSheet?.submittedByName.orEmpty()
         val submittedAt = if (targetStatus == MarksSheetStatus.SUBMITTED) nowMillis else existingSheet?.submittedAtMillis ?: 0L
 
-        val isReviewAction = targetStatus in listOf(MarksSheetStatus.APPROVED, MarksSheetStatus.RETURNED, MarksSheetStatus.PUBLISHED)
+        val isReviewAction = targetStatus in listOf(
+            MarksSheetStatus.APPROVED,
+            MarksSheetStatus.REJECTED,
+            MarksSheetStatus.RETURNED,
+            MarksSheetStatus.PUBLISHED
+        )
         val reviewedUid = if (isReviewAction) uid else existingSheet?.reviewedByUid.orEmpty()
         val reviewedName = if (isReviewAction) actorName.take(120) else existingSheet?.reviewedByName.orEmpty()
         val finalRemarks = reviewRemarks ?: existingSheet?.reviewRemarks.orEmpty()
+        val wasPublished = existingSheet?.statusEnum == MarksSheetStatus.PUBLISHED
+        val nextVersion = if (wasPublished && targetStatus == MarksSheetStatus.PUBLISHED) {
+            (existingSheet?.versionNumber ?: 1) + 1
+        } else {
+            (existingSheet?.versionNumber ?: 1).coerceAtLeast(1)
+        }
+        val publishedUid = if (targetStatus == MarksSheetStatus.PUBLISHED) uid else existingSheet?.publishedByUid.orEmpty()
+        val publishedName = if (targetStatus == MarksSheetStatus.PUBLISHED) actorName.take(120) else existingSheet?.publishedByName.orEmpty()
+        val publishedAt = if (targetStatus == MarksSheetStatus.PUBLISHED) nowMillis else existingSheet?.publishedAtMillis ?: 0L
 
         val lockedUid = when (targetStatus) {
             MarksSheetStatus.LOCKED -> uid
-            MarksSheetStatus.DRAFT, MarksSheetStatus.RETURNED -> ""
+            MarksSheetStatus.DRAFT, MarksSheetStatus.RETURNED, MarksSheetStatus.REJECTED -> ""
             else -> existingSheet?.lockedByUid.orEmpty()
         }
         val lockedAt = when (targetStatus) {
             MarksSheetStatus.LOCKED -> nowMillis
-            MarksSheetStatus.DRAFT, MarksSheetStatus.RETURNED -> 0L
+            MarksSheetStatus.DRAFT, MarksSheetStatus.RETURNED, MarksSheetStatus.REJECTED -> 0L
             else -> existingSheet?.lockedAtMillis ?: 0L
         }
 
@@ -384,6 +400,10 @@ class DakshataRepository(
             "reviewedByUid" to reviewedUid,
             "reviewedByName" to reviewedName,
             "reviewRemarks" to finalRemarks.trim().take(500),
+            "publishedByUid" to publishedUid,
+            "publishedByName" to publishedName,
+            "publishedAtMillis" to publishedAt,
+            "versionNumber" to nextVersion,
             "lockedByUid" to lockedUid,
             "lockedAtMillis" to lockedAt,
             "entries" to serializedEntries,
@@ -397,6 +417,38 @@ class DakshataRepository(
             } else {
                 payload["createdAt"] = FieldValue.serverTimestamp()
                 docRef.set(payload).await()
+            }
+            if (targetStatus == MarksSheetStatus.PUBLISHED) {
+                val savedSheet = DakshataMarksSheet(
+                    id = sheetId,
+                    ownerId = cleanOwner,
+                    academicSession = exam.academicSession.trim().ifBlank { "2026-27" },
+                    examId = exam.id.ifBlank { exam.examName },
+                    examName = exam.examName.trim(),
+                    examType = exam.examTypeEnum.name,
+                    className = className.trim(),
+                    section = section.trim(),
+                    subjectName = subjectName.trim(),
+                    maxMarks = exam.maxMarks,
+                    passingMarks = exam.passingMarks,
+                    status = targetStatus.name,
+                    reviewedByUid = reviewedUid,
+                    reviewedByName = reviewedName,
+                    publishedByUid = publishedUid,
+                    publishedByName = publishedName,
+                    publishedAtMillis = publishedAt,
+                    versionNumber = nextVersion,
+                    entries = serializedEntries
+                )
+                syncPublishedStudentResults(
+                    ownerId = cleanOwner,
+                    sheet = savedSheet,
+                    publisherUid = uid,
+                    publisherName = actorName,
+                    publishedAtMillis = nowMillis,
+                    versionNumber = nextVersion,
+                    correctionNote = finalRemarks
+                )
             }
             sheetId
         } catch (e: CancellationException) {
@@ -434,30 +486,204 @@ class DakshataRepository(
             )
         }
 
+        val nextVersion = if (newStatus == MarksSheetStatus.PUBLISHED && sheet.publishedAtMillis > 0L) {
+            sheet.versionNumber.coerceAtLeast(1) + 1
+        } else {
+            sheet.versionNumber.coerceAtLeast(1)
+        }
+
         val updates = hashMapOf<String, Any>(
             "status" to newStatus.name,
             "reviewedByUid" to uid,
             "reviewedByName" to actorName.trim().take(120),
             "reviewRemarks" to remarks.trim().take(500),
+            "versionNumber" to nextVersion,
             "auditHistory" to updatedAudit.takeLast(300),
             "updatedByUid" to uid,
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        if (newStatus == MarksSheetStatus.LOCKED) {
+        if (newStatus == MarksSheetStatus.PUBLISHED) {
+            updates["publishedByUid"] = uid
+            updates["publishedByName"] = actorName.trim().take(120)
+            updates["publishedAtMillis"] = nowMillis
+        } else if (newStatus == MarksSheetStatus.LOCKED) {
             updates["lockedByUid"] = uid
             updates["lockedAtMillis"] = nowMillis
-        } else if (newStatus == MarksSheetStatus.RETURNED || newStatus == MarksSheetStatus.DRAFT) {
+        } else if (newStatus == MarksSheetStatus.RETURNED || newStatus == MarksSheetStatus.DRAFT || newStatus == MarksSheetStatus.REJECTED) {
             updates["lockedByUid"] = ""
             updates["lockedAtMillis"] = 0L
         }
 
         try {
             marksSheetsCol.document(sheet.id).update(updates).await()
+            if (newStatus == MarksSheetStatus.PUBLISHED) {
+                syncPublishedStudentResults(
+                    ownerId = sheet.ownerId,
+                    sheet = sheet.copy(
+                        status = MarksSheetStatus.PUBLISHED.name,
+                        reviewedByUid = uid,
+                        reviewedByName = actorName.trim().take(120),
+                        publishedByUid = uid,
+                        publishedByName = actorName.trim().take(120),
+                        publishedAtMillis = nowMillis,
+                        versionNumber = nextVersion
+                    ),
+                    publisherUid = uid,
+                    publisherName = actorName.trim().take(120),
+                    publishedAtMillis = nowMillis,
+                    versionNumber = nextVersion,
+                    correctionNote = auditReason.ifBlank { remarks }
+                )
+            } else if (sheet.statusEnum == MarksSheetStatus.PUBLISHED &&
+                (newStatus == MarksSheetStatus.RETURNED || newStatus == MarksSheetStatus.REJECTED || newStatus == MarksSheetStatus.DRAFT)
+            ) {
+                unpublishStudentResultsForSheet(sheet.ownerId, sheet)
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, "$COL_MARKS_SHEETS/${sheet.id}")
             throw e
+        }
+    }
+
+    private suspend fun syncPublishedStudentResults(
+        ownerId: String,
+        sheet: DakshataMarksSheet,
+        publisherUid: String,
+        publisherName: String,
+        publishedAtMillis: Long,
+        versionNumber: Int,
+        correctionNote: String
+    ) {
+        if (ownerId.isBlank() || sheet.entries.isEmpty()) return
+        val studentsById = runCatching {
+            db.collection("students")
+                .whereEqualTo("ownerId", ownerId)
+                .whereEqualTo("className", sheet.className.trim())
+                .whereEqualTo("section", sheet.section.trim())
+                .get()
+                .await()
+                .toObjects(com.example.data.model.Student::class.java)
+                .associateBy { it.id }
+        }.getOrDefault(emptyMap())
+        val config = runCatching {
+            configsCol.document(ownerId).get().await()
+                .toObject(DakshataExamConfig::class.java)
+        }.getOrNull() ?: DakshataExamConfig(ownerId = ownerId)
+
+        val publishedList = com.example.util.ExamResultApprovalEngine.buildPublishedResultsForSheet(
+            ownerId = ownerId,
+            sheet = sheet,
+            studentsById = studentsById,
+            examConfig = config,
+            publisherUid = publisherUid,
+            publisherName = publisherName,
+            publishedAtMillis = publishedAtMillis,
+            nextVersionNumber = versionNumber,
+            correctionNote = correctionNote
+        )
+        val istDateTime = com.example.util.IstDateTimeHelper.formatTimestampIst(publishedAtMillis)
+        val todayIso = com.example.util.IstDateTimeHelper.todayIsoIst(publishedAtMillis)
+
+        publishedList.chunked(120).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { res ->
+                val payload = hashMapOf<String, Any>(
+                    "ownerId" to res.ownerId,
+                    "academicSession" to res.academicSession,
+                    "examId" to res.examId,
+                    "examName" to res.examName,
+                    "examType" to res.examType,
+                    "sheetId" to res.sheetId,
+                    "studentId" to res.studentId,
+                    "studentName" to res.studentName,
+                    "admissionNo" to res.admissionNo,
+                    "className" to res.className,
+                    "section" to res.section,
+                    "subjectName" to res.subjectName,
+                    "markStatus" to res.markStatus,
+                    "marksObtained" to res.marksObtained,
+                    "maxMarks" to res.maxMarks,
+                    "passingMarks" to res.passingMarks,
+                    "percentage" to res.percentage,
+                    "grade" to res.grade,
+                    "remark" to res.remark,
+                    "published" to true,
+                    "versionNumber" to res.versionNumber,
+                    "approvedByUid" to res.approvedByUid,
+                    "approvedByName" to res.approvedByName,
+                    "publishedByUid" to res.publishedByUid,
+                    "publishedByName" to res.publishedByName,
+                    "publishedAtMillis" to res.publishedAtMillis,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (res.correctionHistory.isNotEmpty()) {
+                    payload["correctionHistory"] = FieldValue.arrayUnion(*res.correctionHistory.toTypedArray())
+                }
+                batch.set(
+                    publishedResultsCol.document(res.id),
+                    payload,
+                    com.google.firebase.firestore.SetOptions.merge()
+                )
+
+                val stu = studentsById[res.studentId]
+                val recipients = buildList {
+                    stu?.linkedParentUids?.forEach { if (it.isNotBlank()) add(it.trim()) }
+                    stu?.linkedStudentUid?.takeIf { it.isNotBlank() }?.let { add(it.trim()) }
+                }.distinct().take(20)
+                val notifId = "res_${res.id}_v${res.versionNumber}".take(120)
+                batch.set(
+                    familyNotifsCol.document(notifId),
+                    mapOf(
+                        "ownerId" to ownerId,
+                        "studentId" to res.studentId,
+                        "studentName" to res.studentName.ifBlank { "Student" },
+                        "className" to res.className,
+                        "section" to res.section,
+                        "dateIso" to todayIso,
+                        "eventType" to com.example.data.model.FamilyNotificationType.RESULT_PUBLISHED.name,
+                        "title" to "परीक्षा परिणाम प्रकाशित • ${res.examName}",
+                        "message" to "${res.studentName.ifBlank { "विद्यार्थी" }} (${res.className}-${res.section}) का ${res.examName} (${res.subjectName}) परिणाम प्राचार्य द्वारा प्रकाशित कर दिया गया है।",
+                        "attendanceStatus" to "",
+                        "supersededStatus" to "",
+                        "recipientUids" to recipients,
+                        "readByUids" to emptyList<String>(),
+                        "timezone" to com.example.data.model.SCHOOL_TIMEZONE_ID,
+                        "dateTimeIst" to istDateTime,
+                        "createdAtMillis" to publishedAtMillis,
+                        "updatedAtMillis" to publishedAtMillis,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    com.google.firebase.firestore.SetOptions.merge()
+                )
+            }
+            runCatching { batch.commit().await() }
+        }
+    }
+
+    private suspend fun unpublishStudentResultsForSheet(ownerId: String, sheet: DakshataMarksSheet) {
+        if (ownerId.isBlank() || sheet.entries.isEmpty()) return
+        sheet.entries.keys.chunked(180).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { studentId ->
+                val docId = com.example.util.ExamResultApprovalEngine.buildPublishedResultDocId(
+                    ownerId = ownerId,
+                    examId = sheet.examId,
+                    subjectName = sheet.subjectName,
+                    studentId = studentId
+                )
+                batch.set(
+                    publishedResultsCol.document(docId),
+                    mapOf(
+                        "published" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    com.google.firebase.firestore.SetOptions.merge()
+                )
+            }
+            runCatching { batch.commit().await() }
         }
     }
 
@@ -593,5 +819,6 @@ class DakshataRepository(
         const val COL_COMPETENCIES = "dakshata_competencies"
         const val COL_COMPETENCY_RECORDS = "dakshata_competency_records"
         const val COL_REMEDIAL_PLANS = "dakshata_remedial_plans"
+        const val COL_PUBLISHED_RESULTS = "published_student_results"
     }
 }

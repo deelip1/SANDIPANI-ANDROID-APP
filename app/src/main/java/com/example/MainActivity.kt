@@ -75,6 +75,7 @@ import com.example.ui.viewmodel.TeacherApprovalViewModel
 import com.example.ui.viewmodel.UiState
 import com.example.util.AdvancedAttendanceAndPermissionHelper
 import com.example.util.AppFontSizeOption
+import com.example.util.AppThemeOption
 import com.example.util.AppPresentationPptxGenerator
 import com.example.util.AttendancePrintManager
 import com.example.util.BirthdayHelper
@@ -86,6 +87,7 @@ import com.example.util.CommunicationBroadcastHelper
 import com.example.util.ExportManager
 import com.example.util.ExportedArtifact
 import com.example.util.FontScalePreferenceStore
+import com.example.util.ThemePreferenceStore
 import com.example.util.MonthlyAttendanceChartHelper
 import com.example.util.MonthlyAttendancePdfHelper
 import com.example.util.MonthlyPdfExportAction
@@ -116,31 +118,25 @@ class MainActivity : ComponentActivity() {
         FirestoreCacheConfigurator.ensureConfigured(this)
         enableEdgeToEdge()
         setContent {
-            val appContext = applicationContext
-            val fontSizeOption by remember(appContext) {
-                FontScalePreferenceStore.observeFontSize(appContext)
-            }.collectAsStateWithLifecycle(initialValue = AppFontSizeOption.DEFAULT)
-            val prefScope = rememberCoroutineScope()
-
-            SandipaniSchoolTheme(fontScaleMultiplier = fontSizeOption.scaleFactor) {
-                AppContent(
-                    fontSizeOption = fontSizeOption,
-                    onSelectFontSize = { newOption ->
-                        prefScope.launch {
-                            FontScalePreferenceStore.saveFontSize(appContext, newOption)
-                        }
-                    }
-                )
-            }
+            AppContent()
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        configureAppCheck(this, intent)
     }
 }
 
 @Composable
 fun AppContent(
-    fontSizeOption: AppFontSizeOption = AppFontSizeOption.DEFAULT,
-    onSelectFontSize: (AppFontSizeOption) -> Unit = {}
+    overrideFontSizeOption: AppFontSizeOption? = null,
+    onOverrideSelectFontSize: ((AppFontSizeOption) -> Unit)? = null
 ) {
+    val appContext = LocalContext.current.applicationContext
+    val prefScope = rememberCoroutineScope()
+
     var startupRetryTick by remember { mutableStateOf(0) }
     var startupError by remember { mutableStateOf<String?>(null) }
     val firebaseAuth = remember(startupRetryTick) {
@@ -153,52 +149,96 @@ fun AppContent(
             .getOrNull()
     }
 
-    if (firebaseAuth == null) {
-        AppStartupRecoveryScaffold(
-            errorMessage = startupError ?: "ऐप सेवाएं प्रारंभ नहीं हो सकीं। कृपया पुनः प्रयास करें।",
-            onRetry = { startupRetryTick += 1 }
-        )
-        return
-    }
-
     var currentUser by remember(firebaseAuth) {
-        mutableStateOf(runCatching { firebaseAuth.currentUser }.getOrNull())
-    }
-    var requestedLoginPortal by remember { mutableStateOf(LoginPortalChoice.ADMIN_PRINCIPAL) }
-    var pendingCredentials by remember { mutableStateOf<PendingPortalCredentials?>(null) }
-
-    DisposableEffect(firebaseAuth) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        runCatching { firebaseAuth.addAuthStateListener(listener) }
-        onDispose { runCatching { firebaseAuth.removeAuthStateListener(listener) } }
+        mutableStateOf(runCatching { firebaseAuth?.currentUser }.getOrNull())
     }
 
-    val user = currentUser
-    if (user == null) {
-        AuthScreen(
-            onAuthSuccess = { portal, creds ->
-                requestedLoginPortal = portal
-                pendingCredentials = creds
-                currentUser = runCatching { firebaseAuth.currentUser }.getOrNull()
+    if (firebaseAuth != null) {
+        DisposableEffect(firebaseAuth) {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                currentUser = auth.currentUser
             }
-        )
-    } else {
-        val uid = user.uid
-        key(uid) {
-            AuthenticatedSchoolApp(
-                currentUserId = uid,
-                requestedPortal = requestedLoginPortal,
-                initialCredentials = pendingCredentials,
-                fontSizeOption = fontSizeOption,
-                onSelectFontSize = onSelectFontSize,
-                onSignedOut = {
-                    requestedLoginPortal = LoginPortalChoice.ADMIN_PRINCIPAL
-                    pendingCredentials = null
+            runCatching { firebaseAuth.addAuthStateListener(listener) }
+            onDispose { runCatching { firebaseAuth.removeAuthStateListener(listener) } }
+        }
+    }
+
+    val zoomUserId = currentUser?.uid
+    val storedFontSizeOption by remember(appContext, zoomUserId) {
+        FontScalePreferenceStore.observeFontSize(appContext, zoomUserId)
+    }.collectAsStateWithLifecycle(initialValue = AppFontSizeOption.DEFAULT)
+
+    val storedThemeOption by remember(appContext, zoomUserId) {
+        ThemePreferenceStore.observeTheme(appContext, zoomUserId)
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(appContext, zoomUserId) {
+            ThemePreferenceStore.getSavedThemeSync(appContext, zoomUserId)
+        }
+    )
+    val storedSchoolDefaultTheme by remember(appContext) {
+        ThemePreferenceStore.observeSchoolDefaultTheme(appContext)
+    }.collectAsStateWithLifecycle(
+        initialValue = remember(appContext) {
+            ThemePreferenceStore.getSchoolDefaultThemeSync(appContext)
+        }
+    )
+
+    val effectiveFontSizeOption = overrideFontSizeOption ?: storedFontSizeOption
+    val handleSelectFontSize: (AppFontSizeOption) -> Unit = { newOption ->
+        if (onOverrideSelectFontSize != null) {
+            onOverrideSelectFontSize(newOption)
+        } else {
+            prefScope.launch {
+                FontScalePreferenceStore.saveFontSize(appContext, newOption, zoomUserId)
+            }
+        }
+    }
+
+    SandipaniSchoolTheme(
+        fontScaleMultiplier = effectiveFontSizeOption.scaleFactor,
+        themeOption = storedThemeOption
+    ) {
+        if (firebaseAuth == null) {
+            AppStartupRecoveryScaffold(
+                errorMessage = startupError ?: "ऐप सेवाएं प्रारंभ नहीं हो सकीं। कृपया पुनः प्रयास करें।",
+                onRetry = { startupRetryTick += 1 }
+            )
+            return@SandipaniSchoolTheme
+        }
+
+        var requestedLoginPortal by remember { mutableStateOf(LoginPortalChoice.ADMIN_PRINCIPAL) }
+        var pendingCredentials by remember { mutableStateOf<PendingPortalCredentials?>(null) }
+
+        val user = currentUser
+        if (user == null) {
+            AuthScreen(
+                onAuthSuccess = { portal, creds ->
+                    requestedLoginPortal = portal
+                    pendingCredentials = creds
                     currentUser = runCatching { firebaseAuth.currentUser }.getOrNull()
                 }
             )
+        } else {
+            val uid = user.uid
+            key(uid) {
+                AuthenticatedSchoolApp(
+                    currentUserId = uid,
+                    requestedPortal = requestedLoginPortal,
+                    initialCredentials = pendingCredentials,
+                    fontSizeOption = effectiveFontSizeOption,
+                    onSelectFontSize = handleSelectFontSize,
+                    themeOption = storedThemeOption,
+                    schoolDefaultTheme = storedSchoolDefaultTheme,
+                    onSelectThemeLocal = { chosen ->
+                        ThemePreferenceStore.saveUserTheme(appContext, chosen, uid)
+                    },
+                    onSignedOut = {
+                        requestedLoginPortal = LoginPortalChoice.ADMIN_PRINCIPAL
+                        pendingCredentials = null
+                        currentUser = runCatching { firebaseAuth.currentUser }.getOrNull()
+                    }
+                )
+            }
         }
     }
 }
@@ -210,6 +250,9 @@ private fun AuthenticatedSchoolApp(
     initialCredentials: PendingPortalCredentials?,
     fontSizeOption: AppFontSizeOption,
     onSelectFontSize: (AppFontSizeOption) -> Unit,
+    themeOption: AppThemeOption,
+    schoolDefaultTheme: AppThemeOption,
+    onSelectThemeLocal: (AppThemeOption) -> Unit,
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -319,6 +362,23 @@ private fun AuthenticatedSchoolApp(
     val flnViewModel: com.example.ui.viewmodel.FlnViewModel = viewModel(
         key = "fln_module_$currentUserId"
     )
+    val familyWorkflowViewModel: com.example.ui.viewmodel.FamilyWorkflowViewModel = viewModel(
+        key = "family_workflow_$currentUserId"
+    )
+    val rubricViewModel: com.example.ui.viewmodel.RubricAssessmentViewModel = viewModel(
+        key = "rubric_assessment_$currentUserId"
+    )
+    val termExaminationViewModel: com.example.ui.viewmodel.TermExaminationViewModel = viewModel(
+        key = "term_exam_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY])
+                com.example.ui.viewmodel.TermExaminationViewModel(
+                    com.example.data.repository.TermExaminationRepository(app)
+                )
+            }
+        }
+    )
 
     val exportLaunchers = rememberSafExportLaunchers(context = context, onMessage = { viewModel.showMessage(it) })
 
@@ -330,6 +390,9 @@ private fun AuthenticatedSchoolApp(
         currentUserId = currentUserId,
         fontSizeOption = fontSizeOption,
         onSelectFontSize = onSelectFontSize,
+        themeOption = themeOption,
+        schoolDefaultTheme = schoolDefaultTheme,
+        onSelectThemeLocal = onSelectThemeLocal,
         onSignedOut = onSignedOut,
         nav = nav,
         exportLaunchers = exportLaunchers,
@@ -346,7 +409,10 @@ private fun AuthenticatedSchoolApp(
         pratibhaParvViewModel = pratibhaParvViewModel,
         competencyAssessmentViewModel = competencyAssessmentViewModel,
         lessonPlanViewModel = lessonPlanViewModel,
-        flnViewModel = flnViewModel
+        flnViewModel = flnViewModel,
+        familyWorkflowViewModel = familyWorkflowViewModel,
+        rubricViewModel = rubricViewModel,
+        termExaminationViewModel = termExaminationViewModel
     )
 
     ObserveWorkspaceSideEffects(session = session, nav = nav)
@@ -468,6 +534,9 @@ private fun collectSchoolWorkspaceSession(
     currentUserId: String,
     fontSizeOption: AppFontSizeOption,
     onSelectFontSize: (AppFontSizeOption) -> Unit,
+    themeOption: AppThemeOption,
+    schoolDefaultTheme: AppThemeOption,
+    onSelectThemeLocal: (AppThemeOption) -> Unit,
     onSignedOut: () -> Unit,
     nav: SchoolUiNavState,
     exportLaunchers: SafExportLaunchers,
@@ -484,8 +553,16 @@ private fun collectSchoolWorkspaceSession(
     pratibhaParvViewModel: com.example.ui.viewmodel.PratibhaParvViewModel,
     competencyAssessmentViewModel: com.example.ui.viewmodel.CompetencyAssessmentViewModel,
     lessonPlanViewModel: com.example.ui.viewmodel.LessonPlanViewModel,
-    flnViewModel: com.example.ui.viewmodel.FlnViewModel
+    flnViewModel: com.example.ui.viewmodel.FlnViewModel,
+    familyWorkflowViewModel: com.example.ui.viewmodel.FamilyWorkflowViewModel,
+    rubricViewModel: com.example.ui.viewmodel.RubricAssessmentViewModel,
+    termExaminationViewModel: com.example.ui.viewmodel.TermExaminationViewModel
 ): SchoolWorkspaceSession {
+    val rubricEvaluationSheets by rubricViewModel.evaluationSheets.collectAsStateWithLifecycle()
+    val termExamSchedules by termExaminationViewModel.schedules.collectAsStateWithLifecycle()
+    val termExamMarks by termExaminationViewModel.marks.collectAsStateWithLifecycle()
+    val termExamIsBusy by termExaminationViewModel.isBusy.collectAsStateWithLifecycle()
+    val termExamStatusMessage by termExaminationViewModel.statusMessage.collectAsStateWithLifecycle()
     val workspaceAccessState by viewModel.workspaceAccessState.collectAsStateWithLifecycle()
     val centralSchoolOwnerId by viewModel.centralSchoolOwnerId.collectAsStateWithLifecycle()
     val workspaceReady by viewModel.workspaceReady.collectAsStateWithLifecycle()
@@ -527,6 +604,8 @@ private fun collectSchoolWorkspaceSession(
     val timetableEntries by academicViewModel.timetableEntries.collectAsStateWithLifecycle()
     val teacherArrangements by academicViewModel.teacherArrangements.collectAsStateWithLifecycle()
     val timetableConfig by academicViewModel.timetableConfig.collectAsStateWithLifecycle()
+    val dailyTeacherAttendance by academicViewModel.dailyTeacherAttendance.collectAsStateWithLifecycle()
+    val lastAttendanceSyncMillis by academicViewModel.lastAttendanceSyncMillis.collectAsStateWithLifecycle()
     val academicIsBusy by academicViewModel.isBusy.collectAsStateWithLifecycle()
     val attendanceNotices by lowAttendanceViewModel.notices.collectAsStateWithLifecycle()
     val lowAttendanceIsBusy by lowAttendanceViewModel.isBusy.collectAsStateWithLifecycle()
@@ -560,6 +639,18 @@ private fun collectSchoolWorkspaceSession(
     val flnRemedialAiState by flnViewModel.remedialAiState.collectAsStateWithLifecycle()
     val flnSavingStudentId by flnViewModel.savingStudentId.collectAsStateWithLifecycle()
     val flnStatusMessage by flnViewModel.statusMessage.collectAsStateWithLifecycle()
+    val studentDailyAttendance by familyWorkflowViewModel.studentDailyAttendance.collectAsStateWithLifecycle()
+    val studentBusAttendance by familyWorkflowViewModel.studentBusAttendance.collectAsStateWithLifecycle()
+    val busAttendanceForDate by familyWorkflowViewModel.busAttendanceForSelectedDate.collectAsStateWithLifecycle()
+    val publishedStudentResults by familyWorkflowViewModel.publishedResults.collectAsStateWithLifecycle()
+    val familyNotifications by familyWorkflowViewModel.familyNotifications.collectAsStateWithLifecycle()
+    val unreadFamilyNotificationCount by familyWorkflowViewModel.unreadFamilyNotificationCount.collectAsStateWithLifecycle()
+    val studentLeaveApplications by familyWorkflowViewModel.leaveApplications.collectAsStateWithLifecycle()
+    val busCrossRouteRequests by familyWorkflowViewModel.crossRouteRequests.collectAsStateWithLifecycle()
+    val earlyDepartures by familyWorkflowViewModel.earlyDepartures.collectAsStateWithLifecycle()
+    val familyIsBusy by familyWorkflowViewModel.isBusy.collectAsStateWithLifecycle()
+    val familyStatusMessage by familyWorkflowViewModel.statusMessage.collectAsStateWithLifecycle()
+    val familyErrorMessage by familyWorkflowViewModel.errorMessage.collectAsStateWithLifecycle()
     val officialWhatsAppGroups by communicationViewModel.classWhatsAppGroups.collectAsStateWithLifecycle()
     val schoolAnnouncements by communicationViewModel.schoolAnnouncements.collectAsStateWithLifecycle()
     val dismissedAlertBannerIds by communicationViewModel.dismissedBannerIds.collectAsStateWithLifecycle()
@@ -602,6 +693,7 @@ private fun collectSchoolWorkspaceSession(
     val duplicateStaffCount by staffManagementViewModel.duplicateStaffCount.collectAsStateWithLifecycle()
     val staffDirIsBusy by staffManagementViewModel.isBusy.collectAsStateWithLifecycle()
     val lastStudentVerificationReport by viewModel.lastStudentVerificationReport.collectAsStateWithLifecycle()
+    val lastIdCardSyncResult by viewModel.lastIdCardSyncResult.collectAsStateWithLifecycle()
     val offlineCacheRepo = remember(context) { OfflineSchoolCacheRepository(context) }
     val isOnline by remember(context) {
         NetworkConnectivityMonitor.observeIsOnline(context)
@@ -712,9 +804,42 @@ private fun collectSchoolWorkspaceSession(
         CentralizedPermissionService.toTeacherClassAccessScope(centralizedAccess)
     }
 
-    val scopedStudents = remember(students, teacherAccessScope) { teacherAccessScope.filterAccessibleStudents(students) }
-    val scopedFilteredStudents = remember(filteredStudents, teacherAccessScope) { teacherAccessScope.filterAccessibleStudents(filteredStudents) }
-    val scopedAttendanceRecords = remember(attendanceRecords, teacherAccessScope) { teacherAccessScope.filterAccessibleAttendance(attendanceRecords) }
+    val resolvedWingAccess = remember(effectiveRole, ownPermissionGrant, selectedDateIso) {
+        com.example.util.WingPermissionEngine.evaluate(
+            role = effectiveRole,
+            grant = ownPermissionGrant,
+            todayIsoIst = selectedDateIso
+        )
+    }
+    val runtimePermissions = remember(permissions, effectiveRole, resolvedWingAccess) {
+        if (effectiveRole == StaffRole.WING_INCHARGE && !permissions.actingAsPrincipal) {
+            com.example.util.WingPermissionEngine.toEffectivePermissions(resolvedWingAccess)
+        } else {
+            permissions
+        }
+    }
+
+    val scopedStudents = remember(students, teacherAccessScope, effectiveRole, runtimePermissions.actingAsPrincipal, resolvedWingAccess) {
+        if (effectiveRole == StaffRole.WING_INCHARGE && !runtimePermissions.actingAsPrincipal) {
+            resolvedWingAccess.filterOperationalStudents(students)
+        } else {
+            teacherAccessScope.filterAccessibleStudents(students)
+        }
+    }
+    val scopedFilteredStudents = remember(filteredStudents, teacherAccessScope, effectiveRole, runtimePermissions.actingAsPrincipal, resolvedWingAccess) {
+        if (effectiveRole == StaffRole.WING_INCHARGE && !runtimePermissions.actingAsPrincipal) {
+            resolvedWingAccess.filterOperationalStudents(filteredStudents)
+        } else {
+            teacherAccessScope.filterAccessibleStudents(filteredStudents)
+        }
+    }
+    val scopedAttendanceRecords = remember(attendanceRecords, teacherAccessScope, effectiveRole, runtimePermissions.actingAsPrincipal, resolvedWingAccess) {
+        if (effectiveRole == StaffRole.WING_INCHARGE && !runtimePermissions.actingAsPrincipal) {
+            resolvedWingAccess.filterOperationalAttendance(attendanceRecords)
+        } else {
+            teacherAccessScope.filterAccessibleAttendance(attendanceRecords)
+        }
+    }
     val assignedGradeForUser = remember(staffProfile, activeRegisteredSession, students, currentTeacherIdentity.email, teacherAccessScope) {
         TimetableScheduleHelper.resolveAssignedGradeForUser(
             staffProfile = staffProfile,
@@ -829,11 +954,17 @@ private fun collectSchoolWorkspaceSession(
         roleScopedAnnouncements.any { it.active && it.priorityEnum == AnnouncementPriority.EMERGENCY }
     }
     val visibleTabs = remember(
-        permissions.actingAsPrincipal, permissions.isTransportOnlyUser, effectiveRole,
-        permissions.canViewAttendance, permissions.canExportReports, settings.staffCanViewStudents,
-        centralizedAccess.canMarkAnyClassAttendance
+        runtimePermissions.actingAsPrincipal, runtimePermissions.isTransportOnlyUser, effectiveRole,
+        runtimePermissions.canViewAttendance, runtimePermissions.canExportReports, settings.staffCanViewStudents,
+        centralizedAccess.canMarkAnyClassAttendance, resolvedWingAccess
     ) {
-        resolveVisibleTabs(permissions, effectiveRole, settings, centralizedAccess.canMarkAnyClassAttendance)
+        resolveVisibleTabs(
+            permissions = runtimePermissions,
+            effectiveRole = effectiveRole,
+            settings = settings,
+            canMarkAnyClassAttendance = centralizedAccess.canMarkAnyClassAttendance,
+            wingAccess = resolvedWingAccess
+        )
     }
     val sessionDisplayName = activeRegisteredSession?.let { "${it.fullName} (${it.userId})" }
         ?: staffProfile?.displayName?.takeIf { it.isNotBlank() }
@@ -880,6 +1011,13 @@ private fun collectSchoolWorkspaceSession(
         competencyAssessmentViewModel = competencyAssessmentViewModel,
         lessonPlanViewModel = lessonPlanViewModel,
         flnViewModel = flnViewModel,
+        familyWorkflowViewModel = familyWorkflowViewModel,
+        rubricViewModel = rubricViewModel,
+        termExaminationViewModel = termExaminationViewModel,
+        termExamSchedules = termExamSchedules,
+        termExamMarks = termExamMarks,
+        termExamIsBusy = termExamIsBusy,
+        termExamStatusMessage = termExamStatusMessage,
         workspaceAccessState = workspaceAccessState,
         centralSchoolOwnerId = centralSchoolOwnerId,
         workspaceReady = workspaceReady,
@@ -898,6 +1036,30 @@ private fun collectSchoolWorkspaceSession(
         combinedStaffDirectory = combinedStaffDirectory,
         registeredUsers = registeredUsers,
         activeRegisteredSession = activeRegisteredSession,
+        themeOption = themeOption,
+        schoolDefaultTheme = AppThemeOption.safeValueOf(settings.defaultSchoolTheme),
+        onSelectTheme = { chosen ->
+            onSelectThemeLocal(chosen)
+            viewModel.saveUserPreferredTheme(chosen)
+        },
+        onSetSchoolDefaultTheme = { chosen, notifyUsers ->
+            ThemePreferenceStore.saveSchoolDefaultTheme(context.applicationContext, chosen)
+            viewModel.updateSuperAdminGovernanceSettings(
+                defaultSchoolTheme = chosen,
+                notifyAllUsers = notifyUsers
+            )
+        },
+        currentUserPhotoBase64 = remember(staffProfile?.photoBase64, userAuthRole?.photoBase64, staffDirectoryRecords, currentUserId, sessionEmail) {
+            val cleanMail = sessionEmail.trim().lowercase()
+            staffProfile?.photoBase64?.takeIf { it.isNotBlank() }
+                ?: userAuthRole?.photoBase64?.takeIf { it.isNotBlank() }
+                ?: staffDirectoryRecords.firstOrNull { rec ->
+                    rec.photoBase64.isNotBlank() && (
+                        (cleanMail.isNotBlank() && rec.email.trim().lowercase() == cleanMail) ||
+                            rec.id.equals(currentUserId, ignoreCase = true)
+                        )
+                }?.photoBase64.orEmpty()
+        },
         birthdayCelebrants = remember(students, schoolStaffProfiles, staffDirectoryRecords) {
             BirthdayHelper.findBirthdayCelebrants(
                 students = students,
@@ -914,7 +1076,8 @@ private fun collectSchoolWorkspaceSession(
         currentStaffRole = currentStaffRole,
         effectiveRole = effectiveRole,
         previewRoleOverride = previewRoleOverride,
-        permissions = permissions,
+        permissions = runtimePermissions,
+        resolvedWingAccess = resolvedWingAccess,
         isActualPrincipal = isActualPrincipal,
         previewTeacherMode = previewTeacherMode,
         roleAccessNotice = roleAccessNotice,
@@ -935,6 +1098,8 @@ private fun collectSchoolWorkspaceSession(
         teacherSubjectMappings = teacherSubjectMappings,
         timetableEntries = timetableEntries,
         teacherArrangements = teacherArrangements,
+        dailyTeacherAttendance = dailyTeacherAttendance,
+        lastAttendanceSyncMillis = lastAttendanceSyncMillis,
         officialWhatsAppGroups = officialWhatsAppGroups,
         schoolAnnouncements = schoolAnnouncements,
         roleScopedAnnouncements = roleScopedAnnouncements,
@@ -988,7 +1153,17 @@ private fun collectSchoolWorkspaceSession(
         lowAttendanceStatusMessage = lowAttendanceStatusMessage,
         timetableConfig = timetableConfig,
         isSuperAdmin = currentStaffRole == StaffRole.SUPER_ADMIN ||
-            authUser?.email?.trim().equals(com.example.data.model.BOOTSTRAP_PRINCIPAL_EMAIL, ignoreCase = true),
+            com.example.util.DynamicRbacEngine.isVerifiedOwnerEmail(authUser?.email),
+        isVerifiedSuperAdminOwner = com.example.util.DynamicRbacEngine.isVerifiedOwnerEmail(authUser?.email) ||
+            currentStaffRole == StaffRole.SUPER_ADMIN,
+        pendingAttendanceApprovalsCount = remember(attendanceRecords) {
+            com.example.util.AttendanceApprovalEngine.countPendingApprovals(attendanceRecords)
+        },
+        pendingRubricReviewsCount = remember(rubricEvaluationSheets) {
+            rubricEvaluationSheets.count {
+                it.statusEnum == com.example.data.model.RubricEvaluationStatus.SUBMITTED
+            }
+        },
         pratibhaParvExams = pratibhaParvExams,
         pratibhaParvLos = pratibhaParvLos,
         pratibhaParvSheets = pratibhaParvSheets,
@@ -1018,68 +1193,201 @@ private fun collectSchoolWorkspaceSession(
         flnRemedialAiState = flnRemedialAiState,
         flnSavingStudentId = flnSavingStudentId,
         flnStatusMessage = flnStatusMessage,
+        verifiedLinkedStudentIds = remember(userAuthRole?.linkedStudentIds, staffProfile?.linkedStudentIds, effectiveRole) {
+            val combined = (userAuthRole?.linkedStudentIds.orEmpty() + staffProfile?.linkedStudentIds.orEmpty())
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinct()
+            if (effectiveRole == StaffRole.STUDENT) combined.take(1) else combined
+        },
+        studentDailyAttendance = studentDailyAttendance,
+        studentBusAttendance = studentBusAttendance,
+        busAttendanceForDate = busAttendanceForDate,
+        publishedStudentResults = publishedStudentResults,
+        familyNotifications = familyNotifications,
+        unreadFamilyNotificationCount = unreadFamilyNotificationCount,
+        studentLeaveApplications = studentLeaveApplications,
+        busCrossRouteRequests = busCrossRouteRequests,
+        earlyDepartures = earlyDepartures,
+        familyIsBusy = familyIsBusy,
+        familyStatusMessage = familyStatusMessage,
+        familyErrorMessage = familyErrorMessage,
         onExportAttendancePdf = { saveToDevice ->
-            exportAttendancePdf(context, settings, overallSummary, saveToDevice, exportLaunchers.launchPdf) {
-                viewModel.showMessage(it)
+            val authRes = com.example.util.DynamicRbacEngine.authorizeReportOutput(
+                runtimePermissions,
+                com.example.util.ReportOutputAction.EXPORT_PDF
+            )
+            if (authRes.isFailure) {
+                viewModel.logReportExportDenied("EXPORT_PDF", "Daily Attendance Summary PDF")
+                viewModel.showMessage(com.example.util.REPORT_EXPORT_DENIED_MESSAGE)
+            } else {
+                exportAttendancePdf(context, settings, overallSummary, saveToDevice, exportLaunchers.launchPdf) {
+                    viewModel.showMessage(it)
+                }
             }
         },
         onExportWeeklyAttendancePdf = { saveToDevice ->
-            val weeklySummary = WeeklyAttendanceSummaryHelper.buildLast7DaysSummary(
-                students = scopedStudents,
-                attendanceRecords = scopedAttendanceRecords,
-                anchorDateIso = selectedDateIso
+            val authRes = com.example.util.DynamicRbacEngine.authorizeReportOutput(
+                runtimePermissions,
+                com.example.util.ReportOutputAction.EXPORT_PDF
             )
-            exportWeeklyAttendancePdf(context, settings, weeklySummary, saveToDevice, exportLaunchers.launchPdf) {
-                viewModel.showMessage(it)
+            if (authRes.isFailure) {
+                viewModel.logReportExportDenied("EXPORT_PDF", "Weekly Attendance Summary PDF")
+                viewModel.showMessage(com.example.util.REPORT_EXPORT_DENIED_MESSAGE)
+            } else {
+                val weeklySummary = WeeklyAttendanceSummaryHelper.buildLast7DaysSummary(
+                    students = scopedStudents,
+                    attendanceRecords = scopedAttendanceRecords,
+                    anchorDateIso = selectedDateIso
+                )
+                exportWeeklyAttendancePdf(context, settings, weeklySummary, saveToDevice, exportLaunchers.launchPdf) {
+                    viewModel.showMessage(it)
+                }
             }
         },
         onExportIndividualStudentPdf = { student, saveToDevice ->
-            val studentDocs = accessibleDocuments.filter { it.studentId == student.id }
-            exportIndividualStudentPdf(
-                context = context,
-                settings = settings,
-                student = student,
-                attendanceRecords = attendanceRecords,
-                documents = studentDocs,
-                saveToDevice = saveToDevice,
-                launchPdf = exportLaunchers.launchPdf
-            ) {
-                viewModel.showMessage(it)
+            val authRes = com.example.util.DynamicRbacEngine.authorizeReportOutput(
+                runtimePermissions,
+                com.example.util.ReportOutputAction.EXPORT_PDF
+            )
+            if (authRes.isFailure) {
+                viewModel.logReportExportDenied("EXPORT_PDF", "Student Profile PDF (${student.name})")
+                viewModel.showMessage(com.example.util.REPORT_EXPORT_DENIED_MESSAGE)
+            } else {
+                val studentDocs = accessibleDocuments.filter { it.studentId == student.id }
+                exportIndividualStudentPdf(
+                    context = context,
+                    settings = settings,
+                    student = student,
+                    attendanceRecords = attendanceRecords,
+                    documents = studentDocs,
+                    saveToDevice = saveToDevice,
+                    launchPdf = exportLaunchers.launchPdf
+                ) {
+                    viewModel.showMessage(it)
+                }
             }
         },
         onOpenMonthlyPdfDialog = { y, m, cls, sec ->
-            if (!permissions.canExportReports) {
-                viewModel.showMessage("प्रिंसिपल द्वारा रिपोर्ट डाउनलोड/एक्सपोर्ट बंद किया गया है।")
+            val authRes = com.example.util.DynamicRbacEngine.authorizeReportOutput(
+                runtimePermissions,
+                com.example.util.ReportOutputAction.VIEW
+            )
+            if (authRes.isFailure) {
+                viewModel.logReportExportDenied("VIEW_REPORT", "Monthly Attendance Report")
+                viewModel.showMessage(com.example.util.REPORT_EXPORT_DENIED_MESSAGE)
             } else {
                 val (dy, dm) = MonthlyAttendanceChartHelper.parseYearMonthFromIso(selectedDateIso)
                 nav.monthlyPdfDialogRequest = MonthlyAttendancePdfDialogRequest(y ?: dy, m ?: dm, cls, sec)
             }
         },
         onExecuteMonthlyPdfAction = { report, action ->
-            executeMonthlyPdfAction(context, report, action, nav, exportLaunchers.launchPdf) { viewModel.showMessage(it) }
+            val requiredAction = if (action == MonthlyPdfExportAction.PREVIEW) {
+                com.example.util.ReportOutputAction.VIEW
+            } else {
+                com.example.util.ReportOutputAction.EXPORT_PDF
+            }
+            val authRes = com.example.util.DynamicRbacEngine.authorizeReportOutput(runtimePermissions, requiredAction)
+            if (authRes.isFailure) {
+                viewModel.logReportExportDenied(requiredAction.name, "Monthly Attendance PDF (${action.name})")
+                viewModel.showMessage(com.example.util.REPORT_EXPORT_DENIED_MESSAGE)
+            } else {
+                executeMonthlyPdfAction(context, report, action, nav, exportLaunchers.launchPdf) { viewModel.showMessage(it) }
+            }
         },
         onExecutePrintableAttendanceAction = { report, action ->
-            executePrintableAttendanceAction(context, report, action, nav, exportLaunchers) { viewModel.showMessage(it) }
+            val requiredAction = when (action) {
+                PrintableOutputAction.PRINT_DIRECT,
+                PrintableOutputAction.HTML_PRINT_SHEET,
+                PrintableOutputAction.SAVE_HTML -> com.example.util.ReportOutputAction.PRINT
+                PrintableOutputAction.PDF_PREVIEW_SHARE,
+                PrintableOutputAction.SAVE_PDF -> com.example.util.ReportOutputAction.EXPORT_PDF
+                PrintableOutputAction.CSV_EXPORT,
+                PrintableOutputAction.SAVE_CSV -> com.example.util.ReportOutputAction.EXPORT_EXCEL
+            }
+            val authRes = com.example.util.DynamicRbacEngine.authorizeReportOutput(runtimePermissions, requiredAction)
+            if (authRes.isFailure) {
+                viewModel.logReportExportDenied(requiredAction.name, "Printable Attendance (${action.name})")
+                viewModel.showMessage(com.example.util.REPORT_EXPORT_DENIED_MESSAGE)
+            } else {
+                executePrintableAttendanceAction(context, report, action, nav, exportLaunchers) { viewModel.showMessage(it) }
+            }
         },
         onExportStudents = { format, title, slug, list, saveToDevice ->
-            executeStudentsExport(context, settings, format, title, slug, list, saveToDevice, exportLaunchers) {
-                viewModel.showMessage(it)
+            val requiredAction = if (format == ExportFormat.PDF) {
+                com.example.util.ReportOutputAction.EXPORT_PDF
+            } else {
+                com.example.util.ReportOutputAction.EXPORT_EXCEL
+            }
+            val authRes = com.example.util.DynamicRbacEngine.authorizeReportOutput(runtimePermissions, requiredAction)
+            if (authRes.isFailure) {
+                viewModel.logReportExportDenied(requiredAction.name, "Students Export ($title)")
+                viewModel.showMessage(com.example.util.REPORT_EXPORT_DENIED_MESSAGE)
+            } else {
+                executeStudentsExport(context, settings, format, title, slug, list, saveToDevice, exportLaunchers) {
+                    viewModel.showMessage(it)
+                }
             }
         },
         onExportBusRoute = { route, assigned, mRec, aRec, isPdf ->
-            executeBusRouteExport(context, settings, selectedDateIso, route, assigned, mRec, aRec, isPdf) {
-                viewModel.showMessage(it)
+            val requiredAction = if (isPdf) {
+                com.example.util.ReportOutputAction.EXPORT_PDF
+            } else {
+                com.example.util.ReportOutputAction.EXPORT_EXCEL
+            }
+            val authRes = com.example.util.DynamicRbacEngine.authorizeReportOutput(runtimePermissions, requiredAction)
+            if (authRes.isFailure) {
+                viewModel.logReportExportDenied(requiredAction.name, "Bus Route Export (${route.routeName})")
+                viewModel.showMessage(com.example.util.REPORT_EXPORT_DENIED_MESSAGE)
+            } else {
+                executeBusRouteExport(context, settings, selectedDateIso, route, assigned, mRec, aRec, isPdf) {
+                    viewModel.showMessage(it)
+                }
             }
         },
-        onSaveArtifactPdf = exportLaunchers.launchPdf,
-        onSaveArtifactCsv = exportLaunchers.launchCsv,
+        onSaveArtifactPdf = { artifact ->
+            val authRes = com.example.util.DynamicRbacEngine.authorizeReportOutput(
+                runtimePermissions,
+                com.example.util.ReportOutputAction.EXPORT_PDF
+            )
+            if (authRes.isFailure) {
+                viewModel.logReportExportDenied("EXPORT_PDF", artifact.displayName)
+                viewModel.showMessage(com.example.util.REPORT_EXPORT_DENIED_MESSAGE)
+            } else {
+                exportLaunchers.launchPdf(artifact)
+            }
+        },
+        onSaveArtifactCsv = { artifact ->
+            val authRes = com.example.util.DynamicRbacEngine.authorizeReportOutput(
+                runtimePermissions,
+                com.example.util.ReportOutputAction.EXPORT_EXCEL
+            )
+            if (authRes.isFailure) {
+                viewModel.logReportExportDenied("EXPORT_EXCEL", artifact.displayName)
+                viewModel.showMessage(com.example.util.REPORT_EXPORT_DENIED_MESSAGE)
+            } else {
+                exportLaunchers.launchCsv(artifact)
+            }
+        },
         onSaveArtifactPptx = exportLaunchers.launchPptx,
         onSaveArtifactPng = exportLaunchers.launchPng,
         onSaveArtifactDocx = exportLaunchers.launchDocx,
-        onSaveArtifactExcel = exportLaunchers.launchExcel,
+        onSaveArtifactExcel = { artifact ->
+            val authRes = com.example.util.DynamicRbacEngine.authorizeReportOutput(
+                runtimePermissions,
+                com.example.util.ReportOutputAction.EXPORT_EXCEL
+            )
+            if (authRes.isFailure) {
+                viewModel.logReportExportDenied("EXPORT_EXCEL", artifact.displayName)
+                viewModel.showMessage(com.example.util.REPORT_EXPORT_DENIED_MESSAGE)
+            } else {
+                exportLaunchers.launchExcel(artifact)
+            }
+        },
         duplicateStaffCount = duplicateStaffCount,
         unifiedTeachers = unifiedTeachers,
         lastStudentVerificationReport = lastStudentVerificationReport,
+        lastIdCardSyncResult = lastIdCardSyncResult,
         isOnline = isOnline,
         pendingOfflineSyncCount = pendingOfflineSyncCount,
         isAutoSyncingOffline = isAutoSyncingOffline,
@@ -1089,6 +1397,7 @@ private fun collectSchoolWorkspaceSession(
                 scope.launch {
                     isAutoSyncingOffline = true
                     val res = runCatching {
+                        FirestoreCacheConfigurator.ensureNetworkEnabled(context)
                         val db = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
                         OfflineAutoSyncEngine.syncAllPending(
                             context = context,
@@ -1135,6 +1444,8 @@ private fun ObserveWorkspaceSideEffects(
                 isPrincipalOrAdmin = session.isActualPrincipal || session.isSuperAdmin
             )
             session.flnViewModel.bindSession(approvedOwner)
+            session.rubricViewModel.bindCentralOwnerId(approvedOwner)
+            session.termExaminationViewModel.bindOwner(approvedOwner)
             session.advancedAttendanceViewModel.bindSession(
                 ownerId = approvedOwner,
                 currentUid = session.currentUserId,
@@ -1143,14 +1454,49 @@ private fun ObserveWorkspaceSideEffects(
         }
     }
 
-    // Database-level enforcement: restricted roles ONLY issue Firestore student queries for their assigned class-sections
-    LaunchedEffect(session.teacherAccessScope) {
+    // Database-level enforcement:
+    //  - Parent/Student ONLY fetch verified linked student IDs via per-document reads
+    //  - Restricted teachers ONLY issue Firestore student queries for assigned class-sections
+    LaunchedEffect(
+        session.teacherAccessScope,
+        session.effectiveRole,
+        session.verifiedLinkedStudentIds,
+        session.centralSchoolOwnerId,
+        session.currentUserId,
+        session.accessibleBusRoutes,
+        session.selectedDateIso,
+        session.resolvedWingAccess
+    ) {
+        val isFamily = session.effectiveRole.isStudentOrParent
+        session.dakshataViewModel.bindIsStudentOrParent(isFamily)
+        session.viewModel.bindLinkedStudentIdsScope(
+            if (isFamily) session.verifiedLinkedStudentIds else null
+        )
         val scopedKeys = if (!session.teacherAccessScope.isRestrictedToAssignedClasses) {
             null
         } else {
             session.teacherAccessScope.allowedClasses.toList()
         }
         session.viewModel.bindStudentQueryScope(scopedKeys)
+
+        val ownerId = session.centralSchoolOwnerId.orEmpty()
+        if (ownerId.isNotBlank()) {
+            val wingKeys = session.resolvedWingAccess.authorizedClassSections
+            val wingSchoolWide = com.example.data.model.WingReportScope.SCHOOL_WIDE_SUMMARY in session.resolvedWingAccess.allowedReportScopes
+            session.familyWorkflowViewModel.updateBinding(
+                com.example.ui.viewmodel.FamilyWorkflowBinding(
+                    ownerId = ownerId,
+                    currentUid = session.currentUserId,
+                    role = session.effectiveRole,
+                    linkedStudentIds = session.verifiedLinkedStudentIds,
+                    teacherClassSections = session.teacherAccessScope.allowedClasses.toList(),
+                    wingClassSections = wingKeys,
+                    wingHasSchoolWideReports = wingSchoolWide,
+                    assignedBusRouteIds = session.accessibleBusRoutes.map { it.id },
+                    selectedDateIso = session.selectedDateIso
+                )
+            )
+        }
     }
 
     LaunchedEffect(session.ownRegistration?.accountStatus, session.isActualPrincipal) {
@@ -1174,12 +1520,13 @@ private fun ObserveWorkspaceSideEffects(
         session.visibleTabs,
         session.permissions.actingAsPrincipal,
         session.canMarkAnyClassAttendance,
-        session.effectiveRole
+        session.effectiveRole,
+        session.resolvedWingAccess
     ) {
         if (session.workspaceReady && nav.currentTab !in session.visibleTabs) {
             nav.currentTab = session.visibleTabs.firstOrNull() ?: MainTab.DASHBOARD
         }
-        // Real-time access revocation when an Admin/Principal demotes a user or revokes attendance permission
+        // Real-time access revocation when an Admin/Principal demotes a user or revokes attendance/wing permission
         if (session.workspaceReady) {
             val isAdminOnlyScreen = when (nav.subScreen) {
                 SubScreen.RoleAndDocumentAccess,
@@ -1187,11 +1534,14 @@ private fun ObserveWorkspaceSideEffects(
                 SubScreen.PrincipalAttendanceControl,
                 SubScreen.UserRegistration,
                 SubScreen.TeacherPermissions,
+                SubScreen.WingInchargeManagement,
                 is SubScreen.TeacherClassSubjectMapping,
                 SubScreen.SchoolTimetableStudio,
-                SubScreen.SectionEAuditAndFix,
                 SubScreen.StaffBatchImport,
-                SubScreen.AdminBusRoutes -> true
+                SubScreen.AdminBusRoutes,
+                SubScreen.TransportationImport,
+                SubScreen.ParentStudentLinking,
+                SubScreen.BusCrossRouteApprovals -> true
                 else -> false
             }
             if (!session.permissions.actingAsPrincipal && isAdminOnlyScreen) {
@@ -1207,11 +1557,71 @@ private fun ObserveWorkspaceSideEffects(
             if (!session.canMarkAnyClassAttendance && !session.permissions.actingAsPrincipal && isAttendanceOnlyScreen) {
                 nav.subScreen = SubScreen.None
             }
+            if (session.effectiveRole == StaffRole.WING_INCHARGE && !session.permissions.actingAsPrincipal && nav.subScreen != SubScreen.None) {
+                val allowed = isWingInchargeAllowedSubScreen(nav.subScreen, session.resolvedWingAccess)
+                if (!allowed) {
+                    nav.subScreen = SubScreen.None
+                }
+            }
         }
     }
 
     LaunchedEffect(session.selectedDateIso) {
         session.attendanceViewModel.selectDate(session.selectedDateIso)
+    }
+
+    // Sync remote user preferredTheme & school defaultTheme into zero-flicker local store
+    LaunchedEffect(
+        session.currentUserId,
+        session.staffProfile?.preferredTheme,
+        session.settings.defaultSchoolTheme
+    ) {
+        val remoteSchoolDefault = session.settings.defaultSchoolTheme
+        if (remoteSchoolDefault.isNotBlank()) {
+            ThemePreferenceStore.saveSchoolDefaultTheme(
+                session.context.applicationContext,
+                AppThemeOption.safeValueOf(remoteSchoolDefault)
+            )
+        }
+        val remoteUserTheme = session.staffProfile?.preferredTheme.orEmpty()
+        ThemePreferenceStore.syncFromRemote(
+            context = session.context.applicationContext,
+            userId = session.currentUserId,
+            remotePreferredThemeKey = remoteUserTheme,
+            remoteSchoolDefaultKey = remoteSchoolDefault
+        )
+    }
+
+    // Part 5: Automatically repair any historical Super Admin / Owner / Principal / Admin
+    // attendance records still stored as PENDING_APPROVAL in Firestore (once per record ID).
+    val autoRepairedAttendanceIds = remember(session.centralSchoolOwnerId) {
+        mutableSetOf<String>()
+    }
+    LaunchedEffect(
+        session.workspaceReady,
+        session.isActualPrincipal,
+        session.isOnline,
+        session.attendanceRecords
+    ) {
+        val ownerId = session.centralSchoolOwnerId.orEmpty()
+        if (session.workspaceReady && session.isActualPrincipal && session.isOnline && ownerId.isNotBlank()) {
+            val needRepair = session.attendanceRecords.filter { rec ->
+                val id = rec.id.ifBlank { "${rec.dateIso}_${rec.className}_${rec.section}" }
+                id !in autoRepairedAttendanceIds &&
+                    com.example.util.AttendanceApprovalEngine.needsFirestoreAutoApprovalRepair(rec)
+            }
+            if (needRepair.isNotEmpty()) {
+                needRepair.forEach { rec ->
+                    autoRepairedAttendanceIds.add(rec.id.ifBlank { "${rec.dateIso}_${rec.className}_${rec.section}" })
+                }
+                session.attendanceViewModel.repairStuckAdminAttendance(
+                    ownerId = ownerId,
+                    records = needRepair,
+                    actorName = session.sessionDisplayName,
+                    actorRole = session.currentStaffRole
+                )
+            }
+        }
     }
 
     ObserveOfflineAutoSync(session)
@@ -1289,15 +1699,17 @@ private fun ObserveBundledTeacherAutoProvision(session: SchoolWorkspaceSession) 
             ownerId.isNotBlank()
         ) {
             hasProvisionedCloud = true
-            BundledTeacherStaffProvisioner.provisionAllBundledTeachers(
-                context = session.context,
-                ownerId = ownerId,
-                actorName = session.sessionDisplayName,
-                isOnline = session.isOnline,
-                existingStaffRecords = session.staffDirectoryRecords,
-                existingRegisteredUsers = session.registeredUsers,
-                existingRoleByEmail = session.settings.roleByEmail
-            ).onSuccess { res ->
+            runCatching {
+                BundledTeacherStaffProvisioner.provisionAllBundledTeachers(
+                    context = session.context,
+                    ownerId = ownerId,
+                    actorName = session.sessionDisplayName,
+                    isOnline = session.isOnline,
+                    existingStaffRecords = session.staffDirectoryRecords,
+                    existingRegisteredUsers = session.registeredUsers,
+                    existingRoleByEmail = session.settings.roleByEmail
+                )
+            }.getOrNull()?.onSuccess { res ->
                 if (res.hasNewChanges) {
                     val msg = buildString {
                         if (res.removedDuplicatesCount > 0) {
@@ -1335,14 +1747,47 @@ private fun ObserveBundledTeacherAutoProvision(session: SchoolWorkspaceSession) 
             !com.example.util.BundledStudentMasterProvisioner.hasCompletedAutoSync(session.context, ownerId)
         ) {
             hasTriggeredMasterStudentSync = true
-            session.viewModel.syncBundledMasterStudents(
-                context = session.context,
-                attendanceRecords = session.attendanceRecords,
-                dakshataMarksSheets = session.dakshataMarksSheets,
-                dakshataCompetencyRecords = session.dakshataCompetencyRecords,
-                dakshataRemedialPlans = session.dakshataRemedialPlans,
-                silentIfNoChanges = true
-            )
+            runCatching {
+                session.viewModel.syncBundledMasterStudents(
+                    context = session.context,
+                    attendanceRecords = session.attendanceRecords,
+                    dakshataMarksSheets = session.dakshataMarksSheets,
+                    dakshataCompetencyRecords = session.dakshataCompetencyRecords,
+                    dakshataRemedialPlans = session.dakshataRemedialPlans,
+                    silentIfNoChanges = true
+                )
+            }
+        }
+    }
+
+    // 4. Auto-sync the 170 verified Student ID Card records & cropped passport photos once
+    //    into already-existing students (updating photos, unmasked 10-digit mobiles, DOB & address
+    //    without altering existing promoted class/section assignments or creating duplicates).
+    var hasTriggeredIdCardPhotoSync by remember(session.centralSchoolOwnerId) { mutableStateOf(false) }
+    LaunchedEffect(
+        session.isActualPrincipal,
+        session.workspaceReady,
+        session.centralSchoolOwnerId,
+        session.isOnline,
+        session.students.size
+    ) {
+        val ownerId = session.centralSchoolOwnerId.orEmpty()
+        if (
+            !hasTriggeredIdCardPhotoSync &&
+            session.isActualPrincipal &&
+            session.workspaceReady &&
+            session.isOnline &&
+            ownerId.isNotBlank() &&
+            session.students.isNotEmpty() &&
+            !com.example.util.BundledStudentIdCardUpdater.hasCompletedAutoSync(session.context, ownerId)
+        ) {
+            hasTriggeredIdCardPhotoSync = true
+            runCatching {
+                session.viewModel.syncBundledStudentIdCardsAndPhotos(
+                    context = session.context,
+                    silentIfNoChanges = true
+                )
+            }
         }
     }
 }
@@ -1353,8 +1798,8 @@ private fun ObserveOfflineAutoSync(session: SchoolWorkspaceSession) {
         OfflineSchoolCacheRepository(session.context)
     }
 
-    LaunchedEffect(session.students, session.dakshataConfig.academicSession) {
-        if (session.students.isNotEmpty()) {
+    LaunchedEffect(session.students, session.dakshataConfig.academicSession, session.effectiveRole) {
+        if (session.students.isNotEmpty() && !session.effectiveRole.isStudentOrParent) {
             runCatching {
                 offlineCacheRepo.syncStudentsFromCloud(
                     students = session.students,
@@ -1421,15 +1866,18 @@ private fun ObserveOfflineAutoSync(session: SchoolWorkspaceSession) {
         }
     }
 
-    // Automatically push pending offline Room edits to Firestore as soon as connectivity returns
+    // Automatically resume Firestore network sync & push pending offline Room edits as soon as connectivity returns
     LaunchedEffect(
         session.isOnline,
         session.pendingOfflineSyncCount,
         session.centralSchoolOwnerId
     ) {
         val ownerId = session.centralSchoolOwnerId.orEmpty()
-        if (session.isOnline && session.pendingOfflineSyncCount > 0 && ownerId.isNotBlank()) {
-            session.onTriggerOfflineSyncNow()
+        if (session.isOnline) {
+            FirestoreCacheConfigurator.ensureNetworkEnabled(session.context)
+            if (session.pendingOfflineSyncCount > 0 && ownerId.isNotBlank()) {
+                session.onTriggerOfflineSyncNow()
+            }
         }
     }
 }
@@ -1472,6 +1920,12 @@ private fun ObserveWorkspaceSnackbars(session: SchoolWorkspaceSession) {
     }
     LaunchedEffect(staffDirErrorMessage) {
         staffDirErrorMessage?.let { session.snackbarHostState.showSnackbar(it); session.staffManagementViewModel.clearFeedback() }
+    }
+    LaunchedEffect(session.familyStatusMessage) {
+        session.familyStatusMessage?.let { session.snackbarHostState.showSnackbar(it); session.familyWorkflowViewModel.clearFeedback() }
+    }
+    LaunchedEffect(session.familyErrorMessage) {
+        session.familyErrorMessage?.let { session.snackbarHostState.showSnackbar(it); session.familyWorkflowViewModel.clearFeedback() }
     }
 }
 
@@ -1522,7 +1976,7 @@ private fun ObserveWorkspaceNotifications(
                     BirthdayHelper.postBirthdayNotificationIfPermitted(session.context, todaysBirthdays)
                 } else if (!hasPerm && !requestedNotificationPerm) {
                     requestedNotificationPerm = true
-                    notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    runCatching { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
                 }
             } else if (todaysBirthdays.isNotEmpty()) {
                 BirthdayHelper.postBirthdayNotificationIfPermitted(session.context, todaysBirthdays)
@@ -1559,7 +2013,7 @@ private fun ObserveWorkspaceNotifications(
                 } else if (!requestedNotificationPerm) {
                     requestedNotificationPerm = true
                     pendingNotificationAlert = topNew
-                    notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    runCatching { notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
                 }
             } else {
                 newlyArrived.forEach {
@@ -1574,12 +2028,43 @@ private fun resolveVisibleTabs(
     permissions: com.example.data.model.EffectivePermissions,
     effectiveRole: StaffRole,
     settings: SchoolSettings,
-    canMarkAnyClassAttendance: Boolean = true
+    canMarkAnyClassAttendance: Boolean = true,
+    wingAccess: com.example.util.ResolvedWingAccess = com.example.util.ResolvedWingAccess()
 ): List<MainTab> = when {
     permissions.isTransportOnlyUser -> listOf(MainTab.TRANSPORT, MainTab.BIRTHDAYS, MainTab.ADMIN)
     permissions.actingAsPrincipal -> listOf(
         MainTab.DASHBOARD, MainTab.ATTENDANCE, MainTab.STUDENTS, MainTab.BIRTHDAYS, MainTab.TRANSPORT, MainTab.REPORTS, MainTab.ADMIN
     )
+    effectiveRole == StaffRole.WING_INCHARGE -> buildList {
+        add(MainTab.DASHBOARD)
+        if (wingAccess.isActiveNow) {
+            if (!wingAccess.isReportOnly &&
+                (wingAccess.canPerform(com.example.data.model.WingModuleKey.ATTENDANCE_DASHBOARD, com.example.data.model.WingModuleAction.VIEW) ||
+                    wingAccess.canMarkOrSubmitAttendance)
+            ) {
+                add(MainTab.ATTENDANCE)
+            }
+            if (!wingAccess.isReportOnly &&
+                wingAccess.canPerform(com.example.data.model.WingModuleKey.STUDENT_INFORMATION, com.example.data.model.WingModuleAction.VIEW)
+            ) {
+                add(MainTab.STUDENTS)
+            }
+            if (wingAccess.canAccessModule(com.example.data.model.WingModuleKey.TIMETABLE)) {
+                add(MainTab.TIMETABLE)
+            }
+            if (wingAccess.canAccessModule(com.example.data.model.WingModuleKey.ATTENDANCE_REPORTS) ||
+                wingAccess.canAccessModule(com.example.data.model.WingModuleKey.EXAMINATION_REPORTS) ||
+                wingAccess.canAccessModule(com.example.data.model.WingModuleKey.PUBLISHED_RESULTS) ||
+                wingAccess.canDownloadOrExportAnyReport
+            ) {
+                add(MainTab.REPORTS)
+            }
+            if (wingAccess.canAccessModule(com.example.data.model.WingModuleKey.TRANSPORT_REPORTS)) {
+                add(MainTab.TRANSPORT)
+            }
+        }
+        add(MainTab.ADMIN)
+    }
     effectiveRole == StaffRole.TEACHER -> buildList {
         add(MainTab.DASHBOARD)
         if (canMarkAnyClassAttendance) add(MainTab.ATTENDANCE)
@@ -1607,6 +2092,10 @@ private fun resolveVisibleTabs(
         if (permissions.canExportReports) add(MainTab.REPORTS)
         add(MainTab.ADMIN)
     }
+    effectiveRole.isStudentOrParent -> listOf(
+        MainTab.DASHBOARD,
+        MainTab.TIMETABLE
+    )
     else -> buildList {
         add(MainTab.DASHBOARD)
         add(MainTab.TIMETABLE)
@@ -1614,6 +2103,74 @@ private fun resolveVisibleTabs(
         add(MainTab.STUDENTS)
         add(MainTab.BIRTHDAYS)
         add(MainTab.ADMIN)
+    }
+}
+
+internal fun isWingInchargeAllowedSubScreen(
+    screen: SubScreen,
+    wingAccess: com.example.util.ResolvedWingAccess
+): Boolean {
+    if (screen == SubScreen.None || screen is SubScreen.UserManual || screen == SubScreen.NotificationsCenter) {
+        return true
+    }
+    if (!wingAccess.isActiveNow) return false
+    return when (screen) {
+        SubScreen.AddStudent -> wingAccess.canPerform(
+            com.example.data.model.WingModuleKey.STUDENT_INFORMATION,
+            com.example.data.model.WingModuleAction.ADD
+        )
+        is SubScreen.StudentForm -> if (screen.editingStudentId == null) {
+            wingAccess.canPerform(
+                com.example.data.model.WingModuleKey.STUDENT_INFORMATION,
+                com.example.data.model.WingModuleAction.ADD
+            )
+        } else {
+            wingAccess.canPerform(
+                com.example.data.model.WingModuleKey.STUDENT_INFORMATION,
+                com.example.data.model.WingModuleAction.EDIT
+            )
+        }
+        is SubScreen.StudentDetail,
+        SubScreen.StudentEnrollmentReport,
+        is SubScreen.StudentIdCard -> !wingAccess.isReportOnly && wingAccess.canPerform(
+            com.example.data.model.WingModuleKey.STUDENT_INFORMATION,
+            com.example.data.model.WingModuleAction.VIEW
+        )
+        SubScreen.RecordSingleAttendance,
+        SubScreen.QrAttendanceScanner -> wingAccess.canMarkOrSubmitAttendance
+        SubScreen.LowAttendanceAnalysis,
+        SubScreen.DailyAttendanceRegister,
+        SubScreen.EarlyDepartureReports,
+        is SubScreen.AttendanceNoticeManagement -> wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.ATTENDANCE_REPORTS
+        ) || wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.ATTENDANCE_DASHBOARD
+        )
+        is SubScreen.DailyTimetable -> wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.TIMETABLE
+        )
+        SubScreen.DakshataExamSystem -> wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.DAKSHATA
+        ) || wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.EXAMINATION_REPORTS
+        )
+        SubScreen.PratibhaParvModule -> wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.PRATIBHA_PARV
+        )
+        SubScreen.CompetencyAssessmentModule -> wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.DAKSHATA
+        )
+        SubScreen.FlnModule -> wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.FLN
+        )
+        SubScreen.AiLessonPlanGenerator -> wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.HOMEWORK
+        )
+        SubScreen.StudentLeaveManagement -> wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.LEAVE_REPORTS
+        )
+        SubScreen.SchoolAnnouncements -> true
+        else -> false
     }
 }
 

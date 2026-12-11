@@ -22,7 +22,8 @@ data class GeneratedTimetableSlot(
     val teacherAuthUid: String,
     val teacherName: String,
     val roomNo: String = "",
-    val assignmentId: String = ""
+    val assignmentId: String = "",
+    val activityTags: String = ""
 )
 
 data class GeneratedTimetablePlan(

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -77,29 +78,51 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
 import com.example.data.model.ClassTeacherAssignment
+import com.example.data.model.DailyTeacherAttendanceRecord
 import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.SchoolDayOfWeek
 import com.example.data.model.SchoolSettings
+import com.example.data.model.SchoolWing
 import com.example.data.model.Student
+import com.example.data.model.TeacherArrangement
+import com.example.data.model.TeacherDailyAttendanceStatus
 import com.example.data.model.TeacherSubjectMapping
 import com.example.data.model.TimetableConfig
 import com.example.data.model.TimetableEntry
 import com.example.data.model.lessonPlanClassSortOrder
+import com.example.ui.components.FixedMasterTimetableGridSection
+import com.example.ui.components.LiveTeacherAttendanceAndProxyPanel
+import com.example.ui.components.RosterTeacherItem
+import com.example.ui.components.TeacherProxyAdvisor
 import com.example.ui.components.TimetablePdfPreviewDialog
+import com.example.ui.components.WingTimetableSelectorCard
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.SaffronGold
 import com.example.util.ClassSectionKey
 import com.example.util.ExportedArtifact
 import com.example.util.LowAttendanceExportHelper
+import com.example.util.SandipaniMasterTimetableSeed
 import com.example.util.TimetableAutoGenerator
 import com.example.util.TimetableExportHelper
 import com.example.util.UnifiedTeacherRecord
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 /**
  * Dedicated Automatic Timetable Generation, Schedule Configuration, Tap-to-Swap Manual Adjustment,
@@ -154,6 +177,71 @@ fun SchoolTimetableStudioScreen(
     ) -> Unit)? = null,
     classTeacherAssignments: List<ClassTeacherAssignment> = emptyList(),
     onDownloadPdf: ((ExportedArtifact) -> Unit)? = null,
+    onDownloadCsv: ((ExportedArtifact) -> Unit)? = null,
+    initialTab: Int = 0,
+    selectedDateIso: String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
+    dailyTeacherAttendance: List<DailyTeacherAttendanceRecord> = emptyList(),
+    teacherArrangements: List<TeacherArrangement> = emptyList(),
+    lastAttendanceSyncMillis: Long = System.currentTimeMillis(),
+    onLoadSvbpMasterSeed: (((Boolean, String) -> Unit) -> Unit)? = null,
+    onImportMasterCsv: ((String, TimetableConfig, (Boolean, String) -> Unit) -> Unit)? = null,
+    onLockSchoolWidePeriod: ((TimetableConfig, List<Pair<String, String>>, (Boolean, String) -> Unit) -> Unit)? = null,
+    onSaveFixedMasterCell: ((
+        config: TimetableConfig,
+        className: String,
+        section: String,
+        periodNumber: Int,
+        teacherUserId: String,
+        teacherAuthUid: String,
+        teacherName: String,
+        subjectName: String,
+        activityTags: String,
+        onDone: (Boolean, String) -> Unit
+    ) -> Unit)? = null,
+    onSwapFixedMasterPeriods: ((
+        config: TimetableConfig,
+        className: String,
+        section: String,
+        periodA: Int,
+        periodB: Int,
+        onDone: (Boolean, String) -> Unit
+    ) -> Unit)? = null,
+    onMarkTeacherDailyAttendance: ((
+        dateIso: String,
+        teacherKey: String,
+        teacherUserId: String,
+        teacherAuthUid: String,
+        teacherName: String,
+        status: TeacherDailyAttendanceStatus
+    ) -> Unit)? = null,
+    onMarkAllTeachersPresent: ((String, List<RosterTeacherItem>) -> Unit)? = null,
+    onSaveProxyArrangement: ((
+        dateIso: String,
+        dayOfWeek: SchoolDayOfWeek,
+        periodNumber: Int,
+        startTime: String,
+        endTime: String,
+        className: String,
+        section: String,
+        subjectName: String,
+        absentTeacherUserId: String,
+        absentTeacherAuthUid: String,
+        absentTeacherName: String,
+        substituteTeacherUserId: String,
+        substituteTeacherAuthUid: String,
+        substituteTeacherName: String,
+        substituteTeacherEmail: String
+    ) -> Unit)? = null,
+    onDeleteProxyArrangement: ((TeacherArrangement) -> Unit)? = null,
+    permissionNotice: String? = null,
+    onDismissPermissionNotice: () -> Unit = {},
+    initialTeacherKey: String? = null,
+    onAutoGenerateForWing: ((
+        config: TimetableConfig,
+        preserveExisting: Boolean,
+        targetWing: SchoolWing?,
+        onDone: (Boolean, String) -> Unit
+    ) -> Unit)? = null,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -169,9 +257,59 @@ fun SchoolTimetableStudioScreen(
         }
     }
 
-    // Tabs: 0 = Timetable Grid (Class/Section/Teacher/Subject), 1 = Schedule Config & Auto-Generate (Admin/Principal)
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var viewMode by remember { mutableStateOf("CLASS") } // CLASS | TEACHER | SUBJECT
+    // Tabs: 0 = Master/Class/Teacher/Subject Grid, 1 = Fixed 6-Day Setup & Auto-Generate, 2 = Live Staff Attendance & Proxy
+    var selectedTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 2)) }
+    var viewMode by remember(initialTeacherKey) {
+        mutableStateOf(if (!initialTeacherKey.isNullOrBlank()) "TEACHER" else "MASTER_GRID")
+    } // MASTER_GRID | CLASS | TEACHER | SUBJECT
+    var selectedWing by remember { mutableStateOf<SchoolWing?>(null) } // null = All 5 Wings
+    var teacherViewSearchQuery by remember { mutableStateOf("") }
+    var showLoadSeedConfirmDialog by remember { mutableStateOf(false) }
+
+    val csvImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null && onImportMasterCsv != null) {
+            scope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull()
+                }
+                if (text.isNullOrBlank()) {
+                    snackbarHostState.showSnackbar("चयनित CSV फ़ाइल पढ़ी नहीं जा सकी।")
+                } else {
+                    onImportMasterCsv(text, timetableConfig) { ok, msg ->
+                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                        if (ok) {
+                            viewMode = "MASTER_GRID"
+                            selectedTab = 0
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val unifiedRosterForViews = remember(approvedTeachers, timetableEntries) {
+        TeacherProxyAdvisor.buildUnifiedRoster(approvedTeachers, timetableEntries)
+    }
+    val todayDayOfWeek = remember(selectedDateIso) {
+        val cal = Calendar.getInstance()
+        runCatching {
+            val parsed = SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(selectedDateIso)
+            if (parsed != null) cal.time = parsed
+        }
+        when (cal.get(Calendar.DAY_OF_WEEK)) {
+            Calendar.MONDAY -> SchoolDayOfWeek.MONDAY
+            Calendar.TUESDAY -> SchoolDayOfWeek.TUESDAY
+            Calendar.WEDNESDAY -> SchoolDayOfWeek.WEDNESDAY
+            Calendar.THURSDAY -> SchoolDayOfWeek.THURSDAY
+            Calendar.FRIDAY -> SchoolDayOfWeek.FRIDAY
+            Calendar.SATURDAY -> SchoolDayOfWeek.SATURDAY
+            else -> SchoolDayOfWeek.MONDAY
+        }
+    }
 
     val availableClasses = remember(settings, students, mappings, timetableEntries, classTeacherAssignments) {
         (SCHOOL_CLASSES +
@@ -208,11 +346,16 @@ fun SchoolTimetableStudioScreen(
             availableSections.firstOrNull() ?: "A"
         )
     }
-    var selectedTeacherFilterKey by remember(approvedTeachers, currentTeacherKey) {
+    var selectedTeacherFilterKey by remember(approvedTeachers, currentTeacherKey, initialTeacherKey) {
         mutableStateOf(
-            approvedTeachers.firstOrNull {
-                it.authUid == currentUserUid || it.canonicalKey == currentTeacherKey
-            }?.canonicalKey ?: approvedTeachers.firstOrNull()?.canonicalKey.orEmpty()
+            initialTeacherKey?.takeIf { key ->
+                approvedTeachers.any { it.canonicalKey == key } ||
+                    unifiedRosterForViews.any { it.canonicalKey == key }
+            }
+                ?: approvedTeachers.firstOrNull {
+                    it.authUid == currentUserUid || it.canonicalKey == currentTeacherKey
+                }?.canonicalKey
+                ?: approvedTeachers.firstOrNull()?.canonicalKey.orEmpty()
         )
     }
     val allSubjects = remember(mappings, timetableEntries) {
@@ -232,10 +375,18 @@ fun SchoolTimetableStudioScreen(
     var isExporting by remember { mutableStateOf(false) }
     var previewPdfArtifact by remember { mutableStateOf<Pair<ExportedArtifact, String>?>(null) }
 
-    val allScheduledClassSections = remember(timetableEntries, mappings, classTeacherAssignments) {
-        (timetableEntries.map { ClassSectionKey(it.className, it.section.ifBlank { "A" }) } +
+    val allScheduledClassSections = remember(timetableEntries, mappings, classTeacherAssignments, students, settings) {
+        val fromData = timetableEntries.map { ClassSectionKey(it.className, it.section.ifBlank { "A" }) } +
             mappings.filter { it.active }.map { ClassSectionKey(it.className, it.section.ifBlank { "A" }) } +
-            classTeacherAssignments.filter { it.active }.map { ClassSectionKey(it.className, it.section.ifBlank { "A" }) })
+            classTeacherAssignments.filter { it.active }.map { ClassSectionKey(it.className, it.section.ifBlank { "A" }) } +
+            students.map { ClassSectionKey(it.className, it.section.ifBlank { "A" }) }
+        val wingFallbacks = SchoolWing.entries.flatMap { wing ->
+            wing.classes.flatMap { cls ->
+                val secs = settings.effectiveSectionsForClass(cls, students).ifEmpty { listOf("A") }
+                secs.map { sec -> ClassSectionKey(cls, sec) }
+            }
+        }
+        (fromData + wingFallbacks)
             .filter { it.normalizedClass.isNotBlank() }
             .distinct()
             .sortedWith(
@@ -245,29 +396,51 @@ fun SchoolTimetableStudioScreen(
             )
     }
 
-    // Live conflict check across the entire timetable
+    val wingFilteredClasses = remember(availableClasses, selectedWing) {
+        if (selectedWing == null) availableClasses
+        else availableClasses.filter { selectedWing!!.containsClass(it) }.ifEmpty { selectedWing!!.classes }
+    }
+    LaunchedEffect(selectedWing, wingFilteredClasses) {
+        if (wingFilteredClasses.isNotEmpty() && selectedClass !in wingFilteredClasses) {
+            selectedClass = wingFilteredClasses.first()
+        }
+    }
+
+    // Live conflict check across the entire 5-wing timetable
     val liveConflicts = remember(timetableEntries, mappings, timetableConfig) {
         TimetableAutoGenerator.validateTimetableConflicts(timetableEntries, mappings, timetableConfig)
+    }
+    val masterClashSummary = remember(timetableEntries, timetableConfig) {
+        TimetableAutoGenerator.validateFixedMasterGridClashes(timetableEntries, timetableConfig)
+    }
+    val wingFilteredMasterEntries = remember(timetableEntries, selectedWing) {
+        if (selectedWing == null) timetableEntries
+        else timetableEntries.filter { selectedWing!!.containsClass(it.className) }
+    }
+    val wingFilteredScheduledClassSections = remember(allScheduledClassSections, selectedWing) {
+        if (selectedWing == null) allScheduledClassSections
+        else allScheduledClassSections.filter { selectedWing!!.containsClass(it.normalizedClass) }
     }
     val periodSlots = remember(timetableConfig) {
         TimetableAutoGenerator.computePeriodTimeSlots(timetableConfig)
     }
 
     val filteredEntries = remember(
-        viewMode, timetableEntries, selectedClass, selectedSection,
-        selectedTeacherFilterKey, approvedTeachers, selectedSubjectFilter
+        viewMode, timetableEntries, wingFilteredMasterEntries, selectedClass, selectedSection,
+        selectedTeacherFilterKey, approvedTeachers, unifiedRosterForViews, selectedSubjectFilter
     ) {
         when (viewMode) {
+            "MASTER_GRID" -> wingFilteredMasterEntries
             "CLASS" -> timetableEntries.filter {
                 it.className.equals(selectedClass, ignoreCase = true) &&
                     it.section.equals(selectedSection, ignoreCase = true)
             }
             "TEACHER" -> {
-                val t = approvedTeachers.firstOrNull { it.canonicalKey == selectedTeacherFilterKey }
+                val t = unifiedRosterForViews.firstOrNull { it.canonicalKey == selectedTeacherFilterKey }
+                    ?: unifiedRosterForViews.firstOrNull()
                 if (t == null) emptyList()
                 else timetableEntries.filter { e ->
-                    t.matchesTeacherReference(e.teacherUserId, e.teacherAuthUid, "") ||
-                        e.teacherName.equals(t.fullName, ignoreCase = true)
+                    TeacherProxyAdvisor.matchesTeacher(e, t.canonicalKey, t.teacherUserId, t.teacherAuthUid, t.teacherName)
                 }
             }
             else -> timetableEntries.filter {
@@ -277,8 +450,9 @@ fun SchoolTimetableStudioScreen(
     }
 
     val currentViewSubtitle = when (viewMode) {
+        "MASTER_GRID" -> selectedWing?.let { "Master_6Day_${it.englishLabel.replace(' ', '_')}" } ?: "Master_6Day_All_5_Wings"
         "CLASS" -> "Class_${selectedClass}_${selectedSection}"
-        "TEACHER" -> approvedTeachers.firstOrNull { it.canonicalKey == selectedTeacherFilterKey }?.fullName ?: "Teacher"
+        "TEACHER" -> unifiedRosterForViews.firstOrNull { it.canonicalKey == selectedTeacherFilterKey }?.teacherName ?: "Teacher"
         else -> selectedSubjectFilter.ifBlank { "Subject" }
     }
 
@@ -298,6 +472,16 @@ fun SchoolTimetableStudioScreen(
     var cfgPublished by remember(timetableConfig) { mutableStateOf(timetableConfig.published) }
     var cfgMaxTeacherWeekly by remember(timetableConfig) { mutableIntStateOf(timetableConfig.maxTeacherPeriodsPerWeek) }
     var cfgMaxTeacherDaily by remember(timetableConfig) { mutableIntStateOf(timetableConfig.maxTeacherPeriodsPerDay) }
+    var cfgFixedSixDayMode by remember(timetableConfig) { mutableStateOf(timetableConfig.fixedSixDayMode) }
+    var cfgHeaderTitle by remember(timetableConfig) { mutableStateOf(timetableConfig.headerTitle) }
+    var cfgEffectiveDate by remember(timetableConfig) { mutableStateOf(timetableConfig.effectiveDate) }
+    var cfgPrayerStart by remember(timetableConfig) { mutableStateOf(timetableConfig.prayerStartTime) }
+    var cfgPrayerEnd by remember(timetableConfig) { mutableStateOf(timetableConfig.prayerEndTime) }
+    var cfgLunchStart by remember(timetableConfig) { mutableStateOf(timetableConfig.lunchStartTime) }
+    var cfgLunchEnd by remember(timetableConfig) { mutableStateOf(timetableConfig.lunchEndTime) }
+    var cfgFixedPeriod by remember(timetableConfig) { mutableIntStateOf(timetableConfig.fixedSchoolWidePeriod) }
+    var cfgFixedLabel by remember(timetableConfig) { mutableStateOf(timetableConfig.fixedSchoolWideLabel) }
+    var cfgPreventActivityClash by remember(timetableConfig) { mutableStateOf(timetableConfig.preventActivityTagClash) }
     var preserveExistingOnAutoGen by remember { mutableStateOf(false) }
     var autoGenSingleClassOnly by remember { mutableStateOf(false) }
 
@@ -315,10 +499,14 @@ fun SchoolTimetableStudioScreen(
 
     fun buildEditedConfig(): TimetableConfig = timetableConfig.copy(
         academicSession = cfgSession.trim().ifBlank { settings.academicSession },
-        workingDays = SchoolDayOfWeek.entries.filter { it in cfgWorkingDays }.map { it.name }
-            .ifEmpty { listOf(SchoolDayOfWeek.MONDAY.name) },
+        workingDays = if (cfgFixedSixDayMode) {
+            SchoolDayOfWeek.entries.map { it.name }
+        } else {
+            SchoolDayOfWeek.entries.filter { it in cfgWorkingDays }.map { it.name }
+                .ifEmpty { listOf(SchoolDayOfWeek.MONDAY.name) }
+        },
         schoolStartTime = cfgStartTime.trim().ifBlank { "10:30" },
-        schoolEndTime = cfgEndTime.trim().ifBlank { "16:30" },
+        schoolEndTime = cfgEndTime.trim().ifBlank { "16:35" },
         periodsPerDay = cfgPeriodsPerDay.coerceIn(1, 12),
         periodDurationMinutes = cfgPeriodDuration.coerceIn(15, 120),
         assemblyMinutes = cfgAssemblyMins.coerceIn(0, 60),
@@ -329,7 +517,17 @@ fun SchoolTimetableStudioScreen(
         maxTeacherPeriodsPerWeek = cfgMaxTeacherWeekly.coerceIn(1, 60),
         maxTeacherPeriodsPerDay = cfgMaxTeacherDaily.coerceIn(1, 12),
         allowTeamTeaching = cfgAllowTeamTeaching,
-        published = cfgPublished
+        published = cfgPublished,
+        fixedSixDayMode = cfgFixedSixDayMode,
+        headerTitle = cfgHeaderTitle.trim().ifBlank { SandipaniMasterTimetableSeed.DEFAULT_HEADER_TITLE },
+        effectiveDate = cfgEffectiveDate.trim().ifBlank { SandipaniMasterTimetableSeed.DEFAULT_EFFECTIVE_DATE },
+        prayerStartTime = cfgPrayerStart.trim().ifBlank { "10:30" },
+        prayerEndTime = cfgPrayerEnd.trim().ifBlank { "11:00" },
+        lunchStartTime = cfgLunchStart.trim().ifBlank { "01:20" },
+        lunchEndTime = cfgLunchEnd.trim().ifBlank { "01:50" },
+        fixedSchoolWidePeriod = cfgFixedPeriod.coerceIn(0, 12),
+        fixedSchoolWideLabel = cfgFixedLabel.trim().ifBlank { SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_SUBJECT },
+        preventActivityTagClash = cfgPreventActivityClash
     )
 
     Scaffold(
@@ -373,17 +571,65 @@ fun SchoolTimetableStudioScreen(
                     Tab(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        text = { Text("समय-सारिणी देखें / बदलें") },
-                        icon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
+                        text = { Text("मास्टर ग्रिड", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        icon = { Icon(Icons.Rounded.GridOn, contentDescription = null) },
                         modifier = Modifier.testTag("tt_tab_grid")
                     )
                     Tab(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        text = { Text("सेटिंग व ऑटो-जेनरेट") },
+                        text = { Text("सेटिंग्स", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
                         modifier = Modifier.testTag("tt_tab_config")
                     )
+                    Tab(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        text = { Text("स्टाफ व प्रॉक्सी", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        icon = { Icon(Icons.Rounded.Groups, contentDescription = null) },
+                        modifier = Modifier.testTag("tt_tab_proxy")
+                    )
+                }
+            }
+
+            if (!permissionNotice.isNullOrBlank()) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .testTag("firestore_permission_notice_card"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Warning,
+                            contentDescription = "Firestore अनुमति सूचना",
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                        Text(
+                            text = permissionNotice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = onDismissPermissionNotice,
+                            modifier = Modifier.testTag("dismiss_firestore_permission_notice")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "सूचना बंद करें",
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
                 }
             }
 
@@ -492,18 +738,36 @@ fun SchoolTimetableStudioScreen(
                                             scope.launch {
                                                 isExporting = true
                                                 val res = withContext(Dispatchers.IO) {
-                                                    TimetableExportHelper.generateTimetablePdf(
-                                                        context = context,
-                                                        schoolName = settings.schoolName,
-                                                        titleSubtitle = currentViewSubtitle,
-                                                        config = timetableConfig,
-                                                        entries = filteredEntries,
-                                                        showClassInCell = viewMode != "CLASS"
-                                                    )
+                                                    if (viewMode == "MASTER_GRID") {
+                                                        val exportConfig = if (selectedWing != null) {
+                                                            val baseHeader = timetableConfig.headerTitle.ifBlank { SandipaniMasterTimetableSeed.DEFAULT_HEADER_TITLE }
+                                                            timetableConfig.copy(headerTitle = "$baseHeader — ${selectedWing!!.englishLabel.uppercase()}")
+                                                        } else timetableConfig
+                                                        TimetableExportHelper.generateMasterGridLandscapePdf(
+                                                            context = context,
+                                                            config = exportConfig,
+                                                            entries = wingFilteredMasterEntries
+                                                        )
+                                                    } else {
+                                                        TimetableExportHelper.generateTimetablePdf(
+                                                            context = context,
+                                                            schoolName = settings.schoolName,
+                                                            titleSubtitle = currentViewSubtitle,
+                                                            config = timetableConfig,
+                                                            entries = filteredEntries,
+                                                            showClassInCell = viewMode != "CLASS"
+                                                        )
+                                                    }
                                                 }
                                                 isExporting = false
                                                 res.onSuccess { artifact ->
-                                                    previewPdfArtifact = artifact to "समय-सारिणी — $currentViewSubtitle"
+                                                    val label = if (viewMode == "MASTER_GRID") {
+                                                        selectedWing?.let { "मास्टर टाइमटेबल — ${it.hindiLabel} (A4)" }
+                                                            ?: "SVBP मास्टर टाइमटेबल (A4 Landscape)"
+                                                    } else {
+                                                        "समय-सारिणी — $currentViewSubtitle"
+                                                    }
+                                                    previewPdfArtifact = artifact to label
                                                 }.onFailure {
                                                     snackbarHostState.showSnackbar("PDF प्रीव्यू विफल: ${it.localizedMessage}")
                                                 }
@@ -516,7 +780,7 @@ fun SchoolTimetableStudioScreen(
                                     ) {
                                         Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("PDF देखें")
+                                        Text(if (viewMode == "MASTER_GRID") "A4 मास्टर PDF" else "PDF देखें")
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -567,27 +831,32 @@ fun SchoolTimetableStudioScreen(
                                                         context = context,
                                                         schoolName = settings.schoolName,
                                                         config = timetableConfig,
-                                                        allEntries = timetableEntries,
-                                                        classSections = allScheduledClassSections,
-                                                        titlePrefix = "All_Assigned_Classes"
+                                                        allEntries = wingFilteredMasterEntries,
+                                                        classSections = wingFilteredScheduledClassSections,
+                                                        titlePrefix = selectedWing?.englishLabel?.replace(' ', '_') ?: "All_Assigned_Classes"
                                                     )
                                                 }
                                                 isExporting = false
                                                 res.onSuccess { artifact ->
-                                                    previewPdfArtifact = artifact to "सभी कक्षाएँ समय-सारिणी (${allScheduledClassSections.size} कक्षाएँ)"
+                                                    previewPdfArtifact = artifact to "सभी कक्षाएँ समय-सारिणी (${wingFilteredScheduledClassSections.size} कक्षाएँ)"
                                                 }.onFailure {
                                                     snackbarHostState.showSnackbar("सभी कक्षाओं का PDF विफल: ${it.localizedMessage}")
                                                 }
                                             }
                                         },
-                                        enabled = !isExporting && timetableEntries.isNotEmpty(),
+                                        enabled = !isExporting && wingFilteredMasterEntries.isNotEmpty(),
                                         modifier = Modifier
                                             .weight(1.3f)
                                             .testTag("tt_all_classes_pdf_btn")
                                     ) {
                                         Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("सभी कक्षाएँ PDF (${allScheduledClassSections.size})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(
+                                            text = selectedWing?.let { "विंग PDF (${wingFilteredScheduledClassSections.size})" }
+                                                ?: "सभी कक्षाएँ PDF (${wingFilteredScheduledClassSections.size})",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                     OutlinedButton(
                                         onClick = {
@@ -625,18 +894,30 @@ fun SchoolTimetableStudioScreen(
                                             scope.launch {
                                                 isExporting = true
                                                 val res = withContext(Dispatchers.IO) {
-                                                    TimetableExportHelper.generateTimetableExcel(
-                                                        context = context,
-                                                        titleSubtitle = currentViewSubtitle,
-                                                        config = timetableConfig,
-                                                        entries = filteredEntries
-                                                    )
+                                                    if (viewMode == "MASTER_GRID") {
+                                                        TimetableExportHelper.exportMasterGridCsvFile(
+                                                            context = context,
+                                                            config = timetableConfig,
+                                                            entries = wingFilteredMasterEntries
+                                                        )
+                                                    } else {
+                                                        TimetableExportHelper.generateTimetableExcel(
+                                                            context = context,
+                                                            titleSubtitle = currentViewSubtitle,
+                                                            config = timetableConfig,
+                                                            entries = filteredEntries
+                                                        )
+                                                    }
                                                 }
                                                 isExporting = false
                                                 res.onSuccess { artifact ->
-                                                    LowAttendanceExportHelper.shareArtifact(context, artifact, "Timetable $currentViewSubtitle")
+                                                    if (viewMode == "MASTER_GRID" && onDownloadCsv != null) {
+                                                        onDownloadCsv(artifact)
+                                                    } else {
+                                                        LowAttendanceExportHelper.shareArtifact(context, artifact, "Timetable $currentViewSubtitle")
+                                                    }
                                                 }.onFailure {
-                                                    snackbarHostState.showSnackbar("Excel Export विफल: ${it.localizedMessage}")
+                                                    snackbarHostState.showSnackbar("Export विफल: ${it.localizedMessage}")
                                                 }
                                             }
                                         },
@@ -647,81 +928,146 @@ fun SchoolTimetableStudioScreen(
                                     ) {
                                         Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Excel")
+                                        Text(if (viewMode == "MASTER_GRID") "CSV" else "Excel")
                                     }
                                 }
                             }
                         }
                     }
 
-                    // View Mode Switcher: Class-Section | Teacher | Subject
+                    // Prominent 5-Wing Master Timetable Selector + Live Cross-Wing 0-Clash Guard + 1-Tap Auto-Arrange
                     item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = viewMode == "CLASS",
-                                onClick = { viewMode = "CLASS"; swapSourceEntry = null },
-                                label = { Text("कक्षा-सेक्शन वार") },
-                                modifier = Modifier.testTag("tt_view_class")
-                            )
-                            FilterChip(
-                                selected = viewMode == "TEACHER",
-                                onClick = { viewMode = "TEACHER"; swapSourceEntry = null },
-                                label = { Text("शिक्षक वार") },
-                                modifier = Modifier.testTag("tt_view_teacher")
-                            )
-                            FilterChip(
-                                selected = viewMode == "SUBJECT",
-                                onClick = { viewMode = "SUBJECT"; swapSourceEntry = null },
-                                label = { Text("विषय वार") },
-                                modifier = Modifier.testTag("tt_view_subject")
-                            )
+                        WingTimetableSelectorCard(
+                            selectedWing = selectedWing,
+                            onSelectWing = { selectedWing = it },
+                            timetableEntries = timetableEntries,
+                            timetableConfig = timetableConfig,
+                            mappings = mappings,
+                            activeTeacherCount = approvedTeachers.size,
+                            clashSummary = masterClashSummary,
+                            canEditTimetable = isPrincipalOrAdmin,
+                            isBusy = isBusy,
+                            onAutoArrangeSelectedWing = {
+                                val cfg = buildEditedConfig()
+                                if (onAutoGenerateForWing != null) {
+                                    onAutoGenerateForWing(cfg, false, selectedWing) { ok, msg ->
+                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        if (ok) viewMode = "MASTER_GRID"
+                                    }
+                                } else {
+                                    onAutoGenerateAndSave(cfg, false) { ok, msg ->
+                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        if (ok) viewMode = "MASTER_GRID"
+                                    }
+                                }
+                            }
+                        )
+                    }
+
+                    // View Mode Switcher: Fixed 6-Day Master Grid | Class-Section | Teacher | Subject
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = viewMode == "MASTER_GRID",
+                                    onClick = { viewMode = "MASTER_GRID"; swapSourceEntry = null },
+                                    label = { Text("मास्टर ग्रिड (6-Day)") },
+                                    leadingIcon = { Icon(Icons.Rounded.GridOn, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                    modifier = Modifier.testTag("tt_view_master_grid")
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = viewMode == "CLASS",
+                                    onClick = { viewMode = "CLASS"; swapSourceEntry = null },
+                                    label = { Text("कक्षा-सेक्शन वार") },
+                                    modifier = Modifier.testTag("tt_view_class")
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = viewMode == "TEACHER",
+                                    onClick = { viewMode = "TEACHER"; swapSourceEntry = null },
+                                    label = { Text("शिक्षक वार") },
+                                    modifier = Modifier.testTag("tt_view_teacher")
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = viewMode == "SUBJECT",
+                                    onClick = { viewMode = "SUBJECT"; swapSourceEntry = null },
+                                    label = { Text("विषय वार") },
+                                    modifier = Modifier.testTag("tt_view_subject")
+                                )
+                            }
                         }
                     }
 
-                    // Selector chips for active view mode
-                    item {
-                        when (viewMode) {
-                            "CLASS" -> {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        items(availableClasses) { cls ->
-                                            FilterChip(
-                                                selected = selectedClass == cls,
-                                                onClick = { selectedClass = cls; swapSourceEntry = null },
-                                                label = { Text("कक्षा $cls") }
-                                            )
+                    // Selector chips for active view mode (skipped for MASTER_GRID which shows selected wing/all classes)
+                    if (viewMode != "MASTER_GRID") {
+                        item {
+                            when (viewMode) {
+                                "CLASS" -> {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(wingFilteredClasses) { cls ->
+                                                FilterChip(
+                                                    selected = selectedClass == cls,
+                                                    onClick = { selectedClass = cls; swapSourceEntry = null },
+                                                    label = { Text("कक्षा $cls") }
+                                                )
+                                            }
                                         }
-                                    }
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        items(availableSections) { sec ->
-                                            FilterChip(
-                                                selected = selectedSection == sec,
-                                                onClick = { selectedSection = sec; swapSourceEntry = null },
-                                                label = { Text("Section $sec") }
-                                            )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(availableSections) { sec ->
+                                                FilterChip(
+                                                    selected = selectedSection == sec,
+                                                    onClick = { selectedSection = sec; swapSourceEntry = null },
+                                                    label = { Text("Section $sec") }
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            "TEACHER" -> {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(approvedTeachers, key = { it.canonicalKey }) { t ->
-                                        FilterChip(
-                                            selected = selectedTeacherFilterKey == t.canonicalKey,
-                                            onClick = { selectedTeacherFilterKey = t.canonicalKey },
-                                            label = { Text(t.fullName) }
+                                "TEACHER" -> {
+                                    val filteredRoster = remember(unifiedRosterForViews, teacherViewSearchQuery) {
+                                        val q = teacherViewSearchQuery.trim().lowercase(Locale.ROOT)
+                                        if (q.isBlank()) unifiedRosterForViews
+                                        else unifiedRosterForViews.filter { t ->
+                                            t.teacherName.lowercase(Locale.ROOT).contains(q) ||
+                                                t.teacherUserId.lowercase(Locale.ROOT).contains(q)
+                                        }
+                                    }
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        OutlinedTextField(
+                                            value = teacherViewSearchQuery,
+                                            onValueChange = { teacherViewSearchQuery = it },
+                                            placeholder = { Text("शिक्षक का नाम या ID खोजें (${unifiedRosterForViews.size} शिक्षक)...") },
+                                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier.fillMaxWidth().testTag("tt_teacher_view_search")
                                         )
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(filteredRoster, key = { it.canonicalKey }) { t ->
+                                                FilterChip(
+                                                    selected = selectedTeacherFilterKey == t.canonicalKey,
+                                                    onClick = { selectedTeacherFilterKey = t.canonicalKey },
+                                                    label = { Text(t.teacherName) }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                            }
-                            else -> {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(allSubjects) { subj ->
-                                        FilterChip(
-                                            selected = selectedSubjectFilter == subj,
-                                            onClick = { selectedSubjectFilter = subj },
-                                            label = { Text(subj) }
-                                        )
+                                else -> {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(allSubjects) { subj ->
+                                            FilterChip(
+                                                selected = selectedSubjectFilter == subj,
+                                                onClick = { selectedSubjectFilter = subj },
+                                                label = { Text(subj) }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -853,6 +1199,51 @@ fun SchoolTimetableStudioScreen(
                         }
                     }
 
+                    // Master 6-Day Grid OR Standard Day×Period Timetable Grid
+                    if (viewMode == "MASTER_GRID") {
+                        item {
+                            val wingClassPairs = remember(allScheduledClassSections, selectedWing) {
+                                allScheduledClassSections
+                                    .filter { selectedWing == null || selectedWing!!.containsClass(it.normalizedClass) }
+                                    .map { it.normalizedClass to it.normalizedSection }
+                            }
+                            FixedMasterTimetableGridSection(
+                                config = timetableConfig,
+                                entries = timetableEntries,
+                                approvedTeachers = approvedTeachers,
+                                isPrincipalOrAdmin = isPrincipalOrAdmin,
+                                isBusy = isBusy,
+                                selectedWing = selectedWing,
+                                availableWingClassSections = wingClassPairs,
+                                mappings = mappings,
+                                onAutoArrangeFromMappings = {
+                                    val cfg = buildEditedConfig()
+                                    if (onAutoGenerateForWing != null) {
+                                        onAutoGenerateForWing(cfg, false, selectedWing) { _, msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        }
+                                    } else {
+                                        onAutoGenerateAndSave(cfg, false) { _, msg ->
+                                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                                        }
+                                    }
+                                },
+                                onSaveCellAcrossSixDays = { cls, sec, periodNum, tId, tUid, tName, subj, tags ->
+                                    onSaveFixedMasterCell?.invoke(
+                                        timetableConfig, cls, sec, periodNum, tId, tUid, tName, subj, tags
+                                    ) { _, msg ->
+                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                    }
+                                },
+                                onExecuteSwapAcrossSixDays = { cls, sec, pA, pB ->
+                                    onSwapFixedMasterPeriods?.invoke(timetableConfig, cls, sec, pA, pB) { _, msg ->
+                                        scope.launch { snackbarHostState.showSnackbar(msg) }
+                                    }
+                                },
+                                onLoadSeedRequested = { showLoadSeedConfirmDialog = true }
+                            )
+                        }
+                    } else {
                     // Timetable Grid (horizontally scrollable table)
                     item {
                         val hScroll = rememberScrollState()
@@ -1076,6 +1467,83 @@ fun SchoolTimetableStudioScreen(
                             }
                         }
                     }
+                    } // end else (non-MASTER_GRID)
+                }
+            } else if (selectedTab == 2) {
+                // TAB 2: Live Teacher Attendance & Auto-Flagged 0-Clash Proxy Arrangements
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    item {
+                        LiveTeacherAttendanceAndProxyPanel(
+                            dateIso = selectedDateIso,
+                            dayOfWeek = todayDayOfWeek,
+                            lastSyncMillis = lastAttendanceSyncMillis,
+                            config = timetableConfig,
+                            approvedTeachers = approvedTeachers,
+                            timetableEntries = timetableEntries,
+                            dailyTeacherAttendance = dailyTeacherAttendance,
+                            teacherArrangements = teacherArrangements,
+                            isPrincipalOrAdmin = isPrincipalOrAdmin,
+                            isBusy = isBusy,
+                            onMarkTeacherStatus = { item, status ->
+                                onMarkTeacherDailyAttendance?.invoke(
+                                    selectedDateIso,
+                                    item.canonicalKey,
+                                    item.teacherUserId,
+                                    item.teacherAuthUid,
+                                    item.teacherName,
+                                    status
+                                )
+                            },
+                            onMarkAllPresent = { roster ->
+                                onMarkAllTeachersPresent?.invoke(selectedDateIso, roster)
+                            },
+                            onAssignProxy = { flagged, substitute ->
+                                onSaveProxyArrangement?.invoke(
+                                    selectedDateIso,
+                                    todayDayOfWeek,
+                                    flagged.entry.periodNumber,
+                                    flagged.entry.startTime,
+                                    flagged.entry.endTime,
+                                    flagged.entry.className,
+                                    flagged.entry.section,
+                                    flagged.entry.subjectName,
+                                    flagged.absentRecord.teacherUserId,
+                                    flagged.absentRecord.teacherAuthUid,
+                                    flagged.absentRecord.teacherName,
+                                    substitute.teacherUserId,
+                                    substitute.teacherAuthUid,
+                                    substitute.teacherName,
+                                    substitute.teacherEmail
+                                )
+                            },
+                            onDeleteProxy = { arr -> onDeleteProxyArrangement?.invoke(arr) },
+                            onPrintArrangementSlip = { absentList, arrList ->
+                                scope.launch {
+                                    isExporting = true
+                                    val res = withContext(Dispatchers.IO) {
+                                        TimetableExportHelper.generateDailyArrangementSlipPdf(
+                                            context = context,
+                                            schoolName = timetableConfig.headerTitle.ifBlank { settings.schoolName },
+                                            dateIso = selectedDateIso,
+                                            dayOfWeek = todayDayOfWeek,
+                                            absentTeachers = absentList,
+                                            arrangements = arrList
+                                        )
+                                    }
+                                    isExporting = false
+                                    res.onSuccess { artifact ->
+                                        previewPdfArtifact = artifact to "दैनिक अरेंजमेंट स्लिप — $selectedDateIso"
+                                    }.onFailure { err ->
+                                        snackbarHostState.showSnackbar("अरेंजमेंट स्लिप PDF विफल: ${err.localizedMessage}")
+                                    }
+                                }
+                            }
+                        )
+                    }
                 }
             } else {
                 // TAB 1: Configurable Timetable Setup & 1-Tap Conflict-Free Auto-Generator (Admin/Principal/Super Admin)
@@ -1084,6 +1552,122 @@ fun SchoolTimetableStudioScreen(
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // Fixed 6-Day Master Timetable Quick Controls (Seed, CSV Import/Export, P7 दक्षता Lock)
+                    item {
+                        Card(
+                            shape = RoundedCornerShape(18.dp),
+                            colors = CardDefaults.cardColors(containerColor = EmeraldPresent.copy(alpha = 0.08f)),
+                            border = BorderStroke(1.dp, EmeraldPresent.copy(alpha = 0.35f))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Select All 6 Working Days (Mon–Sat) — Fixed Mode",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = EmeraldPresent
+                                        )
+                                        Text(
+                                            text = "एक ही मास्टर समय-सारिणी सोम–शनि सभी 6 कार्यदिवसों में लागू (कक्षा-वार व शिक्षक-वार स्वतः सिंक)।",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Switch(
+                                        checked = cfgFixedSixDayMode,
+                                        onCheckedChange = { checked ->
+                                            cfgFixedSixDayMode = checked
+                                            if (checked) cfgWorkingDays = SchoolDayOfWeek.entries.toSet()
+                                        },
+                                        modifier = Modifier.testTag("tt_fixed_six_day_toggle")
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Button(
+                                        onClick = { showLoadSeedConfirmDialog = true },
+                                        enabled = !isBusy && onLoadSvbpMasterSeed != null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("tt_load_svbp_seed_btn")
+                                    ) {
+                                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("SVBP Seed (6A–8D)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            val activeClasses = allScheduledClassSections.map { it.normalizedClass to it.normalizedSection }
+                                            onLockSchoolWidePeriod?.invoke(buildEditedConfig(), activeClasses) { _, msg ->
+                                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                                            }
+                                        },
+                                        enabled = !isBusy && onLockSchoolWidePeriod != null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("tt_lock_p7_dakshata_btn")
+                                    ) {
+                                        Icon(Icons.Rounded.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Lock P$cfgFixedPeriod ($cfgFixedLabel)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { csvImportLauncher.launch(arrayOf("text/csv", "text/comma-separated-values", "text/plain", "*/*")) },
+                                        enabled = !isBusy && onImportMasterCsv != null,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("tt_import_master_csv_btn")
+                                    ) {
+                                        Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("CSV इम्पोर्ट")
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            scope.launch {
+                                                isExporting = true
+                                                val res = withContext(Dispatchers.IO) {
+                                                    TimetableExportHelper.exportMasterGridCsvFile(context, timetableConfig, timetableEntries)
+                                                }
+                                                isExporting = false
+                                                res.onSuccess { artifact ->
+                                                    if (onDownloadCsv != null) onDownloadCsv(artifact)
+                                                    else LowAttendanceExportHelper.shareArtifact(context, artifact, "SVBP Master Timetable CSV")
+                                                }.onFailure { err ->
+                                                    snackbarHostState.showSnackbar("CSV Export विफल: ${err.localizedMessage}")
+                                                }
+                                            }
+                                        },
+                                        enabled = !isExporting && timetableEntries.isNotEmpty(),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("tt_export_master_csv_btn")
+                                    ) {
+                                        Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("CSV एक्सपोर्ट")
+                                    }
+                                }
+                            }
+                        }
+                    }
                     item {
                         Card(
                             shape = RoundedCornerShape(18.dp),
@@ -1135,7 +1719,12 @@ fun SchoolTimetableStudioScreen(
                                 Button(
                                     onClick = {
                                         val cfg = buildEditedConfig()
-                                        if (onAutoGenerateScopedAndSave != null) {
+                                        if (!autoGenSingleClassOnly && onAutoGenerateForWing != null) {
+                                            onAutoGenerateForWing(cfg, preserveExistingOnAutoGen, selectedWing) { ok, msg ->
+                                                scope.launch { snackbarHostState.showSnackbar(msg) }
+                                                if (ok) selectedTab = 0
+                                            }
+                                        } else if (onAutoGenerateScopedAndSave != null) {
                                             onAutoGenerateScopedAndSave(
                                                 cfg,
                                                 preserveExistingOnAutoGen,
@@ -1197,12 +1786,86 @@ fun SchoolTimetableStudioScreen(
                                 )
 
                                 OutlinedTextField(
-                                    value = cfgSession,
-                                    onValueChange = { cfgSession = it },
-                                    label = { Text("शैक्षणिक सत्र (Academic Session)") },
+                                    value = cfgHeaderTitle,
+                                    onValueChange = { cfgHeaderTitle = it },
+                                    label = { Text("प्रिंट हेडर शीर्षक (Editable School Header)") },
                                     singleLine = true,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = cfgSession,
+                                        onValueChange = { cfgSession = it },
+                                        label = { Text("शैक्षणिक सत्र") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = cfgEffectiveDate,
+                                        onValueChange = { cfgEffectiveDate = it },
+                                        label = { Text("Effective Date") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = cfgPrayerStart,
+                                        onValueChange = { cfgPrayerStart = it },
+                                        label = { Text("Prayer Start") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = cfgPrayerEnd,
+                                        onValueChange = { cfgPrayerEnd = it },
+                                        label = { Text("Prayer End") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = cfgLunchStart,
+                                        onValueChange = { cfgLunchStart = it },
+                                        label = { Text("Lunch Start") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = cfgLunchEnd,
+                                        onValueChange = { cfgLunchEnd = it },
+                                        label = { Text("Lunch End") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = cfgFixedLabel,
+                                        onValueChange = { cfgFixedLabel = it },
+                                        label = { Text("Fixed P$cfgFixedPeriod लेबल (उदा. दक्षता)") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1.4f)
+                                    )
+                                    OutlinedTextField(
+                                        value = cfgFixedPeriod.toString(),
+                                        onValueChange = { v -> cfgFixedPeriod = v.filter { it.isDigit() }.toIntOrNull()?.coerceIn(0, 12) ?: 0 },
+                                        label = { Text("Period #") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(0.6f)
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("गतिविधि टैग टकराव रोकें (Zero Activity/Room Tag Clash)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                    Switch(checked = cfgPreventActivityClash, onCheckedChange = { cfgPreventActivityClash = it })
+                                }
 
                                 Text("कार्य दिवस (Working Days):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                                 FlowRow(
@@ -1564,6 +2227,39 @@ fun SchoolTimetableStudioScreen(
             onDownloadPdf = onDownloadPdf,
             onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
             onDismiss = { previewPdfArtifact = null }
+        )
+    }
+
+    if (showLoadSeedConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showLoadSeedConfirmDialog = false },
+            title = { Text("SVBP सान्दीपनि मास्टर टाइमटेबल लोड करें?") },
+            text = {
+                Text(
+                    "इससे SVBP SANDIPANI HSS SHAJAPUR की आधिकारिक 6-दिवसीय (सोम–शनि) 0-Clash मास्टर समय-सारिणी (कक्षा 6A–8D, 25 शिक्षक, Prayer 10:30–11:00, Lunch 01:20–01:50, P7 दक्षता व सभी गतिविधि टैग) लोड हो जाएगी। आप बाद में किसी भी सेल को संपादित कर सकते हैं।"
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showLoadSeedConfirmDialog = false
+                        onLoadSvbpMasterSeed?.invoke { ok, msg ->
+                            scope.launch { snackbarHostState.showSnackbar(msg) }
+                            if (ok) {
+                                viewMode = "MASTER_GRID"
+                                selectedTab = 0
+                            }
+                        }
+                    }
+                ) {
+                    Text("हाँ, लोड करें")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLoadSeedConfirmDialog = false }) {
+                    Text("रद्द करें")
+                }
+            }
         )
     }
 }

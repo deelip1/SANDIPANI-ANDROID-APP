@@ -49,6 +49,14 @@ class DakshataViewModel(
     private val _centralOwnerId = MutableStateFlow("")
     val centralOwnerId: StateFlow<String> = _centralOwnerId.asStateFlow()
 
+    private val _isStudentOrParent = MutableStateFlow(false)
+
+    fun bindIsStudentOrParent(restricted: Boolean) {
+        if (_isStudentOrParent.value != restricted) {
+            _isStudentOrParent.value = restricted
+        }
+    }
+
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
@@ -72,9 +80,13 @@ class DakshataViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val marksSheets: StateFlow<List<DakshataMarksSheet>> = _centralOwnerId
-        .flatMapLatest { ownerId ->
-            if (ownerId.isBlank()) flowOf(emptyList())
+    val marksSheets: StateFlow<List<DakshataMarksSheet>> = combine(_centralOwnerId, _isStudentOrParent) { ownerId, restricted ->
+        ownerId to restricted
+    }
+        .flatMapLatest { (ownerId, restricted) ->
+            // Parents and Students MUST NEVER read raw/unpublished dakshata_marks_sheets;
+            // they read ONLY their verified linked published_student_results via FamilyWorkflowViewModel.
+            if (ownerId.isBlank() || restricted) flowOf(emptyList())
             else repository.observeMarksSheets(ownerId)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -271,6 +283,7 @@ class DakshataViewModel(
                         MarksSheetStatus.DRAFT -> "अंक ड्राफ्ट के रूप में सहेजे गए। (Saved as Draft.)"
                         MarksSheetStatus.SUBMITTED -> "अंक प्राचार्य अनुमोदन हेतु सबमिट किए गए। (Submitted for Approval.)"
                         MarksSheetStatus.APPROVED -> "अंक शीट स्वीकृत की गई। (Approved.)"
+                        MarksSheetStatus.REJECTED -> "अंक शीट अस्वीकृत की गई। (Rejected.)"
                         MarksSheetStatus.PUBLISHED -> "परिणाम प्रकाशित किया गया। (Published.)"
                         MarksSheetStatus.LOCKED -> "अंक शीट लॉक की गई। (Locked.)"
                         MarksSheetStatus.RETURNED -> "अंक शीट सुधार हेतु वापस भेजी गई। (Returned for Correction.)"
@@ -303,8 +316,9 @@ class DakshataViewModel(
                 .onSuccess {
                     _statusMessage.value = when (newStatus) {
                         MarksSheetStatus.APPROVED -> "अंक शीट प्राचार्य द्वारा स्वीकृत की गई।"
+                        MarksSheetStatus.REJECTED -> "अंक शीट प्राचार्य द्वारा अस्वीकृत की गई।"
                         MarksSheetStatus.RETURNED -> "अंक शीट शिक्षक को सुधार हेतु वापस भेजी गई।"
-                        MarksSheetStatus.PUBLISHED -> "परीक्षा परिणाम प्रकाशित किया गया।"
+                        MarksSheetStatus.PUBLISHED -> "परीक्षा परिणाम आधिकारिक रूप से प्रकाशित किया गया।"
                         MarksSheetStatus.LOCKED -> "अंक शीट स्थायी रूप से लॉक की गई।"
                         MarksSheetStatus.DRAFT -> "अंक शीट ऑडिट लॉग सहित अनलॉक की गई।"
                         MarksSheetStatus.SUBMITTED -> "अंक शीट सबमिट की गई।"

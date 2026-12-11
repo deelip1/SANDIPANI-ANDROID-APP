@@ -358,8 +358,14 @@ class PratibhaParvRepository(
             val uid = requireUid()
             val nowMs = System.currentTimeMillis()
             val ref = db.collection(COL_SHEETS).document(docId)
-            val existingSnap = runCatching { ref.get().await() }.getOrNull()
-            val createdAtVal: Any = existingSnap?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+            val existingSnap = if (existingSheet?.createdAt != null) {
+                null
+            } else {
+                runCatching { ref.get(com.google.firebase.firestore.Source.CACHE).await() }.getOrNull()
+            }
+            val createdAtVal: Any = existingSheet?.createdAt
+                ?: existingSnap?.getTimestamp("createdAt")
+                ?: FieldValue.serverTimestamp()
 
             // Preserve historical questions & grade bands snapshot once finalized/approved
             val useExistingSnapshot = existingSheet != null &&
@@ -437,7 +443,7 @@ class PratibhaParvRepository(
                 "createdAt" to createdAtVal,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            ref.set(payload).await()
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce

@@ -80,18 +80,7 @@ import com.example.data.model.StudentGender
 import com.example.ui.components.PermissionLockedBanner
 import com.example.util.StaffRecordImportHelper
 
-private val STAFF_FORM_ROLES = listOf(
-    StaffRole.TEACHER,
-    StaffRole.PRINCIPAL,
-    StaffRole.VICE_PRINCIPAL,
-    StaffRole.ADMIN,
-    StaffRole.COMPUTER_OPERATOR,
-    StaffRole.BUS_STAFF,
-    StaffRole.BUS_INCHARGE,
-    StaffRole.DRIVER,
-    StaffRole.CONDUCTOR,
-    StaffRole.STAFF
-)
+private val STAFF_FORM_ROLES = com.example.ui.components.ALL_CREATED_ASSIGNABLE_ROLES
 
 @Stable
 private class StaffFormState(

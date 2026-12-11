@@ -75,9 +75,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Verified
 import com.example.data.model.ClassTeacherAssignment
 import com.example.data.model.NotificationExpiryPreset
 import com.example.data.model.SchoolSettings
+import com.example.data.model.SchoolWing
 import com.example.data.model.Student
 import com.example.data.model.TeacherPermissionGrant
 import com.example.data.model.TeacherSubjectMapping
@@ -87,12 +90,15 @@ import com.example.ui.components.AutoPrepareTimetableFromMappingsCard
 import com.example.ui.components.CentralizedTeacherPermissionsTab
 import com.example.ui.components.NotificationExpirySelectorCard
 import com.example.ui.components.TeacherAllocationDashboardSection
+import com.example.ui.components.TeacherAllocationEditorDialog
+import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
 import com.example.ui.theme.OnSaffronContainer
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
 import com.example.util.TeacherActivationStatus
+import com.example.util.TeacherAllocationEngine
 import com.example.util.UnifiedTeacherRecord
 import java.util.Locale
 
@@ -191,6 +197,7 @@ fun TeacherClassSubjectMappingScreen(
         onDone: (Boolean, String) -> Unit
     ) -> Unit = { _, _, _ -> },
     onOpenTimetableAndArrangements: () -> Unit = {},
+    onOpenTeacherPersonalTimetable: (UnifiedTeacherRecord) -> Unit = { onOpenTimetableAndArrangements() },
     onSaveMultiSubjectBatch: (
         teacher: UnifiedTeacherRecord,
         items: List<ClassSectionSubjectBatchItem>,
@@ -208,6 +215,8 @@ fun TeacherClassSubjectMappingScreen(
     BackHandler(onBack = onBack)
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    // Mobile-friendly sub-mode inside Tab 0 so only ONE lightweight tool composes at a time (0 = Quick Directory, 1 = 6-Step Wizard, 2 = Batch Form)
+    var assignSubMode by remember { mutableIntStateOf(0) }
 
     // Guided 6-step form state
     var teacherSearchQuery by remember { mutableStateOf("") }
@@ -242,13 +251,15 @@ fun TeacherClassSubjectMappingScreen(
     var localFeedbackBanner by remember { mutableStateOf<String?>(null) }
     var selectedNotificationExpiry by remember { mutableStateOf(NotificationExpiryPreset.INFINITE) }
     var wizardJumpToken by remember { mutableIntStateOf(0) }
+    var editorModalTeacher by remember { mutableStateOf<UnifiedTeacherRecord?>(null) }
 
-    // Tab 2: Quick "Set as Class Teacher" card + Assignment Table filter state
+    // Tab 2: Quick "Set as Class Teacher" card + Complete Active Staff Directory filter state
     var quickCtClass by remember { mutableStateOf("6") }
     var quickCtSection by remember { mutableStateOf("E") }
     var tableSearch by remember { mutableStateOf("") }
-    var tableRoleFilter by remember { mutableStateOf("ALL") } // ALL | CT | ST
+    var tableRoleFilter by remember { mutableStateOf("ALL") } // ALL | ASSIGNED | UNASSIGNED | CT | ST
     var tableClassFilter by remember { mutableStateOf("ALL") }
+    var tableWingFilter by remember { mutableStateOf<SchoolWing?>(null) }
 
     // Authoritative saved assignments for the currently selected teacher (single source of truth)
     val selectedTeacherActiveCtAssignments = remember(selectedTeacher, classTeacherAssignments) {
@@ -318,9 +329,35 @@ fun TeacherClassSubjectMappingScreen(
         if (teacher.canonicalKey.isBlank()) return@LaunchedEffect
     }
 
+    // Pre-index class -> sections ONCE in O(S) so opening/tapping class & section menus is 0ms instant!
+    val sectionsByClassCache = remember(settings, students) {
+        val byClass = mutableMapOf<String, MutableSet<String>>()
+        for (st in students) {
+            val c = st.className.trim()
+            val s = st.section.trim().uppercase(Locale.ROOT)
+            if (c.isNotBlank() && s.isNotBlank()) {
+                byClass.getOrPut(c) { linkedSetOf() }.add(s)
+            }
+        }
+        val fallback = settings.effectiveSections.ifEmpty { listOf("A", "B", "C", "D") }
+        val allCls = (SchoolWing.entries.flatMap { it.classes } + settings.effectiveClasses + byClass.keys).distinct()
+        allCls.associateWith { cls ->
+            val fromSettings = settings.classSectionsMap[cls].orEmpty()
+                .map { it.trim().uppercase(Locale.ROOT) }
+                .filter { it.isNotBlank() }
+            val merged = (fromSettings + byClass[cls].orEmpty()).distinct().sorted()
+            merged.ifEmpty { fallback }
+        }
+    }
+    val activeCtByClassSection = remember(classTeacherAssignments) {
+        classTeacherAssignments
+            .filter { it.active }
+            .associateBy { "${it.className.trim().uppercase(Locale.ROOT)}|${it.section.trim().uppercase(Locale.ROOT)}" }
+    }
+
     // Ensure quickCtSection stays valid when quickCtClass changes
-    val quickCtAvailableSections = remember(quickCtClass, settings, students) {
-        settings.effectiveSectionsForClass(quickCtClass, students)
+    val quickCtAvailableSections = remember(quickCtClass, sectionsByClassCache) {
+        sectionsByClassCache[quickCtClass.trim()] ?: settings.effectiveSections.ifEmpty { listOf("A", "B", "C", "D") }
     }
     LaunchedEffect(quickCtClass, quickCtAvailableSections) {
         if (quickCtSection !in quickCtAvailableSections && quickCtAvailableSections.isNotEmpty()) {
@@ -335,7 +372,59 @@ fun TeacherClassSubjectMappingScreen(
             t.fullName.lowercase(Locale.ROOT).contains(q) ||
                 t.normalizedEmail.contains(q) ||
                 t.displayTeacherId.lowercase(Locale.ROOT).contains(q) ||
+                t.assignedSubjects.any { it.lowercase(Locale.ROOT).contains(q) } ||
                 t.designation.lowercase(Locale.ROOT).contains(q)
+        }
+    }
+
+    // Complete metrics across ALL 166+ active teachers (used by Tab 1 "सूची" so no teacher is ever hidden!)
+    val allStaffAllocationMetrics = remember(
+        approvedTeachers,
+        teacherSubjectMappings,
+        classTeacherAssignments,
+        timetableEntries,
+        timetableConfig
+    ) {
+        TeacherAllocationEngine.computeDashboardMetrics(
+            teachers = approvedTeachers,
+            mappings = teacherSubjectMappings,
+            classTeacherAssignments = classTeacherAssignments,
+            timetableEntries = timetableEntries,
+            config = timetableConfig
+        )
+    }
+
+    val filteredAllTeacherSummaries = remember(
+        allStaffAllocationMetrics.teacherSummaries,
+        tableSearch,
+        tableRoleFilter,
+        tableClassFilter,
+        tableWingFilter
+    ) {
+        val q = tableSearch.trim().lowercase(Locale.ROOT)
+        allStaffAllocationMetrics.teacherSummaries.filter { s ->
+            val hasAnyAlloc = s.subjectMappings.isNotEmpty() || s.classTeacherAssignments.isNotEmpty()
+            val matchesRole = when (tableRoleFilter) {
+                "ASSIGNED" -> hasAnyAlloc
+                "UNASSIGNED" -> !hasAnyAlloc
+                "CT" -> s.classTeacherAssignments.isNotEmpty()
+                "ST" -> s.subjectMappings.isNotEmpty()
+                else -> true
+            }
+            val matchesWing = tableWingFilter == null ||
+                s.subjectMappings.any { tableWingFilter!!.containsClass(it.className) } ||
+                s.classTeacherAssignments.any { tableWingFilter!!.containsClass(it.className) }
+            val matchesClass = tableClassFilter == "ALL" ||
+                s.subjectMappings.any { it.className.equals(tableClassFilter, ignoreCase = true) } ||
+                s.classTeacherAssignments.any { it.className.equals(tableClassFilter, ignoreCase = true) }
+            val matchesQuery = q.isBlank() ||
+                s.teacher.fullName.lowercase(Locale.ROOT).contains(q) ||
+                s.teacher.displayTeacherId.lowercase(Locale.ROOT).contains(q) ||
+                s.teacher.normalizedEmail.lowercase(Locale.ROOT).contains(q) ||
+                s.teacher.assignedSubjects.any { it.lowercase(Locale.ROOT).contains(q) } ||
+                s.distinctSubjects.any { it.lowercase(Locale.ROOT).contains(q) } ||
+                s.distinctClassSections.any { it.lowercase(Locale.ROOT).contains(q) }
+            matchesRole && matchesWing && matchesClass && matchesQuery
         }
     }
 
@@ -530,7 +619,7 @@ fun TeacherClassSubjectMappingScreen(
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { selectedTab = 1 },
-                    text = { Text("सूची (${tableRows.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    text = { Text("सूची (${approvedTeachers.size})", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.testTag("tab_teacher_assignments_table")
                 )
                 Tab(
@@ -574,51 +663,102 @@ fun TeacherClassSubjectMappingScreen(
             if (selectedTab == 0) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // TEACHER ALLOCATION DASHBOARD KPI STRIP + SEARCHABLE DIRECTORY
-                    item {
-                        TeacherAllocationDashboardSection(
-                            approvedTeachers = approvedTeachers,
-                            mappings = teacherSubjectMappings,
-                            classTeacherAssignments = classTeacherAssignments,
-                            timetableEntries = timetableEntries,
-                            timetableConfig = timetableConfig,
-                            onEditTeacherAllocation = { teacher ->
-                                selectedTeacherKey = teacher.canonicalKey
-                                wizardJumpToken++
-                            },
-                            onOpenTimetable = onOpenTimetableAndArrangements
-                        )
-                    }
-                    // 6-STEP MULTI-SUBJECT TEACHER ALLOCATION & TRANSACTIONAL EDIT WIZARD
-                    item {
-                        MultiSubjectAssignmentWizardCard(
-                            approvedTeachers = approvedTeachers,
-                            settings = settings,
-                            students = students,
-                            existingMappings = teacherSubjectMappings,
-                            isBusy = isBusy,
-                            preselectedTeacherKey = selectedTeacherKey,
-                            externalJumpStepToken = wizardJumpToken,
-                            timetableEntries = timetableEntries,
-                            onSaveMultiSubjectBatch = { teacher, items, onDone ->
-                                onSaveMultiSubjectBatch(teacher, items) { ok, msg ->
-                                    localFeedbackBanner = msg
-                                    onDone(ok, msg)
+                    // Mobile-friendly 3-mode quick switcher so Tab 0 stays blazing fast & uncluttered!
+                    item(key = "assign_mode_switcher") {
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "आवंटन मोड चुनें (Fast Mobile Allocation Mode)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = assignSubMode == 0,
+                                        onClick = { assignSubMode = 0 },
+                                        label = { Text("त्वरित सूची", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        modifier = Modifier.weight(1f).testTag("assign_mode_quick_directory")
+                                    )
+                                    FilterChip(
+                                        selected = assignSubMode == 1,
+                                        onClick = { assignSubMode = 1 },
+                                        label = { Text("बहु-विषय विज़ार्ड", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        modifier = Modifier.weight(1f).testTag("assign_mode_wizard")
+                                    )
+                                    FilterChip(
+                                        selected = assignSubMode == 2,
+                                        onClick = { assignSubMode = 2 },
+                                        label = { Text("बैच फॉर्म", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        modifier = Modifier.weight(1f).testTag("assign_mode_batch_form")
+                                    )
                                 }
-                            },
-                            onReconcileTeacherAllocations = onReconcileTeacherAllocations?.let { handler ->
-                                { teacher, desiredItems, onDone ->
-                                    handler(teacher, desiredItems) { ok, msg ->
+                            }
+                        }
+                    }
+
+                    if (assignSubMode == 0) {
+                        // FAST MODE 0: TEACHER ALLOCATION DASHBOARD + 1-TAP EDIT MODAL (Reuses precomputedMetrics!)
+                        item(key = "allocation_dashboard_section") {
+                            TeacherAllocationDashboardSection(
+                                approvedTeachers = approvedTeachers,
+                                mappings = teacherSubjectMappings,
+                                classTeacherAssignments = classTeacherAssignments,
+                                timetableEntries = timetableEntries,
+                                timetableConfig = timetableConfig,
+                                precomputedMetrics = allStaffAllocationMetrics,
+                                onEditTeacherAllocation = { teacher ->
+                                    selectedTeacherKey = teacher.canonicalKey
+                                    editorModalTeacher = teacher
+                                },
+                                onOpenTeacherTimetable = { teacher ->
+                                    onOpenTeacherPersonalTimetable(teacher)
+                                }
+                            )
+                        }
+                    } else if (assignSubMode == 1) {
+                        // MODE 1: 6-STEP MULTI-SUBJECT TEACHER ALLOCATION & TRANSACTIONAL EDIT WIZARD
+                        item(key = "multi_subject_wizard_section") {
+                            MultiSubjectAssignmentWizardCard(
+                                approvedTeachers = approvedTeachers,
+                                settings = settings,
+                                students = students,
+                                existingMappings = teacherSubjectMappings,
+                                isBusy = isBusy,
+                                preselectedTeacherKey = selectedTeacherKey,
+                                externalJumpStepToken = wizardJumpToken,
+                                timetableEntries = timetableEntries,
+                                onSaveMultiSubjectBatch = { teacher, items, onDone ->
+                                    onSaveMultiSubjectBatch(teacher, items) { ok, msg ->
                                         localFeedbackBanner = msg
                                         onDone(ok, msg)
                                     }
+                                },
+                                onReconcileTeacherAllocations = onReconcileTeacherAllocations?.let { handler ->
+                                    { teacher, desiredItems, onDone ->
+                                        handler(teacher, desiredItems) { ok, msg ->
+                                            localFeedbackBanner = msg
+                                            onDone(ok, msg)
+                                        }
+                                    }
                                 }
-                            }
-                        )
-                    }
+                            )
+                        }
+                    } else {
+                    // MODE 2: CLASSIC STEP 1-6 BATCH FORM
                     // STEP 1: SELECT APPROVED TEACHER (Searchable Dropdown)
                     item {
                         StepCard(stepNumber = 1, title = "शिक्षक चुनें (Select Approved Teacher)") {
@@ -672,7 +812,7 @@ fun TeacherClassSubjectMappingScreen(
                                 OutlinedTextField(
                                     value = teacherSearchQuery,
                                     onValueChange = { teacherSearchQuery = it },
-                                    placeholder = { Text("शिक्षक नाम, ईमेल या स्टाफ ID खोजें...") },
+                                    placeholder = { Text("शिक्षक नाम, Employee ID (TR...), विषय या ईमेल खोजें...") },
                                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                                     singleLine = true,
                                     shape = RoundedCornerShape(12.dp),
@@ -680,11 +820,18 @@ fun TeacherClassSubjectMappingScreen(
                                         .fillMaxWidth()
                                         .testTag("teacher_dropdown_search_input")
                                 )
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
+                                Text(
+                                    text = "कुल ${filteredTeachers.size} / ${approvedTeachers.size} सक्रिय शिक्षक (सभी विंग • स्क्रॉल करें)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    filteredTeachers.take(25).forEach { teacher ->
+                                    items(filteredTeachers, key = { it.canonicalKey }) { teacher ->
                                         val isPicked = teacher.canonicalKey == selectedTeacherKey
                                         Surface(
                                             onClick = {
@@ -713,7 +860,7 @@ fun TeacherClassSubjectMappingScreen(
                                                         fontWeight = FontWeight.SemiBold
                                                     )
                                                     Text(
-                                                        text = "${teacher.displayTeacherId} • ${teacher.normalizedEmail.ifBlank { teacher.mobileNumber }}",
+                                                        text = "${teacher.displayTeacherId} • ${teacher.assignedSubjects.take(2).joinToString(", ").ifBlank { teacher.normalizedEmail.ifBlank { teacher.mobileNumber } }}",
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         maxLines = 1,
@@ -735,13 +882,6 @@ fun TeacherClassSubjectMappingScreen(
                                                 }
                                             }
                                         }
-                                    }
-                                    if (filteredTeachers.size > 25) {
-                                        Text(
-                                            text = "कुल ${filteredTeachers.size} शिक्षक — और देखने के लिए ऊपर नाम/ईमेल टाइप करें।",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
                                     }
                                 }
                             }
@@ -898,7 +1038,7 @@ fun TeacherClassSubjectMappingScreen(
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     selectedClasses.sortedWith(compareBy({ it.toIntOrNull() ?: 99 }, { it })).forEach { cls ->
-                                        val availableSecs = settings.effectiveSectionsForClass(cls, students)
+                                        val availableSecs = sectionsByClassCache[cls] ?: settings.effectiveSections
                                         val pickedSecs = selectedSectionsByClass[cls].orEmpty()
                                         Surface(
                                             shape = RoundedCornerShape(12.dp),
@@ -939,9 +1079,7 @@ fun TeacherClassSubjectMappingScreen(
                                                 ) {
                                                     availableSecs.forEach { sec ->
                                                         val secSelected = sec in pickedSecs
-                                                        val existingCt = classTeacherAssignments.firstOrNull {
-                                                            it.active && it.className.equals(cls, ignoreCase = true) && it.section.equals(sec, ignoreCase = true)
-                                                        }
+                                                        val existingCt = activeCtByClassSection["${cls.trim().uppercase(Locale.ROOT)}|${sec.trim().uppercase(Locale.ROOT)}"]
                                                         FilterChip(
                                                             selected = secSelected,
                                                             onClick = {
@@ -1141,6 +1279,7 @@ fun TeacherClassSubjectMappingScreen(
                                 }
                             }
                         }
+                    }
                     }
 
                     item { Spacer(Modifier.height(24.dp)) }
@@ -1382,18 +1521,18 @@ fun TeacherClassSubjectMappingScreen(
                         }
                     }
 
-                    // Search & Filters for Teacher Assignment Management Table
+                    // Search & Filters for ALL Active Teachers (166+ staff, zero 50-item cap!)
                     item {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = "शिक्षक आवंटन तालिका (Teacher Assignment Management Table)",
+                                text = "संपूर्ण शिक्षक आवंटन सूची (${filteredAllTeacherSummaries.size} / ${approvedTeachers.size} सक्रिय शिक्षक)",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             OutlinedTextField(
                                 value = tableSearch,
                                 onValueChange = { tableSearch = it },
-                                placeholder = { Text("शिक्षक, कक्षा, सेक्शन या विषय खोजें...") },
+                                placeholder = { Text("शिक्षक नाम, Employee ID (TR53149861), विषय या कक्षा खोजें...") },
                                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                                 singleLine = true,
                                 shape = RoundedCornerShape(12.dp),
@@ -1405,11 +1544,59 @@ fun TeacherClassSubjectMappingScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                FilterChip(selected = tableRoleFilter == "ALL", onClick = { tableRoleFilter = "ALL" }, label = { Text("सभी (${tableRows.size})") })
-                                FilterChip(selected = tableRoleFilter == "CT", onClick = { tableRoleFilter = "CT" }, label = { Text("Class Teachers") })
-                                FilterChip(selected = tableRoleFilter == "ST", onClick = { tableRoleFilter = "ST" }, label = { Text("Subject Teachers") })
-                                FilterChip(selected = tableClassFilter == "ALL", onClick = { tableClassFilter = "ALL" }, label = { Text("All Classes") })
-                                CLASSES_1_TO_8.forEach { cls ->
+                                FilterChip(
+                                    selected = tableRoleFilter == "ALL",
+                                    onClick = { tableRoleFilter = "ALL" },
+                                    label = { Text("सभी (${approvedTeachers.size})") }
+                                )
+                                FilterChip(
+                                    selected = tableRoleFilter == "ASSIGNED",
+                                    onClick = { tableRoleFilter = "ASSIGNED" },
+                                    label = { Text("आवंटित (${allStaffAllocationMetrics.assignedTeachers})") }
+                                )
+                                FilterChip(
+                                    selected = tableRoleFilter == "UNASSIGNED",
+                                    onClick = { tableRoleFilter = "UNASSIGNED" },
+                                    label = { Text("अनावंटित (${allStaffAllocationMetrics.unassignedTeachers})") }
+                                )
+                                FilterChip(
+                                    selected = tableRoleFilter == "CT",
+                                    onClick = { tableRoleFilter = "CT" },
+                                    label = { Text("Class Teachers") }
+                                )
+                                FilterChip(
+                                    selected = tableRoleFilter == "ST",
+                                    onClick = { tableRoleFilter = "ST" },
+                                    label = { Text("Subject Teachers") }
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                FilterChip(
+                                    selected = tableWingFilter == null,
+                                    onClick = { tableWingFilter = null },
+                                    label = { Text("सभी 5 विंग") }
+                                )
+                                SchoolWing.entries.forEach { wing ->
+                                    FilterChip(
+                                        selected = tableWingFilter == wing,
+                                        onClick = { tableWingFilter = if (tableWingFilter == wing) null else wing },
+                                        label = { Text(wing.englishLabel.replace(" Wing", "")) }
+                                    )
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                FilterChip(
+                                    selected = tableClassFilter == "ALL",
+                                    onClick = { tableClassFilter = "ALL" },
+                                    label = { Text("All Classes") }
+                                )
+                                listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12").forEach { cls ->
                                     FilterChip(
                                         selected = tableClassFilter == cls,
                                         onClick = { tableClassFilter = if (tableClassFilter == cls) "ALL" else cls },
@@ -1420,7 +1607,7 @@ fun TeacherClassSubjectMappingScreen(
                         }
                     }
 
-                    if (filteredTableRows.isEmpty()) {
+                    if (filteredAllTeacherSummaries.isEmpty()) {
                         item {
                             Card(
                                 shape = RoundedCornerShape(14.dp),
@@ -1428,7 +1615,7 @@ fun TeacherClassSubjectMappingScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "कोई शिक्षक आवंटन नहीं मिला। ऊपर 'शिक्षक आवंटन (Assign)' टैब से नया आवंटन जोड़ें।",
+                                    text = "चयनित खोज या फ़िल्टर के लिए कोई शिक्षक नहीं मिला।",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(18.dp)
@@ -1436,7 +1623,14 @@ fun TeacherClassSubjectMappingScreen(
                             }
                         }
                     } else {
-                        items(filteredTableRows, key = { it.id }) { row ->
+                        items(filteredAllTeacherSummaries, key = { it.teacher.canonicalKey }) { summary ->
+                            val teacher = summary.teacher
+                            val wingsLabel = remember(summary.subjectMappings, summary.classTeacherAssignments) {
+                                (summary.subjectMappings.map { it.className } + summary.classTeacherAssignments.map { it.className })
+                                    .mapNotNull { SchoolWing.wingForClass(it)?.englishLabel?.replace(" Wing", "") }
+                                    .distinct()
+                                    .joinToString(", ")
+                            }
                             Card(
                                 shape = RoundedCornerShape(14.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1454,106 +1648,189 @@ fun TeacherClassSubjectMappingScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = row.teacherName,
+                                                text = teacher.fullName,
                                                 style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.Bold
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = "Class ${row.className} - Section ${row.section} • ${row.roleLabel}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontWeight = FontWeight.SemiBold
+                                                text = buildString {
+                                                    append(teacher.displayTeacherId)
+                                                    if (wingsLabel.isNotBlank()) append(" • $wingsLabel")
+                                                    else if (teacher.designation.isNotBlank()) append(" • ${teacher.designation}")
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
-                                            color = if (row.active) EmeraldPresentContainer else SaffronContainer
+                                            color = if (summary.subjectMappings.isNotEmpty() || summary.classTeacherAssignments.isNotEmpty()) {
+                                                EmeraldPresentContainer
+                                            } else SaffronContainer
                                         ) {
                                             Text(
-                                                text = if (row.active) "Active" else "Inactive",
+                                                text = summary.status.englishLabel,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (row.active) EmeraldPresent else OnSaffronContainer,
+                                                color = if (summary.subjectMappings.isNotEmpty() || summary.classTeacherAssignments.isNotEmpty()) {
+                                                    EmeraldPresent
+                                                } else OnSaffronContainer,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                             )
                                         }
                                     }
-                                    Text(
-                                        text = "विषय (Subjects): ${row.subjectsLabel}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+
+                                    if (summary.classTeacherAssignments.isNotEmpty()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = EmeraldPresentContainer
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Icon(Icons.Rounded.Verified, contentDescription = null, tint = EmeraldPresent, modifier = Modifier.size(14.dp))
+                                                Text(
+                                                    text = "Class Teacher: ${summary.classTeacherAssignments.joinToString(", ") { it.classSectionKey }}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = EmeraldPresent
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (summary.subjectMappings.isNotEmpty()) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            summary.subjectMappings.groupBy { it.classSectionKey }.forEach { (csKey, list) ->
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                                                ) {
+                                                    Text(
+                                                        text = "Cls $csKey: ${list.joinToString(", ") { "${it.subjectName} (${it.periodsPerWeek}p)" }}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "अभी कोई विषय-कक्षा आवंटित नहीं है — 'Edit Allocation' से तुरंत आवंटन करें।",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "साप्ताहिक भार: ${summary.allocatedPeriodsPerWeek} आवंटित / ${summary.maxPeriodsPerWeek} अधिकतम",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = "|",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.outlineVariant
+                                        )
+                                        Text(
+                                            text = "शेड्यूल्ड: ${summary.scheduledPeriodsPerWeek}p",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (summary.allocatedPeriodsPerWeek > summary.maxPeriodsPerWeek) CrimsonAbsent else MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+
                                     HorizontalDivider()
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        if (row.teacherKey.isNotBlank()) {
-                                            TextButton(
-                                                onClick = {
-                                                    val targetTeacher = approvedTeachers.firstOrNull { it.canonicalKey == row.teacherKey }
-                                                    val liveCtPairs = if (targetTeacher != null) {
-                                                        classTeacherAssignments
-                                                            .filter { ct ->
-                                                                ct.active && targetTeacher.matchesTeacherReference(
-                                                                    ct.teacherUserId, ct.teacherAuthUid, ct.teacherEmail
-                                                                )
-                                                            }
-                                                            .map { it.className.trim() to it.section.trim().uppercase(Locale.ROOT) }
-                                                    } else if (row.isClassTeacherRow) {
-                                                        listOf(row.className to row.section.uppercase(Locale.ROOT))
-                                                    } else emptyList()
-
-                                                    val liveSubMappings = if (targetTeacher != null) {
-                                                        teacherSubjectMappings.filter { sm ->
-                                                            sm.active && targetTeacher.matchesTeacherReference(
-                                                                sm.teacherUserId, sm.teacherAuthUid, sm.teacherEmail
-                                                            )
-                                                        }
-                                                    } else row.subjectMappings
-
-                                                    val liveSubPairs = liveSubMappings
-                                                        .map { it.className.trim() to it.section.trim().uppercase(Locale.ROOT) }
-                                                    val allPairs = (liveCtPairs + liveSubPairs + (row.className.trim() to row.section.trim().uppercase(Locale.ROOT))).distinct()
-
-                                                    selectedTeacherKey = row.teacherKey
-                                                    selectedClasses = allPairs.map { it.first }.toSet()
-                                                    selectedSectionsByClass = allPairs
-                                                        .groupBy({ it.first }, { it.second })
-                                                        .mapValues { (_, secs) -> secs.toSet() }
-                                                    designatedClassTeacherPairs = liveCtPairs.toSet()
-                                                    selectedSubjects = liveSubMappings.map { it.subjectName.trim() }.filter { it.isNotBlank() }.toSet()
-                                                    if (allPairs.any { it.first !in CLASSES_1_TO_8 }) {
-                                                        showAllSchoolClasses = true
-                                                    }
-                                                    roleMode = when {
-                                                        liveCtPairs.isNotEmpty() && liveSubPairs.isNotEmpty() -> AssignmentRoleMode.BOTH
-                                                        liveCtPairs.isNotEmpty() -> AssignmentRoleMode.CLASS_TEACHER
-                                                        else -> AssignmentRoleMode.SUBJECT_TEACHER
-                                                    }
-                                                    quickCtClass = row.className
-                                                    quickCtSection = row.section.uppercase(Locale.ROOT)
-                                                    selectedTab = 0
-                                                },
-                                                modifier = Modifier.testTag("edit_assignment_row_${row.id}")
-                                            ) {
-                                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Edit")
-                                            }
-                                        }
-                                        TextButton(
+                                        OutlinedButton(
                                             onClick = {
-                                                row.classTeacherAssignment?.let(onRemoveClassTeacherAssignment)
-                                                if (row.classTeacherAssignment == null) {
-                                                    row.subjectMappings.forEach(onDeleteSubjectMapping)
-                                                }
+                                                selectedTeacherKey = teacher.canonicalKey
+                                                editorModalTeacher = teacher
                                             },
-                                            colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .weight(1.18f)
+                                                .heightIn(min = 44.dp)
+                                                .testTag("list_edit_alloc_${teacher.canonicalKey}")
                                         ) {
-                                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
                                             Spacer(Modifier.width(4.dp))
-                                            Text(if (row.classTeacherAssignment != null) "Remove CT" else "Remove")
+                                            Text(
+                                                text = "Edit Allocation",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onOpenTeacherPersonalTimetable(teacher) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .weight(0.82f)
+                                                .heightIn(min = 44.dp)
+                                                .testTag("list_timetable_${teacher.canonicalKey}")
+                                        ) {
+                                            Icon(Icons.Rounded.CalendarMonth, contentDescription = null, modifier = Modifier.size(15.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text(
+                                                text = "Timetable",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                    if (summary.classTeacherAssignments.isNotEmpty() || summary.subjectMappings.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End
+                                        ) {
+                                            if (summary.classTeacherAssignments.isNotEmpty()) {
+                                                TextButton(
+                                                    onClick = {
+                                                        summary.classTeacherAssignments.forEach(onRemoveClassTeacherAssignment)
+                                                        localFeedbackBanner = "${teacher.fullName} से कक्षा शिक्षक दायित्व हटाया गया।"
+                                                    },
+                                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                                                ) {
+                                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Remove CT", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
+                                            if (summary.subjectMappings.isNotEmpty()) {
+                                                TextButton(
+                                                    onClick = {
+                                                        summary.subjectMappings.forEach(onDeleteSubjectMapping)
+                                                        localFeedbackBanner = "${teacher.fullName} के विषय आवंटन हटाए गए।"
+                                                    },
+                                                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                                                ) {
+                                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("Clear Subjects", style = MaterialTheme.typography.labelSmall)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1681,6 +1958,56 @@ fun TeacherClassSubjectMappingScreen(
                     Text("रद्द करें")
                 }
             }
+        )
+    }
+
+    // Dedicated Teacher Allocation Editor Modal (opened directly by "Edit Allocation" on any card)
+    editorModalTeacher?.let { modalTeacher ->
+        TeacherAllocationEditorDialog(
+            teacher = modalTeacher,
+            settings = settings,
+            students = students,
+            existingMappings = teacherSubjectMappings,
+            existingClassTeacherAssignments = classTeacherAssignments,
+            maxPeriodsPerWeek = timetableConfig.maxTeacherPeriodsPerWeek.coerceAtLeast(36),
+            isBusy = isBusy,
+            onSaveAllocation = { teacher, desiredSubjectItems, desiredCtPair, removedCt ->
+                // 1. Remove any unchecked Class Teacher assignments
+                removedCt.forEach(onRemoveClassTeacherAssignment)
+
+                // 2. Save desired Class Teacher assignment if toggled ON and not already assigned
+                if (desiredCtPair != null) {
+                    val alreadyAssigned = classTeacherAssignments.any { ct ->
+                        ct.active &&
+                            ct.className.equals(desiredCtPair.first, ignoreCase = true) &&
+                            ct.section.equals(desiredCtPair.second, ignoreCase = true) &&
+                            teacher.matchesTeacherReference(ct.teacherUserId, ct.teacherAuthUid, ct.teacherEmail)
+                    }
+                    if (!alreadyAssigned) {
+                        triggerSaveAssignments(
+                            teacher = teacher,
+                            ctPairs = listOf(desiredCtPair),
+                            subPairs = emptyList(),
+                            subjects = emptyList()
+                        )
+                    }
+                }
+
+                // 3. Transactionally reconcile subject mappings & weekly period loads in Firestore
+                val reconcileHandler = onReconcileTeacherAllocations
+                if (reconcileHandler != null) {
+                    reconcileHandler(teacher, desiredSubjectItems) { ok, msg ->
+                        localFeedbackBanner = msg
+                        if (ok) editorModalTeacher = null
+                    }
+                } else {
+                    onSaveMultiSubjectBatch(teacher, desiredSubjectItems) { ok, msg ->
+                        localFeedbackBanner = msg
+                        if (ok) editorModalTeacher = null
+                    }
+                }
+            },
+            onDismiss = { editorModalTeacher = null }
         )
     }
 }

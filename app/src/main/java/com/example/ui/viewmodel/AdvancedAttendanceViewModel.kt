@@ -11,10 +11,16 @@ import com.example.data.model.ClassTeacherBusConfirmation
 import com.example.data.model.NotificationDeliveryLog
 import com.example.data.model.NotificationDeliveryStatus
 import com.example.data.model.NotificationTemplateConfig
+import com.example.data.model.SchoolWing
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
 import com.example.data.model.TeacherPermissionGrant
 import com.example.data.model.TransportAttendanceRecord
+import com.example.data.model.WingAccessLevel
+import com.example.data.model.WingAccessStatus
+import com.example.data.model.WingModuleKey
+import com.example.data.model.WingModulePermissionSet
+import com.example.data.model.WingReportScope
 import com.example.data.repository.AdvancedAttendanceRepository
 import com.example.data.repository.BusAttendanceSubmitSummary
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -114,6 +120,90 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
                 onComplete(true)
             }.onFailure { err ->
                 _errorMessage.value = err.message ?: "अनुमतियाँ सेव करने में त्रुटि हुई।"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun saveWingInchargeAssignment(
+        ownerId: String,
+        targetUid: String,
+        targetUserId: String,
+        targetName: String,
+        targetEmail: String,
+        accessLevel: WingAccessLevel,
+        accessStatus: WingAccessStatus,
+        assignedWings: List<SchoolWing>,
+        allowedClassSections: List<String>,
+        modulePermissions: Map<WingModuleKey, WingModulePermissionSet>,
+        reportScopes: Set<WingReportScope>,
+        crossWingReportWings: List<SchoolWing>,
+        crossWingReportModules: Set<WingModuleKey>,
+        startDateIso: String,
+        expiryDateIso: String,
+        reason: String,
+        actorName: String,
+        actorRole: StaffRole,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repo.saveWingInchargeAssignment(
+                ownerId = ownerId,
+                targetUid = targetUid,
+                targetUserId = targetUserId,
+                targetName = targetName,
+                targetEmail = targetEmail,
+                accessLevel = accessLevel,
+                accessStatus = accessStatus,
+                assignedWings = assignedWings,
+                allowedClassSections = allowedClassSections,
+                modulePermissions = modulePermissions,
+                reportScopes = reportScopes,
+                crossWingReportWings = crossWingReportWings,
+                crossWingReportModules = crossWingReportModules,
+                startDateIso = startDateIso,
+                expiryDateIso = expiryDateIso,
+                reason = reason,
+                actorName = actorName,
+                actorRole = actorRole
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusBanner.value = "$targetName की विंग प्रभारी अनुमतियाँ (${accessLevel.hindiLabel}) लाइव अपडेट हो गईं।"
+                onComplete(true)
+            }.onFailure { err ->
+                _errorMessage.value = err.message ?: "विंग प्रभारी अनुमतियाँ सेव करने में त्रुटि हुई।"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun updateWingInchargeStatus(
+        existingGrant: TeacherPermissionGrant,
+        newStatus: WingAccessStatus,
+        newLevel: WingAccessLevel = existingGrant.wingLevelEnum,
+        reason: String,
+        actorName: String,
+        actorRole: StaffRole,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repo.updateWingInchargeStatus(
+                existingGrant = existingGrant,
+                newStatus = newStatus,
+                newLevel = newLevel,
+                reason = reason,
+                actorName = actorName,
+                actorRole = actorRole
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusBanner.value = "${existingGrant.teacherName} की स्थिति अपडेट हुई: ${newStatus.hindiLabel} (${newLevel.hindiLabel})"
+                onComplete(true)
+            }.onFailure { err ->
+                _errorMessage.value = err.message ?: "स्थिति अपडेट विफल रही।"
                 onComplete(false)
             }
         }

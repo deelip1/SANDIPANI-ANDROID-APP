@@ -390,58 +390,33 @@ fun StudentsListScreen(
                             )
                         }
 
-                        if (permissions.actingAsPrincipal || permissions.canEditAnyStudentField) {
+                        if ((permissions.actingAsPrincipal || permissions.canEditAnyStudentField) && canBulkMove) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                if (canBulkMove) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            isBulkMoveSelectMode = !isBulkMoveSelectMode
-                                            if (isBulkMoveSelectMode) {
-                                                isWhatsAppSelectMode = false
-                                            }
-                                            selectedStudentIds.clear()
-                                        },
-                                        shape = RoundedCornerShape(12.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("toggle_bulk_move_select_mode_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isBulkMoveSelectMode) Icons.Default.Close else Icons.Default.SwapHoriz,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(
-                                            text = if (isBulkMoveSelectMode) "बल्क मूव बंद करें" else "बल्क मूव (Class/Sec)",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
                                 OutlinedButton(
-                                    onClick = onOpenSectionEAudit,
+                                    onClick = {
+                                        isBulkMoveSelectMode = !isBulkMoveSelectMode
+                                        if (isBulkMoveSelectMode) {
+                                            isWhatsAppSelectMode = false
+                                        }
+                                        selectedStudentIds.clear()
+                                    },
                                     shape = RoundedCornerShape(12.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("students_open_section_e_audit_button")
+                                        .fillMaxWidth()
+                                        .testTag("toggle_bulk_move_select_mode_button")
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.CheckCircle,
+                                        imageVector = if (isBulkMoveSelectMode) Icons.Default.Close else Icons.Default.SwapHoriz,
                                         contentDescription = null,
-                                        tint = EmeraldPresent,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(Modifier.width(5.dp))
                                     Text(
-                                        text = "Section E जांच",
+                                        text = if (isBulkMoveSelectMode) "बल्क मूव बंद करें" else "बल्क मूव (Class/Sec)",
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1,

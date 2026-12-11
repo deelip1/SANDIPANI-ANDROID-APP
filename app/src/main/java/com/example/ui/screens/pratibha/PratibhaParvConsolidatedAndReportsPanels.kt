@@ -314,7 +314,10 @@ fun PratibhaParvReportsAndExportsPanel(
     analysis: PratibhaParvSheetAnalysis?,
     remedialPlans: List<PratibhaParvRemedialPlan>,
     onSavePdfArtifact: (ExportedArtifact) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    allStudents: List<Student> = emptyList(),
+    allSheets: List<PratibhaParvSheet> = emptyList(),
+    defaultHeadmasterName: String = ""
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -323,31 +326,55 @@ fun PratibhaParvReportsAndExportsPanel(
     var previewArtifact by remember { mutableStateOf<ExportedArtifact?>(null) }
     var isGenerating by remember { mutableStateOf(false) }
 
-    if (exam == null || analysis == null) {
-        Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-            Text("रिपोर्ट और PDF/Excel डाउनलोड करने के लिए पहले कोई प्रतिभा पर्व परीक्षा चुनें।", textAlign = TextAlign.Center)
-        }
-        return
+    val schoolGradeSummaryReport = remember(allStudents, allSheets) {
+        com.example.util.PratibhaParvSchoolGradeSummaryEngine.buildReport(allStudents, allSheets)
     }
 
-    val effectiveSheet = sheet ?: PratibhaParvSheet(
-        examId = exam.id,
-        academicSession = exam.academicSession,
-        examYear = exam.examYear,
-        examName = exam.examName,
-        className = exam.className,
-        section = exam.section,
-        subjectName = exam.subjectName,
-        examDateIso = exam.examDateIso,
-        teacherUid = exam.teacherUid,
-        teacherName = exam.teacherName,
-        totalMaxMarks = exam.computedMaxMarks,
-        questionsSnapshot = exam.effectiveQuestions,
-        gradeBandsSnapshot = exam.effectiveGradeBands
-    )
+    fun generateHeadmasterSummaryPdf(
+        mode: com.example.util.PratibhaSummaryPdfMode,
+        action: (ExportedArtifact) -> Unit
+    ) {
+        if (isGenerating) return
+        scope.launch {
+            isGenerating = true
+            val meta = com.example.util.PratibhaSummaryPdfMeta(
+                schoolName = schoolNameHi.ifBlank { com.example.data.model.SCHOOL_FULL_NAME_HI },
+                headmasterName = defaultHeadmasterName
+            )
+            val res = withContext(Dispatchers.Default) {
+                com.example.util.PratibhaParvGradeSummaryPdfExporter.generatePdf(
+                    context = context,
+                    meta = meta,
+                    report = schoolGradeSummaryReport,
+                    mode = mode
+                )
+            }
+            isGenerating = false
+            res.onSuccess(action)
+                .onFailure { onShowMessage("प्रधानाध्यापक सारांश PDF त्रुटि: ${it.localizedMessage}") }
+        }
+    }
+
+    val effectiveSheet = exam?.let { ex ->
+        sheet ?: PratibhaParvSheet(
+            examId = ex.id,
+            academicSession = ex.academicSession,
+            examYear = ex.examYear,
+            examName = ex.examName,
+            className = ex.className,
+            section = ex.section,
+            subjectName = ex.subjectName,
+            examDateIso = ex.examDateIso,
+            teacherUid = ex.teacherUid,
+            teacherName = ex.teacherName,
+            totalMaxMarks = ex.computedMaxMarks,
+            questionsSnapshot = ex.effectiveQuestions,
+            gradeBandsSnapshot = ex.effectiveGradeBands
+        )
+    }
 
     val scopedRemedial = remember(remedialPlans, exam) {
-        remedialPlans.filter {
+        if (exam == null) emptyList() else remedialPlans.filter {
             it.className.equals(exam.className, ignoreCase = true) &&
                 it.section.equals(exam.section, ignoreCase = true) &&
                 it.subjectName.equals(exam.subjectName, ignoreCase = true)
@@ -355,7 +382,7 @@ fun PratibhaParvReportsAndExportsPanel(
     }
 
     fun generateOfficialPdf(action: (ExportedArtifact) -> Unit) {
-        if (isGenerating) return
+        if (isGenerating || effectiveSheet == null || analysis == null) return
         scope.launch {
             isGenerating = true
             val res = withContext(Dispatchers.Default) {
@@ -377,6 +404,105 @@ fun PratibhaParvReportsAndExportsPanel(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        // 0. Uploaded Official Principal Grade Summary & Cumulative Grade Summary Formats (Classes 4–8)
+        item(key = "headmaster_official_uploaded_formats") {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFEAF5F9)),
+                border = BorderStroke(1.2.dp, Color(0xFF1496A0))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "प्रधानाध्यापक ग्रेड सारांश एवं संचयी सारांश PDF (कक्षा 4–8)",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF1E355E)
+                    )
+                    Text(
+                        "अपलोड किए गए सांदीपनि विद्यालय प्रारूप के अनुसार दोनों A4 Landscape PDF: (1) कक्षावार–विषयवार ग्रेड सारांश (A+–E, अनुपस्थित, योग, शिक्षक हस्ताक्षर) तथा (2) संचयी ग्रेड सारांश + ग्रेडिंग संरचना (240 / 360 अंक) व 4 हस्ताक्षर ब्लॉक।",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                generateHeadmasterSummaryPdf(com.example.util.PratibhaSummaryPdfMode.BOTH_FORMATS) { art ->
+                                    scope.launch {
+                                        val pages = withContext(Dispatchers.IO) {
+                                            PratibhaParvPdfExporter.renderPdfPreviewPages(art.file).getOrDefault(emptyList())
+                                        }
+                                        previewArtifact = art
+                                        previewPages = pages
+                                    }
+                                }
+                            },
+                            enabled = !isGenerating,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E355E)),
+                            modifier = Modifier.weight(1f).testTag("pratibha_hm_both_preview_btn")
+                        ) {
+                            Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("दोनों PDF प्रीव्यू", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                generateHeadmasterSummaryPdf(com.example.util.PratibhaSummaryPdfMode.BOTH_FORMATS) { art ->
+                                    onSavePdfArtifact(art)
+                                }
+                            },
+                            enabled = !isGenerating,
+                            modifier = Modifier.weight(1f).testTag("pratibha_hm_both_download_btn")
+                        ) {
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("2-पृष्ठ PDF सेव", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                generateHeadmasterSummaryPdf(com.example.util.PratibhaSummaryPdfMode.CLASS_SUBJECT_ONLY) { art ->
+                                    LowAttendanceExportHelper.printPdfArtifact(context, art, art.displayName)
+                                }
+                            },
+                            enabled = !isGenerating,
+                            modifier = Modifier.weight(1f).testTag("pratibha_hm_class_subject_print_btn")
+                        ) {
+                            Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("विषयवार सारांश", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                generateHeadmasterSummaryPdf(com.example.util.PratibhaSummaryPdfMode.CUMULATIVE_ONLY) { art ->
+                                    LowAttendanceExportHelper.printPdfArtifact(context, art, art.displayName)
+                                }
+                            },
+                            enabled = !isGenerating,
+                            modifier = Modifier.weight(1f).testTag("pratibha_hm_cumulative_print_btn")
+                        ) {
+                            Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("संचयी सारांश", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (exam == null || analysis == null || effectiveSheet == null) {
+            item {
+                Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                    Text(
+                        "व्यक्तिगत विषय के 3-पृष्ठ प्रश्नवार विश्लेषण पत्रक एवं Excel के लिए ऊपर से कोई प्रतिभा पर्व विषय परीक्षा चुनें।",
+                        modifier = Modifier.padding(16.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        } else {
         item {
             Card(
                 shape = RoundedCornerShape(16.dp),
@@ -528,6 +654,7 @@ fun PratibhaParvReportsAndExportsPanel(
                     }
                 }
             }
+        }
         }
     }
 

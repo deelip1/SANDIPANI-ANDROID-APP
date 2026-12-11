@@ -25,9 +25,11 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -73,29 +75,41 @@ fun RoleSessionHeaderBar(
     onOpenAiChat: (() -> Unit)? = null,
     onOpenLocationTracker: (() -> Unit)? = null,
     onOpenFontSizeDialog: (() -> Unit)? = null,
+    currentZoomLabel: String? = null,
     activeAlertsCount: Int = 0,
     hasEmergencyAlert: Boolean = false,
     onOpenAnnouncements: (() -> Unit)? = null,
-    onOpenUserManual: (() -> Unit)? = null
+    onOpenUserManual: (() -> Unit)? = null,
+    isVerifiedSuperAdminOwner: Boolean = false,
+    previewRoleOverride: StaffRole? = null,
+    onOpenLiveRolePreview: (() -> Unit)? = null,
+    userPhotoBase64: String = "",
+    onOpenProfilePhotoEditor: (() -> Unit)? = null,
+    onOpenThemeDialog: (() -> Unit)? = null
 ) {
-    val isPreviewingLowerRole = isActualPrincipal && !actingAsPrincipal
+    val isPreviewingRole = isActualPrincipal && (previewRoleOverride != null || !actingAsPrincipal)
     val badgeContainerColor = when {
+        isPreviewingRole -> MaterialTheme.colorScheme.tertiaryContainer
         actingAsPrincipal -> MaterialTheme.colorScheme.primaryContainer
         activeRole.isStudentOrParent -> MaterialTheme.colorScheme.secondaryContainer
         else -> MaterialTheme.colorScheme.tertiaryContainer
     }
     val badgeContentColor = when {
+        isPreviewingRole -> MaterialTheme.colorScheme.onTertiaryContainer
         actingAsPrincipal -> MaterialTheme.colorScheme.onPrimaryContainer
         activeRole.isStudentOrParent -> MaterialTheme.colorScheme.onSecondaryContainer
         else -> MaterialTheme.colorScheme.onTertiaryContainer
     }
     val roleLabel = when {
+        isPreviewingRole -> "${activeRole.englishLabel} (Preview)"
+        isVerifiedSuperAdminOwner && actingAsPrincipal -> "Owner / Super Admin"
         actingAsPrincipal && authoritativeRole == StaffRole.ADMIN -> "एडमिन"
-        actingAsPrincipal -> "प्राचार्य / एडमिन"
-        isPreviewingLowerRole -> "${activeRole.englishLabel} (Test)"
+        actingAsPrincipal -> "प्राचार्य (Principal)"
         else -> activeRole.hindiLabel
     }
     val roleSubtitle = when {
+        isPreviewingRole -> "लाइव रोल प्रीव्यू सक्रिय"
+        isVerifiedSuperAdminOwner && actingAsPrincipal -> com.example.util.OWNER_DISPLAY_NAME
         actingAsPrincipal -> "पूर्ण अधिकार सक्रिय"
         activeRole == StaffRole.TEACHER -> "शिक्षक पोर्टल"
         activeRole == StaffRole.STAFF -> "विद्यालय स्टाफ"
@@ -125,6 +139,16 @@ fun RoleSessionHeaderBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                UserProfileAvatar(
+                    name = displayName.ifBlank { "स्टाफ" },
+                    photoBase64 = userPhotoBase64,
+                    size = 36.dp,
+                    onClick = onOpenProfilePhotoEditor,
+                    showEditBadge = onOpenProfilePhotoEditor != null,
+                    contentDescription = "प्रोफ़ाइल फ़ोटो बदलें",
+                    modifier = Modifier.testTag("topbar_user_avatar")
+                )
+
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = badgeContainerColor,
@@ -200,7 +224,7 @@ fun RoleSessionHeaderBar(
                     }
                 }
 
-                if (isPreviewingLowerRole || (isActualPrincipal && previewTeacherMode)) {
+                if (isPreviewingRole || (isActualPrincipal && previewTeacherMode)) {
                     Surface(
                         onClick = onReturnToAdminMode,
                         shape = RoundedCornerShape(10.dp),
@@ -219,12 +243,23 @@ fun RoleSessionHeaderBar(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = "Admin",
+                                text = "Exit",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                         }
+                    }
+                } else if (isActualPrincipal && onOpenLiveRolePreview != null) {
+                    IconButton(
+                        onClick = onOpenLiveRolePreview,
+                        modifier = Modifier.testTag("header_live_role_preview_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Visibility,
+                            contentDescription = "लाइव रोल प्रीव्यू (Live Role Preview)",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
 
@@ -273,16 +308,46 @@ fun RoleSessionHeaderBar(
                     }
                 }
 
+                if (onOpenThemeDialog != null) {
+                    IconButton(
+                        onClick = onOpenThemeDialog,
+                        modifier = Modifier.testTag("topbar_theme_switcher_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Palette,
+                            contentDescription = "ऐप थीम बदलें (Switch App Theme)",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
                 if (onOpenFontSizeDialog != null) {
                     IconButton(
                         onClick = onOpenFontSizeDialog,
                         modifier = Modifier.testTag("topbar_font_size_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.FormatSize,
-                            contentDescription = "फ़ॉन्ट साइज़ बदलें (Font Size)",
-                            tint = MaterialTheme.colorScheme.secondary
-                        )
+                        BadgedBox(
+                            badge = {
+                                if (!currentZoomLabel.isNullOrBlank()) {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.secondary,
+                                        contentColor = MaterialTheme.colorScheme.onSecondary
+                                    ) {
+                                        Text(
+                                            text = currentZoomLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FormatSize,
+                                contentDescription = "ज़ूम / फ़ॉन्ट साइज़ बदलें (Zoom 80%–200%)",
+                                tint = MaterialTheme.colorScheme.secondary
+                            )
+                        }
                     }
                 }
 

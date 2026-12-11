@@ -20,6 +20,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Co
 import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -69,10 +70,15 @@ fun attemptAutoSignIn(
                 Firebase.auth.signInWithCredential(
                     GoogleAuthProvider.getCredential(token, null)
                 ).await()
-                withContext(Dispatchers.Main) { onAuthSuccess() }
+                withContext(NonCancellable + Dispatchers.Main) { onAuthSuccess() }
             } else {
                 withContext(Dispatchers.Main) { onUnauthenticated() }
             }
+        } catch (ce: CancellationException) {
+            if (Firebase.auth.currentUser != null) {
+                withContext(NonCancellable + Dispatchers.Main) { onAuthSuccess() }
+            }
+            throw ce
         } catch (e: Exception) {
             Log.d(AUTH_TAG, "Silent auto sign-in skipped: ${e.javaClass.simpleName}: ${e.message}")
             withContext(Dispatchers.Main) { onUnauthenticated() }
@@ -116,12 +122,17 @@ fun onGoogleSignInClicked(
                 Firebase.auth.signInWithCredential(
                     GoogleAuthProvider.getCredential(token, null)
                 ).await()
-                withContext(Dispatchers.Main) { onAuthSuccess() }
+                withContext(NonCancellable + Dispatchers.Main) { onAuthSuccess() }
             } else {
                 withContext(Dispatchers.Main) {
                     onAuthError("अमान्य क्रेडेंशियल प्रकार प्राप्त हुआ। कृपया पुनः प्रयास करें।")
                 }
             }
+        } catch (ce: CancellationException) {
+            if (Firebase.auth.currentUser != null) {
+                withContext(NonCancellable + Dispatchers.Main) { onAuthSuccess() }
+            }
+            throw ce
         } catch (e: GetCredentialCancellationException) {
             Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             withContext(Dispatchers.Main) { onAuthCancelled() }

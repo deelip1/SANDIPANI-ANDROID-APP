@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -39,8 +40,10 @@ import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PersonPin
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Slideshow
@@ -51,6 +54,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -91,6 +95,7 @@ import com.example.util.AppFontSizeOption
 
 private val ASSIGNABLE_ROLES = listOf(
     StaffRole.TEACHER,
+    StaffRole.WING_INCHARGE,
     StaffRole.VICE_PRINCIPAL,
     StaffRole.ADMIN,
     StaffRole.SUPER_ADMIN,
@@ -106,7 +111,11 @@ private val ASSIGNABLE_ROLES = listOf(
 )
 
 private val PREVIEW_ROLES = listOf(
-    null to "प्राचार्य (Admin)",
+    null to "वास्तविक भूमिका (Exit Preview)",
+    StaffRole.PRINCIPAL to "प्राचार्य (Principal)",
+    StaffRole.VICE_PRINCIPAL to "उप-प्राचार्य (Vice Principal)",
+    StaffRole.ADMIN to "एडमिन (Admin)",
+    StaffRole.WING_INCHARGE to "विंग प्रभारी (Wing In-Charge)",
     StaffRole.TEACHER to "शिक्षक (Teacher)",
     StaffRole.COMPUTER_OPERATOR to "कंप्यूटर ऑपरेटर",
     StaffRole.REPORT_VIEWER to "रिपोर्ट दर्शक",
@@ -144,6 +153,7 @@ fun AdminPanelScreen(
     busRoutesCount: Int = 0,
     onOpenAdminBusRoutes: () -> Unit = {},
     onOpenBusRouteMap: () -> Unit = {},
+    onOpenTransportationImport: () -> Unit = {},
     registeredUsersCount: Int = 0,
     activeRegisteredUserId: String? = null,
     activeRegisteredUserName: String? = null,
@@ -180,7 +190,23 @@ fun AdminPanelScreen(
     staffDirectoryCount: Int = 0,
     onOpenStaffDirectory: () -> Unit = {},
     onOpenTeacherClassMapping: () -> Unit = {},
-    todayArrangementsCount: Int = 0
+    todayArrangementsCount: Int = 0,
+    pendingLeaveApplicationsCount: Int = 0,
+    pendingCrossRouteRequestsCount: Int = 0,
+    onOpenStudentLeaves: () -> Unit = {},
+    onOpenParentStudentLinking: () -> Unit = {},
+    onOpenBusCrossRouteApprovals: () -> Unit = {},
+    wingInchargesCount: Int = 0,
+    onOpenWingInchargeManagement: () -> Unit = {},
+    isVerifiedSuperAdminOwner: Boolean = false,
+    canApproveAttendance: Boolean = isActualPrincipal,
+    pendingAttendanceApprovalsCount: Int = 0,
+    onOpenAttendanceApproval: () -> Unit = {},
+    onOpenOwnerSuperAdminConsole: (() -> Unit)? = null,
+    themeOption: com.example.util.AppThemeOption = com.example.util.AppThemeOption.CLASSIC_LIGHT,
+    onOpenThemeDialog: (() -> Unit)? = null,
+    userPhotoBase64: String = "",
+    onOpenProfilePhotoEditor: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     var newMemberUid by remember { mutableStateOf("") }
@@ -210,6 +236,143 @@ fun AdminPanelScreen(
                 currentOption = fontSizeOption,
                 onSelectOption = onSelectFontSize
             )
+        }
+
+        // 5-Theme Eye-Friendly Switcher Card (available to ALL logged-in users)
+        if (onOpenThemeDialog != null) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_theme_switcher_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Palette,
+                                    contentDescription = "ऐप थीम",
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ऐप थीम (App Theme)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${themeOption.titleHi} (${themeOption.titleEn})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenThemeDialog,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("admin_open_theme_switcher_btn")
+                        ) {
+                            Text("बदलें")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isVerifiedSuperAdminOwner && onOpenOwnerSuperAdminConsole != null) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_owner_super_admin_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = com.example.util.OWNER_ROLE_DISPLAY,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "प्राचार्य नियुक्ति व निरस्तीकरण • डायनामिक रोल-अनुमति मैट्रिक्स (Print/PDF/Excel) • यूज़र ओवरराइड • ऑडिट लॉग",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                        Button(
+                            onClick = onOpenOwnerSuperAdminConsole,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_open_owner_console_btn")
+                        ) {
+                            Text("Owner / Super Admin Console खोलें")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (canApproveAttendance) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_attendance_approval_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (pendingAttendanceApprovalsCount > 0) {
+                            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                        }
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Attendance Approval (उपस्थिति अनुमोदन)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "लंबित अनुमोदन: $pendingAttendanceApprovalsCount • छात्र-वार समीक्षा, स्वीकृति, सुधार वापसी एवं अस्वीकृति",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        Button(
+                            onClick = onOpenAttendanceApproval,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("admin_open_attendance_approval_btn")
+                        ) {
+                            Text(if (pendingAttendanceApprovalsCount > 0) "($pendingAttendanceApprovalsCount) खोलें" else "खोलें")
+                        }
+                    }
+                }
+            }
         }
 
         // Staff Identity Card
@@ -731,6 +894,89 @@ fun AdminPanelScreen(
                 }
             }
 
+            // Privacy, Leave Monitoring & Cross-Route Bus Approvals Hub
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_privacy_leave_bus_workflows_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Security,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "अभिभावक लिंकिंग, विद्यार्थी अवकाश व अन्य-रूट बस अनुमोदन",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = "लंबित अवकाश: $pendingLeaveApplicationsCount • लंबित अन्य-रूट बस अनुरोध: $pendingCrossRouteRequestsCount",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.88f)
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onOpenParentStudentLinking,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_open_parent_linking_btn")
+                        ) {
+                            Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("अभिभावक / विद्यार्थी सत्यापित लिंकिंग (Data Privacy)")
+                        }
+                        Button(
+                            onClick = onOpenStudentLeaves,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_open_student_leaves_btn")
+                        ) {
+                            Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (pendingLeaveApplicationsCount > 0) "विद्यार्थी अवकाश मॉनिटर एवं स्वीकृति ($pendingLeaveApplicationsCount लंबित)"
+                                else "विद्यार्थी अवकाश मॉनिटर एवं ऑडिट इतिहास"
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onOpenBusCrossRouteApprovals,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_open_cross_route_approvals_btn")
+                        ) {
+                            Icon(Icons.Default.DirectionsBus, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                if (pendingCrossRouteRequestsCount > 0) "अन्य-रूट विशेष बस अनुरोध ($pendingCrossRouteRequestsCount लंबित)"
+                                else "अन्य-रूट विशेष बस अनुमतियाँ (Cross-Route Approvals)"
+                            )
+                        }
+                    }
+                }
+            }
+
             // SMS / WhatsApp Parent Notification Delivery Logs & Template Center
             item {
                 Card(
@@ -1086,6 +1332,18 @@ fun AdminPanelScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("रोल व दस्तावेज़ नियम प्रबंधित करें (Manage RBAC)")
                         }
+                        Button(
+                            onClick = onOpenWingInchargeManagement,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_wing_incharge_management_button")
+                        ) {
+                            Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("विंग प्रभारी कस्टम परमिशन प्रबंधन ($wingInchargesCount सक्रिय)")
+                        }
                     }
                 }
             }
@@ -1140,6 +1398,18 @@ fun AdminPanelScreen(
                             Text("बस रूट प्रबंधित करें (Manage Bus Routes)")
                         }
                         OutlinedButton(
+                            onClick = onOpenTransportationImport,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_admin_transportation_import_button")
+                        ) {
+                            Icon(Icons.Default.CloudUpload, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Import Transportation Data (Excel / CSV)")
+                        }
+                        OutlinedButton(
                             onClick = onOpenBusRouteMap,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -1169,20 +1439,42 @@ fun AdminPanelScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(Icons.Default.Cake, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                        Column {
+                        com.example.ui.components.UserProfileAvatar(
+                            name = profileName.ifBlank { staffProfile?.displayName.orEmpty() },
+                            photoBase64 = userPhotoBase64.ifBlank { staffProfile?.photoBase64.orEmpty() },
+                            size = 64.dp,
+                            onClick = onOpenProfilePhotoEditor,
+                            showEditBadge = onOpenProfilePhotoEditor != null,
+                            contentDescription = "मेरी प्रोफ़ाइल फ़ोटो बदलें",
+                            modifier = Modifier.testTag("own_profile_avatar")
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "मेरी प्रोफ़ाइल एवं जन्मदिन (Birthday Notification)",
+                                text = "मेरी प्रोफ़ाइल एवं जन्मदिन (My Profile)",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "अपनी जन्मतिथि और मोबाइल नंबर दर्ज करें ताकि विद्यालय में जन्मदिन सूचना व बधाई मिल सके",
+                                text = "स्वच्छ प्रोफ़ाइल फ़ोटो अपलोड करें (बैकग्राउंड रिमूवल सहित), जन्मतिथि और मोबाइल नंबर अपडेट करें",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+                    }
+
+                    if (onOpenProfilePhotoEditor != null) {
+                        OutlinedButton(
+                            onClick = onOpenProfilePhotoEditor,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("own_profile_upload_photo_btn")
+                        ) {
+                            Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("प्रोफ़ाइल फ़ोटो बदलें / बैकग्राउंड हटाएँ (Upload Photo)")
                         }
                     }
 

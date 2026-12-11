@@ -490,7 +490,7 @@ object StaffRecordImportHelper {
             v.contains("support") || v.contains("non") || v.contains("सहायक") -> StaffCategory.SUPPORT_STAFF
             else -> when (role) {
                 StaffRole.TEACHER -> StaffCategory.TEACHING
-                StaffRole.PRINCIPAL, StaffRole.VICE_PRINCIPAL, StaffRole.ADMIN, StaffRole.SUPER_ADMIN, StaffRole.COMPUTER_OPERATOR, StaffRole.REPORT_VIEWER -> StaffCategory.ADMINISTRATION
+                StaffRole.PRINCIPAL, StaffRole.VICE_PRINCIPAL, StaffRole.WING_INCHARGE, StaffRole.ADMIN, StaffRole.SUPER_ADMIN, StaffRole.COMPUTER_OPERATOR, StaffRole.REPORT_VIEWER -> StaffCategory.ADMINISTRATION
                 StaffRole.BUS_STAFF, StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR -> StaffCategory.TRANSPORT
                 else -> fallback
             }

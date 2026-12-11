@@ -71,6 +71,17 @@ interface StudentRepository {
     fun observeStudentById(userId: String, studentId: String): Flow<Student?>
 
     /**
+     * Streams ONLY the specific verified [studentIds] belonging to [schoolOwnerId] using per-document
+     * listeners. Enforces database-level privacy for Parent (multiple linked children) and Student
+     * (self-only) accounts — emits emptyList immediately with zero Firestore reads when [studentIds] is empty.
+     */
+    fun observeStudentsByIds(
+        userId: String,
+        schoolOwnerId: String,
+        studentIds: List<String>
+    ): Flow<List<Student>>
+
+    /**
      * Streams student records accessible to [userId] filtered by free-text [query]
      * (name, class, section, roll number, parent name, IDs, village, bus route),
      * optional [className], and optional [section].
@@ -403,6 +414,42 @@ class FirestoreStudentRepository(
                     logStreamErrorIfActive(error, OperationType.GET, docPath, uid)
                     throw error
                 }
+        )
+    }
+
+    override fun observeStudentsByIds(
+        userId: String,
+        schoolOwnerId: String,
+        studentIds: List<String>
+    ): Flow<List<Student>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim()
+        val distinctIds = studentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(20)
+        if (targetOwner.isBlank() || distinctIds.isEmpty()) {
+            emit(emptyList())
+            return@flow
+        }
+        val docFlows: List<Flow<Student?>> = distinctIds.map { sid ->
+            db.collection(COLLECTION_STUDENTS)
+                .document(sid)
+                .snapshots()
+                .map { snap ->
+                    if (!snap.exists()) null
+                    else snap.toObject(
+                        Student::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )?.takeIf { it.ownerId == targetOwner }
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.GET, "$COLLECTION_STUDENTS/$sid", uid)
+                    emit(null)
+                }
+        }
+        emitAll(
+            combine(docFlows) { results ->
+                results.filterNotNull().sortedWith(STUDENT_COMPARATOR)
+            }
         )
     }
 
@@ -754,6 +801,7 @@ class FirestoreStudentRepository(
                     StaffRole.PRINCIPAL -> 7
                     StaffRole.ADMIN -> 6
                     StaffRole.VICE_PRINCIPAL -> 5
+                    StaffRole.WING_INCHARGE -> 4
                     StaffRole.TEACHER -> 4
                     StaffRole.COMPUTER_OPERATOR -> 4
                     StaffRole.REPORT_VIEWER -> 3

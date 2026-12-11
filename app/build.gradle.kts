@@ -3,7 +3,10 @@ import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesS
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
-  alias(libs.plugins.google.devtools.ksp)
+  // KSP 2.3.5 disabled on :app to prevent upstream KSP2 AWT-EventQueue-0 NPE (#2763) and
+  // avoid parsing all 310 Kotlin files on every build; Room _Impl classes live in com.example.data.local.
+  // Re-enable temporarily if Room @Entity/@Dao/@Database schemas change.
+  // alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
   alias(libs.plugins.google.services)
 }
@@ -140,6 +143,7 @@ dependencies {
   androidTestImplementation(libs.androidx.runner)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
-  ksp(libs.androidx.room.compiler)
+  // Room generated _Impl classes are checked into com.example.data.local to avoid KSP2 NPE & build timeouts.
+  // ksp(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }

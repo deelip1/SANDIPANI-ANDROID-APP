@@ -73,12 +73,23 @@ import com.example.data.model.FlnRemedialPlanDetail
 import com.example.data.model.FlnSupportRecord
 import com.example.data.model.LessonPlanRecord
 import com.example.data.model.SyllabusChapterEntry
+import com.example.data.model.BusCrossRouteRequest
+import com.example.data.model.PublishedStudentResult
+import com.example.data.model.StudentBusAttendanceRecord
+import com.example.data.model.StudentDailyAttendanceRecord
+import com.example.data.model.StudentFamilyNotification
+import com.example.data.model.StudentLeaveApplication
 import com.example.ui.viewmodel.CompetencyAssessmentViewModel
 import com.example.ui.viewmodel.DakshataViewModel
+import com.example.ui.viewmodel.FamilyWorkflowViewModel
 import com.example.ui.viewmodel.FlnViewModel
 import com.example.ui.viewmodel.LessonPlanViewModel
 import com.example.ui.viewmodel.LowAttendanceViewModel
 import com.example.ui.viewmodel.PratibhaParvViewModel
+import com.example.data.model.TermExamMarkRecord
+import com.example.data.model.TermExamSchedule
+import com.example.ui.viewmodel.RubricAssessmentViewModel
+import com.example.ui.viewmodel.TermExaminationViewModel
 import com.example.util.FlnAiUiState
 import com.example.util.LessonPlanAiUiState
 import com.example.ui.viewmodel.SchoolAiChatViewModel
@@ -87,6 +98,7 @@ import com.example.ui.viewmodel.StaffManagementViewModel
 import com.example.ui.viewmodel.TeacherApprovalViewModel
 import com.example.ui.viewmodel.UiState
 import com.example.util.AppFontSizeOption
+import com.example.util.AppThemeOption
 import com.example.util.AttendancePrintScope
 import com.example.util.BirthdayCelebrant
 import com.example.util.ClassSectionKey
@@ -96,6 +108,7 @@ import com.example.util.MonthlyPdfExportAction
 import com.example.util.MonthlyPdfReportData
 import com.example.util.PrintableAttendanceReportData
 import com.example.util.PrintableOutputAction
+import com.example.util.ResolvedWingAccess
 import com.example.util.StudentVerificationReport
 import com.example.util.TeacherClassAccessScope
 import com.example.util.TeacherIdentitySnapshot
@@ -107,7 +120,6 @@ internal sealed interface SubScreen {
     data object None : SubScreen
     data object AddStudent : SubScreen
     data object BatchImport : SubScreen
-    data object SectionEAuditAndFix : SubScreen
     data object StudentEnrollmentReport : SubScreen
     data object RecordSingleAttendance : SubScreen
     data object QrAttendanceScanner : SubScreen
@@ -115,6 +127,7 @@ internal sealed interface SubScreen {
     data object LocationTracker : SubScreen
     data object RoleAndDocumentAccess : SubScreen
     data object AdminBusRoutes : SubScreen
+    data object TransportationImport : SubScreen
     data object BusRouteMap : SubScreen
     data object UserRegistration : SubScreen
     data object ClassTeacherAndDelegation : SubScreen
@@ -148,6 +161,16 @@ internal sealed interface SubScreen {
     data object CompetencyAssessmentModule : SubScreen
     data object AiLessonPlanGenerator : SubScreen
     data object FlnModule : SubScreen
+    data object StudentLeaveManagement : SubScreen
+    data object ParentStudentLinking : SubScreen
+    data object BusCrossRouteApprovals : SubScreen
+    data object WingInchargeManagement : SubScreen
+    data object DailyAttendanceRegister : SubScreen
+    data object EarlyDepartureReports : SubScreen
+    data object OwnerSuperAdminConsole : SubScreen
+    data object AttendanceApproval : SubScreen
+    data class RubricAndLoHub(val initialTab: Int = 0) : SubScreen
+    data object TermExaminationHub : SubScreen
 }
 
 internal data class WhatsAppGroupDialogState(
@@ -179,19 +202,24 @@ internal class SchoolUiNavState(initialTab: MainTab) {
     var showSignOutDialog by mutableStateOf(false)
     var showCredentialSwitchDialog by mutableStateOf(false)
     var showFontSizeDialog by mutableStateOf(false)
+    var showThemeDialog by mutableStateOf(false)
+    var showProfilePhotoDialog by mutableStateOf(false)
     var showAppReleaseManagerDialog by mutableStateOf(false)
     var showAppPresentationDialog by mutableStateOf(false)
+    var showLiveRolePreviewDialog by mutableStateOf(false)
     var reRegisterOverride by mutableStateOf(false)
     var whatsAppGroupDialogState by mutableStateOf<WhatsAppGroupDialogState?>(null)
     var attendancePrintDialogRequest by mutableStateOf<AttendancePrintDialogRequest?>(null)
     var monthlyPdfDialogRequest by mutableStateOf<MonthlyAttendancePdfDialogRequest?>(null)
     var incomingEmergencyAlert by mutableStateOf<SchoolAnnouncement?>(null)
+    var timetableStudioInitialTab by mutableStateOf(0)
+    var timetableStudioInitialTeacherKey by mutableStateOf<String?>(null)
 }
 
 internal fun initialTabForPortal(portal: LoginPortalChoice): MainTab = when (portal) {
     LoginPortalChoice.ADMIN_PRINCIPAL -> MainTab.DASHBOARD
     LoginPortalChoice.TEACHER -> MainTab.DASHBOARD
-    LoginPortalChoice.STUDENT_PARENT -> MainTab.ATTENDANCE
+    LoginPortalChoice.STUDENT_PARENT -> MainTab.DASHBOARD
     LoginPortalChoice.TRANSPORT_CREW -> MainTab.TRANSPORT
 }
 
@@ -204,6 +232,11 @@ internal data class SchoolWorkspaceSession(
     val authUser: FirebaseUser?,
     val fontSizeOption: AppFontSizeOption,
     val onSelectFontSize: (AppFontSizeOption) -> Unit,
+    val themeOption: AppThemeOption = AppThemeOption.CLASSIC_LIGHT,
+    val schoolDefaultTheme: AppThemeOption = AppThemeOption.CLASSIC_LIGHT,
+    val onSelectTheme: (AppThemeOption) -> Unit = {},
+    val onSetSchoolDefaultTheme: (AppThemeOption, Boolean) -> Unit = { _, _ -> },
+    val currentUserPhotoBase64: String = "",
     val onSignedOut: () -> Unit,
     val performSignOut: () -> Unit,
     val viewModel: SchoolViewModel,
@@ -220,6 +253,9 @@ internal data class SchoolWorkspaceSession(
     val competencyAssessmentViewModel: CompetencyAssessmentViewModel,
     val lessonPlanViewModel: LessonPlanViewModel,
     val flnViewModel: FlnViewModel,
+    val familyWorkflowViewModel: FamilyWorkflowViewModel,
+    val rubricViewModel: RubricAssessmentViewModel,
+    val termExaminationViewModel: TermExaminationViewModel,
     val workspaceAccessState: WorkspaceAccessState,
     val centralSchoolOwnerId: String?,
     val workspaceReady: Boolean,
@@ -268,6 +304,8 @@ internal data class SchoolWorkspaceSession(
     val teacherSubjectMappings: List<TeacherSubjectMapping>,
     val timetableEntries: List<TimetableEntry>,
     val teacherArrangements: List<TeacherArrangement> = emptyList(),
+    val dailyTeacherAttendance: List<com.example.data.model.DailyTeacherAttendanceRecord> = emptyList(),
+    val lastAttendanceSyncMillis: Long = System.currentTimeMillis(),
     val officialWhatsAppGroups: List<ClassWhatsAppGroupLink>,
     val schoolAnnouncements: List<SchoolAnnouncement>,
     val roleScopedAnnouncements: List<SchoolAnnouncement>,
@@ -333,6 +371,7 @@ internal data class SchoolWorkspaceSession(
     val duplicateStaffCount: Int = 0,
     val unifiedTeachers: List<UnifiedTeacherRecord> = emptyList(),
     val lastStudentVerificationReport: StudentVerificationReport? = null,
+    val lastIdCardSyncResult: com.example.util.StudentIdCardSyncResult? = null,
     val isOnline: Boolean = true,
     val pendingOfflineSyncCount: Int = 0,
     val isAutoSyncingOffline: Boolean = false,
@@ -342,6 +381,9 @@ internal data class SchoolWorkspaceSession(
     val lowAttendanceStatusMessage: String? = null,
     val timetableConfig: TimetableConfig = TimetableConfig(),
     val isSuperAdmin: Boolean = false,
+    val isVerifiedSuperAdminOwner: Boolean = false,
+    val pendingAttendanceApprovalsCount: Int = 0,
+    val pendingRubricReviewsCount: Int = 0,
     val pratibhaParvExams: List<PratibhaParvExam> = emptyList(),
     val pratibhaParvLos: List<PratibhaParvLearningOutcome> = emptyList(),
     val pratibhaParvSheets: List<PratibhaParvSheet> = emptyList(),
@@ -370,7 +412,25 @@ internal data class SchoolWorkspaceSession(
     val flnMaterialAiState: FlnAiUiState<FlnAiAssessmentMaterial> = FlnAiUiState.Idle,
     val flnRemedialAiState: FlnAiUiState<FlnRemedialPlanDetail> = FlnAiUiState.Idle,
     val flnSavingStudentId: String? = null,
-    val flnStatusMessage: String? = null
+    val flnStatusMessage: String? = null,
+    val verifiedLinkedStudentIds: List<String> = emptyList(),
+    val studentDailyAttendance: List<StudentDailyAttendanceRecord> = emptyList(),
+    val studentBusAttendance: List<StudentBusAttendanceRecord> = emptyList(),
+    val busAttendanceForDate: List<StudentBusAttendanceRecord> = emptyList(),
+    val publishedStudentResults: List<PublishedStudentResult> = emptyList(),
+    val familyNotifications: List<StudentFamilyNotification> = emptyList(),
+    val unreadFamilyNotificationCount: Int = 0,
+    val studentLeaveApplications: List<StudentLeaveApplication> = emptyList(),
+    val busCrossRouteRequests: List<BusCrossRouteRequest> = emptyList(),
+    val earlyDepartures: List<com.example.data.model.StudentEarlyDepartureRecord> = emptyList(),
+    val familyIsBusy: Boolean = false,
+    val familyStatusMessage: String? = null,
+    val familyErrorMessage: String? = null,
+    val resolvedWingAccess: ResolvedWingAccess = ResolvedWingAccess(),
+    val termExamSchedules: List<TermExamSchedule> = emptyList(),
+    val termExamMarks: List<TermExamMarkRecord> = emptyList(),
+    val termExamIsBusy: Boolean = false,
+    val termExamStatusMessage: String? = null
 ) {
     val unifiedApprovedTeachers: List<UnifiedTeacherRecord>
         get() = unifiedTeachers.filter { it.isApprovedAndActive }

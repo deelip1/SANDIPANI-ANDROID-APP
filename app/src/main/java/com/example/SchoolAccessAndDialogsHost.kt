@@ -369,6 +369,78 @@ internal fun SchoolDialogsHost(
         )
     }
 
+    if (nav.showThemeDialog) {
+        com.example.ui.components.ThemeSwitcherDialog(
+            currentTheme = session.themeOption,
+            schoolDefaultTheme = session.schoolDefaultTheme,
+            onSelectTheme = { chosen ->
+                session.onSelectTheme(chosen)
+            },
+            onDismiss = { nav.showThemeDialog = false },
+            isSuperAdmin = session.isVerifiedSuperAdminOwner,
+            onSetSchoolDefaultTheme = if (session.isVerifiedSuperAdminOwner) {
+                { chosen ->
+                    session.onSetSchoolDefaultTheme(chosen, session.settings.superAdminNotificationsEnabled)
+                }
+            } else null
+        )
+    }
+
+    if (nav.showProfilePhotoDialog) {
+        com.example.ui.components.ProfilePhotoEditorDialog(
+            personName = session.sessionDisplayName,
+            personSubtitle = "${session.effectiveRole.hindiLabel} (${session.effectiveRole.englishLabel})",
+            existingPhotoBase64 = session.currentUserPhotoBase64,
+            isSaving = session.isBusy,
+            onSavePhoto = { photoBase64, thumbBase64 ->
+                session.viewModel.saveOwnProfilePhoto(
+                    photoBase64 = photoBase64,
+                    thumbnailBase64 = thumbBase64
+                ) { ok ->
+                    if (ok) {
+                        val cleanEmail = session.sessionEmail.trim().lowercase()
+                        val matchingStaff = session.staffDirectoryRecords.firstOrNull { rec ->
+                            (cleanEmail.isNotBlank() && rec.email.trim().lowercase() == cleanEmail) ||
+                                rec.id.equals(session.currentUserId, ignoreCase = true)
+                        }
+                        if (matchingStaff != null) {
+                            session.staffManagementViewModel.updateStaffPhoto(
+                                staff = matchingStaff,
+                                photoBase64 = photoBase64,
+                                thumbnailBase64 = thumbBase64,
+                                actorName = session.sessionDisplayName
+                            )
+                        }
+                        nav.showProfilePhotoDialog = false
+                    }
+                }
+            },
+            onRemovePhoto = if (session.currentUserPhotoBase64.isNotBlank()) {
+                {
+                    session.viewModel.saveOwnProfilePhoto("", "") { ok ->
+                        if (ok) {
+                            val cleanEmail = session.sessionEmail.trim().lowercase()
+                            val matchingStaff = session.staffDirectoryRecords.firstOrNull { rec ->
+                                (cleanEmail.isNotBlank() && rec.email.trim().lowercase() == cleanEmail) ||
+                                    rec.id.equals(session.currentUserId, ignoreCase = true)
+                            }
+                            if (matchingStaff != null) {
+                                session.staffManagementViewModel.updateStaffPhoto(
+                                    staff = matchingStaff,
+                                    photoBase64 = "",
+                                    thumbnailBase64 = "",
+                                    actorName = session.sessionDisplayName
+                                )
+                            }
+                            nav.showProfilePhotoDialog = false
+                        }
+                    }
+                }
+            } else null,
+            onDismiss = { nav.showProfilePhotoDialog = false }
+        )
+    }
+
     if (nav.showAppReleaseManagerDialog && session.isActualPrincipal) {
         AdminAppReleaseManagerDialog(
             currentPublishedRelease = session.latestAppRelease,

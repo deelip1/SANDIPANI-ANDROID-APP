@@ -1,5 +1,7 @@
 package com.example
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,12 +50,16 @@ import com.example.ui.screens.StudentEnrollmentReportScreen
 import com.example.ui.screens.StudentFormScreen
 import com.example.ui.screens.StaffIdCardScreen
 import com.example.ui.screens.StudentIdCardScreen
-import com.example.ui.screens.StudentSectionEAuditScreen
 import com.example.ui.screens.TeacherApprovalModule
 import com.example.ui.screens.TeacherClassSubjectMappingScreen
 import com.example.ui.screens.TeacherPermissionManagementScreen
 import com.example.ui.screens.TimetableAndSubjectMappingScreen
 import com.example.ui.screens.TimetableScreen
+import com.example.ui.screens.BusCrossRouteApprovalScreen
+import com.example.ui.screens.ParentStudentLinkingScreen
+import com.example.ui.screens.StudentLeaveModuleScreen
+import com.example.ui.screens.TransportImportExecutionSummary
+import com.example.ui.screens.TransportationImportScreen
 import com.example.ui.screens.UserRegistrationScreen
 import com.example.ui.screens.dakshata.DakshataHubScreen
 import com.example.util.AdvancedAttendanceAndPermissionHelper
@@ -74,11 +80,74 @@ internal fun SchoolSubScreenHost(
     val screen = nav.subScreen
     if (screen == SubScreen.None) return false
 
-    if (renderAdminAndStaffSubScreens(screen, session, nav)) return true
-    if (renderAcademicAndCommSubScreens(screen, session, nav)) return true
-    if (renderApprovalAndOpsSubScreens(screen, session, nav)) return true
-    if (renderStudentAndAttendanceSubScreens(screen, session, nav)) return true
-    return false
+    // Strict zero-bypass guard: prevent Wing In-charge from opening unauthorized sub-screens
+    if (session.effectiveRole == StaffRole.WING_INCHARGE && !session.permissions.actingAsPrincipal) {
+        if (!isWingInchargeAllowedSubScreen(screen, session.resolvedWingAccess)) {
+            nav.subScreen = SubScreen.None
+            session.viewModel.showMessage("इस मॉड्यूल या क्रिया की अनुमति आपके विंग प्रभारी खाते में सक्षम नहीं है।")
+            return false
+        }
+    }
+
+    val activePreview = session.previewRoleOverride
+    val showPreviewBanner = session.isActualPrincipal && activePreview != null
+
+    var rendered = false
+    if (showPreviewBanner && activePreview != null) {
+        androidx.compose.foundation.layout.Column(
+            modifier = androidx.compose.ui.Modifier.fillMaxSize()
+        ) {
+            com.example.ui.components.LiveRolePreviewBanner(
+                previewRole = activePreview,
+                actualRole = session.currentStaffRole,
+                applyStatusBarPadding = true,
+                onSwitchPreviewRole = { nav.showLiveRolePreviewDialog = true },
+                onExitPreview = {
+                    session.viewModel.setPreviewRole(null)
+                    nav.subScreen = SubScreen.None
+                    nav.currentTab = MainTab.DASHBOARD
+                    session.viewModel.showMessage("लाइव रोल प्रीव्यू बंद किया गया — ${session.currentStaffRole.hindiLabel} मोड सक्रिय।")
+                }
+            )
+            androidx.compose.foundation.layout.Box(
+                modifier = androidx.compose.ui.Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                rendered = renderAdminAndStaffSubScreens(screen, session, nav) ||
+                    renderAcademicAndCommSubScreens(screen, session, nav) ||
+                    renderApprovalAndOpsSubScreens(screen, session, nav) ||
+                    renderStudentAndAttendanceSubScreens(screen, session, nav)
+            }
+        }
+    } else {
+        rendered = renderAdminAndStaffSubScreens(screen, session, nav) ||
+            renderAcademicAndCommSubScreens(screen, session, nav) ||
+            renderApprovalAndOpsSubScreens(screen, session, nav) ||
+            renderStudentAndAttendanceSubScreens(screen, session, nav)
+    }
+
+    if (nav.showLiveRolePreviewDialog && session.isActualPrincipal) {
+        com.example.ui.components.LiveRolePreviewDialog(
+            authoritativeRole = session.currentStaffRole,
+            activePreviewRole = session.previewRoleOverride,
+            settings = session.settings,
+            onSelectPreviewRole = { chosenRole ->
+                session.viewModel.setPreviewRole(chosenRole)
+                nav.subScreen = SubScreen.None
+                nav.currentTab = MainTab.DASHBOARD
+                val msg = if (chosenRole == null) {
+                    "वास्तविक भूमिका (${session.currentStaffRole.hindiLabel}) पुनः सक्रिय की गई।"
+                } else {
+                    "लाइव रोल प्रीव्यू सक्रिय: ${chosenRole.hindiLabel} (${chosenRole.englishLabel})"
+                }
+                session.viewModel.showMessage(msg)
+            },
+            onDismiss = { nav.showLiveRolePreviewDialog = false }
+        )
+    }
+
+    return rendered
 }
 
 @Composable
@@ -187,6 +256,115 @@ private fun renderAdminAndStaffSubScreens(
             return true
         }
 
+        SubScreen.OwnerSuperAdminConsole -> {
+            com.example.ui.screens.OwnerSuperAdminConsoleScreen(
+                isVerifiedSuperAdminOwner = session.isVerifiedSuperAdminOwner,
+                settings = session.settings,
+                staffProfiles = session.combinedStaffDirectory,
+                auditLogs = session.auditLogs,
+                isBusy = session.isBusy,
+                onSaveDynamicPermissionMatrix = { roleMatrix, userOverrides, summary ->
+                    session.viewModel.saveDynamicPermissionMatrix(roleMatrix, userOverrides, summary)
+                },
+                onSaveDynamicPermissionMatrixWithResult = { roleMatrix, userOverrides, summary, notifyUsers, broadcastToAll, affectedUids, onResult ->
+                    session.viewModel.saveDynamicPermissionMatrix(
+                        roleMatrix = roleMatrix,
+                        userOverrides = userOverrides,
+                        changeSummary = summary,
+                        notifyUsers = notifyUsers,
+                        broadcastToAllUsers = broadcastToAll,
+                        affectedUserUids = affectedUids,
+                        onDetailedResult = onResult
+                    )
+                },
+                onToggleSuperAdminNotifications = { enabled ->
+                    session.viewModel.updateSuperAdminGovernanceSettings(
+                        superAdminNotificationsEnabled = enabled
+                    )
+                },
+                onSetSchoolDefaultTheme = { chosenTheme, notifyUsers ->
+                    session.onSetSchoolDefaultTheme(chosenTheme, notifyUsers)
+                },
+                onAppointPrincipal = { uid, name, email, empId, desig, fromDate, toDate, remarks ->
+                    session.viewModel.appointPrincipalByOwner(
+                        targetUid = uid,
+                        targetName = name,
+                        targetEmail = email,
+                        employeeId = empId,
+                        designation = desig,
+                        effectiveFromDate = fromDate,
+                        effectiveToDate = toDate,
+                        remarks = remarks
+                    )
+                },
+                onAppointPrincipalWithNotify = { uid, name, email, empId, desig, fromDate, toDate, remarks, notifyUsers ->
+                    session.viewModel.appointPrincipalByOwner(
+                        targetUid = uid,
+                        targetName = name,
+                        targetEmail = email,
+                        employeeId = empId,
+                        designation = desig,
+                        effectiveFromDate = fromDate,
+                        effectiveToDate = toDate,
+                        remarks = remarks,
+                        notifyUsers = notifyUsers
+                    )
+                },
+                onUpdatePrincipalStatus = { apptId, targetUid, newStatus, remarks ->
+                    session.viewModel.updatePrincipalAppointmentStatus(
+                        appointmentId = apptId,
+                        targetUid = targetUid,
+                        newStatus = newStatus,
+                        remarks = remarks
+                    )
+                },
+                onUpdatePrincipalStatusWithNotify = { apptId, targetUid, newStatus, remarks, notifyUsers ->
+                    session.viewModel.updatePrincipalAppointmentStatus(
+                        appointmentId = apptId,
+                        targetUid = targetUid,
+                        newStatus = newStatus,
+                        remarks = remarks,
+                        notifyUsers = notifyUsers
+                    )
+                },
+                onOpenLiveRolePreview = { nav.showLiveRolePreviewDialog = true },
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        SubScreen.AttendanceApproval -> {
+            com.example.ui.screens.AttendanceApprovalScreen(
+                attendanceRecords = session.scopedAttendanceRecords,
+                students = session.scopedStudents,
+                currentUserId = session.currentUserId,
+                canApproveAttendance = session.permissions.canApproveAttendance,
+                academicSession = session.settings.academicSession,
+                isBusy = session.attendanceIsSaving || session.isBusy,
+                onReviewDecision = { record, decision, remark ->
+                    session.attendanceViewModel.reviewAttendanceSubmission(
+                        ownerId = session.settings.ownerId,
+                        record = record,
+                        decision = decision,
+                        remark = remark,
+                        permissions = session.permissions,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onRepairStuckAdminRecords = { stuckRecords, onDone ->
+                    session.attendanceViewModel.repairStuckAdminAttendance(
+                        ownerId = session.settings.ownerId,
+                        records = stuckRecords,
+                        actorName = session.sessionDisplayName,
+                        actorRole = session.effectiveRole,
+                        onComplete = onDone
+                    )
+                },
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
         SubScreen.RoleAndDocumentAccess -> {
             RoleAndDocumentAccessScreen(
                 settings = session.settings,
@@ -198,10 +376,17 @@ private fun renderAdminAndStaffSubScreens(
                 snackbarHostState = session.snackbarHostState,
                 onBack = { nav.subScreen = SubScreen.None },
                 onUpdateSettings = { session.viewModel.updatePermissions(it) },
+                onUpdateSettingsWithResult = { updated, onResult ->
+                    session.viewModel.updatePermissions(updated, onResult)
+                },
                 onAuthorizeMember = { uid, role -> session.viewModel.addAuthorizedMember(uid, role) },
                 onUpdateMemberRole = { uid, newRole -> session.viewModel.updateMemberRole(uid, newRole) },
                 onRevokeMember = { uid -> session.viewModel.removeAuthorizedTeacher(uid) },
-                onSelectPreviewRole = { role -> session.viewModel.setPreviewRole(role) }
+                onSelectPreviewRole = { role -> session.viewModel.setPreviewRole(role) },
+                isVerifiedSuperAdminOwner = session.isVerifiedSuperAdminOwner,
+                onOpenOwnerSuperAdminConsole = if (session.isVerifiedSuperAdminOwner) {
+                    { nav.subScreen = SubScreen.OwnerSuperAdminConsole }
+                } else null
             )
             return true
         }
@@ -218,7 +403,70 @@ private fun renderAdminAndStaffSubScreens(
                 onSaveRoute = { route, onDone -> session.viewModel.saveBusRoute(route, onDone) },
                 onDeleteRoute = { route -> session.viewModel.deleteBusRoute(route) },
                 onShowMessage = { session.viewModel.showMessage(it) },
-                onOpenBusRouteMap = { nav.subScreen = SubScreen.BusRouteMap }
+                onOpenBusRouteMap = { nav.subScreen = SubScreen.BusRouteMap },
+                onOpenTransportationImport = if (session.permissions.canManageBusRoutes) {
+                    { nav.subScreen = SubScreen.TransportationImport }
+                } else null,
+                staffRecords = session.staffDirectoryRecords
+            )
+            return true
+        }
+
+        SubScreen.TransportationImport -> {
+            TransportationImportScreen(
+                existingRoutes = session.accessibleBusRoutes,
+                existingStudents = session.students,
+                existingStaff = session.staffDirectoryRecords,
+                canManageRoutes = session.permissions.canManageBusRoutes,
+                isBusy = session.isBusy || session.staffDirIsBusy,
+                snackbarHostState = session.snackbarHostState,
+                onBack = { nav.subScreen = SubScreen.None },
+                onOpenBusRoutesMaster = { nav.subScreen = SubScreen.AdminBusRoutes },
+                onSaveTemplateExcel = { artifact -> session.onSaveArtifactExcel(artifact) },
+                onSaveTemplateCsv = { artifact -> session.onSaveArtifactCsv(artifact) },
+                onExecuteImport = { plan, sourceFileName ->
+                    runCatching {
+                        val routeAndStudentRes = session.viewModel.bulkUpsertBusRoutesAndStudentsSuspend(
+                            routesToUpsert = plan.allRoutesToUpsert,
+                            studentAllocations = plan.studentAllocations.map {
+                                Triple(it.studentId, it.routeNo, it.transportMode.name)
+                            },
+                            optionalVillageByStudentId = plan.studentAllocations
+                                .filter { it.stopName.isNotBlank() }
+                                .associate { it.studentId to it.stopName },
+                            datasetLabel = plan.datasetType.hindiLabel,
+                            sourceFileName = sourceFileName,
+                            plannedStaffCount = plan.staffToUpsert.size,
+                            skippedCount = plan.skippedRowCount
+                        ).getOrThrow()
+
+                        var staffCreated = 0
+                        var staffUpdated = 0
+                        if (plan.staffToUpsert.isNotEmpty()) {
+                            val staffRes = session.staffManagementViewModel.bulkUpsertTransportStaffRecordsSuspend(
+                                candidates = plan.staffToUpsert,
+                                actorName = session.sessionDisplayName
+                            ).getOrThrow()
+                            staffCreated = staffRes.first
+                            staffUpdated = staffRes.second
+                        }
+
+                        TransportImportExecutionSummary(
+                            datasetType = plan.datasetType,
+                            sourceFileName = sourceFileName,
+                            routesCreated = routeAndStudentRes.first,
+                            routesUpdated = routeAndStudentRes.second,
+                            staffCreated = staffCreated,
+                            staffUpdated = staffUpdated,
+                            studentsMapped = routeAndStudentRes.third,
+                            skippedCount = plan.skippedRowCount,
+                            warnings = plan.warnings
+                        )
+                    }
+                },
+                onShowMessage = { session.viewModel.showMessage(it) },
+                importHistoryLogs = session.auditLogs,
+                actorName = session.sessionDisplayName
             )
             return true
         }
@@ -294,6 +542,23 @@ private fun renderAdminAndStaffSubScreens(
             val registeredIds = remember(session.registeredUsers) {
                 session.registeredUsers.map { it.userId.trim().uppercase(Locale.ROOT) }.toSet()
             }
+            val duplicateClusters = remember(
+                session.unifiedTeachers,
+                session.staffDirectoryRecords,
+                session.teacherSubjectMappings,
+                session.classTeacherAssignments,
+                session.timetableEntries,
+                session.attendanceRecords
+            ) {
+                com.example.util.StaffDuplicateMergeEngine.detectDuplicateClusters(
+                    unifiedRecords = session.unifiedTeachers,
+                    staffRecords = session.staffDirectoryRecords,
+                    mappings = session.teacherSubjectMappings,
+                    classTeacherAssignments = session.classTeacherAssignments,
+                    timetableEntries = session.timetableEntries,
+                    attendanceRecords = session.attendanceRecords
+                )
+            }
             StaffManagementScreen(
                 staffRecords = session.staffDirectoryRecords,
                 canManageStaff = session.permissions.actingAsPrincipal || session.isActualPrincipal,
@@ -301,7 +566,9 @@ private fun renderAdminAndStaffSubScreens(
                 snackbarHostState = session.snackbarHostState,
                 onBack = { nav.subScreen = SubScreen.None },
                 onAddStaffClick = { nav.subScreen = SubScreen.StaffRecordForm(null) },
-                onEditStaffClick = { rec -> nav.subScreen = SubScreen.StaffRecordForm(rec.id) },
+                onEditStaffClick = { rec ->
+                    nav.subScreen = SubScreen.StaffRecordForm(rec.id.ifBlank { rec.employeeCode.ifBlank { null } })
+                },
                 onDeleteStaff = { rec -> session.staffManagementViewModel.deleteStaffRecord(rec) },
                 onBulkImportStaff = { candidates, onDone ->
                     session.staffManagementViewModel.bulkImportStaffRecords(
@@ -319,11 +586,89 @@ private fun renderAdminAndStaffSubScreens(
                 schoolNameHi = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
                 isProvisioningBundledTeachers = isSyncingBundled,
                 duplicateStaffCount = session.duplicateStaffCount,
+                unifiedTeachers = session.unifiedTeachers,
+                duplicateClusters = duplicateClusters,
+                onMergeDuplicateCluster = { primary, duplicates, onDone ->
+                    session.staffManagementViewModel.mergeDuplicateStaffProfiles(
+                        primary = primary,
+                        duplicates = duplicates,
+                        actorName = session.sessionDisplayName,
+                        onComplete = onDone
+                    )
+                },
                 onCleanupDuplicates = {
                     session.staffManagementViewModel.deduplicateStaffDirectory()
                 },
                 onOpenStaffIdCards = { staffId ->
                     nav.subScreen = SubScreen.StaffIdCard(staffId)
+                },
+                isVerifiedSuperAdminOwner = session.isVerifiedSuperAdminOwner,
+                onChangeStaffRole = { staffRec, newRole ->
+                    if (!session.isVerifiedSuperAdminOwner && (newRole == StaffRole.PRINCIPAL || newRole == StaffRole.SUPER_ADMIN)) {
+                        session.viewModel.showMessage("केवल Owner / Super Admin ही Principal भूमिका नियुक्त कर सकते हैं।")
+                    } else {
+                        val updatedRecord = staffRec.copy(
+                            role = newRole.name,
+                            designation = staffRec.designation.ifBlank { newRole.hindiLabel }
+                        )
+                        session.staffManagementViewModel.saveStaffRecord(
+                            record = updatedRecord,
+                            actorName = session.sessionDisplayName
+                        )
+                        val cleanEmail = staffRec.email.trim().lowercase(Locale.ROOT)
+                        val cleanCode = staffRec.employeeCode.trim().uppercase(Locale.ROOT)
+                        val matchedProfile = session.schoolStaffProfiles.firstOrNull { prof ->
+                            (cleanEmail.isNotBlank() && prof.email.trim().lowercase(Locale.ROOT) == cleanEmail) ||
+                                (cleanCode.isNotBlank() && (
+                                    prof.employeeId.trim().uppercase(Locale.ROOT) == cleanCode ||
+                                        prof.resolvedUniqueId.trim().uppercase(Locale.ROOT) == cleanCode
+                                    ))
+                        }
+                        if (matchedProfile != null) {
+                            val targetUid = matchedProfile.userId.ifBlank { matchedProfile.id }
+                            if (targetUid.isNotBlank()) {
+                                session.viewModel.updateMemberRole(targetUid, newRole)
+                            }
+                        } else if (cleanEmail.isNotBlank()) {
+                            val nextRoleByEmail = session.settings.roleByEmail.toMutableMap().apply {
+                                put(cleanEmail, newRole.name)
+                            }
+                            session.viewModel.updatePermissions(
+                                session.settings.copy(roleByEmail = nextRoleByEmail)
+                            )
+                        }
+                        val matchedReg = session.registeredUsers.firstOrNull { reg ->
+                            (cleanCode.isNotBlank() && reg.userId.trim().uppercase(Locale.ROOT) == cleanCode) ||
+                                (cleanEmail.isNotBlank() && reg.email.trim().lowercase(Locale.ROOT) == cleanEmail)
+                        }
+                        if (matchedReg != null) {
+                            session.viewModel.updateRegisteredUserDetails(
+                                existing = matchedReg,
+                                fullName = matchedReg.fullName,
+                                email = matchedReg.email,
+                                mobileNumber = matchedReg.mobileNumber,
+                                role = newRole,
+                                designation = matchedReg.designation.ifBlank { newRole.hindiLabel },
+                                assignedClass = matchedReg.assignedClass,
+                                assignedSection = matchedReg.assignedSection,
+                                busRouteNo = matchedReg.busRouteNo,
+                                active = matchedReg.active,
+                                onComplete = {}
+                            )
+                        }
+                        session.viewModel.showMessage(
+                            "${staffRec.fullName} की भूमिका '${newRole.hindiLabel} (${newRole.englishLabel})' में सफलतापूर्वक बदल दी गई।"
+                        )
+                    }
+                },
+                onUpdateStaffPhoto = { staffRec, photoBase64, thumbBase64, onDone ->
+                    session.staffManagementViewModel.updateStaffPhoto(
+                        staff = staffRec,
+                        photoBase64 = photoBase64,
+                        thumbnailBase64 = thumbBase64,
+                        actorName = session.sessionDisplayName,
+                        onComplete = onDone
+                    )
                 },
                 onSyncBundledTeachers = {
                     val ownerId = session.centralSchoolOwnerId.orEmpty()
@@ -365,7 +710,13 @@ private fun renderAdminAndStaffSubScreens(
 
         is SubScreen.StaffRecordForm -> {
             val editingStaff = screen.editingStaffId?.let { targetId ->
-                session.staffDirectoryRecords.firstOrNull { it.id == targetId }
+                session.staffDirectoryRecords.firstOrNull {
+                    it.id == targetId || it.employeeCode.equals(targetId, ignoreCase = true)
+                } ?: com.example.util.StaffDuplicateMergeEngine
+                    .buildUnifiedStaffRecordsForDisplay(session.staffDirectoryRecords, session.unifiedTeachers)
+                    .firstOrNull {
+                        it.id == targetId || it.employeeCode.equals(targetId, ignoreCase = true)
+                    }
             }
             StaffRecordFormScreen(
                 existingRecord = editingStaff,
@@ -916,6 +1267,7 @@ private fun renderApprovalAndOpsSubScreens(
             val approvedUnified = remember(session.unifiedTeachers) {
                 session.unifiedTeachers.filter { it.isApprovedAndActive }
             }
+            val canManageTimetableOrAlloc = session.permissions.actingAsPrincipal || session.permissions.canEditTimetable
             val academicStatus by session.academicViewModel.statusMessage.collectAsStateWithLifecycle()
             TeacherClassSubjectMappingScreen(
                 approvedTeachers = approvedUnified,
@@ -933,7 +1285,7 @@ private fun renderApprovalAndOpsSubScreens(
                     session.academicViewModel.saveTeacherClassSubjectAssignmentsBatch(
                         ownerId = session.settings.ownerId,
                         authorizedUids = session.settings.authorizedUids,
-                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        isPrincipalOrAdmin = canManageTimetableOrAlloc,
                         actorRole = session.currentStaffRole,
                         teacherUserId = teacher.displayTeacherId,
                         teacherAuthUid = teacher.authUid,
@@ -950,13 +1302,13 @@ private fun renderApprovalAndOpsSubScreens(
                 },
                 onRemoveClassTeacherAssignment = { assignment ->
                     session.academicViewModel.removeClassTeacherAssignment(
-                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        isPrincipalOrAdmin = canManageTimetableOrAlloc,
                         assignment = assignment
                     )
                 },
                 onDeleteSubjectMapping = { mapping ->
                     session.academicViewModel.deleteTeacherSubjectMapping(
-                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        isPrincipalOrAdmin = canManageTimetableOrAlloc,
                         mapping = mapping
                     )
                 },
@@ -989,18 +1341,26 @@ private fun renderApprovalAndOpsSubScreens(
                     session.academicViewModel.generateAndSaveTimetableFromMappings(
                         ownerId = session.settings.ownerId,
                         authorizedUids = session.settings.authorizedUids,
-                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        isPrincipalOrAdmin = canManageTimetableOrAlloc,
                         preserveExisting = preserveExisting,
                         notificationExpiry = expiry,
                         onComplete = onDone
                     )
                 },
-                onOpenTimetableAndArrangements = { nav.subScreen = SubScreen.SchoolTimetableStudio },
+                onOpenTimetableAndArrangements = {
+                    nav.timetableStudioInitialTeacherKey = null
+                    nav.subScreen = SubScreen.SchoolTimetableStudio
+                },
+                onOpenTeacherPersonalTimetable = { teacher ->
+                    nav.timetableStudioInitialTab = 0
+                    nav.timetableStudioInitialTeacherKey = teacher.canonicalKey
+                    nav.subScreen = SubScreen.SchoolTimetableStudio
+                },
                 onSaveMultiSubjectBatch = { teacher, items, onDone ->
                     session.academicViewModel.saveMultiSubjectBatchItems(
                         ownerId = session.settings.ownerId,
                         authorizedUids = session.settings.authorizedUids,
-                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        isPrincipalOrAdmin = canManageTimetableOrAlloc,
                         teacher = teacher,
                         items = items,
                         onComplete = onDone
@@ -1012,7 +1372,7 @@ private fun renderApprovalAndOpsSubScreens(
                     session.academicViewModel.reconcileTeacherAllocations(
                         ownerId = session.settings.ownerId,
                         authorizedUids = session.settings.authorizedUids,
-                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        isPrincipalOrAdmin = canManageTimetableOrAlloc,
                         actorRole = session.currentStaffRole,
                         teacher = teacher,
                         desiredItems = desiredItems,
@@ -1043,6 +1403,61 @@ private fun renderApprovalAndOpsSubScreens(
                     )
                 },
                 onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        SubScreen.WingInchargeManagement -> {
+            if (!session.permissions.actingAsPrincipal) {
+                nav.subScreen = SubScreen.None
+                session.viewModel.showMessage("विंग प्रभारी परमिशन प्रबंधन केवल सुपर एडमिन / प्राचार्य के लिए है।")
+                return false
+            }
+            com.example.ui.screens.WingInchargeManagementScreen(
+                ownerId = session.settings.ownerId,
+                currentActorUid = session.currentUserId,
+                currentActorName = session.sessionDisplayName,
+                currentActorRole = session.currentStaffRole,
+                allTeacherGrants = session.allTeacherGrants,
+                schoolStaffProfiles = session.combinedStaffDirectory,
+                unifiedTeachers = session.unifiedTeachers,
+                students = session.students,
+                isBusy = session.advIsBusy || session.isBusy,
+                snackbarHostState = session.snackbarHostState,
+                onBack = { nav.subScreen = SubScreen.None },
+                onSaveWingAssignment = { targetUid, targetUserId, targetName, targetEmail, accessLevel, accessStatus, assignedWings, allowedClassSections, modulePermissions, reportScopes, crossWingReportWings, crossWingReportModules, startDateIso, expiryDateIso, reason, onComplete ->
+                    session.advancedAttendanceViewModel.saveWingInchargeAssignment(
+                        ownerId = session.settings.ownerId,
+                        targetUid = targetUid,
+                        targetUserId = targetUserId,
+                        targetName = targetName,
+                        targetEmail = targetEmail,
+                        accessLevel = accessLevel,
+                        accessStatus = accessStatus,
+                        assignedWings = assignedWings,
+                        allowedClassSections = allowedClassSections,
+                        modulePermissions = modulePermissions,
+                        reportScopes = reportScopes,
+                        crossWingReportWings = crossWingReportWings,
+                        crossWingReportModules = crossWingReportModules,
+                        startDateIso = startDateIso,
+                        expiryDateIso = expiryDateIso,
+                        reason = reason,
+                        actorName = session.sessionDisplayName,
+                        actorRole = session.currentStaffRole,
+                        onComplete = onComplete
+                    )
+                },
+                onUpdateWingStatus = { grant, newStatus, newLevel, reason ->
+                    session.advancedAttendanceViewModel.updateWingInchargeStatus(
+                        existingGrant = grant,
+                        newStatus = newStatus,
+                        newLevel = newLevel,
+                        reason = reason,
+                        actorName = session.sessionDisplayName,
+                        actorRole = session.currentStaffRole
+                    )
+                }
             )
             return true
         }
@@ -1278,6 +1693,13 @@ private fun renderStudentAndAttendanceSubScreens(
                         dakshataRemedialPlans = session.dakshataRemedialPlans,
                         silentIfNoChanges = false
                     )
+                },
+                lastIdCardSyncResult = session.lastIdCardSyncResult,
+                onSyncBundledStudentIdCards = {
+                    session.viewModel.syncBundledStudentIdCardsAndPhotos(
+                        context = session.context,
+                        silentIfNoChanges = false
+                    )
                 }
             )
             return true
@@ -1290,41 +1712,6 @@ private fun renderStudentAndAttendanceSubScreens(
                 permissions = session.permissions,
                 snackbarHostState = session.snackbarHostState,
                 onBack = { nav.subScreen = SubScreen.None },
-                onShowMessage = { session.viewModel.showMessage(it) }
-            )
-            return true
-        }
-
-        SubScreen.SectionEAuditAndFix -> {
-            StudentSectionEAuditScreen(
-                schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
-                students = session.students,
-                attendanceRecords = session.attendanceRecords,
-                dakshataMarksSheets = session.dakshataMarksSheets,
-                dakshataCompetencyRecords = session.dakshataCompetencyRecords,
-                dakshataRemedialPlans = session.dakshataRemedialPlans,
-                permissions = session.permissions,
-                isBusy = session.isBusy,
-                lastVerificationReport = session.lastStudentVerificationReport,
-                snackbarHostState = session.snackbarHostState,
-                onBack = { nav.subScreen = SubScreen.None },
-                onOpenFileReconciliation = { nav.subScreen = SubScreen.BatchImport },
-                onApplyDirectCorrections = { targetMap ->
-                    session.viewModel.applyDirectSectionCorrections(
-                        context = session.context,
-                        targetSectionByStudentId = targetMap,
-                        attendanceRecords = session.attendanceRecords,
-                        dakshataMarksSheets = session.dakshataMarksSheets,
-                        dakshataCompetencyRecords = session.dakshataCompetencyRecords,
-                        dakshataRemedialPlans = session.dakshataRemedialPlans
-                    )
-                },
-                onRestoreBackup = { snapshotFileName ->
-                    session.viewModel.restoreStudentsFromBackup(
-                        context = session.context,
-                        snapshotFileName = snapshotFileName
-                    )
-                },
                 onShowMessage = { session.viewModel.showMessage(it) }
             )
             return true
@@ -1568,6 +1955,7 @@ private fun renderStudentAndAttendanceSubScreens(
         }
 
         is SubScreen.StudentIdCard -> {
+            val canSyncIdCards = session.permissions.actingAsPrincipal || session.isActualPrincipal || session.permissions.canEditAnyStudentField
             StudentIdCardScreen(
                 students = session.scopedStudents.ifEmpty { session.students },
                 initialStudentId = screen.studentId,
@@ -1575,6 +1963,16 @@ private fun renderStudentAndAttendanceSubScreens(
                 schoolAddress = session.settings.schoolAddress.ifBlank { com.example.data.model.SCHOOL_ADDRESS_HI },
                 academicSession = session.settings.academicSession.ifBlank { "2026-27" },
                 onOpenStaffIdCards = { nav.subScreen = SubScreen.StaffIdCard(null) },
+                onSyncBundledIdCards = if (canSyncIdCards) {
+                    {
+                        session.viewModel.syncBundledStudentIdCardsAndPhotos(
+                            context = session.context,
+                            silentIfNoChanges = false
+                        )
+                    }
+                } else null,
+                isSyncingIdCards = session.isBusy,
+                lastIdCardSyncResult = session.lastIdCardSyncResult,
                 onBack = { nav.subScreen = SubScreen.None },
                 onShowMessage = { session.viewModel.showMessage(it) }
             )
@@ -1688,7 +2086,9 @@ private fun renderStudentAndAttendanceSubScreens(
             val approvedUnified = remember(session.unifiedTeachers) {
                 session.unifiedTeachers.filter { it.isApprovedAndActive }
             }
+            val canEditTimetable = session.permissions.actingAsPrincipal || session.permissions.canEditTimetable
             val academicStatus by session.academicViewModel.statusMessage.collectAsStateWithLifecycle()
+            val academicPermissionNotice by session.academicViewModel.permissionNotice.collectAsStateWithLifecycle()
             SchoolTimetableStudioScreen(
                 settings = session.settings,
                 students = session.students,
@@ -1696,16 +2096,30 @@ private fun renderStudentAndAttendanceSubScreens(
                 mappings = session.teacherSubjectMappings,
                 timetableEntries = session.timetableEntries,
                 timetableConfig = session.timetableConfig,
-                isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                isPrincipalOrAdmin = canEditTimetable,
                 currentUserUid = session.currentUserId,
                 currentTeacherKey = session.currentTeacherIdentity.uniqueUserId,
                 isBusy = session.academicIsBusy,
                 statusMessage = academicStatus,
                 onClearStatusMessage = { session.academicViewModel.clearStatusMessage() },
+                permissionNotice = academicPermissionNotice,
+                onDismissPermissionNotice = { session.academicViewModel.dismissPermissionNotice() },
+                initialTeacherKey = nav.timetableStudioInitialTeacherKey,
+                onAutoGenerateForWing = { cfg, preserveExisting, wing, onDone ->
+                    session.academicViewModel.generateConflictFreeTimetableWithConfig(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = canEditTimetable,
+                        config = cfg,
+                        preserveExisting = preserveExisting,
+                        targetWing = wing,
+                        onComplete = onDone
+                    )
+                },
                 onSaveConfig = { cfg, onDone ->
                     session.academicViewModel.saveTimetableConfig(
                         ownerId = session.settings.ownerId,
-                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        isPrincipalOrAdmin = canEditTimetable,
                         config = cfg,
                         onComplete = onDone
                     )
@@ -1714,7 +2128,7 @@ private fun renderStudentAndAttendanceSubScreens(
                     session.academicViewModel.generateConflictFreeTimetableWithConfig(
                         ownerId = session.settings.ownerId,
                         authorizedUids = session.settings.authorizedUids,
-                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        isPrincipalOrAdmin = canEditTimetable,
                         config = cfg,
                         preserveExisting = preserveExisting,
                         onComplete = onDone
@@ -1724,7 +2138,7 @@ private fun renderStudentAndAttendanceSubScreens(
                     session.academicViewModel.swapOrMoveTimetablePeriod(
                         ownerId = session.settings.ownerId,
                         authorizedUids = session.settings.authorizedUids,
-                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        isPrincipalOrAdmin = canEditTimetable,
                         sourceEntry = src,
                         targetDay = day,
                         targetPeriod = period,
@@ -1736,7 +2150,7 @@ private fun renderStudentAndAttendanceSubScreens(
                     session.academicViewModel.saveTimetableSlot(
                         ownerId = session.settings.ownerId,
                         authorizedUids = session.settings.authorizedUids,
-                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        isPrincipalOrAdmin = canEditTimetable,
                         className = cls,
                         section = sec,
                         dayOfWeek = day,
@@ -1753,16 +2167,19 @@ private fun renderStudentAndAttendanceSubScreens(
                 },
                 onDeleteSlot = { entry ->
                     session.academicViewModel.deleteTimetableSlot(
-                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        isPrincipalOrAdmin = canEditTimetable,
                         entry = entry
                     )
                 },
-                onOpenTeacherAllocation = { nav.subScreen = SubScreen.TeacherClassSubjectMapping() },
+                onOpenTeacherAllocation = {
+                    nav.timetableStudioInitialTeacherKey = null
+                    nav.subScreen = SubScreen.TeacherClassSubjectMapping()
+                },
                 onAutoGenerateScopedAndSave = { cfg, preserveExisting, targetCls, targetSec, onDone ->
                     session.academicViewModel.generateConflictFreeTimetableWithConfig(
                         ownerId = session.settings.ownerId,
                         authorizedUids = session.settings.authorizedUids,
-                        isPrincipalOrAdmin = session.permissions.actingAsPrincipal,
+                        isPrincipalOrAdmin = canEditTimetable,
                         config = cfg,
                         preserveExisting = preserveExisting,
                         targetClassName = targetCls,
@@ -1772,7 +2189,143 @@ private fun renderStudentAndAttendanceSubScreens(
                 },
                 classTeacherAssignments = session.classTeacherAssignments,
                 onDownloadPdf = session.onSaveArtifactPdf,
-                onBack = { nav.subScreen = SubScreen.None }
+                onDownloadCsv = session.onSaveArtifactCsv,
+                initialTab = nav.timetableStudioInitialTab,
+                selectedDateIso = session.selectedDateIso,
+                dailyTeacherAttendance = session.dailyTeacherAttendance,
+                teacherArrangements = session.teacherArrangements,
+                lastAttendanceSyncMillis = session.lastAttendanceSyncMillis,
+                onLoadSvbpMasterSeed = { onDone ->
+                    session.academicViewModel.loadSvbpSandipaniMasterSeed(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = canEditTimetable,
+                        approvedTeachers = approvedUnified,
+                        onComplete = onDone
+                    )
+                },
+                onImportMasterCsv = { csvText, cfg, onDone ->
+                    session.academicViewModel.importMasterTimetableCsv(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = canEditTimetable,
+                        csvText = csvText,
+                        config = cfg,
+                        approvedTeachers = approvedUnified,
+                        onComplete = onDone
+                    )
+                },
+                onLockSchoolWidePeriod = { cfg, classes, onDone ->
+                    session.academicViewModel.lockSchoolWideFixedPeriod(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = canEditTimetable,
+                        config = cfg,
+                        classSections = classes,
+                        onComplete = onDone
+                    )
+                },
+                onSaveFixedMasterCell = { cfg, cls, sec, period, tId, tUid, tName, subj, tags, onDone ->
+                    session.academicViewModel.saveFixedMasterCellAcrossSixDays(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = canEditTimetable,
+                        config = cfg,
+                        className = cls,
+                        section = sec,
+                        periodNumber = period,
+                        teacherUserId = tId,
+                        teacherAuthUid = tUid,
+                        teacherName = tName,
+                        subjectName = subj,
+                        activityTags = tags,
+                        onComplete = onDone
+                    )
+                },
+                onSwapFixedMasterPeriods = { cfg, cls, sec, pA, pB, onDone ->
+                    session.academicViewModel.swapFixedMasterPeriodsAcrossSixDays(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = canEditTimetable,
+                        config = cfg,
+                        className = cls,
+                        section = sec,
+                        periodA = pA,
+                        periodB = pB,
+                        onComplete = onDone
+                    )
+                },
+                onMarkTeacherDailyAttendance = { dateIso, tKey, tId, tUid, tName, status ->
+                    session.academicViewModel.markTeacherDailyAttendance(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = canEditTimetable,
+                        dateIso = dateIso,
+                        teacherKey = tKey,
+                        teacherUserId = tId,
+                        teacherAuthUid = tUid,
+                        teacherName = tName,
+                        status = status
+                    )
+                },
+                onMarkAllTeachersPresent = { dateIso, rosterItems ->
+                    val records = rosterItems.map { item ->
+                        com.example.data.model.DailyTeacherAttendanceRecord(
+                            dateIso = dateIso,
+                            teacherKey = item.canonicalKey,
+                            teacherUserId = item.teacherUserId,
+                            teacherAuthUid = item.teacherAuthUid,
+                            teacherName = item.teacherName,
+                            status = com.example.data.model.TeacherDailyAttendanceStatus.PRESENT.name
+                        )
+                    }
+                    session.academicViewModel.markAllTeachersPresentForDate(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = canEditTimetable,
+                        dateIso = dateIso,
+                        teachers = records
+                    )
+                },
+                onSaveProxyArrangement = { dateIso, dayOfWeek, period, start, end, cls, sec, subj, absId, absUid, absName, subId, subUid, subName, subEmail ->
+                    session.academicViewModel.saveDirectProxyArrangement(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        isPrincipalOrAdmin = canEditTimetable,
+                        dateIso = dateIso,
+                        dayOfWeek = dayOfWeek,
+                        periodNumber = period,
+                        startTime = start,
+                        endTime = end,
+                        className = cls,
+                        section = sec,
+                        subjectName = subj,
+                        absentTeacherUserId = absId,
+                        absentTeacherAuthUid = absUid,
+                        absentTeacherName = absName,
+                        substituteTeacherUserId = subId,
+                        substituteTeacherAuthUid = subUid,
+                        substituteTeacherName = subName,
+                        substituteTeacherEmail = subEmail,
+                        reason = "Live Attendance Auto-Proxy"
+                    )
+                },
+                onDeleteProxyArrangement = { arr ->
+                    session.academicViewModel.deleteDailyTeacherArrangement(
+                        isPrincipalOrAdmin = canEditTimetable,
+                        arrangement = arr
+                    )
+                },
+                onBack = {
+                    val returnToAllocation = nav.timetableStudioInitialTeacherKey != null
+                    nav.timetableStudioInitialTab = 0
+                    nav.timetableStudioInitialTeacherKey = null
+                    nav.subScreen = if (returnToAllocation) {
+                        SubScreen.TeacherClassSubjectMapping()
+                    } else {
+                        SubScreen.None
+                    }
+                }
             )
             return true
         }
@@ -2082,6 +2635,332 @@ private fun renderStudentAndAttendanceSubScreens(
                 },
                 onSaveArtifactPdf = { art -> session.onSaveArtifactPdf(art) },
                 onSaveArtifactExcel = { art -> session.onSaveArtifactExcel(art) },
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        SubScreen.StudentLeaveManagement -> {
+            StudentLeaveModuleScreen(
+                role = session.effectiveRole,
+                actorName = session.sessionDisplayName,
+                linkedStudents = session.students,
+                leaveApplications = session.studentLeaveApplications,
+                classTeacherAssignments = session.classTeacherAssignments,
+                holidayDatesIso = session.settings.holidayDatesIso,
+                isBusy = session.familyIsBusy,
+                statusMessage = session.familyStatusMessage,
+                errorMessage = session.familyErrorMessage,
+                onClearFeedback = { session.familyWorkflowViewModel.clearFeedback() },
+                onSubmitLeave = { student, startIso, endIso, reason, teacherUid, teacherName, attName, attMime, attB64, onSuccess ->
+                    session.familyWorkflowViewModel.submitLeaveApplication(
+                        student = student,
+                        applicantName = session.sessionDisplayName,
+                        startDateIso = startIso,
+                        endDateIso = endIso,
+                        reason = reason,
+                        holidayDatesIso = session.settings.holidayDatesIso,
+                        assignedClassTeacherUid = teacherUid,
+                        assignedClassTeacherName = teacherName,
+                        attachmentName = attName,
+                        attachmentMimeType = attMime,
+                        attachmentBase64 = attB64,
+                        onSuccess = onSuccess
+                    )
+                },
+                onApproveLeave = { leave, remarks ->
+                    session.familyWorkflowViewModel.approveLeaveApplication(
+                        leave = leave,
+                        reviewerName = session.sessionDisplayName,
+                        remarks = remarks,
+                        holidayDatesIso = session.settings.holidayDatesIso
+                    )
+                },
+                onRejectLeave = { leave, remarks ->
+                    session.familyWorkflowViewModel.rejectLeaveApplication(
+                        leave = leave,
+                        reviewerName = session.sessionDisplayName,
+                        remarks = remarks
+                    )
+                },
+                onResolveConflictDate = { leave, dateIso, replaceWithLeave, reason ->
+                    session.familyWorkflowViewModel.resolveLeaveConflictDate(
+                        leave = leave,
+                        dateIso = dateIso,
+                        replaceWithApprovedLeave = replaceWithLeave,
+                        reason = reason,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onCancelApprovedLeave = { leave, reason ->
+                    session.familyWorkflowViewModel.cancelApprovedLeave(
+                        leave = leave,
+                        reason = reason,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        SubScreen.ParentStudentLinking -> {
+            ParentStudentLinkingScreen(
+                staffProfiles = session.schoolStaffProfiles,
+                allStudents = session.students,
+                isBusy = session.familyIsBusy,
+                statusMessage = session.familyStatusMessage,
+                errorMessage = session.familyErrorMessage,
+                onClearFeedback = { session.familyWorkflowViewModel.clearFeedback() },
+                onSaveLinks = { targetUid, targetName, targetEmail, targetRole, newLinkedIds, prevLinkedIds ->
+                    session.familyWorkflowViewModel.updateVerifiedParentStudentLinks(
+                        targetUid = targetUid,
+                        targetName = targetName,
+                        targetEmail = targetEmail,
+                        targetRole = targetRole,
+                        linkedStudentIds = newLinkedIds,
+                        previousLinkedStudentIds = prevLinkedIds,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        SubScreen.BusCrossRouteApprovals -> {
+            BusCrossRouteApprovalScreen(
+                requests = session.busCrossRouteRequests,
+                isBusy = session.familyIsBusy,
+                statusMessage = session.familyStatusMessage,
+                errorMessage = session.familyErrorMessage,
+                onClearFeedback = { session.familyWorkflowViewModel.clearFeedback() },
+                onReviewRequest = { req, approve, remarks ->
+                    session.familyWorkflowViewModel.reviewCrossRouteRequest(
+                        request = req,
+                        approve = approve,
+                        remarks = remarks,
+                        reviewerName = session.sessionDisplayName
+                    )
+                },
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        SubScreen.DailyAttendanceRegister -> {
+            val canExportDynamic = session.permissions.canExportPdfReports ||
+                session.permissions.canExportExcelReports ||
+                session.permissions.canPrintReports
+            val canExport = canExportDynamic && (session.effectiveRole != StaffRole.WING_INCHARGE ||
+                session.resolvedWingAccess.canDownloadOrExportAnyReport)
+            com.example.ui.screens.DailyAttendanceRegisterScreen(
+                students = session.scopedStudents,
+                attendanceRecords = session.scopedAttendanceRecords,
+                earlyDepartures = session.earlyDepartures,
+                settings = session.settings,
+                canDownloadOrPrint = canExport,
+                onSaveArtifactPdf = session.onSaveArtifactPdf,
+                onSaveArtifactExcel = session.onSaveArtifactExcel,
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        SubScreen.EarlyDepartureReports -> {
+            val canExportDynamic = session.permissions.canExportPdfReports ||
+                session.permissions.canExportExcelReports ||
+                session.permissions.canPrintReports
+            val canExport = canExportDynamic && (session.effectiveRole != StaffRole.WING_INCHARGE ||
+                session.resolvedWingAccess.canDownloadOrExportAnyReport)
+            val canReturn = session.effectiveRole != StaffRole.VICE_PRINCIPAL &&
+                !session.effectiveRole.isStudentOrParent &&
+                !session.effectiveRole.isTransportCrew &&
+                (session.effectiveRole != StaffRole.WING_INCHARGE ||
+                    session.resolvedWingAccess.canMarkOrSubmitAttendance)
+            com.example.ui.screens.EarlyDepartureReportsScreen(
+                records = session.earlyDepartures,
+                students = session.scopedStudents,
+                settings = session.settings,
+                currentUserRole = session.effectiveRole,
+                canMarkReturn = canReturn,
+                canDownloadOrPrint = canExport,
+                onRecordReturn = { rec, retDate, retMillis, retLabel, retPerson, retRel, retRemarks ->
+                    val stu = session.scopedStudents.firstOrNull { it.id == rec.studentId }
+                    session.familyWorkflowViewModel.recordStudentReturn(
+                        record = rec,
+                        student = stu,
+                        returnDateIso = retDate,
+                        returnTimeMillis = retMillis,
+                        returnTimeLabel = retLabel,
+                        returnedByPersonName = retPerson,
+                        returnedByRelation = retRel,
+                        returnRemarks = retRemarks,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onReviewApproval = { rec, approve, remarks ->
+                    val stu = session.scopedStudents.firstOrNull { it.id == rec.studentId }
+                    session.familyWorkflowViewModel.reviewExceptionalHandover(
+                        record = rec,
+                        student = stu,
+                        approve = approve,
+                        approvalRemarks = remarks,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onAdminCorrection = { rec, newTime, newReason, newDetail, newCol, newMob, newRem, corrReason ->
+                    session.familyWorkflowViewModel.adminCorrectEarlyDeparture(
+                        record = rec,
+                        newDepartureTimeLabel = newTime,
+                        newReason = newReason,
+                        newReasonDetail = newDetail,
+                        newCollectorName = newCol,
+                        newCollectorMobile = newMob,
+                        newRemarks = newRem,
+                        correctionReason = corrReason,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onSaveArtifactPdf = session.onSaveArtifactPdf,
+                onSaveArtifactExcel = session.onSaveArtifactExcel,
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        is SubScreen.RubricAndLoHub -> {
+            com.example.ui.screens.rubric.RubricAndLoHubScreen(
+                initialTab = screen.initialTab,
+                ownerId = session.settings.ownerId,
+                currentUserId = session.currentUserId,
+                currentUserName = session.sessionDisplayName,
+                settings = session.settings,
+                permissions = session.permissions,
+                students = session.scopedStudents,
+                attendanceRecords = session.scopedAttendanceRecords,
+                rubricViewModel = session.rubricViewModel,
+                onSharePdfArtifact = session.onSaveArtifactPdf,
+                onShareCsvArtifact = session.onSaveArtifactCsv,
+                onLogDeniedExport = { actionLabel, reportTitle ->
+                    session.viewModel.logReportExportDenied(actionLabel, reportTitle)
+                },
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        SubScreen.TermExaminationHub -> {
+            val mpbsePolicy by session.termExaminationViewModel.mpbsePolicy.collectAsStateWithLifecycle()
+            val studentStreams by session.termExaminationViewModel.studentStreams.collectAsStateWithLifecycle()
+            val ccleUmangSessions by session.termExaminationViewModel.ccleUmangSessions.collectAsStateWithLifecycle()
+            val coScholasticRecords by session.termExaminationViewModel.coScholasticRecords.collectAsStateWithLifecycle()
+
+            val canManageSchedules = session.permissions.actingAsPrincipal ||
+                session.isSuperAdmin ||
+                session.permissions.canManageStreamsSubjects ||
+                session.effectiveRole == StaffRole.WING_INCHARGE ||
+                session.effectiveRole == StaffRole.COMPUTER_OPERATOR
+            val canEnterMarks = canManageSchedules ||
+                session.permissions.canEnterMarks9To12 ||
+                session.effectiveRole == StaffRole.TEACHER ||
+                session.effectiveRole == StaffRole.WING_INCHARGE
+            com.example.ui.screens.TermExaminationHubScreen(
+                settings = session.settings,
+                students = session.scopedStudents,
+                teachers = session.unifiedApprovedTeachers,
+                schedules = session.termExamSchedules,
+                marks = session.termExamMarks,
+                attendanceRecords = session.scopedAttendanceRecords,
+                mpbsePolicy = mpbsePolicy,
+                studentStreams = studentStreams,
+                ccleUmangSessions = ccleUmangSessions,
+                coScholasticRecords = coScholasticRecords,
+                permissions = session.permissions,
+                canManageSchedules = canManageSchedules,
+                canEnterMarks = canEnterMarks,
+                actorName = session.sessionDisplayName,
+                isBusy = session.termExamIsBusy,
+                statusMessage = session.termExamStatusMessage,
+                snackbarHostState = session.snackbarHostState,
+                onSaveSchedule = { schedule, onDone ->
+                    session.termExaminationViewModel.saveSchedule(
+                        schedule = schedule,
+                        actorName = session.sessionDisplayName,
+                        onDone = onDone
+                    )
+                },
+                onDeleteSchedule = { schedule ->
+                    session.termExaminationViewModel.deleteSchedule(schedule)
+                },
+                onSaveMarksBatch = { schedule, records, onDone ->
+                    session.termExaminationViewModel.saveMarksBatch(
+                        schedule = schedule,
+                        records = records,
+                        actorName = session.sessionDisplayName,
+                        onDone = onDone
+                    )
+                },
+                onApproveClassMarks = { classTermMarks ->
+                    session.termExaminationViewModel.approveTermResults(
+                        markRecords = classTermMarks,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onSaveMpbsePolicy = { updatedPolicy ->
+                    session.termExaminationViewModel.saveMpbsePolicy(
+                        policy = updatedPolicy,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onSaveStudentStream = { assignment ->
+                    session.termExaminationViewModel.saveStudentStream(
+                        assignment = assignment,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onBulkAssignStream = { targetStudents, stream, mainSubjects, additionalSub, medium ->
+                    session.termExaminationViewModel.bulkAssignStream(
+                        students = targetStudents,
+                        stream = stream,
+                        mainSubjects = mainSubjects,
+                        additionalSubject = additionalSub,
+                        medium = medium,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onSaveCcleUmangSession = { ccleSession ->
+                    session.termExaminationViewModel.saveCcleUmangSession(
+                        session = ccleSession,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onDeleteCcleUmangSession = { ccleSession ->
+                    session.termExaminationViewModel.deleteCcleUmangSession(ccleSession)
+                },
+                onSaveCoScholastic = { rec ->
+                    session.termExaminationViewModel.saveCoScholasticRecord(
+                        record = rec,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onExportCsv = { fileName, csvContent ->
+                    runCatching {
+                        val outDir = java.io.File(session.context.cacheDir, "exports").apply { mkdirs() }
+                        val outFile = java.io.File(outDir, fileName)
+                        outFile.writeText("\uFEFF$csvContent", Charsets.UTF_8)
+                        session.onSaveArtifactCsv(
+                            com.example.util.ExportedArtifact(
+                                file = outFile,
+                                mimeType = "text/csv",
+                                displayName = fileName
+                            )
+                        )
+                    }.onFailure { err ->
+                        session.viewModel.showMessage(err.localizedMessage ?: "CSV निर्यात करने में समस्या आई।")
+                    }
+                },
+                onClearMessage = { session.termExaminationViewModel.clearMessage() },
                 onBack = { nav.subScreen = SubScreen.None }
             )
             return true

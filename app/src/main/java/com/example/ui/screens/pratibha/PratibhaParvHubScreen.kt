@@ -5,9 +5,12 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -33,6 +36,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -75,6 +79,7 @@ enum class PratibhaParvTab(val labelHi: String, val icon: ImageVector, val testT
     MARKS("अंक पत्रक", Icons.Default.EditNote, "pp_tab_marks"),
     ANALYSIS("प्रश्न एवं LO", Icons.Default.Analytics, "pp_tab_analysis"),
     SUMMARY_SHEET2("सारांश शीट 2", Icons.Default.Assessment, "pp_tab_summary"),
+    SCHOOL_GRADE_SUMMARY("ग्रेड सारांश (4–8)", Icons.Default.Assessment, "pp_tab_school_grade_summary"),
     REMEDIAL("उपचारात्मक", Icons.Default.Healing, "pp_tab_remedial"),
     REPORTS("रिपोर्ट्स व PDF", Icons.Default.PictureAsPdf, "pp_tab_reports")
 }
@@ -89,7 +94,7 @@ enum class PratibhaParvTab(val labelHi: String, val icon: ImageVector, val testT
  *   cannot edit another teacher's submitted/approved sheet.
  * - Class Teacher: views their assigned class reports per existing permission scope.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PratibhaParvHubScreen(
     schoolNameHi: String,
@@ -247,6 +252,8 @@ fun PratibhaParvHubScreen(
         }
     }
 
+    var showTopMenuOnMarks by remember { mutableStateOf(false) }
+
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -274,53 +281,88 @@ fun PratibhaParvHubScreen(
                     IconButton(onClick = onBack, modifier = Modifier.testTag("pratibha_back_btn")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "वापस जाएँ")
                     }
+                },
+                actions = {
+                    if (activeTab == PratibhaParvTab.MARKS) {
+                        TextButton(
+                            onClick = { showTopMenuOnMarks = !showTopMenuOnMarks },
+                            modifier = Modifier.testTag("pratibha_toggle_top_menu_btn")
+                        ) {
+                            Text(
+                                text = if (showTopMenuOnMarks) "मेनू छुपाएँ" else "टैब/विषय बदलें",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             )
         }
     ) { innerPadding ->
-        Column(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+        val isKeyboardOpen = WindowInsets.isImeVisible
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+        ) {
             if (isBusy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            // 7-Tab Module Switcher
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                items(PratibhaParvTab.entries) { tab ->
-                    FilterChip(
-                        selected = activeTab == tab,
-                        onClick = { activeTab = tab },
-                        label = { Text(tab.labelHi, maxLines = 1) },
-                        leadingIcon = {
-                            Icon(tab.icon, contentDescription = null, modifier = Modifier.size(16.dp))
-                        },
-                        modifier = Modifier.testTag(tab.testTag)
-                    )
-                }
-            }
-
-            // Active Exam Selector Strip (shown on Marks, Analysis, Summary, Remedial, Reports tabs)
-            if (activeTab != PratibhaParvTab.DASHBOARD && activeTab != PratibhaParvTab.CONFIG && scopedExams.isNotEmpty()) {
+            // On Marks Entry tab, collapse the sticky 2-row header by default and whenever the keyboard is open
+            // so the mobile keyboard never eats vertical room or pushes a layer over student rows.
+            val showHeaderStrips = (activeTab != PratibhaParvTab.MARKS || showTopMenuOnMarks) && !isKeyboardOpen
+            if (showHeaderStrips) {
+                // 7-Tab Module Switcher
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(scopedExams, key = { it.id }) { ex ->
+                    items(PratibhaParvTab.entries) { tab ->
                         FilterChip(
-                            selected = ex.id == selectedExamId,
-                            onClick = { selectedExamId = ex.id },
-                            label = { Text("${ex.className}-${ex.section} • ${ex.subjectName}", maxLines = 1) }
+                            selected = activeTab == tab,
+                            onClick = {
+                                activeTab = tab
+                                if (tab == PratibhaParvTab.MARKS) {
+                                    showTopMenuOnMarks = false
+                                }
+                            },
+                            label = { Text(tab.labelHi, maxLines = 1) },
+                            leadingIcon = {
+                                Icon(tab.icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                            },
+                            modifier = Modifier.testTag(tab.testTag)
                         )
                     }
                 }
-            }
 
-            HorizontalDivider()
+                // Active Exam Selector Strip (shown on Marks, Analysis, Summary, Remedial, Reports tabs)
+                if (activeTab != PratibhaParvTab.DASHBOARD && activeTab != PratibhaParvTab.CONFIG && scopedExams.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(scopedExams, key = { it.id }) { ex ->
+                            FilterChip(
+                                selected = ex.id == selectedExamId,
+                                onClick = {
+                                    selectedExamId = ex.id
+                                    if (activeTab == PratibhaParvTab.MARKS) {
+                                        showTopMenuOnMarks = false
+                                    }
+                                },
+                                label = { Text("${ex.className}-${ex.section} • ${ex.subjectName}", maxLines = 1) }
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider()
+            }
 
             when (activeTab) {
                 PratibhaParvTab.DASHBOARD -> {
@@ -452,6 +494,17 @@ fun PratibhaParvHubScreen(
                     )
                 }
 
+                PratibhaParvTab.SCHOOL_GRADE_SUMMARY -> {
+                    PratibhaParvSchoolGradeSummaryPanel(
+                        schoolNameHi = schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI },
+                        defaultHeadmasterName = if (isPrincipalOrAdmin) actorName else "",
+                        allStudents = allStudents,
+                        sheets = scopedSheets,
+                        onSavePdfArtifact = onSavePdfArtifact,
+                        onShowMessage = onShowMessage
+                    )
+                }
+
                 PratibhaParvTab.REMEDIAL -> {
                     PratibhaParvRemedialPanel(
                         exam = selectedExam,
@@ -476,7 +529,10 @@ fun PratibhaParvHubScreen(
                         analysis = selectedAnalysis,
                         remedialPlans = remedialPlans,
                         onSavePdfArtifact = onSavePdfArtifact,
-                        onShowMessage = onShowMessage
+                        onShowMessage = onShowMessage,
+                        allStudents = allStudents,
+                        allSheets = scopedSheets,
+                        defaultHeadmasterName = if (isPrincipalOrAdmin) actorName else ""
                     )
                 }
             }

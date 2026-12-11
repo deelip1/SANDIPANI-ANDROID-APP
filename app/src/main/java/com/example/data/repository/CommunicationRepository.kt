@@ -106,7 +106,9 @@ class CommunicationRepository(
         )
 
         try {
-            whatsAppGroupsCol.document(docId).set(payload, SetOptions.merge()).await()
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                whatsAppGroupsCol.document(docId).set(payload, SetOptions.merge())
+            )
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, "class_whatsapp_groups/$docId")
         }
@@ -133,7 +135,9 @@ class CommunicationRepository(
 
     suspend fun deleteClassWhatsAppGroup(docId: String): Result<Unit> = runCatching {
         try {
-            whatsAppGroupsCol.document(docId).delete().await()
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                whatsAppGroupsCol.document(docId).delete()
+            )
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, "class_whatsapp_groups/$docId")
         }

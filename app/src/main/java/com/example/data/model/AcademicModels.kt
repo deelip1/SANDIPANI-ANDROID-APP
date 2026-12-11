@@ -179,6 +179,7 @@ data class TimetableEntry(
     val teacherAuthUid: String = "",
     val teacherName: String = "",
     val roomNo: String = "",
+    val activityTags: String = "",
     val assignmentId: String = "",
     val syncStatus: String = "VALID",
     val syncNote: String = "",
@@ -252,5 +253,50 @@ data class TeacherArrangement(
     val classSectionKey: String get() = "${className.trim()}-${section.trim()}"
     val dayEnum: SchoolDayOfWeek get() = SchoolDayOfWeek.safeValueOf(dayOfWeek)
 }
+
+enum class TeacherDailyAttendanceStatus(
+    val hindiLabel: String,
+    val englishLabel: String,
+    val requiresProxy: Boolean
+) {
+    PRESENT("उपस्थित", "Present", false),
+    ABSENT("अनुपस्थित", "Absent", true),
+    LATE("विलंबित", "Late", false),
+    ON_LEAVE("अवकाश पर", "On Leave", true),
+    HALF_DAY("अर्ध-दिवस", "Half-Day", true);
+
+    companion object {
+        fun safeValueOf(raw: String?): TeacherDailyAttendanceStatus =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: PRESENT
+    }
+}
+
+/**
+ * Daily Teacher Attendance Record persisted in Firestore `staff_daily_attendance/{docId}`.
+ * Directly linked with the Fixed 6-Day Master Timetable so marking a teacher Absent / On Leave / Half-Day
+ * immediately flags all of their scheduled periods for today's Proxy Arrangement engine.
+ */
+@Keep
+@IgnoreExtraProperties
+data class DailyTeacherAttendanceRecord(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val authorizedUids: List<String> = emptyList(),
+    val dateIso: String = "",
+    val teacherKey: String = "",
+    val teacherUserId: String = "",
+    val teacherAuthUid: String = "",
+    val teacherName: String = "",
+    val status: String = TeacherDailyAttendanceStatus.PRESENT.name,
+    val remark: String = "",
+    val markedByUid: String = "",
+    val markedByName: String = "",
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
+) {
+    val statusEnum: TeacherDailyAttendanceStatus
+        get() = TeacherDailyAttendanceStatus.safeValueOf(status)
+}
+
 
 

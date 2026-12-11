@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
@@ -43,6 +44,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -97,6 +99,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.StaffCategory
 import com.example.data.model.StaffRecord
+import com.example.data.model.StaffRole
 import com.example.data.model.StaffServiceStatus
 import com.example.data.repository.BulkStaffRecordImportResult
 import com.example.ui.components.EmptyStateCard
@@ -144,6 +147,16 @@ fun StaffManagementScreen(
     duplicateStaffCount: Int = 0,
     onCleanupDuplicates: (() -> Unit)? = null,
     onOpenStaffIdCards: ((String?) -> Unit)? = null,
+    unifiedTeachers: List<com.example.util.UnifiedTeacherRecord> = emptyList(),
+    duplicateClusters: List<com.example.util.DuplicateStaffCluster> = emptyList(),
+    onMergeDuplicateCluster: ((
+        primary: com.example.util.DuplicateStaffCandidate,
+        duplicates: List<com.example.util.DuplicateStaffCandidate>,
+        onDone: (com.example.util.DuplicateStaffMergeReport?) -> Unit
+    ) -> Unit)? = null,
+    isVerifiedSuperAdminOwner: Boolean = false,
+    onChangeStaffRole: ((StaffRecord, StaffRole) -> Unit)? = null,
+    onUpdateStaffPhoto: ((StaffRecord, String, String, (Boolean) -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -154,7 +167,17 @@ fun StaffManagementScreen(
     var searchQuery by remember { mutableStateOf("") }
     var categoryFilter by remember { mutableStateOf<StaffCategory?>(null) }
     var pendingDeleteRecord by remember { mutableStateOf<StaffRecord?>(null) }
+    var roleChangeTarget by remember { mutableStateOf<StaffRecord?>(null) }
+    var photoEditTarget by remember { mutableStateOf<StaffRecord?>(null) }
     var showEmailDispatchDialog by remember { mutableStateOf(false) }
+    var showDuplicateMergeDialog by remember { mutableStateOf(false) }
+
+    val displayStaffRecords = remember(staffRecords, unifiedTeachers) {
+        com.example.util.StaffDuplicateMergeEngine.buildUnifiedStaffRecordsForDisplay(
+            staffRecords = staffRecords,
+            unifiedDirectory = unifiedTeachers
+        )
+    }
 
     val bundledTeacherItems = remember(context) {
         BundledTeacherStaffProvisioner.loadBundledTeacherItems(context)
@@ -204,10 +227,10 @@ fun StaffManagementScreen(
         }
     }
 
-    val filteredStaff by remember(staffRecords, searchQuery, categoryFilter) {
+    val filteredStaff by remember(displayStaffRecords, searchQuery, categoryFilter) {
         derivedStateOf {
             val q = searchQuery.trim().lowercase()
-            staffRecords.filter { rec ->
+            displayStaffRecords.filter { rec ->
                 val matchesCat = categoryFilter == null || rec.staffCategoryEnum == categoryFilter
                 val matchesQuery = q.isBlank() ||
                     rec.fullName.lowercase().contains(q) ||
@@ -236,7 +259,7 @@ fun StaffManagementScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Staff / Teacher Master Directory & Bulk Import (${staffRecords.size})",
+                            text = "Unified Staff & Teacher Directory (${displayStaffRecords.size})",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -323,7 +346,7 @@ fun StaffManagementScreen(
 
             if (selectedTab == 0) {
                 StaffDirectoryTabContent(
-                    allRecords = staffRecords,
+                    allRecords = displayStaffRecords,
                     filteredRecords = filteredStaff,
                     searchQuery = searchQuery,
                     onSearchQueryChange = { searchQuery = it },
@@ -333,19 +356,29 @@ fun StaffManagementScreen(
                     onAddStaffClick = onAddStaffClick,
                     onOpenBulkImportTab = { selectedTab = 1 },
                     onExportDirectoryCsv = {
-                        StaffRecordImportHelper.exportStaffDirectoryCsv(context, staffRecords)
+                        StaffRecordImportHelper.exportStaffDirectoryCsv(context, displayStaffRecords)
                             .onSuccess { onSaveCsvArtifact(it) }
                             .onFailure { onShowMessage("CSV एक्सपोर्ट विफल।") }
                     },
                     onEditStaffClick = onEditStaffClick,
+                    onChangeRoleClick = if (onChangeStaffRole != null) {
+                        { roleChangeTarget = it }
+                    } else null,
+                    onChangePhotoClick = if (canManageStaff && onUpdateStaffPhoto != null) {
+                        { photoEditTarget = it }
+                    } else null,
                     onRequestDelete = { pendingDeleteRecord = it },
                     bundledTeachersCount = bundledTeacherItems.size,
                     sentEmailsCount = bundledTeacherItems.count {
                         it.employeeCode.uppercase(Locale.ROOT) in sentEmailUserIds
                     },
                     duplicateStaffCount = duplicateStaffCount,
+                    duplicateClusterCount = duplicateClusters.size,
                     isBusy = isBusy,
                     onCleanupDuplicates = onCleanupDuplicates,
+                    onOpenDuplicateMergeTool = if (onMergeDuplicateCluster != null) {
+                        { showDuplicateMergeDialog = true }
+                    } else null,
                     onOpenEmailDispatchCenter = { showEmailDispatchDialog = true },
                     onSendSingleStaffEmail = { staff ->
                         val matchedItem = bundledTeacherItems.firstOrNull {
@@ -525,6 +558,56 @@ fun StaffManagementScreen(
             onDismiss = { showEmailDispatchDialog = false }
         )
     }
+
+    if (showDuplicateMergeDialog && onMergeDuplicateCluster != null) {
+        com.example.ui.components.DuplicateStaffMergeDialog(
+            clusters = duplicateClusters,
+            isBusy = isBusy,
+            onMergeCluster = onMergeDuplicateCluster,
+            onDismiss = { showDuplicateMergeDialog = false }
+        )
+    }
+
+    roleChangeTarget?.let { targetStaff ->
+        if (onChangeStaffRole != null) {
+            com.example.ui.components.ChangeUserRoleDialog(
+                userName = targetStaff.fullName,
+                userIdentifier = targetStaff.email.ifBlank { targetStaff.employeeCode },
+                currentRole = targetStaff.staffRoleEnum,
+                isVerifiedSuperAdminOwner = isVerifiedSuperAdminOwner,
+                isBusy = isBusy,
+                onConfirmRoleChange = { newRole ->
+                    roleChangeTarget = null
+                    onChangeStaffRole(targetStaff, newRole)
+                },
+                onDismiss = { roleChangeTarget = null }
+            )
+        }
+    }
+
+    photoEditTarget?.let { targetStaff ->
+        if (onUpdateStaffPhoto != null) {
+            com.example.ui.components.ProfilePhotoEditorDialog(
+                personName = targetStaff.fullName,
+                personSubtitle = "${targetStaff.designation.ifBlank { targetStaff.staffRoleEnum.hindiLabel }} • ${targetStaff.employeeCode}",
+                existingPhotoBase64 = targetStaff.photoBase64,
+                isSaving = isBusy,
+                onSavePhoto = { photoBase64, thumbBase64 ->
+                    onUpdateStaffPhoto(targetStaff, photoBase64, thumbBase64) { ok ->
+                        if (ok) photoEditTarget = null
+                    }
+                },
+                onRemovePhoto = if (targetStaff.photoBase64.isNotBlank()) {
+                    {
+                        onUpdateStaffPhoto(targetStaff, "", "") { ok ->
+                            if (ok) photoEditTarget = null
+                        }
+                    }
+                } else null,
+                onDismiss = { photoEditTarget = null }
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -541,12 +624,16 @@ private fun StaffDirectoryTabContent(
     onOpenBulkImportTab: () -> Unit,
     onExportDirectoryCsv: () -> Unit,
     onEditStaffClick: (StaffRecord) -> Unit,
+    onChangeRoleClick: ((StaffRecord) -> Unit)? = null,
+    onChangePhotoClick: ((StaffRecord) -> Unit)? = null,
     onRequestDelete: (StaffRecord) -> Unit,
     bundledTeachersCount: Int = 0,
     sentEmailsCount: Int = 0,
     duplicateStaffCount: Int = 0,
+    duplicateClusterCount: Int = 0,
     isBusy: Boolean = false,
     onCleanupDuplicates: (() -> Unit)? = null,
+    onOpenDuplicateMergeTool: (() -> Unit)? = null,
     onOpenEmailDispatchCenter: () -> Unit = {},
     onSendSingleStaffEmail: (StaffRecord) -> Unit = {}
 ) {
@@ -615,6 +702,59 @@ private fun StaffDirectoryTabContent(
                                 if (isBusy) "डुप्लिकेट साफ हो रहे हैं..." else "$duplicateStaffCount डुप्लिकेट एंट्री हटाएँ (Keep Unique Only)",
                                 fontWeight = FontWeight.Bold
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Unified Safe Duplicate Staff/Teacher Scan & Merge Tool (Super Admin / Principal)
+        if (canManageStaff && onOpenDuplicateMergeTool != null) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (duplicateClusterCount > 0) {
+                            SaffronContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("staff_duplicate_merge_tool_card")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (duplicateClusterCount > 0) {
+                                    "डुप्लिकेट प्रोफ़ाइल मर्ज आवश्यक ($duplicateClusterCount समूह मिले)"
+                                } else {
+                                    "डुप्लिकेट स्टाफ/शिक्षक स्कैन व मर्ज टूल"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "समान नाम / फ़ोन / ईमेल वाली दो अलग आईडी (जैसे Shefali Joshi) को बिना डेटा हानि एक Primary ID में मिलाएँ।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenDuplicateMergeTool,
+                            enabled = !isBusy,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("open_duplicate_merge_dialog_btn")
+                        ) {
+                            Text(if (duplicateClusterCount > 0) "मर्ज ($duplicateClusterCount)" else "स्कैन करें")
                         }
                     }
                 }
@@ -774,6 +914,8 @@ private fun StaffDirectoryTabContent(
                     record = staff,
                     canManageStaff = canManageStaff,
                     onSendEmail = { onSendSingleStaffEmail(staff) },
+                    onChangeRole = onChangeRoleClick?.let { cb -> { cb(staff) } },
+                    onChangePhoto = onChangePhotoClick?.let { cb -> { cb(staff) } },
                     onEdit = { onEditStaffClick(staff) },
                     onDelete = { onRequestDelete(staff) }
                 )
@@ -819,6 +961,8 @@ private fun StaffProfileCard(
     record: StaffRecord,
     canManageStaff: Boolean,
     onSendEmail: () -> Unit,
+    onChangeRole: (() -> Unit)? = null,
+    onChangePhoto: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -845,20 +989,15 @@ private fun StaffProfileCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = record.fullName.trim().take(1).uppercase().ifBlank { "S" },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                }
+                com.example.ui.components.UserProfileAvatar(
+                    name = record.fullName,
+                    photoBase64 = record.photoBase64,
+                    size = 48.dp,
+                    onClick = onChangePhoto,
+                    showEditBadge = canManageStaff && onChangePhoto != null,
+                    contentDescription = "${record.fullName} फ़ोटो बदलें",
+                    modifier = Modifier.testTag("staff_avatar_${record.employeeCode}")
+                )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = record.fullName,
@@ -970,6 +1109,31 @@ private fun StaffProfileCard(
                 }
                 if (canManageStaff) {
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (onChangePhoto != null) {
+                            IconButton(
+                                onClick = onChangePhoto,
+                                modifier = Modifier.testTag("staff_photo_${record.employeeCode}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PhotoCamera,
+                                    contentDescription = "स्टाफ फ़ोटो बदलें (Update Photo)",
+                                    tint = MaterialTheme.colorScheme.secondary
+                                )
+                            }
+                        }
+                        val isProtectedOwner = com.example.util.DynamicRbacEngine.isVerifiedOwnerEmail(record.email)
+                        if (onChangeRole != null && !isProtectedOwner) {
+                            IconButton(
+                                onClick = onChangeRole,
+                                modifier = Modifier.testTag("staff_change_role_${record.employeeCode}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AdminPanelSettings,
+                                    contentDescription = "भूमिका बदलें (Change Role)",
+                                    tint = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
+                        }
                         if (record.email.isNotBlank()) {
                             IconButton(
                                 onClick = onSendEmail,

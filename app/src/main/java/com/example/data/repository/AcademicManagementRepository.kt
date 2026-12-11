@@ -2,6 +2,8 @@ package com.example.data.repository
 
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
+import com.example.data.firestore.isFirestorePermissionDenied
+import com.example.data.firestore.toFriendlyAdminFirestoreError
 import com.example.data.model.AppNotificationType
 import com.example.data.model.AttendanceDelegation
 import com.example.data.model.ClassSectionSubjectBatchItem
@@ -24,6 +26,9 @@ import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flatMapLatest
@@ -62,6 +67,22 @@ class AcademicManagementRepository(
     private fun safeAuthorizedList(authorizedUids: List<String>, ownerId: String, uid: String): List<String> =
         (authorizedUids + ownerId + uid).filter { it.isNotBlank() }.distinct().take(50)
 
+    private val _permissionNotice = MutableStateFlow<String?>(null)
+    val permissionNotice: StateFlow<String?> = _permissionNotice.asStateFlow()
+
+    fun clearPermissionNotice() {
+        _permissionNotice.value = null
+    }
+
+    private fun reportIfPermissionDenied(error: Throwable, path: String) {
+        if (error.isFirestorePermissionDenied()) {
+            _permissionNotice.value = error.toFriendlyAdminFirestoreError(
+                fallbackMessage = "Firestore अनुमति आवश्यक है।",
+                collectionHint = path.substringBefore("/")
+            )
+        }
+    }
+
     // --- REALTIME STREAMS ---
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -83,6 +104,7 @@ class AcademicManagementRepository(
                 }
                 .catch { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, collectionPath, uid)
+                    reportIfPermissionDenied(error, collectionPath)
                     emit(emptyList())
                 }
         )
@@ -692,7 +714,7 @@ class AcademicManagementRepository(
             } else "ACTIVE"
 
             val docRef = db.collection("teacher_subject_mappings").document(docId)
-            val existing = docRef.get().await()
+            val existing = runCatching { docRef.get(com.google.firebase.firestore.Source.CACHE).await() }.getOrNull()
             val safeAuthUids = safeAuthorizedList(authorizedUids + teacherAuthUid, ownerId, uid)
 
             val payload = hashMapOf<String, Any>(
@@ -713,11 +735,11 @@ class AcademicManagementRepository(
                 "academicSession" to academicSession.trim().ifBlank { "2026-27" }.take(30),
                 "assignmentStatus" to safeStatus,
                 "active" to true,
-                "createdByUid" to (existing.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
-                "createdAt" to (existing.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                "createdByUid" to (existing?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
+                "createdAt" to (existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -732,7 +754,9 @@ class AcademicManagementRepository(
         return try {
             requireUserId()
             require(mappingId.isNotBlank()) { "अमान्य मैपिंग आईडी।" }
-            db.collection("teacher_subject_mappings").document(mappingId).delete().await()
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection("teacher_subject_mappings").document(mappingId).delete()
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -829,29 +853,53 @@ class AcademicManagementRepository(
                 }
             }
 
-            // 2. Save Subject Teacher mappings across all selected class-section combinations & subjects
+            // 2. Batch-save Subject Teacher mappings across all selected class-section combinations & subjects in ONE atomic WriteBatch
             val cleanSubjects = subjects.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+            val safePeriods = periodsPerWeek.coerceIn(1, 42)
+            val safeAuthUids = safeAuthorizedList(authorizedUids + cleanTeacherAuthUid, ownerId, uid)
+            val mappingPayloads = mutableListOf<Pair<String, HashMap<String, Any>>>()
             for ((rawCls, rawSec) in subjectPairs.distinct()) {
-                val cls = rawCls.trim()
-                val sec = rawSec.trim().uppercase().ifBlank { "A" }
+                val cls = rawCls.trim().take(20)
+                val sec = rawSec.trim().uppercase().ifBlank { "A" }.take(10)
                 if (cls.isBlank()) continue
                 for (subject in cleanSubjects) {
-                    val res = saveTeacherSubjectMapping(
-                        ownerId = ownerId,
-                        authorizedUids = authorizedUids,
-                        teacherUserId = cleanTeacherId,
-                        teacherAuthUid = cleanTeacherAuthUid,
-                        teacherName = cleanTeacherName,
-                        teacherEmail = cleanTeacherEmail,
-                        subjectName = subject,
-                        className = cls,
-                        section = sec,
-                        periodsPerWeek = periodsPerWeek
+                    val cleanSub = subject.trim().take(80)
+                    val docId = sanitizeId("${ownerId}_${cleanTeacherId}_${cls}_${sec}_${cleanSub.lowercase().hashCode().toUInt()}")
+                    val docRef = db.collection("teacher_subject_mappings").document(docId)
+                    val cached = runCatching { docRef.get(com.google.firebase.firestore.Source.CACHE).await() }.getOrNull()
+                    val payload = hashMapOf<String, Any>(
+                        "ownerId" to ownerId,
+                        "authorizedUids" to safeAuthUids,
+                        "teacherUserId" to cleanTeacherId,
+                        "teacherAuthUid" to cleanTeacherAuthUid,
+                        "teacherName" to cleanTeacherName,
+                        "teacherEmail" to cleanTeacherEmail,
+                        "subjectName" to cleanSub,
+                        "className" to cls,
+                        "section" to sec,
+                        "periodsPerWeek" to safePeriods,
+                        "maxPeriodsPerDay" to 2,
+                        "preferredDays" to emptyList<String>(),
+                        "preferredPeriods" to emptyList<Int>(),
+                        "constraintsNote" to "",
+                        "academicSession" to "2026-27",
+                        "assignmentStatus" to "ACTIVE",
+                        "active" to true,
+                        "createdByUid" to (cached?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
+                        "createdAt" to (cached?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
-                    if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Subject mapping save failed"))
-                    savedSubjectMappingCount++
+                    mappingPayloads.add(docId to payload)
                 }
             }
+            mappingPayloads.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (docId, payload) ->
+                    batch.set(db.collection("teacher_subject_mappings").document(docId), payload)
+                }
+                com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+            }
+            savedSubjectMappingCount = mappingPayloads.size
 
             // 3. Best-effort sync of primary Class Teacher & Subject metadata onto staff_records & staff_profiles
             val allAssignedClasses = (classTeacherPairs.map { it.first } + subjectPairs.map { it.first })
@@ -947,7 +995,8 @@ class AcademicManagementRepository(
         roomNo: String,
         assignmentId: String = "",
         syncStatus: String = "VALID",
-        syncNote: String = ""
+        syncNote: String = "",
+        activityTags: String = ""
     ): Result<Unit> {
         val uid = try {
             requireUserId()
@@ -986,6 +1035,7 @@ class AcademicManagementRepository(
                 "teacherAuthUid" to teacherAuthUid.trim().take(128),
                 "teacherName" to cleanTeacherName,
                 "roomNo" to roomNo.trim().take(30),
+                "activityTags" to activityTags.trim().take(120),
                 "assignmentId" to assignmentId.trim().take(160),
                 "syncStatus" to safeSyncStatus,
                 "syncNote" to syncNote.trim().take(240),
@@ -1040,6 +1090,18 @@ class AcademicManagementRepository(
         }
         if (slots.isEmpty()) return Result.success(0)
         return try {
+            // Preserve existing createdAt & createdByUid on updates so firestore.rules immutability checks pass cleanly.
+            val existingMetaById = runCatching {
+                db.collection("timetable_entries")
+                    .whereEqualTo("ownerId", ownerId)
+                    .get()
+                    .await()
+                    .documents
+                    .associate { doc ->
+                        doc.id to (doc.getTimestamp("createdAt") to doc.getString("createdByUid"))
+                    }
+            }.getOrDefault(emptyMap())
+
             var written = 0
             val chunks = slots.chunked(400)
             for (chunk in chunks) {
@@ -1051,6 +1113,7 @@ class AcademicManagementRepository(
                     val docId = sanitizeId("${ownerId}_${cleanClass}_${cleanSection}_${slot.dayOfWeek.name}_P$safePeriod")
                     val docRef = db.collection("timetable_entries").document(docId)
                     val safeAuthUids = safeAuthorizedList(authorizedUids + slot.teacherAuthUid, ownerId, uid)
+                    val existingMeta = existingMetaById[docId]
                     val payload = hashMapOf<String, Any>(
                         "ownerId" to ownerId,
                         "authorizedUids" to safeAuthUids,
@@ -1065,11 +1128,12 @@ class AcademicManagementRepository(
                         "teacherAuthUid" to slot.teacherAuthUid.trim().take(128),
                         "teacherName" to slot.teacherName.trim().take(120),
                         "roomNo" to slot.roomNo.trim().take(30),
+                        "activityTags" to slot.activityTags.trim().take(120),
                         "assignmentId" to slot.assignmentId.trim().take(160),
                         "syncStatus" to "VALID",
                         "syncNote" to "",
-                        "createdByUid" to uid,
-                        "createdAt" to FieldValue.serverTimestamp(),
+                        "createdByUid" to (existingMeta?.second?.takeIf { it.isNotBlank() } ?: uid),
+                        "createdAt" to (existingMeta?.first ?: FieldValue.serverTimestamp()),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                     batch.set(docRef, payload)
@@ -1082,6 +1146,7 @@ class AcademicManagementRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, "timetable_entries/batch")
+            reportIfPermissionDenied(e, "timetable_entries/batch")
             Result.failure(e)
         }
     }
@@ -1287,6 +1352,19 @@ class AcademicManagementRepository(
                 "maxTeacherPeriodsPerDay" to config.maxTeacherPeriodsPerDay.coerceIn(1, 12),
                 "allowTeamTeaching" to config.allowTeamTeaching,
                 "published" to config.published,
+                "fixedSixDayMode" to config.fixedSixDayMode,
+                "headerTitle" to config.headerTitle.trim().ifBlank { "SVBP SANDIPANI HSS SHAJAPUR TIME TABLE" }.take(160),
+                "effectiveDate" to config.effectiveDate.trim().take(40),
+                "prayerLabel" to config.prayerLabel.trim().ifBlank { "PRAYER" }.take(40),
+                "prayerStartTime" to config.prayerStartTime.trim().ifBlank { "10:30" }.take(20),
+                "prayerEndTime" to config.prayerEndTime.trim().ifBlank { "11:00" }.take(20),
+                "lunchLabel" to config.lunchLabel.trim().ifBlank { "LUNCH TIME" }.take(40),
+                "lunchStartTime" to config.lunchStartTime.trim().ifBlank { "01:20" }.take(20),
+                "lunchEndTime" to config.lunchEndTime.trim().ifBlank { "01:50" }.take(20),
+                "customPeriodTimings" to config.customPeriodTimings.map { it.trim().take(32) }.filter { it.isNotBlank() }.take(12),
+                "fixedSchoolWidePeriod" to config.fixedSchoolWidePeriod.coerceIn(0, 12),
+                "fixedSchoolWideLabel" to config.fixedSchoolWideLabel.trim().take(60),
+                "preventActivityTagClash" to config.preventActivityTagClash,
                 "updatedByUid" to uid,
                 "updatedByName" to currentUserName().take(120),
                 "createdAt" to (existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
@@ -1380,73 +1458,100 @@ class AcademicManagementRepository(
             require(ownerId.isNotBlank()) { "विद्यालय डेटाबेस तैयार नहीं है।" }
             require(cleanTeacherId.length >= 2 && cleanTeacherName.isNotBlank()) { "मान्य शिक्षक चुनें।" }
 
-            // 1. Update existing mappings in-place (preserving doc ID & createdAt)
+            // 1–4. Atomically apply updates, creates, deletes, and timetable review flags in chunked WriteBatches
+            //      (eliminates N sequential network round-trips and enables instant offline-first saves).
+            val safeAuthUids = safeAuthorizedList(authorizedUids + cleanAuthUid, ownerId, uid)
+            val cleanSession = academicSession.trim().ifBlank { "2026-27" }.take(30)
+            val batchOps = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
+
             for ((existing, desired) in plan.toUpdate) {
-                val res = saveTeacherSubjectMapping(
-                    ownerId = ownerId,
-                    authorizedUids = authorizedUids,
-                    teacherUserId = cleanTeacherId,
-                    teacherAuthUid = cleanAuthUid,
-                    teacherName = cleanTeacherName,
-                    teacherEmail = cleanEmail,
-                    subjectName = desired.subjectName,
-                    className = desired.className,
-                    section = desired.section,
-                    periodsPerWeek = desired.periodsPerWeek,
-                    maxPeriodsPerDay = desired.maxPeriodsPerDay,
-                    preferredDays = desired.preferredDays,
-                    preferredPeriods = desired.preferredPeriods,
-                    constraintsNote = desired.constraintsNote,
-                    academicSession = academicSession,
-                    existingMappingId = existing.id
+                val docId = existing.id.trim().ifBlank {
+                    sanitizeId("${ownerId}_${cleanTeacherId}_${desired.className.trim()}_${desired.section.trim().uppercase()}_${desired.subjectName.trim().lowercase().hashCode().toUInt()}")
+                }
+                val payload = hashMapOf<String, Any>(
+                    "ownerId" to ownerId,
+                    "authorizedUids" to safeAuthUids,
+                    "teacherUserId" to cleanTeacherId,
+                    "teacherAuthUid" to cleanAuthUid,
+                    "teacherName" to cleanTeacherName,
+                    "teacherEmail" to cleanEmail,
+                    "subjectName" to desired.subjectName.trim().take(80),
+                    "className" to desired.className.trim().take(20),
+                    "section" to desired.section.trim().ifBlank { "A" }.uppercase().take(10),
+                    "periodsPerWeek" to desired.periodsPerWeek.coerceIn(1, 42),
+                    "maxPeriodsPerDay" to desired.maxPeriodsPerDay.coerceIn(1, 8),
+                    "preferredDays" to desired.preferredDays.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct().take(7),
+                    "preferredPeriods" to desired.preferredPeriods.filter { it in 1..12 }.distinct().take(12),
+                    "constraintsNote" to desired.constraintsNote.trim().take(200),
+                    "academicSession" to cleanSession,
+                    "assignmentStatus" to "ACTIVE",
+                    "active" to true,
+                    "createdByUid" to existing.createdByUid.ifBlank { uid },
+                    "createdAt" to (existing.createdAt ?: FieldValue.serverTimestamp()),
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
-                if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Allocation update failed"))
+                batchOps.add { b -> b.set(db.collection("teacher_subject_mappings").document(docId), payload) }
             }
 
-            // 2. Create newly added mappings
             for (desired in plan.toCreate) {
-                val res = saveTeacherSubjectMapping(
-                    ownerId = ownerId,
-                    authorizedUids = authorizedUids,
-                    teacherUserId = cleanTeacherId,
-                    teacherAuthUid = cleanAuthUid,
-                    teacherName = cleanTeacherName,
-                    teacherEmail = cleanEmail,
-                    subjectName = desired.subjectName,
-                    className = desired.className,
-                    section = desired.section,
-                    periodsPerWeek = desired.periodsPerWeek,
-                    maxPeriodsPerDay = desired.maxPeriodsPerDay,
-                    preferredDays = desired.preferredDays,
-                    preferredPeriods = desired.preferredPeriods,
-                    constraintsNote = desired.constraintsNote,
-                    academicSession = academicSession
+                val cls = desired.className.trim().take(20)
+                val sec = desired.section.trim().ifBlank { "A" }.uppercase().take(10)
+                val sub = desired.subjectName.trim().take(80)
+                val docId = sanitizeId("${ownerId}_${cleanTeacherId}_${cls}_${sec}_${sub.lowercase().hashCode().toUInt()}")
+                val payload = hashMapOf<String, Any>(
+                    "ownerId" to ownerId,
+                    "authorizedUids" to safeAuthUids,
+                    "teacherUserId" to cleanTeacherId,
+                    "teacherAuthUid" to cleanAuthUid,
+                    "teacherName" to cleanTeacherName,
+                    "teacherEmail" to cleanEmail,
+                    "subjectName" to sub,
+                    "className" to cls,
+                    "section" to sec,
+                    "periodsPerWeek" to desired.periodsPerWeek.coerceIn(1, 42),
+                    "maxPeriodsPerDay" to desired.maxPeriodsPerDay.coerceIn(1, 8),
+                    "preferredDays" to desired.preferredDays.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct().take(7),
+                    "preferredPeriods" to desired.preferredPeriods.filter { it in 1..12 }.distinct().take(12),
+                    "constraintsNote" to desired.constraintsNote.trim().take(200),
+                    "academicSession" to cleanSession,
+                    "assignmentStatus" to "ACTIVE",
+                    "active" to true,
+                    "createdByUid" to uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
-                if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Allocation create failed"))
+                batchOps.add { b -> b.set(db.collection("teacher_subject_mappings").document(docId), payload) }
             }
 
-            // 3. Delete removed mappings (never touching class_teacher_assignments!)
             for (removed in plan.toRemove) {
                 if (removed.id.isNotBlank()) {
-                    val res = deleteTeacherSubjectMapping(removed.id)
-                    if (res.isFailure) return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Allocation delete failed"))
+                    val delId = removed.id
+                    batchOps.add { b -> b.delete(db.collection("teacher_subject_mappings").document(delId)) }
                 }
             }
 
-            // 4. Flag affected timetable entries as REVIEW_REQUIRED (never deleting them!)
             for (impact in plan.affectedTimetableEntries) {
                 val entry = impact.entry
                 if (entry.id.isNotBlank()) {
-                    runCatching {
-                        db.collection("timetable_entries").document(entry.id).update(
+                    val entryId = entry.id
+                    val note = impact.reason.take(240)
+                    batchOps.add { b ->
+                        b.update(
+                            db.collection("timetable_entries").document(entryId),
                             mapOf(
                                 "syncStatus" to "REVIEW_REQUIRED",
-                                "syncNote" to impact.reason.take(240),
+                                "syncNote" to note,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
-                        ).await()
+                        )
                     }
                 }
+            }
+
+            batchOps.chunked(350).forEach { ops ->
+                val batch = db.batch()
+                ops.forEach { it(batch) }
+                com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
             }
 
             // 5. Sync subject list onto staff_records & staff_profiles (strictly preserving Class Teacher fields)
@@ -1589,7 +1694,8 @@ class AcademicManagementRepository(
         existingEntries: List<TimetableEntry>,
         preserveExisting: Boolean,
         targetClassName: String? = null,
-        targetSection: String? = null
+        targetSection: String? = null,
+        targetWing: com.example.data.model.SchoolWing? = null
     ): Result<Int> {
         val uid = try {
             requireUserId()
@@ -1608,13 +1714,15 @@ class AcademicManagementRepository(
 
             if (!preserveExisting) {
                 val obsolete = existingEntries.filter { entry ->
-                    val inScope = if (scopedClass.isBlank()) {
-                        true
-                    } else if (scopedSection.isNotBlank()) {
-                        entry.className.trim().equals(scopedClass, ignoreCase = true) &&
-                            entry.section.trim().ifBlank { "A" }.equals(scopedSection, ignoreCase = true)
-                    } else {
-                        entry.className.trim().equals(scopedClass, ignoreCase = true)
+                    val inScope = when {
+                        scopedClass.isNotBlank() && scopedSection.isNotBlank() ->
+                            entry.className.trim().equals(scopedClass, ignoreCase = true) &&
+                                entry.section.trim().ifBlank { "A" }.equals(scopedSection, ignoreCase = true)
+                        scopedClass.isNotBlank() ->
+                            entry.className.trim().equals(scopedClass, ignoreCase = true)
+                        targetWing != null ->
+                            targetWing.containsClass(entry.className)
+                        else -> true
                     }
                     inScope && entry.id.isNotBlank() && entry.id !in newDocIds
                 }
@@ -1635,9 +1743,146 @@ class AcademicManagementRepository(
         }
     }
 
+    // --- DAILY TEACHER ATTENDANCE (/staff_daily_attendance/{docId}) ---
+
+    fun observeDailyTeacherAttendance(
+        userId: String,
+        ownerId: String
+    ): Flow<List<com.example.data.model.DailyTeacherAttendanceRecord>> =
+        observeWorkspaceCollection<com.example.data.model.DailyTeacherAttendanceRecord>(
+            COLLECTION_STAFF_DAILY_ATTENDANCE,
+            userId,
+            ownerId
+        ).map { list ->
+            list.sortedWith(
+                compareByDescending<com.example.data.model.DailyTeacherAttendanceRecord> { it.dateIso }
+                    .thenBy { it.teacherName.lowercase() }
+            )
+        }
+
+    suspend fun saveDailyTeacherAttendance(
+        ownerId: String,
+        authorizedUids: List<String>,
+        dateIso: String,
+        teacherKey: String,
+        teacherUserId: String,
+        teacherAuthUid: String,
+        teacherName: String,
+        status: com.example.data.model.TeacherDailyAttendanceStatus,
+        remark: String = ""
+    ): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanOwner = ownerId.trim().take(128)
+        val cleanDate = dateIso.trim().take(12)
+        val cleanKey = teacherKey.trim().ifBlank { teacherUserId.ifBlank { teacherName } }.take(140)
+        val docId = sanitizeId("${cleanOwner}_${cleanDate}_${cleanKey}")
+        val docPath = "$COLLECTION_STAFF_DAILY_ATTENDANCE/$docId"
+        return try {
+            require(cleanOwner.isNotBlank() && cleanDate.length >= 8 && cleanKey.isNotBlank()) {
+                "तिथि और शिक्षक विवरण आवश्यक हैं।"
+            }
+            val docRef = db.collection(COLLECTION_STAFF_DAILY_ATTENDANCE).document(docId)
+            val existing = runCatching { docRef.get().await() }.getOrNull()
+            val safeAuthUids = safeAuthorizedList(authorizedUids + teacherAuthUid, cleanOwner, uid)
+            val payload = hashMapOf<String, Any>(
+                "ownerId" to cleanOwner,
+                "authorizedUids" to safeAuthUids,
+                "dateIso" to cleanDate,
+                "teacherKey" to cleanKey,
+                "teacherUserId" to teacherUserId.trim().take(64),
+                "teacherAuthUid" to teacherAuthUid.trim().take(128),
+                "teacherName" to teacherName.trim().take(120),
+                "status" to status.name,
+                "remark" to remark.trim().take(240),
+                "markedByUid" to uid,
+                "markedByName" to currentUserName().take(120),
+                "createdAt" to (existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            docRef.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            reportIfPermissionDenied(e, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun bulkMarkAllTeachersPresent(
+        ownerId: String,
+        authorizedUids: List<String>,
+        dateIso: String,
+        teachers: List<com.example.data.model.DailyTeacherAttendanceRecord>
+    ): Result<Int> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val cleanOwner = ownerId.trim().take(128)
+        val cleanDate = dateIso.trim().take(12)
+        if (cleanOwner.isBlank() || cleanDate.length < 8 || teachers.isEmpty()) return Result.success(0)
+        return try {
+            // Preserve existing createdAt on updates so re-running 'Mark All Present' passes firestore.rules immutability check.
+            val existingCreatedAtById = runCatching {
+                db.collection(COLLECTION_STAFF_DAILY_ATTENDANCE)
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .whereEqualTo("dateIso", cleanDate)
+                    .get()
+                    .await()
+                    .documents
+                    .associate { doc -> doc.id to doc.getTimestamp("createdAt") }
+            }.getOrDefault(emptyMap())
+
+            var count = 0
+            val actorName = currentUserName().take(120)
+            teachers.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                for (t in chunk) {
+                    val key = t.teacherKey.ifBlank { t.teacherUserId.ifBlank { t.teacherName } }.take(140)
+                    val docId = sanitizeId("${cleanOwner}_${cleanDate}_${key}")
+                    val docRef = db.collection(COLLECTION_STAFF_DAILY_ATTENDANCE).document(docId)
+                    val safeAuthUids = safeAuthorizedList(authorizedUids + t.teacherAuthUid, cleanOwner, uid)
+                    val payload = hashMapOf<String, Any>(
+                        "ownerId" to cleanOwner,
+                        "authorizedUids" to safeAuthUids,
+                        "dateIso" to cleanDate,
+                        "teacherKey" to key,
+                        "teacherUserId" to t.teacherUserId.trim().take(64),
+                        "teacherAuthUid" to t.teacherAuthUid.trim().take(128),
+                        "teacherName" to t.teacherName.trim().take(120),
+                        "status" to com.example.data.model.TeacherDailyAttendanceStatus.PRESENT.name,
+                        "remark" to "",
+                        "markedByUid" to uid,
+                        "markedByName" to actorName,
+                        "createdAt" to (existingCreatedAtById[docId] ?: FieldValue.serverTimestamp()),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    batch.set(docRef, payload)
+                    count++
+                }
+                batch.commit().await()
+            }
+            Result.success(count)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "$COLLECTION_STAFF_DAILY_ATTENDANCE/bulk")
+            reportIfPermissionDenied(e, "$COLLECTION_STAFF_DAILY_ATTENDANCE/bulk")
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val COLLECTION_DAILY_ARRANGEMENTS = "daily_teacher_arrangements"
         const val COLLECTION_TIMETABLE_CONFIGS = "timetable_configs"
+        const val COLLECTION_STAFF_DAILY_ATTENDANCE = "staff_daily_attendance"
     }
 
     private fun logStreamErrorIfActive(

@@ -146,7 +146,9 @@ object LowAttendanceAnalyticsEngine {
                                 )
                             )
                         }
-                        AttendanceStatus.LEAVE -> {
+                        AttendanceStatus.LEAVE,
+                        AttendanceStatus.APPROVED_LEAVE,
+                        AttendanceStatus.SICK -> {
                             approvedLeave++
                             history.add(
                                 StudentAttendanceDayEntry(

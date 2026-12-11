@@ -297,7 +297,12 @@ class AttendanceViewModel(
                 return@launch
             }
 
-            val role = if (permissions.actingAsPrincipal) StaffRole.PRINCIPAL else StaffRole.TEACHER
+            val role = permissions.activeRole
+            val isAutoApproved = com.example.util.AttendanceApprovalEngine.shouldAutoApprove(
+                role = role,
+                rawRole = role.name,
+                canApproveAttendance = permissions.canApproveAttendance
+            )
             _isSaving.value = true
             _errorMessage.value = null
 
@@ -309,7 +314,8 @@ class AttendanceViewModel(
                 section = section,
                 entries = entries.mapValues { it.value.name },
                 markedByRole = role,
-                markedByNameOverride = markedByNameOverride
+                markedByNameOverride = markedByNameOverride,
+                canApproveAttendance = permissions.canApproveAttendance
             )
 
             _isSaving.value = false
@@ -317,7 +323,11 @@ class AttendanceViewModel(
                 _selectedDateIso.value = dateIso
                 _selectedClass.value = className.trim()
                 _selectedSection.value = section.trim()
-                _statusMessage.value = "कक्षा $className-$section की उपस्थिति ($dateIso) सेव की गई।"
+                _statusMessage.value = if (isAutoApproved) {
+                    "कक्षा $className-$section की उपस्थिति ($dateIso) स्वतः अनुमोदित (Auto-Approved) होकर सेव की गई।"
+                } else {
+                    "कक्षा $className-$section की उपस्थिति ($dateIso) सेव की गई।"
+                }
                 onComplete(true)
             }.onFailure { err ->
                 val msg = "उपस्थिति सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
@@ -351,7 +361,7 @@ class AttendanceViewModel(
                 return@launch
             }
 
-            val role = if (permissions.actingAsPrincipal) StaffRole.PRINCIPAL else StaffRole.TEACHER
+            val role = permissions.activeRole
             _isSaving.value = true
             _errorMessage.value = null
 
@@ -362,7 +372,8 @@ class AttendanceViewModel(
                 dateIso = dateIso,
                 status = status,
                 markedByRole = role,
-                markedByNameOverride = markedByNameOverride
+                markedByNameOverride = markedByNameOverride,
+                canApproveAttendance = permissions.canApproveAttendance
             )
 
             _isSaving.value = false
@@ -402,7 +413,7 @@ class AttendanceViewModel(
                 return@launch
             }
 
-            val role = if (permissions.actingAsPrincipal) StaffRole.PRINCIPAL else StaffRole.TEACHER
+            val role = permissions.activeRole
             val result = attendanceRepository.saveSingleStudentAttendance(
                 ownerId = ownerId,
                 authorizedUids = authorizedUids,
@@ -410,7 +421,8 @@ class AttendanceViewModel(
                 dateIso = dateIso,
                 status = status,
                 markedByRole = role,
-                markedByNameOverride = markedByNameOverride
+                markedByNameOverride = markedByNameOverride,
+                canApproveAttendance = permissions.canApproveAttendance
             )
 
             result.onSuccess {
@@ -452,6 +464,80 @@ class AttendanceViewModel(
                 _errorMessage.value = msg
                 _statusMessage.value = msg
                 onComplete(false)
+            }
+        }
+    }
+
+    fun reviewAttendanceSubmission(
+        ownerId: String,
+        record: AttendanceRecord,
+        decision: com.example.util.AttendanceApprovalDecision,
+        remark: String,
+        permissions: EffectivePermissions,
+        actorName: String,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            _errorMessage.value = null
+            val result = attendanceRepository.reviewAttendanceSubmission(
+                ownerId = ownerId,
+                record = record,
+                decision = decision,
+                remark = remark,
+                actorRole = permissions.activeRole,
+                actorName = actorName,
+                canApproveAttendance = permissions.canApproveAttendance
+            )
+            _isSaving.value = false
+            result.onSuccess {
+                _statusMessage.value = when (decision) {
+                    com.example.util.AttendanceApprovalDecision.APPROVE ->
+                        "कक्षा ${record.className}-${record.section} (${record.dateIso}) की उपस्थिति स्वीकृत व लॉक की गई।"
+                    com.example.util.AttendanceApprovalDecision.RETURN_FOR_CORRECTION ->
+                        "कक्षा ${record.className}-${record.section} (${record.dateIso}) सुधार हेतु शिक्षक को वापस भेजी गई।"
+                    com.example.util.AttendanceApprovalDecision.REJECT ->
+                        "कक्षा ${record.className}-${record.section} (${record.dateIso}) की उपस्थिति अस्वीकृत की गई (इतिहास सुरक्षित)।"
+                }
+                onComplete(true)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "अनुमोदन क्रिया विफल रही।"
+                _errorMessage.value = msg
+                _statusMessage.value = msg
+                onComplete(false)
+            }
+        }
+    }
+
+    fun repairStuckAdminAttendance(
+        ownerId: String,
+        records: List<AttendanceRecord>,
+        actorName: String,
+        actorRole: StaffRole,
+        onComplete: (Int, String?) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            _isSaving.value = true
+            _errorMessage.value = null
+            val result = attendanceRepository.repairStuckAdminAttendanceRecords(
+                ownerId = ownerId,
+                records = records,
+                actorName = actorName,
+                actorRole = actorRole
+            )
+            _isSaving.value = false
+            result.onSuccess { repaired ->
+                _statusMessage.value = if (repaired > 0) {
+                    "$repaired स्टक एडमिन उपस्थिति रिकॉर्ड स्वतः अनुमोदित (APPROVED) किए गए।"
+                } else {
+                    "कोई स्टक एडमिन उपस्थिति रिकॉर्ड नहीं मिला।"
+                }
+                onComplete(repaired, null)
+            }.onFailure { err ->
+                val msg = err.localizedMessage ?: "स्टक उपस्थिति सुधारने में त्रुटि हुई।"
+                _errorMessage.value = msg
+                _statusMessage.value = msg
+                onComplete(0, msg)
             }
         }
     }

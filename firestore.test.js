@@ -5215,16 +5215,2376 @@ test("FLN Module (Classes 1-5) enforces Not Assessed vs Level 0, Teacher class R
   await assertSucceeds(principalDb.collection("fln_assessments").doc(assessId).delete());
 });
 
+test("Privacy & Isolation: Parents and Students can read ONLY verified linked child data and have ZERO attendance write permissions", async () => {
+  const now = new Date(Date.now() - 2000);
+  const parentUid = "parent_verified_1";
+  const studentUid = "student_verified_1";
+  const otherStudentId = "stu_other_99";
+  const childAId = "stu_child_a";
+  const childBId = "stu_child_b";
 
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(OWNER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      authorizedUids: [OWNER_UID, CLASS_TEACHER_UID, parentUid, studentUid],
+      roleByUid: {
+        [OWNER_UID]: "PRINCIPAL",
+        [CLASS_TEACHER_UID]: "TEACHER",
+        [parentUid]: "PARENT",
+        [studentUid]: "STUDENT",
+      },
+    });
+    await db.collection("users").doc(parentUid).set(
+      validUserRolePayload(parentUid, "PARENT", now, {
+        linkedStudentIds: [childAId, childBId],
+      })
+    );
+    await db.collection("users").doc(studentUid).set(
+      validUserRolePayload(studentUid, "STUDENT", now, {
+        linkedStudentIds: [childAId],
+      })
+    );
+    await db.collection("users").doc(CLASS_TEACHER_UID).set(
+      validUserRolePayload(CLASS_TEACHER_UID, "TEACHER", now, {
+        isClassTeacher: true,
+        classTeacherClass: "6",
+        classTeacherSection: "A",
+        assignedClassSections: ["6_A"],
+        canMarkClassAttendance: true,
+      })
+    );
 
+    const makeStu = (id, name, linkedParentUids, linkedStudentUid) => ({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, CLASS_TEACHER_UID],
+      name,
+      className: "6",
+      section: "A",
+      rollNumber: "1",
+      scholarNo: `SCH-${id}`,
+      fatherName: "Father",
+      motherName: "Mother",
+      mobileNumber: "9826012345",
+      linkedParentUids,
+      linkedStudentUid,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("students").doc(childAId).set(makeStu(childAId, "Aarav Sharma", [parentUid], studentUid));
+    await db.collection("students").doc(childBId).set(makeStu(childBId, "Ananya Sharma", [parentUid], ""));
+    await db.collection("students").doc(otherStudentId).set(makeStu(otherStudentId, "Other Child", [], ""));
 
+    const makeDaily = (studentId, status) => ({
+      ownerId: OWNER_UID,
+      studentId,
+      studentName: studentId,
+      className: "6",
+      section: "A",
+      dateIso: "2026-12-06",
+      status,
+      leaveApplicationId: "",
+      markedByUid: CLASS_TEACHER_UID,
+      markedByName: "Class Teacher",
+      markedByRole: "TEACHER",
+      markedAtMillis: Date.now(),
+      remark: "",
+      timezone: "Asia/Kolkata",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("student_attendance_records").doc(`${OWNER_UID}_${childAId}_2026-12-06`).set(makeDaily(childAId, "PRESENT"));
+    await db.collection("student_attendance_records").doc(`${OWNER_UID}_${childBId}_2026-12-06`).set(makeDaily(childBId, "APPROVED_LEAVE"));
+    await db.collection("student_attendance_records").doc(`${OWNER_UID}_${otherStudentId}_2026-12-06`).set(makeDaily(otherStudentId, "ABSENT"));
+    await db.collection("attendance_records").doc(`${OWNER_UID}_2026-12-06_6_A`).set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, CLASS_TEACHER_UID],
+      dateIso: "2026-12-06",
+      className: "6",
+      section: "A",
+      totalStudents: 3,
+      presentCount: 1,
+      absentCount: 1,
+      leaveCount: 1,
+      entries: { [childAId]: "PRESENT", [childBId]: "APPROVED_LEAVE", [otherStudentId]: "ABSENT" },
+      markedByUid: CLASS_TEACHER_UID,
+      markedByName: "Class Teacher",
+      markedByRole: "TEACHER",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
 
+  const parentDb = testEnv.authenticatedContext(parentUid).firestore();
+  const studentDb = testEnv.authenticatedContext(studentUid).firestore();
 
+  // Parent reads both verified linked children, BLOCKED on unlinked classmate
+  await assertSucceeds(parentDb.collection("students").doc(childAId).get());
+  await assertSucceeds(parentDb.collection("students").doc(childBId).get());
+  await assertFails(parentDb.collection("students").doc(otherStudentId).get());
 
+  // Student reads ONLY own record, BLOCKED on sibling & classmate
+  await assertSucceeds(studentDb.collection("students").doc(childAId).get());
+  await assertFails(studentDb.collection("students").doc(childBId).get());
+  await assertFails(studentDb.collection("students").doc(otherStudentId).get());
 
+  // Per-student daily attendance isolation
+  await assertSucceeds(parentDb.collection("student_attendance_records").doc(`${OWNER_UID}_${childAId}_2026-12-06`).get());
+  await assertSucceeds(parentDb.collection("student_attendance_records").doc(`${OWNER_UID}_${childBId}_2026-12-06`).get());
+  await assertFails(parentDb.collection("student_attendance_records").doc(`${OWNER_UID}_${otherStudentId}_2026-12-06`).get());
+  await assertSucceeds(studentDb.collection("student_attendance_records").doc(`${OWNER_UID}_${childAId}_2026-12-06`).get());
+  await assertFails(studentDb.collection("student_attendance_records").doc(`${OWNER_UID}_${childBId}_2026-12-06`).get());
 
+  // ZERO attendance write / edit / delete permissions for Parent and Student!
+  const fakeDailyWrite = {
+    ownerId: OWNER_UID,
+    studentId: childAId,
+    studentName: "Aarav Sharma",
+    className: "6",
+    section: "A",
+    dateIso: "2026-12-07",
+    status: "PRESENT",
+    leaveApplicationId: "",
+    markedByUid: parentUid,
+    markedByName: "Parent",
+    markedByRole: "PARENT",
+    markedAtMillis: Date.now(),
+    remark: "",
+    timezone: "Asia/Kolkata",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertFails(parentDb.collection("student_attendance_records").doc(`${OWNER_UID}_${childAId}_2026-12-07`).set(fakeDailyWrite));
+  await assertFails(studentDb.collection("student_attendance_records").doc(`${OWNER_UID}_${childAId}_2026-12-07`).set({ ...fakeDailyWrite, markedByUid: studentUid, markedByRole: "STUDENT" }));
+  await assertFails(parentDb.collection("student_attendance_records").doc(`${OWNER_UID}_${childAId}_2026-12-06`).delete());
+  await assertFails(studentDb.collection("student_attendance_records").doc(`${OWNER_UID}_${childAId}_2026-12-06`).delete());
+  await assertFails(parentDb.collection("attendance_records").doc(`${OWNER_UID}_2026-12-06_6_A`).get());
+});
 
+test("Bus Cross-Route Single-Trip Approval & Duplicate/Overwrite Prevention Rules", async () => {
+  const now = new Date(Date.now() - 2000);
+  const driver2Uid = "driver_route2_uid";
+  const parentUid = "parent_bus_1";
+  const stuId = "stu_bus_01";
 
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(OWNER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      authorizedUids: [OWNER_UID, DRIVER_UID, driver2Uid, parentUid],
+      roleByUid: {
+        [OWNER_UID]: "PRINCIPAL",
+        [DRIVER_UID]: "DRIVER",
+        [driver2Uid]: "DRIVER",
+        [parentUid]: "PARENT",
+      },
+    });
+    await db.collection("users").doc(DRIVER_UID).set(
+      validUserRolePayload(DRIVER_UID, "DRIVER", now, {
+        assignedBusRouteIds: ["route_1"],
+        assignedBusRouteNos: ["Route-01"],
+        canMarkBusAttendance: true,
+      })
+    );
+    await db.collection("users").doc(driver2Uid).set(
+      validUserRolePayload(driver2Uid, "DRIVER", now, {
+        assignedBusRouteIds: ["route_2"],
+        assignedBusRouteNos: ["Route-02"],
+        canMarkBusAttendance: true,
+      })
+    );
+    await db.collection("users").doc(parentUid).set(
+      validUserRolePayload(parentUid, "PARENT", now, { linkedStudentIds: [stuId] })
+    );
+    await db.collection("bus_routes").doc("route_1").set(validBusRoutePayload(now));
+    await db.collection("bus_routes").doc("route_2").set({
+      ...validBusRoutePayload(now),
+      routeNo: "Route-02",
+      routeName: "Bercha Road",
+      busNumber: "MP-42-P-2048",
+      driverUid: driver2Uid,
+      conductorUid: "",
+    });
+  });
 
+  const principalDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const driver1Db = testEnv.authenticatedContext(DRIVER_UID).firestore();
+  const driver2Db = testEnv.authenticatedContext(driver2Uid).firestore();
+  const parentDb = testEnv.authenticatedContext(parentUid).firestore();
+
+  // 1. Driver 2 submits PENDING cross-route request for Route-02 (succeeds); cannot self-approve (fails)
+  const reqId = "cr_req_01";
+  const baseReq = {
+    ownerId: OWNER_UID,
+    authorizedUids: [OWNER_UID, driver2Uid],
+    studentId: stuId,
+    studentName: "Rohan Verma",
+    admissionNo: "SCH-101",
+    className: "7",
+    section: "A",
+    assignedBusRouteNo: "Route-01",
+    requestedBusRouteId: "route_2",
+    requestedBusRouteNo: "Route-02",
+    requestedBusNumber: "MP-42-P-2048",
+    tripType: "AFTERNOON_DROP",
+    dateIso: "2026-12-06",
+    reason: "Assigned Bus Route-01 departed early due to parent late arrival",
+    requestedByUid: driver2Uid,
+    requestedByName: "Driver 2",
+    requestedByRole: "DRIVER",
+    requestedAtMillis: Date.now(),
+    status: "PENDING",
+    reviewedByUid: "",
+    reviewedByName: "",
+    reviewedAtMillis: 0,
+    reviewerRemarks: "",
+    usedAtMillis: 0,
+    usedAttendanceDocId: "",
+    timezone: "Asia/Kolkata",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertFails(driver2Db.collection("bus_cross_route_requests").doc("cr_self_approved").set({ ...baseReq, status: "APPROVED" }));
+  await assertSucceeds(driver2Db.collection("bus_cross_route_requests").doc(reqId).set(baseReq));
+  // Driver 2 cannot approve own request
+  await assertFails(driver2Db.collection("bus_cross_route_requests").doc(reqId).update({ status: "APPROVED", updatedAt: now }));
+  // Principal approves request
+  await assertSucceeds(principalDb.collection("bus_cross_route_requests").doc(reqId).update({
+    status: "APPROVED",
+    reviewedByUid: OWNER_UID,
+    reviewedByName: "Principal",
+    reviewedAtMillis: Date.now(),
+    reviewerRemarks: "Approved for single afternoon trip",
+    updatedAt: now,
+  }));
+
+  // 2. Driver 2 marks student bus attendance & consumes single-trip request into USED
+  const busRecId = `${OWNER_UID}_${stuId}_2026-12-06_DEPARTURE`;
+  const busRecPayload = {
+    ownerId: OWNER_UID,
+    studentId: stuId,
+    studentName: "Rohan Verma",
+    className: "7",
+    section: "A",
+    dateIso: "2026-12-06",
+    tripType: "AFTERNOON_DROP",
+    eventCode: "DEPARTURE",
+    status: "BOARDED",
+    busRouteId: "route_2",
+    busRouteNo: "Route-02",
+    busNumber: "MP-42-P-2048",
+    markedByUid: driver2Uid,
+    markedByName: "Driver 2",
+    markedByRole: "DRIVER",
+    markedAtMillis: Date.now(),
+    markedTimeLabel: "03:15 PM",
+    reason: "Cross-Route Approved: Assigned Bus Route-01 departed early",
+    crossRoute: true,
+    crossRouteRequestId: reqId,
+    correctedByUid: "",
+    correctedByName: "",
+    correctionReason: "",
+    timezone: "Asia/Kolkata",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(driver2Db.collection("student_bus_attendance_records").doc(busRecId).set(busRecPayload));
+  await assertSucceeds(driver2Db.collection("bus_cross_route_requests").doc(reqId).update({
+    status: "USED",
+    usedAtMillis: Date.now(),
+    usedAttendanceDocId: busRecId,
+    updatedAt: now,
+  }));
+  // Single-trip expiration: Driver 2 CANNOT reuse USED request
+  await assertFails(driver2Db.collection("bus_cross_route_requests").doc(reqId).update({
+    status: "APPROVED",
+    updatedAt: now,
+  }));
+
+  // 3. Duplicate & overwrite prevention: Driver 1, Driver 2, and Parent CANNOT overwrite existing student bus attendance
+  await assertFails(driver1Db.collection("student_bus_attendance_records").doc(busRecId).update({
+    status: "ABSENT",
+    updatedAt: now,
+  }));
+  await assertFails(driver2Db.collection("student_bus_attendance_records").doc(busRecId).update({
+    status: "ABSENT",
+    updatedAt: now,
+  }));
+  await assertFails(parentDb.collection("student_bus_attendance_records").doc(busRecId).update({
+    status: "ABSENT",
+    updatedAt: now,
+  }));
+  // Parent CAN read linked child's bus attendance
+  await assertSucceeds(parentDb.collection("student_bus_attendance_records").doc(busRecId).get());
+  // Principal CAN perform audited correction
+  await assertSucceeds(principalDb.collection("student_bus_attendance_records").doc(busRecId).update({
+    status: "ARRIVED_DROPPED",
+    correctedByUid: OWNER_UID,
+    correctedByName: "Principal",
+    correctionReason: "Verified safe drop at stop",
+    updatedAt: now,
+  }));
+});
+
+test("Examination Result Approval & Publication Workflow: Teachers submit only; Parents/Students see ONLY published linked results", async () => {
+  const now = new Date(Date.now() - 2000);
+  const parentUid = "parent_exam_1";
+  const studentUid = "student_exam_1";
+  const childId = "stu_exam_a";
+  const otherChildId = "stu_exam_b";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(OWNER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      authorizedUids: [OWNER_UID, TEACHER1_UID, parentUid, studentUid],
+      roleByUid: {
+        [OWNER_UID]: "PRINCIPAL",
+        [TEACHER1_UID]: "TEACHER",
+        [parentUid]: "PARENT",
+        [studentUid]: "STUDENT",
+      },
+    });
+    await db.collection("users").doc(TEACHER1_UID).set(
+      validUserRolePayload(TEACHER1_UID, "TEACHER", now, {
+        assignedClassSections: ["8_A"],
+      })
+    );
+    await db.collection("users").doc(parentUid).set(
+      validUserRolePayload(parentUid, "PARENT", now, { linkedStudentIds: [childId] })
+    );
+    await db.collection("users").doc(studentUid).set(
+      validUserRolePayload(studentUid, "STUDENT", now, { linkedStudentIds: [childId] })
+    );
+
+    const makeResult = (studentId, published) => ({
+      ownerId: OWNER_UID,
+      academicSession: "2026-27",
+      examId: "ex_hy_2026",
+      examName: "Half-Yearly 2026",
+      examType: "HALF_YEARLY",
+      sheetId: "ms_8a_math",
+      studentId,
+      studentName: studentId,
+      admissionNo: "SCH-801",
+      className: "8",
+      section: "A",
+      subjectName: "Mathematics",
+      markStatus: "ENTERED",
+      marksObtained: 86,
+      maxMarks: 100,
+      passingMarks: 33,
+      percentage: 86,
+      grade: "A",
+      remark: "Good",
+      published,
+      versionNumber: 1,
+      approvedByUid: OWNER_UID,
+      approvedByName: "Principal",
+      publishedByUid: OWNER_UID,
+      publishedByName: "Principal",
+      publishedAtMillis: Date.now(),
+      correctionHistory: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("published_student_results").doc("res_child_pub").set(makeResult(childId, true));
+    await db.collection("published_student_results").doc("res_child_unpub").set(makeResult(childId, false));
+    await db.collection("published_student_results").doc("res_other_pub").set(makeResult(otherChildId, true));
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER1_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(parentUid).firestore();
+  const studentDb = testEnv.authenticatedContext(studentUid).firestore();
+
+  // Parent & Student read ONLY published == true result for linked child
+  await assertSucceeds(parentDb.collection("published_student_results").doc("res_child_pub").get());
+  await assertSucceeds(studentDb.collection("published_student_results").doc("res_child_pub").get());
+  // Unpublished result is STRICTLY DENIED to Parent & Student
+  await assertFails(parentDb.collection("published_student_results").doc("res_child_unpub").get());
+  await assertFails(studentDb.collection("published_student_results").doc("res_child_unpub").get());
+  // Other student's published result is STRICTLY DENIED to Parent & Student
+  await assertFails(parentDb.collection("published_student_results").doc("res_other_pub").get());
+  await assertFails(studentDb.collection("published_student_results").doc("res_other_pub").get());
+
+  // Teacher CANNOT publish or modify published_student_results directly
+  await assertFails(teacherDb.collection("published_student_results").doc("res_child_unpub").update({
+    published: true,
+    updatedAt: now,
+  }));
+  // Principal CAN publish result with incremented version
+  await assertSucceeds(principalDb.collection("published_student_results").doc("res_child_unpub").update({
+    published: true,
+    versionNumber: 2,
+    updatedAt: now,
+  }));
+  // Now Parent CAN read it
+  await assertSucceeds(parentDb.collection("published_student_results").doc("res_child_unpub").get());
+});
+
+test("Student Leave Applications & Family Absence Notifications enforce privacy, class-teacher approval, and read-only notification updates", async () => {
+  const now = new Date(Date.now() - 2000);
+  const parentUid = "parent_lv_1";
+  const otherParentUid = "parent_lv_2";
+  const childId = "stu_lv_01";
+  const otherChildId = "stu_lv_02";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(OWNER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      authorizedUids: [OWNER_UID, CLASS_TEACHER_UID, parentUid, otherParentUid],
+      roleByUid: {
+        [OWNER_UID]: "PRINCIPAL",
+        [CLASS_TEACHER_UID]: "TEACHER",
+        [parentUid]: "PARENT",
+        [otherParentUid]: "PARENT",
+      },
+    });
+    await db.collection("users").doc(CLASS_TEACHER_UID).set(
+      validUserRolePayload(CLASS_TEACHER_UID, "TEACHER", now, {
+        isClassTeacher: true,
+        classTeacherClass: "5",
+        classTeacherSection: "A",
+        assignedClassSections: ["5_A"],
+        canMarkClassAttendance: true,
+      })
+    );
+    await db.collection("users").doc(parentUid).set(
+      validUserRolePayload(parentUid, "PARENT", now, { linkedStudentIds: [childId] })
+    );
+    await db.collection("users").doc(otherParentUid).set(
+      validUserRolePayload(otherParentUid, "PARENT", now, { linkedStudentIds: [otherChildId] })
+    );
+  });
+
+  const teacherDb = testEnv.authenticatedContext(CLASS_TEACHER_UID).firestore();
+  const parentDb = testEnv.authenticatedContext(parentUid).firestore();
+  const otherParentDb = testEnv.authenticatedContext(otherParentUid).firestore();
+
+  const leaveId = "lv_001";
+  const leavePayload = {
+    ownerId: OWNER_UID,
+    authorizedUids: [OWNER_UID, parentUid, CLASS_TEACHER_UID],
+    studentId: childId,
+    studentName: "Meera Patel",
+    admissionNo: "SCH-501",
+    className: "5",
+    section: "A",
+    applicantUid: parentUid,
+    applicantName: "Meera Mother",
+    applicantRole: "PARENT",
+    startDateIso: "2026-12-08",
+    endDateIso: "2026-12-09",
+    totalCalendarDays: 2,
+    workingDaysList: ["2026-12-08", "2026-12-09"],
+    totalWorkingDays: 2,
+    reason: "Suffering from fever, doctor advised two days rest",
+    attachmentName: "",
+    attachmentMimeType: "",
+    attachmentBase64: "",
+    submittedAtMillis: Date.now(),
+    submittedDateTimeIst: "06-12-2026 09:30 AM IST",
+    status: "PENDING",
+    assignedClassTeacherUid: CLASS_TEACHER_UID,
+    assignedClassTeacherName: "Class Teacher 5A",
+    reviewedByUid: "",
+    reviewedByName: "",
+    reviewedByRole: "",
+    reviewedAtMillis: 0,
+    reviewerRemarks: "",
+    generatedAttendanceIds: [],
+    conflictDates: [],
+    conflictDetails: {},
+    auditHistory: [],
+    timezone: "Asia/Kolkata",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Parent CANNOT apply for unlinked child
+  await assertFails(parentDb.collection("student_leave_applications").doc("lv_unlinked").set({
+    ...leavePayload,
+    studentId: otherChildId,
+  }));
+  // Parent CAN apply for verified linked child (PENDING only)
+  await assertFails(parentDb.collection("student_leave_applications").doc("lv_self_ok").set({
+    ...leavePayload,
+    status: "APPROVED",
+  }));
+  await assertSucceeds(parentDb.collection("student_leave_applications").doc(leaveId).set(leavePayload));
+
+  // Unlinked parent CANNOT read Meera's leave application
+  await assertFails(otherParentDb.collection("student_leave_applications").doc(leaveId).get());
+  // Parent CANNOT self-approve
+  await assertFails(parentDb.collection("student_leave_applications").doc(leaveId).update({
+    status: "APPROVED",
+    updatedAt: now,
+  }));
+  // Assigned Class Teacher CAN approve & write APPROVED_LEAVE daily attendance mirror
+  await assertSucceeds(teacherDb.collection("student_leave_applications").doc(leaveId).update({
+    status: "APPROVED",
+    reviewedByUid: CLASS_TEACHER_UID,
+    reviewedByName: "Class Teacher 5A",
+    reviewedByRole: "TEACHER",
+    reviewedAtMillis: Date.now(),
+    reviewerRemarks: "Get well soon",
+    updatedAt: now,
+  }));
+
+  // Automatic Absence Notification isolation & read-ack rules
+  const notifId = `abs_${OWNER_UID}_${childId}_2026-12-10`;
+  const notifPayload = {
+    ownerId: OWNER_UID,
+    studentId: childId,
+    studentName: "Meera Patel",
+    className: "5",
+    section: "A",
+    dateIso: "2026-12-10",
+    eventType: "ABSENCE_ALERT",
+    title: "Absence Alert • 10-12-2026",
+    message: "Dear Parent, your child Meera Patel of Class 5-A has been marked ABSENT on 10-12-2026. If your child is on leave, please submit a leave application through the school application.",
+    attendanceStatus: "ABSENT",
+    supersededStatus: "",
+    recipientUids: [parentUid],
+    readByUids: [],
+    timezone: "Asia/Kolkata",
+    dateTimeIst: "10-12-2026 10:15 AM IST",
+    createdAtMillis: Date.now(),
+    updatedAtMillis: Date.now(),
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(teacherDb.collection("student_family_notifications").doc(notifId).set(notifPayload));
+  // Linked parent reads & marks readByUids ONLY; cannot tamper message
+  await assertSucceeds(parentDb.collection("student_family_notifications").doc(notifId).get());
+  await assertSucceeds(parentDb.collection("student_family_notifications").doc(notifId).update({
+    readByUids: [parentUid],
+    updatedAt: now,
+  }));
+  await assertFails(parentDb.collection("student_family_notifications").doc(notifId).update({
+    message: "Tampered",
+    updatedAt: now,
+  }));
+  // Unlinked parent CANNOT read notification
+  await assertFails(otherParentDb.collection("student_family_notifications").doc(notifId).get());
+});
+
+test("36. Wing In-Charge Custom Permissions: Viewer Only, Explicit Class-Sections (1-A & 1-B only), Report-Only, and Cross-Wing Consolidated Report Isolation", async () => {
+  const now = new Date(Date.now() - 5000);
+  const wicUid = "wing_incharge_primary_1";
+  const wicGrantId = `${OWNER_UID}_${wicUid}`;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    const baseSettings = validSchoolSettingsPayload(now);
+    await adminDb.collection("school_settings").doc(OWNER_UID).set({
+      ...baseSettings,
+      authorizedUids: [...baseSettings.authorizedUids, wicUid],
+      roleByUid: {
+        ...baseSettings.roleByUid,
+        [wicUid]: "WING_INCHARGE",
+      },
+    });
+    await adminDb.collection("users").doc(wicUid).set({
+      ownerId: OWNER_UID,
+      uid: wicUid,
+      email: "wing.primary@sandipani.edu",
+      displayName: "Meena Joshi (Wing In-Charge)",
+      role: "WING_INCHARGE",
+      accountStatus: "APPROVED",
+      isClassTeacher: false,
+      classTeacherClass: "",
+      classTeacherSection: "",
+      assignedClassSections: ["1_A", "1_B"],
+      assignedClasses: [],
+      assignedSections: [],
+      assignedBusRouteIds: [],
+      assignedBusRouteNos: [],
+      canMarkClassAttendance: false,
+      canMarkBusAttendance: false,
+      linkedStudentIds: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const mkStudent = (id, name, cls, sec) => ({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, wicUid],
+      name,
+      fatherName: "Father",
+      motherName: "Mother",
+      className: cls,
+      section: sec,
+      rollNumber: "1",
+      scholarNumber: `SC_${id}`,
+      mobileNumber: "9826000001",
+      updatedByUid: OWNER_UID,
+      updatedByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await adminDb.collection("students").doc("stu_1a").set(mkStudent("stu_1a", "Aarav 1A", "1", "A"));
+    await adminDb.collection("students").doc("stu_1b").set(mkStudent("stu_1b", "Diya 1B", "1", "B"));
+    await adminDb.collection("students").doc("stu_2a").set(mkStudent("stu_2a", "Kabir 2A", "2", "A"));
+    await adminDb.collection("students").doc("stu_6a").set(mkStudent("stu_6a", "Rohan 6A", "6", "A"));
+
+    const mkAtt = (cls, sec) => ({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, wicUid],
+      dateIso: "2026-12-07",
+      className: cls,
+      section: sec,
+      entries: { [`stu_${cls}${sec.toLowerCase()}`]: "P" },
+      markedByUid: OWNER_UID,
+      markedByName: "Principal",
+      markedByRole: "PRINCIPAL",
+      lockStatus: "DRAFT",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await adminDb.collection("attendance_records").doc("att_1a").set(mkAtt("1", "A"));
+    await adminDb.collection("attendance_records").doc("att_2a").set(mkAtt("2", "A"));
+    await adminDb.collection("attendance_records").doc("att_6a").set(mkAtt("6", "A"));
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const wicDb = testEnv.authenticatedContext(wicUid).firestore();
+
+  // Scenario 1, 2, 3, 5: Principal assigns Primary Wing In-Charge as VIEWER_ONLY on 1-A & 1-B ONLY,
+  // with Cross-Wing Consolidated Attendance Report access for MIDDLE wing.
+  await assertSucceeds(
+    principalDb.collection("teacher_permission_grants").doc(wicGrantId).set({
+      ownerId: OWNER_UID,
+      teacherUid: wicUid,
+      teacherName: "Meena Joshi",
+      wingAccessEnabled: true,
+      wingAccessStatus: "ACTIVE",
+      wingAccessLevel: "VIEWER_ONLY",
+      assignedWings: ["PRIMARY"],
+      wingAllowedClassSections: ["1_A", "1_B"],
+      wingModulePermissions: {
+        STUDENT_INFORMATION: { view: true, add: false, edit: false, delete: false },
+        ATTENDANCE_DASHBOARD: { view: true, add: true, edit: true, submit: true }, // writes MUST still be stripped/blocked by VIEWER_ONLY!
+        ATTENDANCE_REPORTS: { view: true, downloadReports: true, generatePdf: true },
+      },
+      wingReportScopes: ["SELECTED_CLASSES", "CROSS_WING_CONSOLIDATED"],
+      wingCrossWingReportWings: ["MIDDLE"],
+      wingCrossWingReportModules: ["ATTENDANCE_REPORTS"],
+      wingStartDateIso: "2026-01-01",
+      wingExpiryDateIso: "2028-12-31",
+      wingStartAtMillis: 0,
+      wingExpiresAtMillis: 0,
+      wingPermissionHistory: [],
+      updatedByUid: OWNER_UID,
+      updatedByName: "Principal",
+      updatedAtMillis: Date.now(),
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Authorized classes 1-A & 1-B students readable
+  await assertSucceeds(wicDb.collection("students").doc("stu_1a").get());
+  await assertSucceeds(wicDb.collection("students").doc("stu_1b").get());
+
+  // Scenario 3: Unselected Primary class 2-A & Middle Wing 6-A student profiles MUST BE DENIED!
+  await assertFails(wicDb.collection("students").doc("stu_2a").get());
+  await assertFails(wicDb.collection("students").doc("stu_6a").get());
+
+  // Scenario 2: Viewer Only CANNOT edit student or mark/edit attendance even if write flags tampered in doc
+  await assertFails(
+    wicDb.collection("students").doc("stu_1a").update({
+      mobileNumber: "9999999999",
+      updatedByUid: wicUid,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    wicDb.collection("attendance_records").doc("att_new_1a").set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, wicUid],
+      dateIso: "2026-12-08",
+      className: "1",
+      section: "A",
+      totalStudents: 1,
+      presentCount: 1,
+      absentCount: 0,
+      leaveCount: 0,
+      entries: { stu_1a: "P" },
+      markedByUid: wicUid,
+      markedByName: "Meena Joshi",
+      markedByRole: "WING_INCHARGE",
+      lockStatus: "DRAFT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Scenario 4 & 5: Can read 1-A attendance AND Middle Wing 6-A attendance for consolidated report,
+  // while STILL denied Class 2-A (unselected Primary class) and STILL denied 6-A student profiles!
+  await assertSucceeds(wicDb.collection("attendance_records").doc("att_1a").get());
+  await assertSucceeds(wicDb.collection("attendance_records").doc("att_6a").get());
+  await assertFails(wicDb.collection("attendance_records").doc("att_2a").get());
+  await assertFails(wicDb.collection("students").doc("stu_6a").get());
+
+  // Scenario 4 (REPORT_ONLY): Switch to REPORT_ONLY -> Student profiles on 1-A immediately DENIED,
+  // attendance report read still ALLOWED, attendance write still DENIED!
+  await assertSucceeds(
+    principalDb.collection("teacher_permission_grants").doc(wicGrantId).update({
+      wingAccessLevel: "REPORT_ONLY",
+      updatedByUid: OWNER_UID,
+      updatedAtMillis: Date.now(),
+      updatedAt: now,
+    })
+  );
+  await assertFails(wicDb.collection("students").doc("stu_1a").get());
+  await assertSucceeds(wicDb.collection("attendance_records").doc("att_1a").get());
+  await assertFails(
+    wicDb.collection("attendance_records").doc("att_1a_rep").set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, wicUid],
+      dateIso: "2026-12-09",
+      className: "1",
+      section: "A",
+      entries: { stu_1a: "P" },
+      markedByUid: wicUid,
+      markedByName: "Meena Joshi",
+      markedByRole: "WING_INCHARGE",
+      lockStatus: "DRAFT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("37. Wing In-Charge Lifecycle: Live Upgrade to Limited Access, Suspension, Revocation, Expiry, and Anti-Self-Escalation", async () => {
+  const now = new Date(Date.now() - 5000);
+  const wicUid = "wing_incharge_lifecycle_1";
+  const wicGrantId = `${OWNER_UID}_${wicUid}`;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    const baseSettings = validSchoolSettingsPayload(now);
+    await adminDb.collection("school_settings").doc(OWNER_UID).set({
+      ...baseSettings,
+      authorizedUids: [...baseSettings.authorizedUids, wicUid],
+      roleByUid: {
+        ...baseSettings.roleByUid,
+        [wicUid]: "WING_INCHARGE",
+      },
+    });
+    await adminDb.collection("users").doc(wicUid).set({
+      ownerId: OWNER_UID,
+      uid: wicUid,
+      email: "wing.life@sandipani.edu",
+      displayName: "Rajesh Verma",
+      role: "WING_INCHARGE",
+      accountStatus: "APPROVED",
+      isClassTeacher: false,
+      classTeacherClass: "",
+      classTeacherSection: "",
+      assignedClassSections: ["1_A"],
+      assignedClasses: [],
+      assignedSections: [],
+      assignedBusRouteIds: [],
+      assignedBusRouteNos: [],
+      canMarkClassAttendance: true,
+      canMarkBusAttendance: false,
+      linkedStudentIds: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+    await adminDb.collection("students").doc("stu_life_1a").set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, wicUid],
+      name: "Ananya 1A",
+      fatherName: "Father",
+      motherName: "Mother",
+      className: "1",
+      section: "A",
+      rollNumber: "2",
+      scholarNumber: "SC_LIFE_1A",
+      mobileNumber: "9826000099",
+      updatedByUid: OWNER_UID,
+      updatedByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const wicDb = testEnv.authenticatedContext(wicUid).firestore();
+
+  // Scenario 6: Admin upgrades Wing In-Charge to LIMITED_CLASS with Attendance Submit on 1-A ONLY
+  await assertSucceeds(
+    principalDb.collection("teacher_permission_grants").doc(wicGrantId).set({
+      ownerId: OWNER_UID,
+      teacherUid: wicUid,
+      teacherName: "Rajesh Verma",
+      wingAccessEnabled: true,
+      wingAccessStatus: "ACTIVE",
+      wingAccessLevel: "LIMITED_CLASS",
+      assignedWings: ["PRIMARY"],
+      wingAllowedClassSections: ["1_A"],
+      wingModulePermissions: {
+        STUDENT_INFORMATION: { view: true, edit: false },
+        ATTENDANCE_DASHBOARD: { view: true, add: true, submit: true },
+      },
+      wingReportScopes: ["SELECTED_CLASSES"],
+      wingCrossWingReportWings: [],
+      wingCrossWingReportModules: [],
+      wingStartAtMillis: 0,
+      wingExpiresAtMillis: 0,
+      wingPermissionHistory: [],
+      updatedByUid: OWNER_UID,
+      updatedByName: "Principal",
+      updatedAtMillis: Date.now(),
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Can mark attendance for 1-A, CANNOT mark for 1-B (not assigned), CANNOT edit student (edit=false)
+  await assertSucceeds(
+    wicDb.collection("attendance_records").doc("att_life_1a").set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, wicUid],
+      dateIso: "2026-12-07",
+      className: "1",
+      section: "A",
+      totalStudents: 1,
+      presentCount: 1,
+      absentCount: 0,
+      leaveCount: 0,
+      entries: { stu_life_1a: "P" },
+      markedByUid: wicUid,
+      markedByName: "Rajesh Verma",
+      markedByRole: "WING_INCHARGE",
+      lockStatus: "SUBMITTED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    wicDb.collection("attendance_records").doc("att_life_1b").set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, wicUid],
+      dateIso: "2026-12-07",
+      className: "1",
+      section: "B",
+      totalStudents: 1,
+      presentCount: 1,
+      absentCount: 0,
+      leaveCount: 0,
+      entries: { stu_1b: "P" },
+      markedByUid: wicUid,
+      markedByName: "Rajesh Verma",
+      markedByRole: "WING_INCHARGE",
+      lockStatus: "SUBMITTED",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Scenario 9: Wing In-Charge CANNOT self-modify their own grant or escalate permissions
+  await assertFails(
+    wicDb.collection("teacher_permission_grants").doc(wicGrantId).update({
+      wingAllowedClassSections: ["1_A", "1_B", "6_A"],
+      updatedByUid: wicUid,
+      updatedAtMillis: Date.now(),
+      updatedAt: now,
+    })
+  );
+
+  // Scenario 8: Expired access stops immediately!
+  await assertSucceeds(
+    principalDb.collection("teacher_permission_grants").doc(wicGrantId).update({
+      wingExpiresAtMillis: Date.now() - 60000,
+      updatedByUid: OWNER_UID,
+      updatedAtMillis: Date.now(),
+      updatedAt: now,
+    })
+  );
+  await assertFails(wicDb.collection("students").doc("stu_life_1a").get());
+  await assertFails(
+    wicDb.collection("attendance_records").doc("att_life_1a_exp").set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, wicUid],
+      dateIso: "2026-12-08",
+      className: "1",
+      section: "A",
+      totalStudents: 1,
+      presentCount: 1,
+      absentCount: 0,
+      leaveCount: 0,
+      entries: { stu_life_1a: "P" },
+      markedByUid: wicUid,
+      markedByName: "Rajesh Verma",
+      markedByRole: "WING_INCHARGE",
+      lockStatus: "DRAFT",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Scenario 7: Revoked / Suspended access stops immediately!
+  await assertSucceeds(
+    principalDb.collection("teacher_permission_grants").doc(wicGrantId).update({
+      wingExpiresAtMillis: 0,
+      wingAccessStatus: "REVOKED",
+      wingAccessEnabled: false,
+      updatedByUid: OWNER_UID,
+      updatedAtMillis: Date.now(),
+      updatedAt: now,
+    })
+  );
+  await assertFails(wicDb.collection("students").doc("stu_life_1a").get());
+});
+
+test("38. Student Early Departure & Return Tracking: Role Permissions, Safety Verification, Return-Only Teacher Updates, Wing Scope, and Family Privacy", async () => {
+  const now = new Date(Date.now() - 5000);
+  const vpUid = "vp_early_dep_1";
+  const wicUid = "wic_early_dep_1";
+  const parentUid = "parent_early_dep_1";
+  const studentUid = "student_early_dep_1";
+  const wicGrantId = `${OWNER_UID}_${wicUid}`;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    const baseSettings = validSchoolSettingsPayload(now);
+    await adminDb.collection("school_settings").doc(OWNER_UID).set({
+      ...baseSettings,
+      authorizedUids: [
+        ...baseSettings.authorizedUids,
+        vpUid,
+        wicUid,
+        parentUid,
+        studentUid,
+      ],
+      roleByUid: {
+        ...baseSettings.roleByUid,
+        [vpUid]: "VICE_PRINCIPAL",
+        [wicUid]: "WING_INCHARGE",
+        [parentUid]: "PARENT",
+        [studentUid]: "STUDENT",
+      },
+    });
+
+    await adminDb.collection("users").doc(CLASS_TEACHER_UID).set({
+      ownerId: OWNER_UID,
+      uid: CLASS_TEACHER_UID,
+      email: "ct6a@sandipani.edu",
+      displayName: "Sunita Sharma",
+      role: "TEACHER",
+      accountStatus: "APPROVED",
+      isClassTeacher: true,
+      classTeacherClass: "6",
+      classTeacherSection: "A",
+      assignedClassSections: ["6_A"],
+      assignedClasses: ["6"],
+      assignedSections: ["A"],
+      assignedBusRouteIds: [],
+      assignedBusRouteNos: [],
+      canMarkClassAttendance: true,
+      canMarkBusAttendance: false,
+      linkedStudentIds: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await adminDb.collection("users").doc(vpUid).set({
+      ownerId: OWNER_UID,
+      uid: vpUid,
+      email: "vp@sandipani.edu",
+      displayName: "Vice Principal",
+      role: "VICE_PRINCIPAL",
+      accountStatus: "APPROVED",
+      isClassTeacher: false,
+      classTeacherClass: "",
+      classTeacherSection: "",
+      assignedClassSections: [],
+      assignedClasses: [],
+      assignedSections: [],
+      assignedBusRouteIds: [],
+      assignedBusRouteNos: [],
+      canMarkClassAttendance: false,
+      canMarkBusAttendance: false,
+      linkedStudentIds: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await adminDb.collection("users").doc(wicUid).set({
+      ownerId: OWNER_UID,
+      uid: wicUid,
+      email: "wic6a@sandipani.edu",
+      displayName: "Wing Incharge Middle",
+      role: "WING_INCHARGE",
+      accountStatus: "APPROVED",
+      isClassTeacher: false,
+      classTeacherClass: "",
+      classTeacherSection: "",
+      assignedClassSections: ["6_A"],
+      assignedClasses: ["6"],
+      assignedSections: ["A"],
+      assignedBusRouteIds: [],
+      assignedBusRouteNos: [],
+      canMarkClassAttendance: false,
+      canMarkBusAttendance: false,
+      linkedStudentIds: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await adminDb.collection("teacher_permission_grants").doc(wicGrantId).set({
+      ownerId: OWNER_UID,
+      teacherUid: wicUid,
+      teacherName: "Wing Incharge Middle",
+      wingAccessEnabled: true,
+      wingAccessStatus: "ACTIVE",
+      wingAccessLevel: "VIEWER_ONLY",
+      assignedWings: ["MIDDLE"],
+      wingAllowedClassSections: ["6_A"],
+      wingModulePermissions: {
+        ATTENDANCE_DASHBOARD: { view: true, add: false, edit: false, submit: false },
+      },
+      wingReportScopes: ["SELECTED_CLASSES"],
+      wingCrossWingReportWings: [],
+      wingCrossWingReportModules: [],
+      wingStartAtMillis: 0,
+      wingExpiresAtMillis: 0,
+      wingPermissionHistory: [],
+      updatedByUid: OWNER_UID,
+      updatedByName: "Principal",
+      updatedAtMillis: Date.now(),
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await adminDb.collection("users").doc(parentUid).set({
+      ownerId: OWNER_UID,
+      uid: parentUid,
+      email: "parent.aarav@sandipani.edu",
+      displayName: "Rajesh Verma",
+      role: "PARENT",
+      accountStatus: "APPROVED",
+      linkedStudentIds: ["stu_6a_1"],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await adminDb.collection("users").doc(studentUid).set({
+      ownerId: OWNER_UID,
+      uid: studentUid,
+      email: "student.aarav@sandipani.edu",
+      displayName: "Aarav Verma",
+      role: "STUDENT",
+      accountStatus: "APPROVED",
+      linkedStudentIds: ["stu_6a_1"],
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await adminDb.collection("users").doc(DRIVER_UID).set({
+      ownerId: OWNER_UID,
+      uid: DRIVER_UID,
+      email: "driver@sandipani.edu",
+      displayName: "Driver 1",
+      role: "DRIVER",
+      accountStatus: "APPROVED",
+      linkedStudentIds: [],
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const ctDb = testEnv.authenticatedContext(CLASS_TEACHER_UID).firestore();
+  const vpDb = testEnv.authenticatedContext(vpUid).firestore();
+  const wicDb = testEnv.authenticatedContext(wicUid).firestore();
+  const parentDb = testEnv.authenticatedContext(parentUid).firestore();
+  const studentDb = testEnv.authenticatedContext(studentUid).firestore();
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+
+  const baseDeparture = (overrides = {}) => ({
+    ownerId: OWNER_UID,
+    studentId: "stu_6a_1",
+    studentName: "Aarav Verma",
+    scholarNumber: "SC601",
+    rollNumber: "1",
+    className: "6",
+    section: "A",
+    wingName: "MIDDLE",
+    dateIso: "2026-12-07",
+    originalAttendanceStatus: "PRESENT",
+    status: "LEFT_SCHOOL",
+    departureTimeLabel: "12:30 PM",
+    departureTimeMillis: Date.now() - 1000,
+    reasonCode: "MEDICAL",
+    reasonLabel: "Medical",
+    reasonDetail: "Fever",
+    collectorName: "Meena Verma",
+    collectorRelation: "MOTHER",
+    collectorRelationLabel: "Mother",
+    collectorMobile: "9826012345",
+    collectorIdProof: "Aadhaar 1234",
+    verificationStatus: "VERIFIED_MOTHER",
+    verifiedOnAuthorizedList: true,
+    teacherConfirmedHandover: true,
+    requiresPrincipalApproval: false,
+    approvalStatus: "APPROVED",
+    recordedByUid: CLASS_TEACHER_UID,
+    recordedByName: "Sunita Sharma",
+    recordedByRole: "TEACHER",
+    returned: false,
+    returnDateIso: "",
+    returnTimeLabel: "",
+    returnTimeMillis: 0,
+    returnedByPersonName: "",
+    returnedByRelation: "",
+    returnRecordedByUid: "",
+    returnRecordedByName: "",
+    returnRemarks: "",
+    auditTrail: ["Recorded by Sunita Sharma"],
+    updatedAt: now,
+    ...overrides,
+  });
+
+  // 1. Class Teacher CAN create verified LEFT_SCHOOL record for assigned class 6-A
+  await assertSucceeds(
+    ctDb.collection("student_early_departures").doc("dep_6a_1").set(baseDeparture())
+  );
+
+  // 2. Class Teacher DENIED creating early departure for unassigned class 6-B
+  await assertFails(
+    ctDb.collection("student_early_departures").doc("dep_6b_unassigned").set(
+      baseDeparture({
+        studentId: "stu_6b_1",
+        className: "6",
+        section: "B",
+      })
+    )
+  );
+
+  // 3. Unverified / OTHER_AUTHORIZED pickup CANNOT bypass Principal approval as LEFT_SCHOOL
+  await assertFails(
+    ctDb.collection("student_early_departures").doc("dep_6a_bypass").set(
+      baseDeparture({
+        studentId: "stu_6a_2",
+        collectorName: "Neighbor Uncle",
+        collectorRelation: "OTHER_AUTHORIZED",
+        verifiedOnAuthorizedList: false,
+        requiresPrincipalApproval: false,
+        status: "LEFT_SCHOOL",
+      })
+    )
+  );
+
+  // 4. Unverified / OTHER_AUTHORIZED pickup SUCCEEDS as PENDING_APPROVAL
+  await assertSucceeds(
+    ctDb.collection("student_early_departures").doc("dep_6a_pending").set(
+      baseDeparture({
+        studentId: "stu_6a_2",
+        collectorName: "Neighbor Uncle",
+        collectorRelation: "OTHER_AUTHORIZED",
+        verifiedOnAuthorizedList: false,
+        requiresPrincipalApproval: true,
+        approvalStatus: "PENDING",
+        status: "PENDING_APPROVAL",
+      })
+    )
+  );
+
+  // 5. Class Teacher CANNOT overwrite saved departure fields (collectorName / reasonCode)
+  await assertFails(
+    ctDb.collection("student_early_departures").doc("dep_6a_1").update({
+      collectorName: "Tampered Name",
+      updatedAt: now,
+    })
+  );
+
+  // 6. Class Teacher CANNOT delete saved early departure
+  await assertFails(
+    ctDb.collection("student_early_departures").doc("dep_6a_1").delete()
+  );
+
+  // 7. Class Teacher CAN mark Return on LEFT_SCHOOL record (return fields only)
+  await assertSucceeds(
+    ctDb.collection("student_early_departures").doc("dep_6a_1").update({
+      status: "RETURNED_TO_SCHOOL",
+      returned: true,
+      returnDateIso: "2026-12-07",
+      returnTimeLabel: "02:15 PM",
+      returnTimeMillis: Date.now(),
+      returnedByPersonName: "Meena Verma",
+      returnedByRelation: "MOTHER",
+      returnRecordedByUid: CLASS_TEACHER_UID,
+      returnRecordedByName: "Sunita Sharma",
+      returnRemarks: "Returned after clinic checkup",
+      auditTrail: ["Recorded by Sunita Sharma", "Returned by Meena Verma"],
+      updatedAt: now,
+    })
+  );
+
+  // 8. Principal CAN approve pending exceptional handover, perform audited correction, and create 7-A record
+  await assertSucceeds(
+    principalDb.collection("student_early_departures").doc("dep_6a_pending").update({
+      status: "LEFT_SCHOOL",
+      approvalStatus: "APPROVED",
+      approvedByUid: OWNER_UID,
+      approvedByName: "Principal",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    principalDb.collection("student_early_departures").doc("dep_7a_1").set(
+      baseDeparture({
+        studentId: "stu_7a_1",
+        className: "7",
+        section: "A",
+        recordedByUid: OWNER_UID,
+        recordedByName: "Principal",
+        recordedByRole: "PRINCIPAL",
+      })
+    )
+  );
+
+  // 9. Vice Principal: read-only (CAN read, CANNOT create, update, or delete)
+  await assertSucceeds(vpDb.collection("student_early_departures").doc("dep_6a_1").get());
+  await assertFails(
+    vpDb.collection("student_early_departures").doc("dep_vp_create").set(
+      baseDeparture({ recordedByUid: vpUid, recordedByRole: "VICE_PRINCIPAL" })
+    )
+  );
+  await assertFails(
+    vpDb.collection("student_early_departures").doc("dep_6a_1").update({
+      returnRemarks: "VP edit",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    vpDb.collection("student_early_departures").doc("dep_6a_1").delete()
+  );
+
+  // 10. Wing In-charge (Viewer-Only assigned to 6-A): CAN read 6-A, CANNOT read 7-A, CANNOT create/update
+  await assertSucceeds(wicDb.collection("student_early_departures").doc("dep_6a_1").get());
+  await assertFails(wicDb.collection("student_early_departures").doc("dep_7a_1").get());
+  await assertFails(
+    wicDb.collection("student_early_departures").doc("dep_wic_create").set(
+      baseDeparture({ recordedByUid: wicUid, recordedByRole: "WING_INCHARGE" })
+    )
+  );
+
+  // 11. Parent & Student privacy: CAN read verified linked child (stu_6a_1), DENIED classmate (stu_6a_2) and writes
+  await assertSucceeds(parentDb.collection("student_early_departures").doc("dep_6a_1").get());
+  await assertFails(parentDb.collection("student_early_departures").doc("dep_6a_pending").get());
+  await assertFails(
+    parentDb.collection("student_early_departures").doc("dep_parent_create").set(
+      baseDeparture({ recordedByUid: parentUid, recordedByRole: "PARENT" })
+    )
+  );
+  await assertSucceeds(studentDb.collection("student_early_departures").doc("dep_6a_1").get());
+  await assertFails(studentDb.collection("student_early_departures").doc("dep_6a_pending").get());
+  await assertFails(
+    studentDb.collection("student_early_departures").doc("dep_6a_1").delete()
+  );
+
+  // 12. Driver / Conductor completely denied read & write
+  await assertFails(driverDb.collection("student_early_departures").doc("dep_6a_1").get());
+  await assertFails(
+    driverDb.collection("student_early_departures").doc("dep_driver_create").set(
+      baseDeparture({ recordedByUid: DRIVER_UID, recordedByRole: "DRIVER" })
+    )
+  );
+
+  // 13. Principal CAN delete when authorized
+  await assertSucceeds(
+    principalDb.collection("student_early_departures").doc("dep_7a_1").delete()
+  );
+});
+
+test("bus_routes extended Bus Master, Route Master & Stop Master fields (Admin-only write)", async () => {
+  const now = new Date(Date.now() - 1000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(OWNER_UID).set(validSchoolSettingsPayload(now));
+    await db.collection("user_roles").doc(OWNER_UID).set(validUserRolePayload(OWNER_UID, "PRINCIPAL", now));
+    await db.collection("user_roles").doc(DRIVER_UID).set(validUserRolePayload(DRIVER_UID, "DRIVER", now));
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const driverDb = testEnv.authenticatedContext(DRIVER_UID).firestore();
+
+  const extendedPayload = {
+    ...validBusRoutePayload(now),
+    busId: "BUS-01",
+    busName: "Sandipani Express 1",
+    busCapacity: 48,
+    busType: "Non-AC School Bus",
+    fitnessExpiry: "2027-03-31",
+    insuranceExpiry: "2027-02-28",
+    permitExpiry: "2028-03-31",
+    gpsTrackingId: "GPS-SVP-01",
+    routeDescription: "Highway route",
+    startingPoint: "Maksi Tiraha",
+    destination: "Sandipani Vidyalaya",
+    estimatedDistance: "18 km",
+    estimatedTravelTime: "40 min",
+    stopTimings: ["1. Maksi Tiraha | Pickup: 07:15 AM | Drop: 02:35 PM"],
+    effectiveFromDate: "2026-04-01",
+    effectiveToDate: "2027-03-31",
+    remarks: "Imported from Bus Master Excel",
+  };
+
+  // Principal/Admin CAN create & update with extended fields
+  await assertSucceeds(principalDb.collection("bus_routes").doc("route_imported_1").set(extendedPayload));
+  await assertSucceeds(
+    principalDb.collection("bus_routes").doc("route_imported_1").update({
+      busCapacity: 52,
+      updatedAt: now,
+    })
+  );
+
+  // Invalid capacity (>200) is rejected by rules
+  await assertFails(
+    principalDb.collection("bus_routes").doc("route_imported_bad").set({
+      ...extendedPayload,
+      busCapacity: 500,
+    })
+  );
+
+  // Driver can read assigned route but CANNOT write/import bus_routes
+  await assertSucceeds(driverDb.collection("bus_routes").doc("route_imported_1").get());
+  await assertFails(driverDb.collection("bus_routes").doc("route_imported_driver").set(extendedPayload));
+
+  // Admin can write immutable TRANSPORT_DATA_IMPORT and TRANSPORT_MAPPING_UPDATED audit logs
+  const importAuditPayload = {
+    ownerId: OWNER_UID,
+    action: "TRANSPORT_DATA_IMPORT",
+    actorUid: OWNER_UID,
+    actorName: "Principal",
+    actorRole: "PRINCIPAL",
+    targetUid: "BUS_ROUTE_STAFF_MAPPING",
+    targetName: "buses_2026.xlsx",
+    targetEmail: "",
+    details: "Routes created: 2, updated: 1",
+    timestampMillis: Date.now(),
+    createdAt: now,
+  };
+  await assertSucceeds(principalDb.collection("audit_logs").doc("audit_transport_import_1").set(importAuditPayload));
+  await assertSucceeds(
+    principalDb.collection("audit_logs").doc("audit_transport_map_1").set({
+      ...importAuditPayload,
+      action: "TRANSPORT_MAPPING_UPDATED",
+      targetUid: "route_imported_1",
+      targetName: "Route-01",
+      details: "Bus changed from MP-42-P-1001 to MP-42-P-1024",
+    })
+  );
+  // Audit logs are strictly immutable (no update/delete even by Admin) and Driver cannot forge them
+  await assertFails(
+    principalDb.collection("audit_logs").doc("audit_transport_import_1").update({ details: "Tampered" })
+  );
+  await assertFails(principalDb.collection("audit_logs").doc("audit_transport_import_1").delete());
+  await assertFails(
+    driverDb.collection("audit_logs").doc("audit_transport_driver_forge").set({
+      ...importAuditPayload,
+      actorUid: DRIVER_UID,
+      actorRole: "DRIVER",
+    })
+  );
+});
+
+test("Fixed 6-Day Master Timetable & Live Teacher Attendance: Admin writes config/activityTags/staff_daily_attendance; Teacher reads only and cannot forge attendance", async () => {
+  const now = new Date(Date.now() - 2000);
+  const TEACHER_UID = "teacher_fixed_6day_uid";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(OWNER_UID).set(validSchoolSettingsPayload(now));
+    await db.collection("staff_profiles").doc(OWNER_UID).set({
+      userId: OWNER_UID,
+      ownerId: OWNER_UID,
+      displayName: "Principal",
+      email: "jaiswaldilip8@gmail.com",
+      role: "PRINCIPAL",
+      designation: "Principal",
+      assignedClass: "",
+      assignedSection: "",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("users").doc(TEACHER_UID).set(
+      validUserRolePayload(TEACHER_UID, "TEACHER", now, {
+        email: "teacher.fixed@example.com",
+        displayName: "Harsha Arya",
+        accountStatus: "APPROVED",
+      })
+    );
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID, {
+    email: "jaiswaldilip8@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID, {
+    email: "teacher.fixed@example.com",
+    email_verified: true,
+  }).firestore();
+
+  await assertSucceeds(
+    principalDb.collection("timetable_configs").doc(OWNER_UID).set({
+      ownerId: OWNER_UID,
+      academicSession: "2026-27",
+      workingDays: ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"],
+      schoolStartTime: "10:30",
+      schoolEndTime: "16:35",
+      periodsPerDay: 7,
+      periodDurationMinutes: 45,
+      assemblyMinutes: 30,
+      shortBreakAfterPeriod: 0,
+      shortBreakMinutes: 0,
+      lunchBreakAfterPeriod: 3,
+      lunchBreakMinutes: 30,
+      maxTeacherPeriodsPerWeek: 36,
+      maxTeacherPeriodsPerDay: 6,
+      allowTeamTeaching: false,
+      published: true,
+      fixedSixDayMode: true,
+      headerTitle: "SVBP SANDIPANI HSS SHAJAPUR TIME TABLE",
+      effectiveDate: "17/10/2026",
+      prayerLabel: "PRAYER",
+      prayerStartTime: "10:30",
+      prayerEndTime: "11:00",
+      lunchLabel: "LUNCH TIME",
+      lunchStartTime: "01:20",
+      lunchEndTime: "01:50",
+      customPeriodTimings: ["11:00 - 11:50", "11:50 - 12:35", "12:35 - 01:20", "01:50 - 02:35", "02:35 - 03:20", "03:20 - 04:00", "04:00 - 04:35"],
+      fixedSchoolWidePeriod: 7,
+      fixedSchoolWideLabel: "दक्षता",
+      preventActivityTagClash: true,
+      updatedByUid: OWNER_UID,
+      updatedByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(
+    principalDb.collection("timetable_entries").doc("tt_6A_MON_2").set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID, TEACHER_UID],
+      className: "6",
+      section: "A",
+      dayOfWeek: "MONDAY",
+      periodNumber: 2,
+      startTime: "11:50",
+      endTime: "12:35",
+      subjectName: "गणित",
+      teacherUserId: "SVBP-T25",
+      teacherAuthUid: TEACHER_UID,
+      teacherName: "श्रीमती हर्षा आर्या",
+      roomNo: "R-6A",
+      activityTags: "SAT-C, DM-MON, LIB-TUE",
+      assignmentId: "seed_6_A_P2",
+      syncStatus: "VALID",
+      syncNote: "",
+      createdByUid: OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const staffAttPayload = {
+    ownerId: OWNER_UID,
+    authorizedUids: [OWNER_UID, TEACHER_UID],
+    dateIso: "2026-10-19",
+    teacherKey: "SVBP-T25",
+    teacherUserId: "SVBP-T25",
+    teacherAuthUid: TEACHER_UID,
+    teacherName: "श्रीमती हर्षा आर्या",
+    status: "ABSENT",
+    remark: "Medical Leave",
+    markedByUid: OWNER_UID,
+    markedByName: "Principal",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(
+    principalDb.collection("staff_daily_attendance").doc("staff_att_1").set(staffAttPayload)
+  );
+
+  await assertSucceeds(teacherDb.collection("staff_daily_attendance").doc("staff_att_1").get());
+  await assertSucceeds(teacherDb.collection("timetable_configs").doc(OWNER_UID).get());
+  await assertFails(
+    teacherDb.collection("staff_daily_attendance").doc("staff_att_forge").set({
+      ...staffAttPayload,
+      markedByUid: TEACHER_UID,
+      status: "PRESENT",
+    })
+  );
+  await assertFails(
+    principalDb.collection("staff_daily_attendance").doc("staff_att_bad").set({
+      ...staffAttPayload,
+      status: "INVALID_STATUS",
+    })
+  );
+});
+
+test("Owner Super Admin exclusive Principal security, Dynamic RBAC Matrix, and Attendance Approval No-Self-Approval Rules", async () => {
+  const now = new Date();
+  const SUPER_UID = OWNER_UID;
+  const APPOINTED_PRINCIPAL_UID = "appointed_principal_uid_1";
+  const ORDINARY_ADMIN_UID = ADMIN_UID;
+  const TEACHER_UID = CLASS_TEACHER_UID;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(SUPER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      authorizedUids: [SUPER_UID, APPOINTED_PRINCIPAL_UID, ORDINARY_ADMIN_UID, TEACHER_UID],
+      roleByUid: {
+        [SUPER_UID]: "SUPER_ADMIN",
+        [APPOINTED_PRINCIPAL_UID]: "PRINCIPAL",
+        [ORDINARY_ADMIN_UID]: "ADMIN",
+        [TEACHER_UID]: "TEACHER",
+      },
+      rolePermissionsMatrix: {
+        PRINCIPAL: {
+          "attendance.approve": true,
+          "reports.view": true,
+          "reports.print": false,
+          "reports.export_pdf": false,
+          "reports.export_excel": false,
+        },
+      },
+      userPermissionOverrides: {},
+      principalAppointments: [],
+    });
+    await db.collection("users").doc(SUPER_UID).set(
+      validUserRolePayload(SUPER_UID, "SUPER_ADMIN", now, {
+        email: "jaiswaldilip8@gmail.com",
+        displayName: "Deelip Jaiswal",
+        updatedByUid: SUPER_UID,
+      })
+    );
+    await db.collection("users").doc(APPOINTED_PRINCIPAL_UID).set(
+      validUserRolePayload(APPOINTED_PRINCIPAL_UID, "PRINCIPAL", now, {
+        email: "principal@school.edu",
+        displayName: "Dr. Meena Verma",
+        updatedByUid: SUPER_UID,
+      })
+    );
+    await db.collection("users").doc(ORDINARY_ADMIN_UID).set(
+      validUserRolePayload(ORDINARY_ADMIN_UID, "ADMIN", now, {
+        email: "admin@school.edu",
+        displayName: "Office Admin",
+        updatedByUid: SUPER_UID,
+      })
+    );
+    await db.collection("users").doc(TEACHER_UID).set(
+      validUserRolePayload(TEACHER_UID, "TEACHER", now, {
+        email: "teacher@school.edu",
+        displayName: "Sunita Sharma",
+        isClassTeacher: true,
+        classTeacherClass: "6",
+        classTeacherSection: "A",
+        assignedClasses: ["6"],
+        assignedSections: ["A"],
+        assignedClassSections: ["6-A"],
+        canMarkClassAttendance: true,
+        updatedByUid: SUPER_UID,
+      })
+    );
+  });
+
+  const ownerDb = testEnv.authenticatedContext(SUPER_UID, {
+    email: "jaiswaldilip8@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const adminDb = testEnv.authenticatedContext(ORDINARY_ADMIN_UID, {
+    email: "admin@school.edu",
+    email_verified: true,
+  }).firestore();
+  const principalDb = testEnv.authenticatedContext(APPOINTED_PRINCIPAL_UID, {
+    email: "principal@school.edu",
+    email_verified: true,
+  }).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID, {
+    email: "teacher@school.edu",
+    email_verified: true,
+  }).firestore();
+
+  // 1. Ordinary Admin is DENIED modifying Dynamic RBAC matrix or Principal appointments
+  await assertFails(
+    adminDb.collection("school_settings").doc(SUPER_UID).update({
+      rolePermissionsMatrix: { PRINCIPAL: { "reports.print": true } },
+      updatedAt: now,
+    })
+  );
+  // 2. Ordinary Admin & Principal are DENIED creating/modifying a PRINCIPAL user or touching Owner
+  await assertFails(
+    adminDb.collection("users").doc("new_principal_attempt").set(
+      validUserRolePayload("new_principal_attempt", "PRINCIPAL", now, {
+        updatedByUid: ORDINARY_ADMIN_UID,
+      })
+    )
+  );
+  await assertFails(
+    adminDb.collection("users").doc(APPOINTED_PRINCIPAL_UID).update({
+      role: "TEACHER",
+      updatedByUid: ORDINARY_ADMIN_UID,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    principalDb.collection("users").doc(SUPER_UID).update({
+      role: "TEACHER",
+      updatedByUid: APPOINTED_PRINCIPAL_UID,
+      updatedAt: now,
+    })
+  );
+  // 3. Verified Owner Super Admin SUCCEEDS updating Dynamic RBAC Matrix & appointing Principal
+  await assertSucceeds(
+    ownerDb.collection("school_settings").doc(SUPER_UID).update({
+      rolePermissionsMatrix: {
+        PRINCIPAL: {
+          "attendance.approve": true,
+          "reports.view": true,
+          "reports.print": true,
+          "reports.export_pdf": true,
+          "reports.export_excel": false,
+        },
+      },
+      principalAppointments: [
+        {
+          id: "princ_1",
+          userUid: APPOINTED_PRINCIPAL_UID,
+          userName: "Dr. Meena Verma",
+          status: "ACTIVE",
+        },
+      ],
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("users").doc("new_principal_by_owner").set(
+      validUserRolePayload("new_principal_by_owner", "PRINCIPAL", now, {
+        updatedByUid: SUPER_UID,
+      })
+    )
+  );
+
+  // 4. Attendance Submission -> Pending Approval -> No Self-Approval -> Authorized Approval
+  const recId = `${SUPER_UID}_2026-10-20_6_A`;
+  await assertSucceeds(
+    teacherDb.collection("attendance_records").doc(recId).set({
+      ownerId: SUPER_UID,
+      authorizedUids: [SUPER_UID, APPOINTED_PRINCIPAL_UID, ORDINARY_ADMIN_UID, TEACHER_UID],
+      dateIso: "2026-10-20",
+      className: "6",
+      section: "A",
+      totalStudents: 2,
+      presentCount: 2,
+      absentCount: 0,
+      leaveCount: 0,
+      entries: { s1: "PRESENT", s2: "PRESENT" },
+      markedByUid: TEACHER_UID,
+      markedByName: "Sunita Sharma",
+      markedByRole: "TEACHER",
+      markedBy: TEACHER_UID,
+      role: "Teacher",
+      lockStatus: "SUBMITTED",
+      approvalStatus: "PENDING_APPROVAL",
+      submittedAtMillis: Date.now(),
+      syncStatus: "SYNCED",
+      academicYear: "2026-27",
+      approvalHistory: [],
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Teacher creates deterministic Pending Approval notification
+  await assertSucceeds(
+    teacherDb.collection("app_notifications").doc(`att_appr_${recId}`).set({
+      ownerId: SUPER_UID,
+      type: "ATTENDANCE_PENDING_APPROVAL",
+      targetAudience: "ADMIN_PRINCIPAL",
+      targetUid: SUPER_UID,
+      title: "Attendance Pending Approval: 6-A",
+      message: "Sunita Sharma submitted attendance for 6-A.",
+      applicantUid: TEACHER_UID,
+      applicantName: "Sunita Sharma",
+      registrationStatus: "PENDING_APPROVAL",
+      actorUid: TEACHER_UID,
+      actorName: "Sunita Sharma",
+      readByUids: [],
+      isRead: false,
+      createdAtMillis: Date.now(),
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Strict No-Self-Approval Rule: Teacher CANNOT approve their own submission!
+  await assertFails(
+    teacherDb.collection("attendance_records").doc(recId).update({
+      approvalStatus: "APPROVED",
+      approvedByUid: TEACHER_UID,
+      approvedByName: "Sunita Sharma",
+      approvedAtMillis: Date.now(),
+      updatedAt: now,
+    })
+  );
+
+  // Dynamic toggle test: When Owner disables attendance.approve for PRINCIPAL, Principal is DENIED
+  await assertSucceeds(
+    ownerDb.collection("school_settings").doc(SUPER_UID).update({
+      rolePermissionsMatrix: {
+        PRINCIPAL: { "attendance.approve": false },
+      },
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    principalDb.collection("attendance_records").doc(recId).update({
+      approvalStatus: "APPROVED",
+      approvedByUid: APPOINTED_PRINCIPAL_UID,
+      approvedByName: "Dr. Meena Verma",
+      approvedAtMillis: Date.now(),
+      updatedAt: now,
+    })
+  );
+
+  // Owner re-enables attendance.approve for PRINCIPAL -> Principal SUCCEEDS immediately!
+  await assertSucceeds(
+    ownerDb.collection("school_settings").doc(SUPER_UID).update({
+      rolePermissionsMatrix: {
+        PRINCIPAL: { "attendance.approve": true },
+      },
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    principalDb.collection("attendance_records").doc(recId).update({
+      approvalStatus: "APPROVED",
+      approvedByUid: APPOINTED_PRINCIPAL_UID,
+      approvedByName: "Dr. Meena Verma",
+      approvedAtMillis: Date.now(),
+      approvalRemark: "Verified",
+      lockStatus: "LOCKED",
+      updatedAt: now,
+    })
+  );
+
+  // Immutable governance audit log append succeeds & update/delete fails
+  await assertSucceeds(
+    ownerDb.collection("audit_logs").doc("gov_audit_1").set({
+      ownerId: SUPER_UID,
+      action: "PRINCIPAL_APPOINTED",
+      actorUid: SUPER_UID,
+      actorName: "Deelip Jaiswal",
+      actorRole: "SUPER_ADMIN",
+      targetUid: APPOINTED_PRINCIPAL_UID,
+      targetName: "Dr. Meena Verma",
+      targetEmail: "principal@school.edu",
+      details: "Appointed Principal",
+      timestampMillis: Date.now(),
+      createdAt: now,
+    })
+  );
+  await assertFails(
+    ownerDb.collection("audit_logs").doc("gov_audit_1").delete()
+  );
+});
+
+test("MP Board / RSKMP Rubric Assessment, LO Security, Principal Review & Wing In-Charge Timetable Permissions", async () => {
+  const now = new Date(Date.now() - 5000);
+  const SUPER_UID = "owner_super_uid_rubric";
+  const PRINCIPAL_UID = "principal_uid_rubric";
+  const WING_UID = "wing_incharge_uid_rubric";
+  const TEACHER_UID = "teacher_uid_rubric";
+  const OUTSIDER_UID_R = "outsider_uid_rubric";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const adminDb = ctx.firestore();
+    await adminDb.collection("school_settings").doc(SUPER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      ownerId: SUPER_UID,
+      authorizedUids: [SUPER_UID, PRINCIPAL_UID, WING_UID, TEACHER_UID],
+      roleByUid: {
+        [SUPER_UID]: "SUPER_ADMIN",
+        [PRINCIPAL_UID]: "PRINCIPAL",
+        [WING_UID]: "WING_INCHARGE",
+        [TEACHER_UID]: "TEACHER",
+      },
+      authorizedEmails: ["jaiswaldilip8@gmail.com", "principal@svbp.edu", "wing@svbp.edu", "teacher@svbp.edu"],
+      roleByEmail: {
+        "jaiswaldilip8@gmail.com": "SUPER_ADMIN",
+        "principal@svbp.edu": "PRINCIPAL",
+        "wing@svbp.edu": "WING_INCHARGE",
+        "teacher@svbp.edu": "TEACHER",
+      },
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext(SUPER_UID, {
+    email: "jaiswaldilip8@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const principalDb = testEnv.authenticatedContext(PRINCIPAL_UID, {
+    email: "principal@svbp.edu",
+    email_verified: true,
+  }).firestore();
+  const wingDb = testEnv.authenticatedContext(WING_UID, {
+    email: "wing@svbp.edu",
+    email_verified: true,
+  }).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID, {
+    email: "teacher@svbp.edu",
+    email_verified: true,
+  }).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID_R).firestore();
+
+  // 1. Learning Outcome & Rubric creation: Principal/Wing In-Charge succeed, ordinary Teacher & Outsider fail by default
+  const loDoc = {
+    ownerId: SUPER_UID,
+    authorizedUids: [SUPER_UID, PRINCIPAL_UID, WING_UID, TEACHER_UID],
+    loCode: "HIN-601",
+    className: "6",
+    subject: "Hindi",
+    domain: "Reading",
+    descriptionEn: "Reads Hindi passages with comprehension",
+    descriptionHi: "हिन्दी गद्यांश को समझकर पढ़ता है",
+    active: true,
+    isBuiltInSample: false,
+    createdByUid: PRINCIPAL_UID,
+    updatedByUid: PRINCIPAL_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(principalDb.collection("learning_outcomes").doc("lo_6_hin_601").set(loDoc));
+  await assertFails(
+    teacherDb.collection("learning_outcomes").doc("lo_6_hin_602").set({
+      ...loDoc,
+      loCode: "HIN-602",
+      createdByUid: TEACHER_UID,
+      updatedByUid: TEACHER_UID,
+    })
+  );
+  await assertFails(outsiderDb.collection("learning_outcomes").doc("lo_6_hin_601").get());
+
+  // 2. Teacher creates & submits Student Rubric Evaluation sheet
+  const sheetId = "eval_2026_27_6_a_hindi_fa1";
+  const baseEval = {
+    ownerId: SUPER_UID,
+    authorizedUids: [SUPER_UID, PRINCIPAL_UID, WING_UID, TEACHER_UID],
+    academicYear: "2026-27",
+    wing: "MIDDLE",
+    className: "6",
+    section: "A",
+    subject: "Hindi",
+    assessmentType: "FA1",
+    rubricId: "rubric_6_hindi",
+    rubricTitle: "Class 6 Hindi FA1 Rubric",
+    maxTotalMarks: 20,
+    status: "SUBMITTED",
+    teacherUid: TEACHER_UID,
+    teacherName: "Sunita Sharma",
+    submittedAtMillis: Date.now(),
+    reviewedByUid: "",
+    reviewedByName: "",
+    reviewedAtMillis: 0,
+    reviewRemark: "",
+    evaluatedCount: 1,
+    totalStudentsCount: 1,
+    averagePercentage: 85.0,
+    remedialCount: 0,
+    level4Count: 1,
+    level3Count: 0,
+    level2Count: 0,
+    level1Count: 0,
+    studentRows: [{ studentId: "stu1", totalMarks: 17, percentage: 85.0, grade: "A+", learningLevel: 4 }],
+    updatedByUid: TEACHER_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(teacherDb.collection("student_rubric_evaluations").doc(sheetId).set(baseEval));
+
+  // Teacher CANNOT edit a SUBMITTED (locked) sheet or self-approve it!
+  await assertFails(
+    teacherDb.collection("student_rubric_evaluations").doc(sheetId).update({
+      averagePercentage: 95.0,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    teacherDb.collection("student_rubric_evaluations").doc(sheetId).update({
+      status: "APPROVED",
+      reviewedByUid: TEACHER_UID,
+      updatedAt: now,
+    })
+  );
+
+  // Principal returns sheet -> Teacher can edit RETURNED sheet -> Principal approves sheet
+  await assertSucceeds(
+    principalDb.collection("student_rubric_evaluations").doc(sheetId).update({
+      status: "RETURNED",
+      reviewedByUid: PRINCIPAL_UID,
+      reviewedByName: "Dr. Meena Verma",
+      reviewedAtMillis: Date.now(),
+      reviewRemark: "Verify LO-2 score",
+      updatedByUid: PRINCIPAL_UID,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    teacherDb.collection("student_rubric_evaluations").doc(sheetId).update({
+      status: "SUBMITTED",
+      updatedByUid: TEACHER_UID,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    principalDb.collection("student_rubric_evaluations").doc(sheetId).update({
+      status: "APPROVED",
+      reviewedByUid: PRINCIPAL_UID,
+      reviewedByName: "Dr. Meena Verma",
+      reviewedAtMillis: Date.now(),
+      reviewRemark: "Verified & Approved",
+      updatedByUid: PRINCIPAL_UID,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Super Admin edits MP Board grading bands; Principal cannot
+  await assertFails(
+    principalDb.collection("school_settings").doc(SUPER_UID).update({
+      mpBoardGradingBands: [{ grade: "A+", minPercent: 85, maxPercent: 100 }],
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("school_settings").doc(SUPER_UID).update({
+      mpBoardGradingBands: [{ grade: "A+", minPercent: 85, maxPercent: 100 }],
+      updatedAt: now,
+    })
+  );
+
+  // 4. Wing In-Charge can edit cross-wing Timetable entries by default, and Super Admin can revoke timetable.edit dynamically
+  const slotPayload = {
+    ownerId: SUPER_UID,
+    authorizedUids: [SUPER_UID, PRINCIPAL_UID, WING_UID, TEACHER_UID],
+    className: "9",
+    section: "A",
+    dayOfWeek: "MONDAY",
+    periodNumber: 2,
+    startTime: "10:45",
+    endTime: "11:25",
+    subjectName: "Mathematics",
+    teacherUserId: "TR53149861",
+    teacherAuthUid: TEACHER_UID,
+    teacherName: "Sunita Sharma",
+    roomNo: "9-A",
+    createdByUid: WING_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(wingDb.collection("timetable_entries").doc("slot_9_a_mon_p2").set(slotPayload));
+
+  // Super Admin revokes timetable.edit for WING_INCHARGE -> Wing In-Charge write is immediately DENIED
+  await assertSucceeds(
+    ownerDb.collection("school_settings").doc(SUPER_UID).update({
+      rolePermissionsMatrix: {
+        WING_INCHARGE: { "timetable.edit": false },
+      },
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    wingDb.collection("timetable_entries").doc("slot_9_a_mon_p3").set({
+      ...slotPayload,
+      periodNumber: 3,
+    })
+  );
+});
+
+test("37. 5-Wing Term-Wise Exam Scheduler, Marks Entry & Notification Dismiss/Delete Rules", async () => {
+  const now = new Date(Date.now() - 2000);
+  const SUPER_UID = "term_super_uid";
+  const WING_UID = "term_wing_uid";
+  const TEACHER_UID = "term_teacher_uid";
+  const OUTSIDER_UID = "term_outsider_uid";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(SUPER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      ownerId: SUPER_UID,
+      authorizedUids: [SUPER_UID, WING_UID, TEACHER_UID],
+      roleByUid: {
+        [SUPER_UID]: "SUPER_ADMIN",
+        [WING_UID]: "WING_INCHARGE",
+        [TEACHER_UID]: "TEACHER",
+      },
+    });
+    for (const [uid, role, email] of [
+      [SUPER_UID, "SUPER_ADMIN", "jaiswaldilip8@gmail.com"],
+      [WING_UID, "WING_INCHARGE", "wing@school.edu"],
+      [TEACHER_UID, "TEACHER", "teacher@school.edu"],
+    ]) {
+      await db.collection("users").doc(uid).set({
+        uid,
+        ownerId: SUPER_UID,
+        displayName: role,
+        email,
+        role,
+        accountStatus: "APPROVED",
+        assignedClasses: ["10"],
+        assignedSections: ["A"],
+        updatedByUid: SUPER_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    await db.collection("app_notifications").doc("notif_staff_broadcast").set({
+      ownerId: SUPER_UID,
+      type: "GENERAL_NOTICE",
+      targetAudience: "APPROVED_STAFF",
+      targetUid: "",
+      title: "Staff Notice",
+      message: "Important meeting at 1 PM",
+      actorUid: SUPER_UID,
+      actorName: "Deelip Jaiswal",
+      readByUids: [],
+      dismissedByUids: [],
+      isRead: false,
+      createdAtMillis: Date.now() - 5000,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("app_notifications").doc("notif_personal_teacher").set({
+      ownerId: SUPER_UID,
+      type: "TEACHER_APPROVED",
+      targetAudience: "USER",
+      targetUid: TEACHER_UID,
+      title: "Account Approved",
+      message: "Welcome to Sandipani Vidyalaya",
+      actorUid: SUPER_UID,
+      actorName: "Deelip Jaiswal",
+      readByUids: [],
+      dismissedByUids: [],
+      isRead: false,
+      createdAtMillis: Date.now() - 4000,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext(SUPER_UID, { email: "jaiswaldilip8@gmail.com", email_verified: true }).firestore();
+  const wingDb = testEnv.authenticatedContext(WING_UID, { email: "wing@school.edu", email_verified: true }).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID, { email: "teacher@school.edu", email_verified: true }).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID, { email: "outsider@example.com", email_verified: true }).firestore();
+
+  const schedPayload = {
+    ownerId: SUPER_UID,
+    academicSession: "2026-27",
+    termType: "HALF_YEARLY",
+    wing: "HIGH_SCHOOL",
+    className: "10",
+    section: "A",
+    subjectName: "गणित",
+    examDateIso: "2026-10-18",
+    shift: "MORNING",
+    startTime: "09:00",
+    endTime: "12:00",
+    maxMarks: 100,
+    passingMarks: 33,
+    roomNo: "Room-10A",
+    invigilatorName: "Teacher One",
+    invigilatorUid: TEACHER_UID,
+    instructions: "Arrive 15 mins early",
+    status: "SCHEDULED",
+    createdByUid: WING_UID,
+    createdByName: "Wing Incharge",
+    updatedByUid: WING_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Wing In-Charge can create schedule; Teacher & Outsider cannot
+  await assertSucceeds(wingDb.collection("term_exam_schedules").doc("sched_10a_math").set(schedPayload));
+  await assertFails(
+    teacherDb.collection("term_exam_schedules").doc("sched_teacher_denied").set({
+      ...schedPayload,
+      createdByUid: TEACHER_UID,
+      updatedByUid: TEACHER_UID,
+    })
+  );
+  await assertFails(outsiderDb.collection("term_exam_schedules").doc("sched_10a_math").get());
+
+  // Teacher can enter valid marks; invalid marks (> maxMarks) or outsider denied
+  const markPayload = {
+    ownerId: SUPER_UID,
+    scheduleId: "sched_10a_math",
+    academicSession: "2026-27",
+    termType: "HALF_YEARLY",
+    wing: "HIGH_SCHOOL",
+    className: "10",
+    section: "A",
+    subjectName: "गणित",
+    studentId: "stu_10a_01",
+    studentName: "आरव वर्मा",
+    rollNo: "1",
+    obtainedMarks: 87,
+    maxMarks: 100,
+    passingMarks: 33,
+    absent: false,
+    percentage: 87,
+    grade: "A+",
+    passed: true,
+    remarks: "Excellent",
+    enteredByUid: TEACHER_UID,
+    enteredByName: "Teacher",
+    createdByUid: TEACHER_UID,
+    updatedByUid: TEACHER_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(teacherDb.collection("term_exam_marks").doc("mark_10a_01").set(markPayload));
+  await assertFails(
+    teacherDb.collection("term_exam_marks").doc("mark_invalid").set({
+      ...markPayload,
+      obtainedMarks: 120,
+    })
+  );
+  await assertFails(outsiderDb.collection("term_exam_marks").doc("mark_10a_01").get());
+
+  // Teacher can dismiss broadcast notification via dismissedByUids + delete own personal notification
+  await assertSucceeds(
+    teacherDb.collection("app_notifications").doc("notif_staff_broadcast").update({
+      readByUids: [TEACHER_UID],
+      dismissedByUids: [TEACHER_UID],
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(teacherDb.collection("app_notifications").doc("notif_personal_teacher").delete());
+  // Teacher cannot delete school-wide broadcast notification (only dismiss it)
+  await assertFails(teacherDb.collection("app_notifications").doc("notif_staff_broadcast").delete());
+  // Super Admin can delete school-wide broadcast notification
+  await assertSucceeds(ownerDb.collection("app_notifications").doc("notif_staff_broadcast").delete());
+});
+
+test("38. Super Admin Role Matrix & 14-role Document RBAC Matrix + Admin Attendance Auto-Approval & Stuck Repair", async () => {
+  const now = new Date(Date.now() - 2000);
+  const SUPER_UID = "t38_super_admin";
+  const ADMIN_UID = "t38_admin";
+  const VP_UID = "t38_vice_principal";
+  const TEACHER_UID = "t38_teacher";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(SUPER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      ownerId: SUPER_UID,
+      authorizedUids: [SUPER_UID, ADMIN_UID, VP_UID, TEACHER_UID],
+      roleByUid: {
+        [SUPER_UID]: "SUPER_ADMIN",
+        [ADMIN_UID]: "ADMIN",
+        [VP_UID]: "VICE_PRINCIPAL",
+        [TEACHER_UID]: "TEACHER",
+      },
+      roleByEmail: {
+        "jaiswaldilip8@gmail.com": "SUPER_ADMIN",
+        "admin38@school.edu": "ADMIN",
+        "vp38@school.edu": "VICE_PRINCIPAL",
+        "teacher38@school.edu": "TEACHER",
+      },
+    });
+    for (const [uid, role, email] of [
+      [ADMIN_UID, "ADMIN", "admin38@school.edu"],
+      [VP_UID, "VICE_PRINCIPAL", "vp38@school.edu"],
+      [TEACHER_UID, "TEACHER", "teacher38@school.edu"],
+    ]) {
+      await db.collection("users").doc(uid).set({
+        uid,
+        ownerId: SUPER_UID,
+        email,
+        displayName: `User ${role}`,
+        role,
+        accountStatus: "APPROVED",
+        isClassTeacher: role === "TEACHER",
+        classTeacherClass: role === "TEACHER" ? "8" : "",
+        classTeacherSection: role === "TEACHER" ? "A" : "",
+        assignedClasses: role === "TEACHER" ? ["8"] : [],
+        assignedSections: role === "TEACHER" ? ["A"] : [],
+        assignedClassSections: role === "TEACHER" ? ["8_A"] : [],
+        assignedBusRouteIds: [],
+        assignedBusRouteNos: [],
+        canMarkClassAttendance: true,
+        canMarkBusAttendance: false,
+        linkedStudentIds: [],
+        updatedByUid: SUPER_UID,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    // Seed a stuck Admin PENDING_APPROVAL attendance record to verify 1-click repair
+    await db.collection("attendance_records").doc("t38_stuck_admin_att").set({
+      ownerId: SUPER_UID,
+      authorizedUids: [SUPER_UID, ADMIN_UID, VP_UID, TEACHER_UID],
+      dateIso: "2026-10-10",
+      className: "8",
+      section: "A",
+      totalStudents: 2,
+      presentCount: 2,
+      absentCount: 0,
+      leaveCount: 0,
+      entries: { s1: "PRESENT", s2: "PRESENT" },
+      markedByUid: ADMIN_UID,
+      markedByName: "Admin User",
+      markedByRole: "ADMIN",
+      markedBy: ADMIN_UID,
+      role: "Teacher",
+      lockStatus: "SUBMITTED",
+      approvalStatus: "PENDING_APPROVAL",
+      autoApproved: false,
+      submittedAtMillis: Date.now() - 10000,
+      syncStatus: "SYNCED",
+      academicYear: "2026-27",
+      createdAt: now,
+      updatedAt: now,
+    });
+    // Seed a student document to test Vice Principal documentRbacMatrix enforcement
+    await db.collection("student_documents").doc("t38_doc_1").set({
+      ownerId: SUPER_UID,
+      authorizedUids: [SUPER_UID, ADMIN_UID, VP_UID, TEACHER_UID],
+      studentId: "stu_8a_1",
+      studentName: "Aarav",
+      className: "8",
+      section: "A",
+      docType: "MARKSHEET",
+      title: "Class 8 Marksheet",
+      fileUrl: "https://example.com/m.pdf",
+      uploadedByUid: SUPER_UID,
+      uploadedByName: "Deelip Jaiswal",
+      uploadedByRole: "SUPER_ADMIN",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const superDb = testEnv.authenticatedContext(SUPER_UID, { email: "jaiswaldilip8@gmail.com", email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID, { email: "admin38@school.edu", email_verified: true }).firestore();
+  const vpDb = testEnv.authenticatedContext(VP_UID, { email: "vp38@school.edu", email_verified: true }).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID, { email: "teacher38@school.edu", email_verified: true }).firestore();
+
+  // 1. Super Admin atomically saves Wing In-charge Role Matrix + 14-role Document RBAC Matrix (including VICE_PRINCIPAL)
+  await assertSucceeds(
+    superDb.collection("school_settings").doc(SUPER_UID).update({
+      rolePermissionsMatrix: {
+        WING_INCHARGE: { "timetable.edit": true, "attendance.approve": false, "reports.export_pdf": false },
+      },
+      documentRbacMatrix: {
+        SUPER_ADMIN: { view: true, upload: true, edit: true, delete: true, download: true },
+        VICE_PRINCIPAL: { view: true, upload: true, edit: true, delete: false, download: true },
+        WING_INCHARGE: { view: true, upload: true, edit: false, delete: false, download: true },
+      },
+      updatedAt: now,
+    })
+  );
+
+  // Non-SuperAdmin (regular Admin) cannot modify rolePermissionsMatrix
+  await assertFails(
+    adminDb.collection("school_settings").doc(SUPER_UID).update({
+      rolePermissionsMatrix: { TEACHER: { "attendance.approve": true } },
+      updatedAt: now,
+    })
+  );
+
+  // Vice Principal documentRbacMatrix enforcement: CAN view, CANNOT delete when delete=false
+  await assertSucceeds(vpDb.collection("student_documents").doc("t38_doc_1").get());
+  await assertFails(vpDb.collection("student_documents").doc("t38_doc_1").delete());
+
+  // 2. Admin creating attendance directly with approvalStatus='APPROVED', autoApproved=true succeeds
+  await assertSucceeds(
+    adminDb.collection("attendance_records").doc("t38_admin_auto_approved").set({
+      ownerId: SUPER_UID,
+      authorizedUids: [SUPER_UID, ADMIN_UID, VP_UID, TEACHER_UID],
+      dateIso: "2026-10-12",
+      className: "8",
+      section: "A",
+      totalStudents: 2,
+      presentCount: 2,
+      absentCount: 0,
+      leaveCount: 0,
+      entries: { s1: "PRESENT", s2: "PRESENT" },
+      markedByUid: ADMIN_UID,
+      markedByName: "Admin User",
+      markedByRole: "ADMIN",
+      markedBy: ADMIN_UID,
+      role: "Teacher",
+      lockStatus: "LOCKED",
+      approvalStatus: "APPROVED",
+      autoApproved: true,
+      approvedByUid: ADMIN_UID,
+      approvedByName: "Admin User",
+      approvedByRole: "ADMIN",
+      approvedAtMillis: Date.now(),
+      approvalRemark: "Auto-approved on submission by Admin",
+      submittedAtMillis: Date.now(),
+      syncStatus: "SYNCED",
+      academicYear: "2026-27",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Admin repairing own previously stuck PENDING_APPROVAL record -> APPROVED succeeds
+  await assertSucceeds(
+    adminDb.collection("attendance_records").doc("t38_stuck_admin_att").update({
+      approvalStatus: "APPROVED",
+      lockStatus: "LOCKED",
+      autoApproved: true,
+      approvedByUid: ADMIN_UID,
+      approvedByName: "Admin User",
+      approvedByRole: "ADMIN",
+      approvedAtMillis: Date.now(),
+      approvalRemark: "Auto-approved on Admin submission (repaired)",
+      updatedAt: now,
+    })
+  );
+
+  // 4. Teacher attempting to spoof autoApproved=true or approvalStatus='APPROVED' on create is DENIED
+  await assertFails(
+    teacherDb.collection("attendance_records").doc("t38_teacher_spoof").set({
+      ownerId: SUPER_UID,
+      authorizedUids: [SUPER_UID, ADMIN_UID, VP_UID, TEACHER_UID],
+      dateIso: "2026-10-13",
+      className: "8",
+      section: "A",
+      totalStudents: 2,
+      presentCount: 2,
+      absentCount: 0,
+      leaveCount: 0,
+      entries: { s1: "PRESENT", s2: "PRESENT" },
+      markedByUid: TEACHER_UID,
+      markedByName: "Teacher User",
+      markedByRole: "TEACHER",
+      markedBy: TEACHER_UID,
+      role: "Teacher",
+      lockStatus: "LOCKED",
+      approvalStatus: "APPROVED",
+      autoApproved: true,
+      submittedAtMillis: Date.now(),
+      syncStatus: "SYNCED",
+      academicYear: "2026-27",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
 
 

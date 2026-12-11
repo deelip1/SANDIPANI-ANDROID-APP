@@ -25,12 +25,20 @@ import com.example.data.model.NotificationDeliveryStatus
 import com.example.data.model.NotificationGatewayMode
 import com.example.data.model.NotificationTemplateConfig
 import com.example.data.model.SCHOOL_FULL_NAME_EN
+import com.example.data.model.SchoolWing
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
 import com.example.data.model.TeacherPermissionGrant
 import com.example.data.model.TransportAttendanceRecord
+import com.example.data.model.WingAccessLevel
+import com.example.data.model.WingAccessStatus
+import com.example.data.model.WingModuleKey
+import com.example.data.model.WingModulePermissionSet
+import com.example.data.model.WingReportScope
 import com.example.util.AdvancedAttendanceAndPermissionHelper
 import com.example.util.AttendanceNotificationFormatter
+import com.example.util.CentralizedPermissionService
+import com.example.util.WingPermissionEngine
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -330,6 +338,337 @@ class AdvancedAttendanceRepository(
     }
 
     // =========================================================================
+    // 1B. UPGRADED WING IN-CHARGE CUSTOM PERMISSION MANAGEMENT
+    // =========================================================================
+
+    /**
+     * Assigns or updates granular Wing In-charge permissions for an existing user/teacher.
+     * - Strictly verifies Super Admin / authorized Principal authority (blocks self-assignment).
+     * - Preserves all existing teacher/class/student records without wiping data.
+     * - Sanitizes module permissions according to [accessLevel] (Viewer Only / Report Only strip writes).
+     * - Appends an immutable [com.example.data.model.WingPermissionChangeEntry] history snapshot.
+     * - Immediately syncs `/users/{targetUid}`, `/staff_profiles/{targetUid}`, and `school_settings`.
+     * - Writes an immutable audit log and notifies the Wing In-charge user in real time.
+     */
+    suspend fun saveWingInchargeAssignment(
+        ownerId: String,
+        targetUid: String,
+        targetUserId: String,
+        targetName: String,
+        targetEmail: String,
+        accessLevel: WingAccessLevel,
+        accessStatus: WingAccessStatus,
+        assignedWings: List<SchoolWing>,
+        allowedClassSections: List<String>,
+        modulePermissions: Map<WingModuleKey, WingModulePermissionSet>,
+        reportScopes: Set<WingReportScope>,
+        crossWingReportWings: List<SchoolWing>,
+        crossWingReportModules: Set<WingModuleKey>,
+        startDateIso: String,
+        expiryDateIso: String,
+        reason: String,
+        actorName: String,
+        actorRole: StaffRole
+    ): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        val cleanOwner = ownerId.trim()
+        val cleanTargetUid = targetUid.trim()
+        require(WingPermissionEngine.canActorManageWingPermissions(actorRole, uid, cleanTargetUid)) {
+            "केवल सुपर एडमिन या अधिकृत प्राचार्य ही विंग प्रभारी अनुमतियाँ दे या बदल सकते हैं (स्वयं को असाइन नहीं किया जा सकता)।"
+        }
+        require(cleanOwner.isNotBlank() && cleanTargetUid.isNotBlank()) {
+            "अमान्य विद्यालय या उपयोगकर्ता आईडी।"
+        }
+        require(assignedWings.isNotEmpty() || accessStatus != WingAccessStatus.ACTIVE) {
+            "कम से कम एक विंग (Wing) चुनें।"
+        }
+
+        val docId = sanitizeId("${cleanOwner}_${cleanTargetUid}")
+        val docRef = grantsCol.document(docId)
+        val existingSnap = docRef.get().await()
+        val previousGrant = if (existingSnap.exists()) {
+            existingSnap.toObject(
+                TeacherPermissionGrant::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+        } else null
+
+        val nowMillis = System.currentTimeMillis()
+        val cleanActor = actorName.ifBlank { currentUserName() }.take(100)
+        val cleanEmail = targetEmail.trim().lowercase(Locale.ROOT).take(150)
+        val cleanName = targetName.trim().ifBlank { previousGrant?.teacherName.orEmpty().ifBlank { "Staff" } }.take(120)
+
+        val wingNames = assignedWings.map { it.name }.distinct()
+        val normalizedClasses = allowedClassSections
+            .mapNotNull { CentralizedPermissionService.parseKey(it) }
+            .filter { key ->
+                assignedWings.isEmpty() || assignedWings.any { w -> w.containsClass(key.normalizedClass) }
+            }
+            .map { "${it.normalizedClass.uppercase(Locale.ROOT)}_${it.normalizedSection.uppercase(Locale.ROOT)}" }
+            .distinct()
+            .take(50)
+
+        val sanitizedModules = WingPermissionEngine.sanitizeModulePermissions(accessLevel, modulePermissions)
+        val serializedModules: Map<String, Map<String, Boolean>> = sanitizedModules
+            .mapKeys { (mod, _) -> mod.name }
+            .mapValues { (_, permSet) -> permSet.toFirestoreMap() }
+
+        val cleanScopes = reportScopes.map { it.name }.distinct()
+        val cleanCrossWings = crossWingReportWings.map { it.name }.distinct()
+        val cleanCrossModules = crossWingReportModules
+            .filter { it.isReportModule }
+            .map { it.name }
+            .distinct()
+
+        val cleanStartIso = startDateIso.trim().take(16)
+        val cleanExpiryIso = expiryDateIso.trim().take(16)
+        val startMillis = WingPermissionEngine.startOfDayMillisIst(cleanStartIso)
+        val expiryMillis = WingPermissionEngine.endOfDayMillisIst(cleanExpiryIso)
+        if (startMillis > 0L && expiryMillis > 0L) {
+            require(expiryMillis >= startMillis) {
+                "समाप्ति तिथि (Expiry Date), प्रारंभ तिथि (Start Date) से पहले नहीं हो सकती।"
+            }
+        }
+
+        val effectiveEnabled = accessStatus != WingAccessStatus.REVOKED
+        val candidateGrant = (previousGrant ?: TeacherPermissionGrant(
+            ownerId = cleanOwner,
+            teacherUid = cleanTargetUid,
+            teacherUserId = targetUserId.trim().take(64),
+            teacherName = cleanName,
+            teacherEmail = cleanEmail
+        )).copy(
+            ownerId = cleanOwner,
+            teacherUid = cleanTargetUid,
+            teacherUserId = targetUserId.trim().ifBlank { previousGrant?.teacherUserId.orEmpty() }.take(64),
+            teacherName = cleanName,
+            teacherEmail = cleanEmail,
+            wingAccessEnabled = effectiveEnabled,
+            wingAccessStatus = accessStatus.name,
+            wingAccessLevel = accessLevel.name,
+            assignedWings = wingNames,
+            wingAllowedClassSections = normalizedClasses,
+            wingModulePermissions = serializedModules,
+            wingReportScopes = cleanScopes,
+            wingCrossWingReportWings = cleanCrossWings,
+            wingCrossWingReportModules = cleanCrossModules,
+            wingStartDateIso = cleanStartIso,
+            wingExpiryDateIso = cleanExpiryIso,
+            wingStartAtMillis = startMillis,
+            wingExpiresAtMillis = expiryMillis
+        )
+
+        val changeEntry = WingPermissionEngine.buildChangeHistoryEntry(
+            previousGrant = previousGrant,
+            newGrant = candidateGrant,
+            changedByUid = uid,
+            changedByName = cleanActor,
+            changedByRole = actorRole,
+            reason = reason.ifBlank { "Wing In-charge custom permissions updated" },
+            nowMillis = nowMillis
+        )
+        val updatedHistory: List<Map<String, Any>> = (
+            listOf(changeEntry.toFirestoreMap()) +
+                (previousGrant?.wingPermissionHistory.orEmpty())
+            ).take(50)
+
+        val payload = hashMapOf<String, Any>(
+            "ownerId" to cleanOwner,
+            "teacherUid" to cleanTargetUid,
+            "teacherUserId" to candidateGrant.teacherUserId,
+            "teacherName" to cleanName,
+            "teacherEmail" to cleanEmail,
+            "wingAccessEnabled" to effectiveEnabled,
+            "wingAccessStatus" to accessStatus.name,
+            "wingAccessLevel" to accessLevel.name,
+            "assignedWings" to wingNames,
+            "wingAllowedClassSections" to normalizedClasses,
+            "wingModulePermissions" to serializedModules,
+            "wingReportScopes" to cleanScopes,
+            "wingCrossWingReportWings" to cleanCrossWings,
+            "wingCrossWingReportModules" to cleanCrossModules,
+            "wingStartDateIso" to cleanStartIso,
+            "wingExpiryDateIso" to cleanExpiryIso,
+            "wingStartAtMillis" to startMillis,
+            "wingExpiresAtMillis" to expiryMillis,
+            "wingPermissionHistory" to updatedHistory,
+            "updatedByUid" to uid,
+            "updatedByName" to cleanActor,
+            "updatedAtMillis" to nowMillis,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+
+        if (!existingSnap.exists()) {
+            payload["isClassTeacher"] = false
+            payload["classTeacherClass"] = ""
+            payload["classTeacherSection"] = ""
+            payload["additionalClassTeacherSections"] = emptyList<String>()
+            payload["subjectAssignedClasses"] = emptyList<String>()
+            payload["globalViewStudents"] = false
+            payload["globalViewAttendance"] = false
+            payload["globalMarkAttendance"] = false
+            payload["globalEditAttendanceBeforeLock"] = false
+            payload["globalEditStudentProfile"] = false
+            payload["globalUpdateStudentMobile"] = false
+            payload["globalUpdateStudentAddress"] = false
+            payload["globalUpdateStudentInfo"] = false
+            payload["globalViewReports"] = false
+            payload["globalExportReports"] = false
+            payload["globalManageAssignedClasses"] = false
+            payload["classSpecificGrants"] = emptyMap<String, Any>()
+            payload["createdAt"] = FieldValue.serverTimestamp()
+            docRef.set(payload).await()
+        } else {
+            docRef.update(payload).await()
+        }
+
+        val resolvedWing = WingPermissionEngine.evaluate(
+            role = StaffRole.WING_INCHARGE,
+            grant = candidateGrant,
+            nowMillis = nowMillis
+        )
+        val targetRole = if (accessStatus == WingAccessStatus.REVOKED) {
+            StaffRole.TEACHER
+        } else {
+            StaffRole.WING_INCHARGE
+        }
+
+        // Sync role & strictly authorized class-sections onto /users/{targetUid} & /staff_profiles/{targetUid}
+        runCatching {
+            authRoleService.assignUserRoleAndAssignments(
+                ownerId = cleanOwner,
+                targetUid = cleanTargetUid,
+                targetEmail = cleanEmail,
+                targetDisplayName = cleanName,
+                spec = RoleAssignmentSpec(
+                    role = targetRole,
+                    accountStatus = AccountStatus.APPROVED,
+                    isClassTeacher = previousGrant?.isClassTeacher ?: false,
+                    classTeacherClass = previousGrant?.classTeacherClass.orEmpty(),
+                    classTeacherSection = previousGrant?.classTeacherSection.orEmpty(),
+                    assignedClassSections = if (accessStatus == WingAccessStatus.ACTIVE) normalizedClasses else emptyList(),
+                    canMarkClassAttendance = resolvedWing.canMarkOrSubmitAttendance,
+                    canMarkBusAttendance = false
+                )
+            )
+        }
+
+        // Sync role onto school_settings/{ownerId} so real-time role lookup reflects immediately
+        runCatching {
+            val settingsRef = db.collection("school_settings").document(cleanOwner)
+            val settingsSnap = settingsRef.get().await()
+            if (settingsSnap.exists()) {
+                val adminRoles = setOf("SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL")
+                val settingsUpdate = mutableMapOf<String, Any>(
+                    "authorizedUids" to FieldValue.arrayUnion(cleanTargetUid),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                @Suppress("UNCHECKED_CAST")
+                val roleByUid = ((settingsSnap.get("roleByUid") as? Map<String, Any?>) ?: emptyMap())
+                    .mapNotNull { (k, v) -> (v as? String)?.let { k to it } }
+                    .toMap()
+                    .toMutableMap()
+                if (roleByUid[cleanTargetUid] !in adminRoles) {
+                    roleByUid[cleanTargetUid] = targetRole.name
+                    settingsUpdate["roleByUid"] = roleByUid
+                }
+                if (cleanEmail.isNotBlank() && cleanEmail.contains("@")) {
+                    settingsUpdate["authorizedEmails"] = FieldValue.arrayUnion(cleanEmail)
+                    @Suppress("UNCHECKED_CAST")
+                    val roleByEmail = ((settingsSnap.get("roleByEmail") as? Map<String, Any?>) ?: emptyMap())
+                        .mapNotNull { (k, v) -> (v as? String)?.let { k to it } }
+                        .toMap()
+                        .toMutableMap()
+                    if (roleByEmail[cleanEmail] !in adminRoles) {
+                        roleByEmail[cleanEmail] = targetRole.name
+                        settingsUpdate["roleByEmail"] = roleByEmail
+                    }
+                }
+                settingsRef.update(settingsUpdate).await()
+            }
+        }
+
+        // Immutable audit trail entry
+        appendAuditLog(
+            ownerId = cleanOwner,
+            action = AuditLogAction.WING_PERMISSION_UPDATED,
+            actorUid = uid,
+            actorName = cleanActor,
+            actorRole = actorRole,
+            targetUid = cleanTargetUid,
+            targetName = cleanName,
+            targetEmail = cleanEmail,
+            details = "${changeEntry.previousPermissionsSummary.take(200)} -> ${changeEntry.newPermissionsSummary.take(250)} | Reason: ${changeEntry.reason}".take(600)
+        )
+
+        // Real-time user notification
+        runCatching {
+            val notifId = sanitizeId("wing_perm_${nowMillis}_${cleanTargetUid.take(8)}")
+            val notifPayload = hashMapOf<String, Any>(
+                "ownerId" to cleanOwner,
+                "type" to AppNotificationType.WING_PERMISSION_UPDATED.name,
+                "targetAudience" to "USER",
+                "targetUid" to cleanTargetUid,
+                "title" to "विंग प्रभारी अनुमतियाँ अपडेट हुईं (Wing In-Charge Permissions Updated)".take(160),
+                "message" to "स्थिति: ${accessStatus.hindiLabel} | स्तर: ${accessLevel.hindiLabel} | विंग: ${assignedWings.joinToString(", ") { it.englishLabel }} | कक्षाएँ: ${normalizedClasses.joinToString(", ").ifBlank { "कोई नहीं" }}। कारण: ${changeEntry.reason}".take(1200),
+                "applicantUid" to cleanTargetUid,
+                "applicantName" to cleanName,
+                "applicantEmail" to cleanEmail,
+                "applicantMobile" to "",
+                "applicantDesignation" to targetRole.hindiLabel,
+                "applicantSubject" to "",
+                "registrationStatus" to accessStatus.name,
+                "actorUid" to uid,
+                "actorName" to cleanActor,
+                "readByUids" to emptyList<String>(),
+                "isRead" to false,
+                "createdAtMillis" to nowMillis,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            notificationsCol.document(notifId).set(notifPayload).await()
+        }
+    }
+
+    /**
+     * Quick status/level update (Suspend, Revoke, Reactivate, or Switch Viewer Only <-> Limited Access)
+     * that preserves existing selections while updating history, role sync, and audit trail immediately.
+     */
+    suspend fun updateWingInchargeStatus(
+        existingGrant: TeacherPermissionGrant,
+        newStatus: WingAccessStatus,
+        newLevel: WingAccessLevel = existingGrant.wingLevelEnum,
+        reason: String,
+        actorName: String,
+        actorRole: StaffRole
+    ): Result<Unit> {
+        val currentModules = WingModuleKey.entries.associateWith { existingGrant.modulePermissionSet(it) }
+        val currentCrossModules = existingGrant.wingCrossWingReportModules
+            .mapNotNull { WingModuleKey.safeValueOf(it) }
+            .toSet()
+        return saveWingInchargeAssignment(
+            ownerId = existingGrant.ownerId,
+            targetUid = existingGrant.teacherUid,
+            targetUserId = existingGrant.teacherUserId,
+            targetName = existingGrant.teacherName,
+            targetEmail = existingGrant.teacherEmail,
+            accessLevel = newLevel,
+            accessStatus = newStatus,
+            assignedWings = existingGrant.assignedWingEnums,
+            allowedClassSections = existingGrant.wingAllowedClassSections,
+            modulePermissions = currentModules,
+            reportScopes = existingGrant.reportScopeEnums,
+            crossWingReportWings = existingGrant.crossWingReportWingEnums,
+            crossWingReportModules = currentCrossModules,
+            startDateIso = existingGrant.wingStartDateIso,
+            expiryDateIso = existingGrant.wingExpiryDateIso,
+            reason = reason,
+            actorName = actorName,
+            actorRole = actorRole
+        )
+    }
+
+    // =========================================================================
     // 2. CLASS ATTENDANCE SUBMISSION, LOCKING & PRINCIPAL/ADMIN EDIT WITH AUDIT
     // =========================================================================
 
@@ -349,6 +688,15 @@ class AdvancedAttendanceRepository(
         val recordId = FirestoreAttendanceRepository.buildRecordId(cleanOwner, dateIso, className, section)
         val docRef = classAttendanceCol.document(recordId)
         val existingSnap = docRef.get().await()
+        val previousEntries: Map<String, String> = if (existingSnap.exists()) {
+            @Suppress("UNCHECKED_CAST")
+            (existingSnap.get("entries") as? Map<*, *>)?.entries
+                ?.mapNotNull { (k, v) ->
+                    val ks = k as? String
+                    val vs = v as? String
+                    if (ks != null && vs != null) ks to vs else null
+                }?.toMap().orEmpty()
+        } else emptyMap()
 
         if (existingSnap.exists()) {
             val existingLock = AttendanceLockStatus.safeValueOf(existingSnap.getString("lockStatus"))
@@ -365,7 +713,21 @@ class AdvancedAttendanceRepository(
         val safeRole = FirestoreAttendanceRepository.normalizeMarkerRole(markedByRole)
         val marker = markedByName.trim().ifBlank { currentUserName() }.take(100)
         val nowMillis = System.currentTimeMillis()
-        val targetLock = if (lockImmediately) AttendanceLockStatus.LOCKED else AttendanceLockStatus.DRAFT
+        val isAutoApproved = com.example.util.AttendanceApprovalEngine.shouldAutoApprove(
+            role = markedByRole,
+            rawRole = markedByRole.name,
+            canApproveAttendance = markedByRole.isAdminOrPrincipal,
+            actorUid = uid,
+            ownerId = cleanOwner,
+            actorEmail = auth.currentUser?.email.orEmpty()
+        )
+        val effectiveLockNow = lockImmediately || isAutoApproved
+        val targetLock = if (effectiveLockNow) AttendanceLockStatus.LOCKED else AttendanceLockStatus.DRAFT
+        val targetApprovalStatus = if (isAutoApproved) {
+            com.example.util.AttendanceApprovalStatus.APPROVED.name
+        } else {
+            com.example.util.AttendanceApprovalStatus.PENDING_APPROVAL.name
+        }
 
         if (existingSnap.exists()) {
             val updateMap = mutableMapOf<String, Any>(
@@ -380,9 +742,20 @@ class AdvancedAttendanceRepository(
                 "markedBy" to uid,
                 "role" to safeRole.toAttendanceSourceRole(),
                 "lockStatus" to targetLock.name,
+                "approvalStatus" to targetApprovalStatus,
+                "autoApproved" to isAutoApproved,
+                "syncStatus" to com.example.util.AttendanceSyncStatus.SYNCED.name,
+                "submittedAtMillis" to nowMillis,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            if (lockImmediately) {
+            if (isAutoApproved) {
+                updateMap["approvedByUid"] = uid
+                updateMap["approvedByName"] = marker
+                updateMap["approvedByRole"] = safeRole.name
+                updateMap["approvedAtMillis"] = nowMillis
+                updateMap["approvalRemark"] = "Auto-approved on Admin / Super Admin submission"
+            }
+            if (effectiveLockNow) {
                 updateMap["lockedByUid"] = uid
                 updateMap["lockedByName"] = marker
                 updateMap["lockedAtMillis"] = nowMillis
@@ -406,14 +779,37 @@ class AdvancedAttendanceRepository(
                 "markedBy" to uid,
                 "role" to safeRole.toAttendanceSourceRole(),
                 "lockStatus" to targetLock.name,
-                "lockedByUid" to if (lockImmediately) uid else "",
-                "lockedByName" to if (lockImmediately) marker else "",
-                "lockedAtMillis" to if (lockImmediately) nowMillis else 0L,
+                "approvalStatus" to targetApprovalStatus,
+                "autoApproved" to isAutoApproved,
+                "approvedByUid" to if (isAutoApproved) uid else "",
+                "approvedByName" to if (isAutoApproved) marker else "",
+                "approvedByRole" to if (isAutoApproved) safeRole.name else "",
+                "approvedAtMillis" to if (isAutoApproved) nowMillis else 0L,
+                "approvalRemark" to if (isAutoApproved) "Auto-approved on Admin / Super Admin submission" else "",
+                "syncStatus" to com.example.util.AttendanceSyncStatus.SYNCED.name,
+                "submittedAtMillis" to nowMillis,
+                "lockedByUid" to if (effectiveLockNow) uid else "",
+                "lockedByName" to if (effectiveLockNow) marker else "",
+                "lockedAtMillis" to if (effectiveLockNow) nowMillis else 0L,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             docRef.set(createMap).await()
         }
+
+        FirestoreAttendanceRepository.syncStudentAttendanceMirrorsAndAbsenceAlerts(
+            db = db,
+            ownerId = cleanOwner,
+            dateIso = dateIso.trim(),
+            className = className.trim(),
+            section = section.trim(),
+            previousEntries = previousEntries,
+            newEntries = sanitized,
+            markedByUid = uid,
+            markedByName = marker,
+            markedByRole = safeRole,
+            nowMillis = nowMillis
+        )
 
         if (lockImmediately) {
             appendAuditLog(
@@ -500,6 +896,20 @@ class AdvancedAttendanceRepository(
             )
         ).await()
 
+        FirestoreAttendanceRepository.syncStudentAttendanceMirrorsAndAbsenceAlerts(
+            db = db,
+            ownerId = existingRecord.ownerId,
+            dateIso = existingRecord.dateIso,
+            className = existingRecord.className,
+            section = existingRecord.section,
+            previousEntries = existingRecord.entries,
+            newEntries = sanitized,
+            markedByUid = uid,
+            markedByName = modifierName,
+            markedByRole = adminRole,
+            nowMillis = nowMillis
+        )
+
         val prevSummary = "P:${existingRecord.presentCount} A:${existingRecord.absentCount} L:${existingRecord.leaveCount}"
         val newSummary = "P:${counts.presentCount} A:${counts.absentCount} L:${counts.leaveCount}"
         writeModificationAudit(
@@ -582,6 +992,42 @@ class AdvancedAttendanceRepository(
         val targetLock = if (lockImmediately) AttendanceLockStatus.LOCKED else AttendanceLockStatus.DRAFT
         val eventCode = tripType.eventCode
 
+        // Duplicate & unauthorized overwrite prevention across bus routes / staff:
+        // Check per-student bus attendance records for this date & trip event before writing.
+        val studentBusCol = db.collection("student_bus_attendance_records")
+        val studentByIdForBus = routeStudents.associateBy { it.id }
+        val conflictMessages = mutableListOf<String>()
+        val filteredEntries = linkedMapOf<String, String>()
+        entries.forEach { (studentId, rawStatus) ->
+            val stuBusDocId = com.example.util.BusCrossRouteAndDuplicateEngine.buildStudentBusDocId(
+                ownerId = cleanOwner,
+                studentId = studentId,
+                dateIso = dateIso,
+                eventCode = eventCode
+            )
+            val existingStuBus = runCatching {
+                val snap = studentBusCol.document(stuBusDocId).get().await()
+                if (snap.exists()) snap.toObject(com.example.data.model.StudentBusAttendanceRecord::class.java) else null
+            }.getOrNull()
+            if (existingStuBus != null &&
+                !markedByRole.isAdminOrPrincipal &&
+                (existingStuBus.busRouteId != safeRouteId || existingStuBus.markedByUid != uid)
+            ) {
+                val dup = com.example.util.BusCrossRouteAndDuplicateEngine.checkExistingBusAttendanceConflict(
+                    existingRecord = existingStuBus,
+                    targetRouteId = safeRouteId,
+                    targetRouteNo = route.routeNo,
+                    actorRole = markedByRole
+                )
+                conflictMessages.add("${studentByIdForBus[studentId]?.name ?: studentId}: ${dup.provenanceSummary}")
+            } else {
+                filteredEntries[studentId] = rawStatus
+            }
+        }
+        if (conflictMessages.isNotEmpty() && filteredEntries.isEmpty()) {
+            throw SecurityException(conflictMessages.joinToString("\n"))
+        }
+
         if (existingSnap.exists()) {
             val updatePayload = mutableMapOf<String, Any>(
                 "routeNo" to route.routeNo.trim().take(40),
@@ -642,6 +1088,55 @@ class AdvancedAttendanceRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             docRef.set(createPayload).await()
+        }
+
+        // Mirror per-student bus attendance records (for Parent/Student privacy & cross-route duplicate detection)
+        filteredEntries.entries.chunked(120).forEach { chunk ->
+            val mirrorBatch = db.batch()
+            chunk.forEach { (studentId, rawStatus) ->
+                val stu = studentByIdForBus[studentId]
+                val stuBusDocId = com.example.util.BusCrossRouteAndDuplicateEngine.buildStudentBusDocId(
+                    ownerId = cleanOwner,
+                    studentId = studentId,
+                    dateIso = dateIso,
+                    eventCode = eventCode
+                )
+                val timeLabel = entryTimestamps[studentId].orEmpty().ifBlank {
+                    com.example.util.IstDateTimeHelper.formatTime12HrIst(nowMillis)
+                }
+                mirrorBatch.set(
+                    studentBusCol.document(stuBusDocId),
+                    mapOf(
+                        "ownerId" to cleanOwner,
+                        "studentId" to studentId,
+                        "studentName" to (stu?.name ?: "").take(120),
+                        "className" to (stu?.className ?: "").take(20),
+                        "section" to (stu?.section ?: "").take(10),
+                        "dateIso" to dateIso,
+                        "tripType" to tripType.name,
+                        "eventCode" to eventCode,
+                        "status" to rawStatus,
+                        "busRouteId" to safeRouteId,
+                        "busRouteNo" to route.routeNo.trim().take(40),
+                        "busNumber" to route.busNumber.trim().take(40),
+                        "markedByUid" to uid,
+                        "markedByName" to marker,
+                        "markedByRole" to markedByRole.name,
+                        "markedAtMillis" to nowMillis,
+                        "markedTimeLabel" to timeLabel.take(30),
+                        "reason" to entryRemarks[studentId].orEmpty().take(300),
+                        "crossRoute" to false,
+                        "crossRouteRequestId" to "",
+                        "correctedByUid" to if (markedByRole.isAdminOrPrincipal && existingSnap.exists()) uid else "",
+                        "correctedByName" to if (markedByRole.isAdminOrPrincipal && existingSnap.exists()) marker else "",
+                        "correctionReason" to "",
+                        "timezone" to com.example.data.model.SCHOOL_TIMEZONE_ID,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    com.google.firebase.firestore.SetOptions.merge()
+                )
+            }
+            runCatching { mirrorBatch.commit().await() }
         }
 
         // 1) Always notify BOTH Admin/Principal AND affected Class Teacher(s) with exact Arrival/Departure Date & Time
@@ -839,6 +1334,41 @@ class AdvancedAttendanceRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
+
+        // Sync Principal/Admin correction to per-student bus attendance mirrors with audit metadata
+        val studentBusCol = db.collection("student_bus_attendance_records")
+        newEntries.entries.chunked(120).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { (studentId, rawStatus) ->
+                val stuBusDocId = com.example.util.BusCrossRouteAndDuplicateEngine.buildStudentBusDocId(
+                    ownerId = existingRecord.ownerId,
+                    studentId = studentId,
+                    dateIso = existingRecord.dateIso,
+                    eventCode = existingRecord.resolvedEventCode
+                )
+                batch.set(
+                    studentBusCol.document(stuBusDocId),
+                    mapOf(
+                        "ownerId" to existingRecord.ownerId,
+                        "studentId" to studentId,
+                        "dateIso" to existingRecord.dateIso,
+                        "tripType" to existingRecord.tripType,
+                        "eventCode" to existingRecord.resolvedEventCode,
+                        "status" to rawStatus,
+                        "busRouteId" to existingRecord.routeId,
+                        "busRouteNo" to existingRecord.routeNo,
+                        "busNumber" to existingRecord.busNumber,
+                        "reason" to newRemarks[studentId].orEmpty().take(300),
+                        "correctedByUid" to uid,
+                        "correctedByName" to modifierName,
+                        "correctionReason" to cleanReason.take(300),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    com.google.firebase.firestore.SetOptions.merge()
+                )
+            }
+            runCatching { batch.commit().await() }
+        }
 
         writeModificationAudit(
             ownerId = existingRecord.ownerId,

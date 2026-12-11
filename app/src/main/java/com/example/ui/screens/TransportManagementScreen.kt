@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.SupervisorAccount
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Today
+import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -163,7 +164,8 @@ fun TransportManagementScreen(
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier,
     onOpenAdminBusRoutes: (() -> Unit)? = null,
-    onOpenBusRouteMap: (() -> Unit)? = null
+    onOpenBusRouteMap: (() -> Unit)? = null,
+    onOpenTransportationImport: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val schoolName = settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI }
@@ -473,7 +475,8 @@ fun TransportManagementScreen(
                 },
                 onExportPdf = onExportRouteReportPdf,
                 onExportCsv = onExportRouteReportCsv,
-                onOpenAdminBusRoutes = onOpenAdminBusRoutes
+                onOpenAdminBusRoutes = onOpenAdminBusRoutes,
+                onOpenTransportationImport = onOpenTransportationImport
             )
 
             TransportSubTab.CLASSES_MASTER -> ClassesAndSectionsMasterTabContent(
@@ -1519,7 +1522,8 @@ private fun RoutesAndInchargeMasterTabContent(
     onDeleteRoute: (BusRoute) -> Unit,
     onExportPdf: (BusRoute, List<Student>, TransportAttendanceRecord?, TransportAttendanceRecord?) -> Unit,
     onExportCsv: (BusRoute, List<Student>, TransportAttendanceRecord?, TransportAttendanceRecord?) -> Unit,
-    onOpenAdminBusRoutes: (() -> Unit)? = null
+    onOpenAdminBusRoutes: (() -> Unit)? = null,
+    onOpenTransportationImport: (() -> Unit)? = null
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1540,13 +1544,27 @@ private fun RoutesAndInchargeMasterTabContent(
                     Spacer(Modifier.width(8.dp))
                     Text("नया बस रूट व प्रभारी शिक्षक जोड़ें (Add Bus Route)")
                 }
+                if (onOpenTransportationImport != null) {
+                    FilledTonalButton(
+                        onClick = onOpenTransportationImport,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("transport_tab_import_data_button")
+                    ) {
+                        Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Import Transportation Data (Excel / CSV)")
+                    }
+                }
                 if (onOpenAdminBusRoutes != null) {
                     OutlinedButton(
                         onClick = onOpenAdminBusRoutes,
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(46.dp)
+                            .height(48.dp)
                             .testTag("open_full_admin_bus_routes_button")
                     ) {
                         Icon(Icons.Default.DirectionsBus, contentDescription = null, modifier = Modifier.size(18.dp))

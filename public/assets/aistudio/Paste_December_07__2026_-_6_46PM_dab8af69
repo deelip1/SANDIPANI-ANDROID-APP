@@ -1,0 +1,1032 @@
+# MASTER PROMPT: INTEGRATED SCHOOL ERP ENHANCEMENT – TEACHER ALLOCATION, TIMETABLE, ROLE-BASED SECURITY, BUS ATTENDANCE, EXAMINATION, AI REMEDIAL LEARNING, LEAVE MANAGEMENT AND ACCESSIBILITY
+
+Modify and enhance the **existing Sandipani Vidyalaya application** for Sardar Vallabhbhai Patel Sandipani Vidyalaya, Shajapur.
+
+**IMPORTANT IMPLEMENTATION INSTRUCTIONS**
+
+- Do NOT create a new application or rebuild the existing application.
+- Do NOT modify or remove unrelated working modules.
+- Preserve all existing database records, student information, teacher accounts, parent accounts, attendance, examination records, marks, results, transport details, assignments, and configurations.
+- Inspect the existing application architecture, database schema, APIs, authentication, roles, permissions, and frontend before implementing changes.
+- Reuse existing modules, database tables, and relationships wherever possible.
+- Implement real backend functionality, database persistence, authorization, and responsive frontend interfaces.
+- Do not use dummy data or frontend-only simulations.
+- Do not consider a feature complete merely because its interface has been created.
+- All sensitive permissions must be validated at the backend and database level.
+
+Implement the following requirements as one integrated enhancement.
+
+---
+
+## 1. TEACHER–SUBJECT–CLASS ALLOCATION
+
+Fix and improve the existing Teacher–Subject–Class Allocation module.
+
+A teacher must be assignable to:
+
+- Multiple subjects.
+- Multiple classes.
+- Multiple sections.
+- Multiple subjects within the same class and section.
+- Multiple weekly periods for each assigned subject.
+
+**Example:** Teacher Nisha teaches English and Science in Class 6-A. Both subjects must be independently assigned to her and scheduled in different periods.
+
+Provide:
+
+- Teacher-to-subject mapping.
+- Teacher-to-class mapping.
+- Teacher-to-section mapping.
+- Separate Class Teacher and Subject Teacher assignments.
+- Assignment start/end dates and active/inactive status.
+- Easy add, edit, remove, and search functionality.
+- Proper validation to prevent duplicate assignments.
+
+### Class Teacher Permissions
+
+- A Class Teacher must be assigned to a specific class and section.
+- The teacher can access authorized class-related functions.
+- Attendance marking must be restricted to the assigned class/section, subject to explicitly granted permissions.
+
+### Subject Teacher Permissions
+
+- A Subject Teacher can be assigned multiple subjects, classes, and sections.
+- They can view students belonging to their assigned classes.
+- They must not automatically receive class attendance permissions.
+- Additional permissions must be granted explicitly by Principal/Admin.
+
+Principal/Admin must be able to manage assignments without deleting existing teacher records.
+
+---
+
+## 2. TIMETABLE MANAGEMENT AND CONFLICT VALIDATION
+
+Integrate the timetable directly with the existing teacher-subject-class allocation database.
+
+Rules:
+
+1. A teacher cannot be assigned to two classes or sections at the same day and period.
+2. A class/section cannot have two different subjects in the same period.
+3. The same teacher can teach multiple subjects in the same section if the periods are different.
+4. Each subject can have multiple weekly periods.
+5. Teacher dropdowns must display only eligible teachers assigned to the selected subject, class, and section.
+6. Changes in teacher assignments must automatically reflect in timetable eligibility.
+7. Provide class-wise, section-wise, and teacher-wise timetable views.
+8. Provide teacher workload analysis.
+9. Support manual timetable editing and automatic timetable generation.
+10. Validate all timetable conflicts on the backend before saving.
+
+Display clear conflict messages identifying the teacher, class, section, day, and period.
+
+---
+
+## 3. STRICT STUDENT AND PARENT DATA PRIVACY
+
+Implement strict role-based and record-level access control.
+
+### Student Access
+
+Students can access ONLY their own:
+
+- Profile.
+- Attendance.
+- Timetable.
+- Homework and assignments.
+- Examination records.
+- Published results and report cards.
+- Learning progress and competency reports.
+- Authorized transport information.
+- Leave applications and notifications.
+
+Students must NOT be able to:
+
+- View or search other students' records.
+- View another student's marks, attendance, or results.
+- Access teacher, Principal, or Admin dashboards.
+- Mark, edit, delete, or modify attendance.
+- Modify examination marks or results.
+- Change their roles or permissions.
+
+Student accounts must remain read-only except for explicitly authorized activities such as submitting homework or completing assigned assessments.
+
+### Parent Access
+
+Parents can access ONLY their verified linked child or children.
+
+If a parent has multiple children enrolled, allow switching only between officially linked children.
+
+Parents may view:
+
+- Their child's profile.
+- Attendance records.
+- Timetable.
+- Homework and assignments.
+- Examination schedules.
+- Published results and report cards.
+- Learning progress and competency reports.
+- Authorized transport and bus attendance information.
+- Leave applications and their status.
+- School notices and notifications.
+
+Parents must NOT be able to:
+
+- View or search other students.
+- Access another parent's child.
+- Mark, edit, approve, or delete attendance.
+- Mark bus attendance.
+- Modify marks or results.
+- Publish results.
+- Change student records or permissions.
+- Access teacher or administrative functions.
+
+### Secure Parent–Student Linking
+
+- Use a verified database relationship between parent accounts and student records.
+- Do not rely only on names, roll numbers, admission numbers, or user-selected student IDs.
+- Verify parent-child relationships through an authorized registration or Admin approval process.
+- Immediately revoke access when a relationship is removed or deactivated.
+- Prevent unauthorized access by modifying URLs, API IDs, request payloads, or browser state.
+
+**Critical:** Every request must verify that the requested student record belongs to the authenticated student or an officially linked child. Hiding buttons or menus is not sufficient.
+
+---
+
+## 4. BUS ROUTE, BUS STOP, DRIVER AND CONDUCTOR MANAGEMENT
+
+Implement secure route-based transport permissions.
+
+Each bus must have:
+
+- Unique bus ID and registration number.
+- Assigned route.
+- Assigned bus stops.
+- Assigned driver.
+- Assigned conductor, where applicable.
+- Active/inactive status.
+
+Each student must have:
+
+- Assigned bus.
+- Assigned route.
+- Assigned bus stop.
+- Active transport status.
+
+Principal/Admin must be able to assign, change, or deactivate buses, routes, stops, drivers, conductors, and student transport mappings.
+
+Drivers and conductors must not receive unrestricted access to all student records.
+
+### Normal Bus Attendance
+
+Drivers and conductors can mark attendance ONLY for students assigned to their authorized bus and route.
+
+- Identify the logged-in user's assigned bus and route.
+- Display only students assigned to that bus and route.
+- Group students by bus stop.
+- Support the existing permitted attendance statuses, such as Picked Up, Absent, or Not Boarded.
+- Store user ID, student ID, bus, route, stop, trip/session, date, time, and status.
+- Prevent duplicate attendance for the same student, trip, and attendance session.
+- Prevent unauthorized attendance marking through modified URLs or API requests.
+
+### Special Cross-Route Attendance
+
+Sometimes a student's assigned bus may have already departed, or an emergency, bus breakdown, temporary route change, or another valid reason may require the student to travel in another route's bus.
+
+Provide a separate option:
+
+**"Request Permission for Student from Another Route"**
+
+The process must be:
+
+1. Driver/conductor selects the student through the restricted special-request workflow.
+2. Display the student's assigned route and the actual bus/route being used.
+3. The driver/conductor enters a mandatory, meaningful reason for the route change.
+4. Record the requesting user, student, assigned bus/route, alternate bus/route, date, and trip/session.
+5. Submit the request to the Principal/Admin approval dashboard.
+6. Until approval is granted, attendance must not be marked or saved.
+7. Principal/Admin can approve or reject the request and add remarks.
+8. Record the approver's identity, decision, date, and time.
+9. After approval, allow attendance marking only for that specific student, bus, route, and trip.
+10. Automatically expire the permission after the approved trip/session.
+11. Do not grant permanent access to other-route students.
+12. Store the approval reference with the attendance record.
+
+### Already-Marked Attendance Visibility
+
+When a driver/conductor opens the attendance list for their assigned route, check whether attendance has already been marked by another authorized user.
+
+If attendance exists, display:
+
+- Student name.
+- Attendance status.
+- Name and role of the user who marked it.
+- Bus and route used.
+- Date and time.
+- Reason, where applicable.
+- Principal/Admin approval details for special cross-route cases.
+
+Display a clear message such as:
+
+"Attendance already marked by [User Name] on [Date/Time] using [Bus/Route]. Reason: [Reason]."
+
+Do not allow duplicate attendance or unauthorized overwriting.
+
+If correction is necessary:
+
+- Require Principal/Admin approval.
+- Preserve the original attendance record.
+- Maintain a complete audit trail of the original and corrected values.
+
+If a Route A student has already boarded Route B through an approved special permission, Route A's driver/conductor must be able to see that attendance has already been recorded by the Route B user, along with the reason and approval details.
+
+Make authorized transport attendance information available to the student's verified parent account.
+
+---
+
+## 5. EXAMINATION MARKS ENTRY AND PRATIBHA PARV
+
+Improve the existing Examination Marks Entry and Pratibha Parv Marks Entry modules.
+
+### Mobile-Friendly Marks Entry
+
+- Provide sufficiently large marks input fields.
+- Automatically open the numeric keypad on mobile devices.
+- Clearly display student name, roll number, admission number, and marks fields.
+- Use clean tables on desktop and mobile-friendly cards or compact rows on smaller screens.
+- Support Next/Previous student navigation.
+- Support keyboard navigation and automatic focus on the next input.
+- Provide Save Draft and Submit buttons.
+- Calculate totals, maximum marks, percentages, and applicable grades automatically.
+- Validate marks so they cannot exceed maximum marks or contain invalid values.
+- Clearly distinguish Absent, Exempted, and Missing Marks.
+- Preserve entered marks when navigating between students or leaving the form.
+- Support large class enrolments.
+- Ask for confirmation before final submission.
+
+### Submission Workflow
+
+Use the following statuses:
+
+- Draft
+- Submitted
+- Pending Approval
+- Under Review
+- Approved
+- Returned for Correction
+- Rejected
+- Published
+
+When a teacher clicks "प्रस्तुत करें":
+
+1. Validate all marks and required entries.
+2. Save submitted marks securely.
+3. Change the status to Pending Approval.
+4. Lock the submitted entry against unauthorized changes.
+5. Notify Principal/Admin.
+6. Display submission status to the concerned teacher.
+
+Teachers may edit draft or returned entries. Submitted marks cannot be edited unless Principal/Admin returns them for correction.
+
+### Principal/Admin Approval Dashboard
+
+Provide an approval dashboard showing:
+
+- Teacher name.
+- Examination/Pratibha Parv name.
+- Academic session.
+- Class and section.
+- Subject, where applicable.
+- Total students.
+- Marks entry completion status.
+- Submission date and time.
+- Approval status.
+
+Principal/Admin must be able to:
+
+- Review student-wise marks.
+- Check missing marks and absent entries.
+- Verify maximum marks and entered marks.
+- Check totals, percentages, and calculations.
+- Identify unusual entries for manual verification.
+- Approve.
+- Reject.
+- Return for Correction with mandatory remarks.
+
+Only authorized Principal/Admin users can approve marks submissions.
+
+### Publication
+
+- Only approved and published marks may become visible to students and parents.
+- Teachers cannot approve or publish their own submissions.
+- Students can view only their own published marks.
+- Parents can view only the published marks of their verified linked children.
+- Unapproved, pending, rejected, or returned marks must remain hidden.
+- Do not expose unpublished marks through APIs, direct URLs, downloads, reports, or hidden frontend data.
+
+If an existing result publication workflow is available, integrate with it instead of creating duplicate workflows.
+
+### Notifications and Audit History
+
+- Notify Principal/Admin when a teacher submits marks.
+- Notify teachers when submissions are approved, rejected, or returned.
+- Notify students and linked parents after publication.
+- Avoid duplicate notifications.
+- Record who entered, submitted, approved, rejected, corrected, and published marks.
+- Preserve previous versions of marks and approval remarks.
+- Prevent duplicate submissions for the same examination, class, section, subject, and academic session.
+
+---
+
+## 6. PRINCIPAL/ADMIN-CONTROLLED RESULT PUBLICATION
+
+Implement a mandatory result approval and publication workflow.
+
+Result statuses:
+
+1. Draft
+2. Marks Entry in Progress
+3. Submitted for Verification
+4. Under Admin Review
+5. Approved
+6. Published
+7. Returned for Correction
+8. Rejected
+
+Teachers can:
+
+- Enter marks for assigned subjects/classes.
+- Save draft marks.
+- Edit draft or returned entries.
+- Submit marks for verification.
+- View submission status.
+
+Teachers cannot approve or publish results.
+
+Principal/Admin must be able to:
+
+- Review class-wise and subject-wise marks.
+- Verify completion.
+- Check missing marks and absent students.
+- Review totals, grades, percentages, and calculations.
+- Return results for correction.
+- Approve results.
+- Publish approved results.
+
+Before publication:
+
+- Students and parents must not see marks, grades, percentages, or report cards.
+- Display "Results are not yet published."
+- Do not expose unpublished results through APIs, direct URLs, downloads, or reports.
+
+After publication:
+
+- Students can view only their own published results.
+- Parents can view only the published results of their verified linked children.
+
+Any correction to a published result requires Principal/Admin authorization. Preserve the previous version in audit history.
+
+---
+
+## 7. AI-BASED LEARNING OUTCOMES MAPPING AND REMEDIAL PLANNING
+
+Integrate an AI-powered Learning Outcomes Analysis and Remedial Planning system with existing Examination Marks Entry, Pratibha Parv, Question-wise Analysis, Dakshata, and FLN modules where applicable.
+
+The objective is to automatically identify students performing below expected levels and generate personalized remedial plans with minimum manual effort.
+
+### Automatic Learning Outcomes Mapping
+
+After examination or Pratibha Parv marks are entered:
+
+- Analyze student performance question-wise.
+- Map each question to its subject, chapter, topic, competency, and Learning Outcome (LO).
+- Identify achieved, partially achieved, and not-achieved Learning Outcomes.
+- Identify learning gaps using incorrect answers, unanswered questions, and low marks.
+- Generate student-wise, question-wise, topic-wise, and LO-wise analysis.
+- If question papers or answer keys are uploaded, use AI to extract questions and suggest mappings.
+- Allow teachers to review, edit, and approve AI-generated mappings.
+- Clearly flag mappings requiring teacher verification.
+- Do not make unsupported assumptions when source material is unavailable.
+
+### AI Remedial Plan Generation
+
+Provide an option:
+
+**"Generate AI Remedial Plan" (AI द्वारा उपचारात्मक योजना तैयार करें)**
+
+AI should generate practical plans based on the student's actual performance, including:
+
+- Student name, class, section, and subject.
+- Examination/Pratibha Parv performance summary.
+- Incorrect and unanswered questions.
+- Weak chapters, topics, competencies, and Learning Outcomes.
+- Identified learning gaps.
+- Specific remedial learning activities.
+- Easy explanations and examples.
+- Practice questions and worksheets.
+- Oral and written activities.
+- Individual and group teaching suggestions.
+- Suggested duration and daily/weekly schedule.
+- Expected improvement targets.
+- Follow-up assessment questions.
+
+### Individual and Group Remedial Plans
+
+Generate:
+
+1. Individual plans for students requiring special attention.
+2. Small-group plans for students with similar learning gaps.
+3. Class-wise plans for commonly weak topics.
+4. Subject-wise and chapter-wise improvement plans.
+
+Group students according to actual learning gaps, not merely their overall marks.
+
+### Teacher Implementation Dashboard
+
+Teachers must be able to:
+
+- View AI-generated plans.
+- Edit and approve plans.
+- Assign activities to individual students or groups.
+- Set completion dates.
+- Record teaching activities.
+- Track student participation and activity completion.
+- Upload learning materials and worksheets.
+- Record oral and written assessment performance.
+- Add observations and progress remarks.
+
+Students can view only their assigned remedial activities and materials.
+
+Parents can view only their own child's remedial progress and activities.
+
+### Follow-Up Assessment
+
+After remedial teaching:
+
+- Generate assessments based on the identified Learning Outcomes.
+- Include objective, short-answer, oral, and written questions.
+- Allow teachers to record reassessment performance.
+- Compare initial and follow-up performance.
+- Identify achieved and pending Learning Outcomes.
+- If gaps remain, allow AI to suggest an updated remedial plan.
+
+### AI Progress Reports
+
+Generate reports containing:
+
+- Initial performance.
+- Identified learning gaps.
+- AI-mapped Learning Outcomes.
+- Remedial activities assigned and completed.
+- Follow-up assessment results.
+- Improvement percentage.
+- Learning Outcomes achieved and pending.
+- Teacher remarks and next steps.
+
+Provide student-wise, group-wise, class-wise, subject-wise, and examination-wise reports.
+
+### Integration and AI Accuracy
+
+- Reuse existing student, class, section, subject, syllabus, examination, and assessment records.
+- Do not require duplicate data entry.
+- Use relevant MP Board/NCERT syllabus and available Learning Outcomes.
+- AI recommendations must be editable and distinguishable from teacher-approved plans.
+- Do not generate generic plans unrelated to actual mistakes.
+- Principal/Admin must have access to school-wide remedial progress reports.
+
+---
+
+## 8. STUDENT LEAVE APPLICATION AND APPROVAL MODULE
+
+Implement a complete digital leave application system.
+
+### Who Can Apply
+
+- Students can apply for themselves.
+- Parents can apply for their verified linked children.
+- Parents with multiple linked children can select only their own children.
+
+### Leave Application Form
+
+Include:
+
+- Student name and admission number, auto-filled.
+- Class and section, auto-filled.
+- Leave start date.
+- Leave end date.
+- Automatically calculated total leave days.
+- Mandatory reason.
+- Optional supporting document.
+- Submission date and time.
+
+### Leave Approval Workflow
+
+1. Student/parent submits the application.
+2. Application is sent to the assigned Class Teacher.
+3. Class Teacher can approve or reject with remarks.
+4. Display Pending, Approved, or Rejected status.
+5. Notify the student and parent.
+6. Principal/Admin can monitor all applications and approval history.
+
+Only the assigned Class Teacher or an authorized substitute can approve/reject the application.
+
+### Automatic Leave Attendance Integration
+
+Once leave is approved:
+
+- Automatically mark the student as **Leave / Approved Leave** for applicable school working days.
+- Exclude Sundays and configured school holidays.
+- Do not silently overwrite existing attendance.
+- If attendance is already Present, Absent, or another status, flag the conflict for Class Teacher/Principal review.
+- Keep Approved Leave separate from Present and Absent.
+- Link each leave attendance entry to its approved leave application.
+- Rejected or cancelled applications must not generate leave attendance.
+- Modifications or cancellations of approved leave must follow an authorized workflow.
+- Preserve audit history.
+- Prevent duplicate leave attendance for the same student and date.
+
+---
+
+## 9. AUTOMATIC ABSENCE NOTIFICATIONS
+
+Whenever a student's attendance is marked Absent on a school working day:
+
+- Generate an in-app notification for the student's linked parent account and student account.
+- Include student name, class, section, absence date, and attendance status.
+
+Example:
+
+"Dear Parent, your child [Student Name] of Class [Class/Section] has been marked ABSENT on [Date]. If your child is on leave, please submit a leave application through the school application."
+
+Requirements:
+
+- Display notification badges and notification history.
+- Avoid duplicate notifications for the same student, date, and absence event.
+- If absence is corrected to Present or Approved Leave, update the notification status or send a correction notification.
+- Do not send absence notifications for approved leave days.
+- Use Asia/Kolkata timezone.
+- If WhatsApp/SMS integration is already configured, use the existing integration according to its permissions.
+- Otherwise, implement in-app notifications without assuming external messaging services are connected.
+
+---
+
+## 10. PARENT AND STUDENT DASHBOARD UPDATES
+
+Enhance existing dashboards without creating duplicate modules.
+
+### Parent Dashboard
+
+Provide:
+
+- Linked child selection, restricted to verified children.
+- Child's attendance summary.
+- Daily attendance status.
+- Approved leave history.
+- Leave application submission and tracking.
+- Absence notifications.
+- Published examination results.
+- Homework and assignments.
+- Learning progress and remedial activities.
+- Authorized bus route and transport attendance information.
+- School announcements.
+
+### Student Dashboard
+
+Provide:
+
+- Own profile.
+- Own attendance summary.
+- Daily attendance status.
+- Own leave application submission and tracking.
+- Absence notifications.
+- Own timetable.
+- Homework and assignments.
+- Own published examination results.
+- Own learning progress and remedial activities.
+
+Neither dashboard must expose another student's information.
+
+---
+
+## 11. GLOBAL ZOOM IN / ZOOM OUT AND ACCESSIBILITY CONTROLS
+
+Implement application-wide Zoom In (+), Zoom Out (−), and Reset (100%) controls.
+
+Make the controls available through a common accessibility menu in the header or navigation area.
+
+The feature must work across:
+
+- Student Dashboard.
+- Parent Dashboard.
+- Teacher Dashboard.
+- Dakshata.
+- Pratibha Parv.
+- Examination Marks Entry.
+- Attendance.
+- Timetable.
+- Homework and Assignments.
+- FLN.
+- Transport and Bus Attendance.
+- Reports and Results.
+- Principal/Admin Dashboard.
+
+### Zoom Levels
+
+Provide:
+
+- 80%
+- 90%
+- 100%
+- 110%
+- 125%
+- 150%
+- 175%
+- 200%
+
+### Responsive Behaviour
+
+- Increasing zoom must not hide menus, buttons, fields, tables, or important information.
+- Automatically adjust spacing, layout, container dimensions, and text wrapping.
+- Prevent overlapping content and clipped text.
+- Ensure modals, dropdowns, navigation menus, and notifications remain accessible.
+- Maintain horizontal and vertical scrolling where required.
+- Keep forms and numerical input fields usable.
+- Do not disable native browser zoom or device accessibility settings.
+
+### Individual User Preferences
+
+- Save zoom preferences separately for each authenticated user.
+- Restore the selected zoom after refresh, logout, and login.
+- Do not apply one user's preference to another user.
+- Provide a reset option.
+
+Test all major modules at 80%, 100%, 125%, 150%, and 200% zoom wherever supported.
+
+---
+
+## 12. MOBILE-FIRST ACCESSIBILITY AND FONT SCALING
+
+Improve the entire application for mobile users, especially Android devices.
+
+Ensure that increasing system font size or browser text scaling does not make any feature inaccessible.
+
+Requirements:
+
+- Buttons, menus, labels, fields, dropdowns, tables, icons, and notifications must adapt to larger text.
+- Avoid fixed heights and widths that hide content.
+- Allow containers and buttons to expand vertically.
+- Prevent overlapping text and clipped labels.
+- Use flexible layouts, dynamic heights, responsive spacing, and appropriate text wrapping.
+- Support portrait and landscape orientations.
+- Use touch-friendly controls.
+- Keep important actions such as Save, Submit, Approve, Reject, and Back accessible.
+- Avoid unnecessary horizontal scrolling.
+- Convert wide tables into mobile-friendly cards or expandable rows where appropriate.
+- Do not disable device font scaling or force a fixed font size.
+
+Test at default, 125%, 150%, and 200% font scaling wherever supported.
+
+---
+
+## 13. DAKSHATA ASSESSMENT MODULE – MOBILE INTERFACE AND SCROLL FIX
+
+Improve the existing Dakshata assessment module.
+
+Teachers primarily use mobile phones, so make assessment entry simple, spacious, and easy to operate.
+
+### Assessment Interface
+
+- Use larger readable fonts for student names, competencies, assessment levels, and instructions.
+- Make buttons and assessment options touch-friendly.
+- Display questions and student names prominently.
+- Provide sufficient spacing between options.
+- Highlight the selected student, competency, and assessment level.
+- Clearly distinguish Completed, Pending, Not Assessed, and Needs Improvement.
+- Avoid crowded layouts, tiny text, and overlapping elements.
+
+### Navigation and Scrolling
+
+The existing upper menu occupies too much mobile screen space and some options are inaccessible.
+
+Fix this by:
+
+- Making top navigation tabs horizontally scrollable when they exceed screen width.
+- Allowing left/right swiping to access all options.
+- Ensuring smooth vertical page scrolling.
+- Preventing fixed headers or menus from covering assessment content.
+- Keeping sticky headers compact.
+- Avoiding fixed-height containers that cut off content.
+- Ensuring scrolling works on Android mobile browsers.
+
+### Assessment Workflow
+
+- Provide one-student-at-a-time assessment with Next/Previous navigation, or a compact student list with clear selection.
+- Keep class, section, subject, and assessment period visible without consuming excessive screen space.
+- Provide easy competency selection and assessment-level entry.
+- Show clear Saved/Unsaved status.
+- Preserve entries while navigating between students and competencies.
+- Prevent accidental loss of assessment data.
+
+Test actual mobile-sized screens and verify that all menus, assessments, student records, and scrolling functions work properly.
+
+---
+
+## 14. ROLE AND PERMISSION MATRIX
+
+Implement the following minimum permission model. Preserve legitimate existing permissions where appropriate, but enforce all privacy and security restrictions in this prompt.
+
+| Role | Student Data | Attendance | Results |
+|---|---|---|---|
+| Super Admin | Full authorized access | Full control | Full control |
+| Principal | School-wide authorized access | Monitor and approve corrections | Approve and publish |
+| Vice Principal | Read-only as configured | Read-only reports | Read-only unless explicitly authorized |
+| Teacher | Assigned classes/sections | Explicitly permitted functions | Enter assigned subject marks |
+| Class Teacher | Assigned class/section | Authorized class attendance | View/submit assigned class data |
+| Subject Teacher | Assigned subjects/classes | No automatic permission | Enter assigned subject marks |
+| Driver | Limited route students | Assigned route and approved exceptions | No access |
+| Conductor | Limited route students | Assigned route and approved exceptions | No access |
+| Student | Own records only | No marking permission | Own published results only |
+| Parent | Verified linked children only | No marking permission | Linked children's published results only |
+
+Do not rely on role names alone. Use explicit permission checks and record-level authorization.
+
+---
+
+## 15. DATABASE, BACKEND SECURITY AND AUDIT LOGGING
+
+Inspect the existing database before modifying it.
+
+Reuse existing tables and relationships wherever possible. Add or modify tables only when necessary.
+
+Maintain appropriate relationships and foreign keys for:
+
+- Teacher assignments.
+- Class and section assignments.
+- Subject assignments.
+- Timetable entries.
+- Parent-student linking.
+- Bus routes and stops.
+- Bus and staff assignments.
+- Student transport assignments.
+- Bus attendance.
+- Cross-route permission requests.
+- Cross-route approvals.
+- Examination marks.
+- Result submissions.
+- Result approvals.
+- Result publication.
+- Leave applications.
+- Leave approvals.
+- Leave-attendance links.
+- Notifications.
+- Remedial plans.
+- Learning Outcome mappings.
+- Follow-up assessments.
+- Audit logs.
+
+Use database transactions for critical operations.
+
+Prevent:
+
+- Duplicate timetable entries.
+- Duplicate attendance.
+- Unauthorized cross-route attendance.
+- Unauthorized parent/student access.
+- Unauthorized result publication.
+- Unauthorized modification of approved or published records.
+- Duplicate leave attendance.
+- Duplicate notifications.
+- Duplicate examination submissions.
+
+### Audit Logging
+
+Maintain audit logs for:
+
+- Teacher assignment changes.
+- Timetable changes.
+- Parent-child linking changes.
+- Bus route and transport assignment changes.
+- Bus attendance marking.
+- Cross-route requests and approvals.
+- Attendance corrections.
+- Examination marks entry and modifications.
+- Result approvals and publication.
+- Leave submission and approval.
+- Automatic leave attendance.
+- Remedial plan creation and approval.
+- Role and permission changes.
+
+Each audit record must include:
+
+- User ID.
+- User role.
+- Action performed.
+- Record ID.
+- Previous value, where relevant.
+- New value, where relevant.
+- Reason or remarks.
+- Date and time.
+
+Ordinary users must not be able to edit or delete audit logs.
+
+---
+
+## 16. NOTIFICATIONS AND WORKFLOW INTEGRATION
+
+Use the existing notification system wherever possible.
+
+Provide in-app notifications for:
+
+- Marks submitted for approval.
+- Marks approved, rejected, or returned.
+- Results published.
+- Cross-route attendance requests.
+- Cross-route approval or rejection.
+- Attendance corrections.
+- Leave applications submitted.
+- Leave approved or rejected.
+- Student absence.
+- Remedial activities assigned.
+- Remedial activities completed.
+- Important school announcements.
+
+Each notification must be visible only to its intended recipient.
+
+Avoid duplicate notifications for the same event.
+
+If WhatsApp or SMS integration already exists, use it according to existing settings and permissions. Do not assume an external service is connected if it is not.
+
+---
+
+## 17. USER INTERFACE REQUIREMENTS
+
+Keep the application professional, simple, responsive, and mobile-first.
+
+Create or improve the following existing screens as required:
+
+1. Teacher Subject/Class Allocation.
+2. Teacher Timetable.
+3. Class-wise Timetable.
+4. Teacher Workload Dashboard.
+5. Parent Dashboard.
+6. Student Dashboard.
+7. Bus Route and Stop Management.
+8. Driver/Conductor Dashboard.
+9. Route-wise Bus Attendance.
+10. Special Cross-Route Permission Request.
+11. Principal/Admin Cross-Route Approval Dashboard.
+12. Bus Attendance History and Audit Report.
+13. Examination Marks Entry.
+14. Pratibha Parv Marks Entry.
+15. Result Verification Dashboard.
+16. Principal/Admin Result Approval and Publication Dashboard.
+17. Student Published Result View.
+18. Parent Published Result View.
+19. Student Leave Application.
+20. Parent Leave Application.
+21. Class Teacher Leave Approval.
+22. Leave and Attendance Reports.
+23. Absence Notification History.
+24. AI Learning Outcomes Analysis.
+25. AI Remedial Plan Management.
+26. Follow-Up Assessment.
+27. Remedial Progress Reports.
+28. Global Accessibility and Zoom Controls.
+
+Use clear status labels, search, filters, confirmation messages, and audit history.
+
+Do not display unauthorized menu items or data to users.
+
+---
+
+## 18. MANDATORY TESTING AND ACCEPTANCE CRITERIA
+
+Do not mark the task complete until the following workflows have been tested with actual authenticated accounts and persistent database records.
+
+### A. Teacher Allocation and Timetable
+
+1. Assign Nisha English and Science in Class 6-A.
+2. Save both assignments.
+3. Assign different periods.
+4. Verify both subjects appear correctly.
+5. Verify that the same teacher cannot be scheduled in two sections simultaneously.
+6. Verify that one section cannot have two subjects in the same period.
+7. Edit assignments and confirm persistence after refresh and re-login.
+
+### B. Student and Parent Privacy
+
+1. Student A can access only Student A's records.
+2. Student A cannot access Student B through URLs, IDs, or API requests.
+3. Parent A can access only verified linked children.
+4. Parent A cannot access another parent's child.
+5. A parent with multiple linked children can switch only between those children.
+6. Parents and students cannot mark or modify attendance.
+7. Parents and students cannot access restricted teacher/admin functions.
+8. Verify restrictions through backend API tests.
+
+### C. Bus Attendance
+
+1. Route A driver sees only Route A students.
+2. Route A conductor sees only Route A students.
+3. Route A users cannot normally mark Route B attendance.
+4. Cross-route requests require mandatory reasons.
+5. Requests remain pending until Principal/Admin approval.
+6. Attendance cannot be saved before approval.
+7. After approval, attendance is limited to the approved student and trip.
+8. Special permission expires after the approved trip/session.
+9. Route A users can see attendance already marked by Route B users, including identity, reason, and approval details.
+10. Duplicate attendance is prevented.
+11. Corrections require approval and preserve the original record.
+
+### D. Examination and Result Publication
+
+1. Teachers can enter marks only for assigned subjects/classes.
+2. Teachers can submit marks for verification.
+3. Teachers cannot approve or publish results.
+4. Pending results are hidden from students and parents.
+5. Principal/Admin can approve and publish results.
+6. Published results are visible only to the concerned student and verified parent.
+7. Unauthorized result access through APIs is blocked.
+8. Result corrections preserve history.
+
+### E. Leave and Absence Notifications
+
+1. Students can apply for their own leave.
+2. Parents can apply only for verified linked children.
+3. Applications reach the assigned Class Teacher.
+4. Only authorized Class Teachers can approve/reject.
+5. Approved leave updates applicable working-day attendance.
+6. Existing attendance conflicts are flagged for review.
+7. Rejected/cancelled applications do not generate leave attendance.
+8. Absent students generate notifications for their linked parents and student accounts.
+9. Approved leave does not trigger absence notifications.
+10. Duplicate attendance and notifications are prevented.
+
+### F. AI Remedial Learning
+
+1. Retrieve actual examination/Pratibha Parv marks.
+2. Perform question-wise analysis.
+3. Generate AI Learning Outcome mappings.
+4. Identify students' learning gaps.
+5. Generate individual and group remedial plans.
+6. Allow teachers to review and approve plans.
+7. Assign remedial activities.
+8. Record teaching and student participation.
+9. Conduct follow-up assessments.
+10. Generate improvement reports.
+
+### G. Accessibility and Mobile Testing
+
+Test the application on mobile, tablet, and desktop.
+
+Verify:
+
+1. All menus and navigation options remain accessible.
+2. Horizontal and vertical scrolling work properly.
+3. No content, buttons, or input fields disappear.
+4. Marks entry is easy on mobile.
+5. Numeric keypad opens correctly.
+6. Dakshata assessment remains fully usable.
+7. Font scaling does not break layouts.
+8. Zoom preferences persist independently for each user.
+9. The application works at 80%, 100%, 125%, 150%, and 200% zoom wherever supported.
+10. Data persists after refresh and re-login.
+
+---
+
+## 19. FINAL IMPLEMENTATION INSTRUCTIONS
+
+Before coding:
+
+1. Inspect the current application architecture.
+2. Inspect authentication and all existing role permissions.
+3. Inspect the database schema and current relationships.
+4. Identify the existing modules covered by this prompt.
+5. Prepare a safe migration plan.
+6. Identify potential conflicts with existing workflows.
+7. Reuse existing components and services wherever possible.
+
+During implementation:
+
+- Do not delete or reset existing data.
+- Do not replace authentication unnecessarily.
+- Do not create duplicate users, students, teachers, parents, buses, or examination records.
+- Do not weaken existing security.
+- Do not use hardcoded sample records instead of database records.
+- Implement backend validation, database persistence, and authorization.
+- Maintain existing working functionality.
+- Use Asia/Kolkata timezone for dates and timestamps.
+- Use DD-MM-YYYY date display format wherever applicable.
+- Ensure all changes are responsive and mobile-friendly.
+
+After implementation:
+
+- Run database migration checks.
+- Test all role permissions.
+- Test all workflows described above.
+- Test backend APIs and database restrictions.
+- Test mobile and desktop interfaces.
+- Verify data persistence after refresh and re-login.
+- Check for duplicate records and broken existing features.
+- Provide a clear implementation summary.
+- Report any unresolved issue honestly instead of claiming it has been completed.
+
+**FINAL ACCEPTANCE RULE:** The implementation is complete only when all requested modules work together with real authenticated users, actual database records, persistent backend workflows, correct role-based security, and responsive interfaces. A visual-only update, mock workflow, or frontend-only permission restriction is NOT acceptable. Preserve all existing data and working modules throughout the implementation.

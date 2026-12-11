@@ -993,6 +993,18 @@
     "/fln_support_records/{recordId}": {
       "schema": { "type": "object" },
       "description": "Persistent FLN learning groups, AI-generated Hindi remedial teaching plans, reusable AI assessment worksheets, and FLN reminders."
+    },
+    "/student_early_departures/{departureId}": {
+      "schema": { "type": "object" },
+      "description": "Auditable student early departure and return tracking records stored separately from daily PRESENT attendance, with parent/guardian verification, Principal exceptional-handover approval, and strict role/family privacy enforcement."
+    },
+    "/term_exam_schedules/{scheduleId}": {
+      "schema": { "type": "object" },
+      "description": "5-Wing Term-Wise Examination schedules (Pre-Primary, Primary, Middle, High School, Higher Secondary; Quarterly, Half-Yearly, Annual, Monthly/Unit, Pre-Board) with clash-checked rooms and invigilators."
+    },
+    "/term_exam_marks/{markId}": {
+      "schema": { "type": "object" },
+      "description": "Student marks records for 5-Wing Term-Wise Examinations with auto-calculated percentage, MP Board A+–E grade, pass/fail status, and offline-first sync."
     }
   }
 }

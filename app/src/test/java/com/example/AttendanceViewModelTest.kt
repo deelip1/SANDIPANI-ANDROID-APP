@@ -139,7 +139,8 @@ class AttendanceViewModelTest {
             section: String,
             entries: Map<String, String>,
             markedByRole: StaffRole,
-            markedByNameOverride: String?
+            markedByNameOverride: String?,
+            canApproveAttendance: Boolean
         ): Result<Unit> {
             if (shouldFailWrites) {
                 return Result.failure(IllegalStateException("Simulated Firestore write failure"))
@@ -178,7 +179,8 @@ class AttendanceViewModelTest {
             dateIso: String,
             status: AttendanceStatus,
             markedByRole: StaffRole,
-            markedByNameOverride: String?
+            markedByNameOverride: String?,
+            canApproveAttendance: Boolean
         ): Result<Unit> {
             val id = FirestoreAttendanceRepository.buildRecordId(
                 ownerId,
@@ -200,8 +202,33 @@ class AttendanceViewModelTest {
                 section = student.section,
                 entries = merged,
                 markedByRole = markedByRole,
-                markedByNameOverride = markedByNameOverride
+                markedByNameOverride = markedByNameOverride,
+                canApproveAttendance = canApproveAttendance
             )
+        }
+
+        override suspend fun repairStuckAdminAttendanceRecords(
+            ownerId: String,
+            records: List<AttendanceRecord>,
+            actorName: String,
+            actorRole: StaffRole
+        ): Result<Int> {
+            val stuckIds = records
+                .filter { com.example.util.AttendanceApprovalEngine.isStuckAdminPendingRecord(it) }
+                .map { it.id }
+                .toSet()
+            store.value = store.value.map { rec ->
+                if (rec.id in stuckIds) {
+                    rec.copy(
+                        approvalStatus = com.example.util.AttendanceApprovalStatus.APPROVED.name,
+                        autoApproved = true,
+                        lockStatus = com.example.data.model.AttendanceLockStatus.LOCKED.name
+                    )
+                } else {
+                    rec
+                }
+            }
+            return Result.success(stuckIds.size)
         }
 
         override suspend fun deleteAttendanceRecord(recordId: String): Result<Unit> {
@@ -209,6 +236,38 @@ class AttendanceViewModelTest {
                 return Result.failure(IllegalStateException("Delete failed"))
             }
             store.value = store.value.filterNot { it.id == recordId }
+            return Result.success(Unit)
+        }
+
+        override suspend fun reviewAttendanceSubmission(
+            ownerId: String,
+            record: AttendanceRecord,
+            decision: com.example.util.AttendanceApprovalDecision,
+            remark: String,
+            actorRole: StaffRole,
+            actorName: String,
+            canApproveAttendance: Boolean
+        ): Result<Unit> {
+            if (shouldFailWrites) {
+                return Result.failure(IllegalStateException("Simulated review failure"))
+            }
+            if (!canApproveAttendance) {
+                return Result.failure(SecurityException("Not permitted"))
+            }
+            val nextStatus = when (decision) {
+                com.example.util.AttendanceApprovalDecision.APPROVE ->
+                    com.example.util.AttendanceApprovalStatus.APPROVED.name
+                com.example.util.AttendanceApprovalDecision.RETURN_FOR_CORRECTION ->
+                    com.example.util.AttendanceApprovalStatus.RETURNED_FOR_CORRECTION.name
+                com.example.util.AttendanceApprovalDecision.REJECT ->
+                    com.example.util.AttendanceApprovalStatus.REJECTED.name
+            }
+            val updated = record.copy(
+                approvalStatus = nextStatus,
+                approvalRemark = remark,
+                approvedByName = actorName
+            )
+            store.value = store.value.filterNot { it.id == record.id } + updated
             return Result.success(Unit)
         }
     }
@@ -873,27 +932,30 @@ class AttendanceViewModelTest {
     }
 
     @Test
-    fun `AppFontSizeOption defaults to MEDIUM and steps cleanly on increase and decrease`() {
-        assertEquals(com.example.util.AppFontSizeOption.MEDIUM, com.example.util.AppFontSizeOption.DEFAULT)
+    fun `AppFontSizeOption defaults to 100 percent and steps cleanly across 80 to 200 percent`() {
+        assertEquals(8, com.example.util.AppFontSizeOption.entries.size)
+        assertEquals(com.example.util.AppFontSizeOption.ZOOM_100, com.example.util.AppFontSizeOption.DEFAULT)
         assertEquals(1.0f, com.example.util.AppFontSizeOption.DEFAULT.scaleFactor, 0.001f)
-        assertEquals(com.example.util.AppFontSizeOption.MEDIUM, com.example.util.AppFontSizeOption.fromName(null))
-        assertEquals(com.example.util.AppFontSizeOption.MEDIUM, com.example.util.AppFontSizeOption.fromName("unknown"))
+        assertEquals(com.example.util.AppFontSizeOption.ZOOM_100, com.example.util.AppFontSizeOption.fromName(null))
+        assertEquals(com.example.util.AppFontSizeOption.ZOOM_100, com.example.util.AppFontSizeOption.fromName("unknown"))
+        assertEquals(com.example.util.AppFontSizeOption.ZOOM_90, com.example.util.AppFontSizeOption.fromName("SMALL"))
+        assertEquals(com.example.util.AppFontSizeOption.ZOOM_125, com.example.util.AppFontSizeOption.fromName("EXTRA_LARGE"))
 
-        val medium = com.example.util.AppFontSizeOption.DEFAULT
-        assertTrue(medium.canDecrease)
-        assertTrue(medium.canIncrease)
-        assertEquals(com.example.util.AppFontSizeOption.SMALL, medium.decreased())
-        assertEquals(com.example.util.AppFontSizeOption.LARGE, medium.increased())
+        val defaultZoom = com.example.util.AppFontSizeOption.DEFAULT
+        assertTrue(defaultZoom.canDecrease)
+        assertTrue(defaultZoom.canIncrease)
+        assertEquals(com.example.util.AppFontSizeOption.ZOOM_90, defaultZoom.decreased())
+        assertEquals(com.example.util.AppFontSizeOption.ZOOM_110, defaultZoom.increased())
 
-        // Clamping at boundaries
-        val small = com.example.util.AppFontSizeOption.SMALL
-        assertFalse(small.canDecrease)
-        assertEquals(com.example.util.AppFontSizeOption.SMALL, small.decreased())
+        // Clamping at 80% and 200% boundaries
+        val minZoom = com.example.util.AppFontSizeOption.ZOOM_80
+        assertFalse(minZoom.canDecrease)
+        assertEquals(com.example.util.AppFontSizeOption.ZOOM_80, minZoom.decreased())
 
-        val xl = com.example.util.AppFontSizeOption.EXTRA_LARGE
-        assertFalse(xl.canIncrease)
-        assertEquals(com.example.util.AppFontSizeOption.EXTRA_LARGE, xl.increased())
-        assertEquals(com.example.util.AppFontSizeOption.LARGE, xl.decreased())
+        val maxZoom = com.example.util.AppFontSizeOption.ZOOM_200
+        assertFalse(maxZoom.canIncrease)
+        assertEquals(com.example.util.AppFontSizeOption.ZOOM_200, maxZoom.increased())
+        assertEquals(com.example.util.AppFontSizeOption.ZOOM_175, maxZoom.decreased())
     }
 }
 

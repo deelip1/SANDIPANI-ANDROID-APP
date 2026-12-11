@@ -485,6 +485,8 @@ fun QrAttendanceScannerScreen(
                             AttendanceStatus.PRESENT -> EmeraldPresent
                             AttendanceStatus.ABSENT -> CrimsonAbsent
                             AttendanceStatus.LEAVE -> AmberLeave
+                            AttendanceStatus.APPROVED_LEAVE -> MaterialTheme.colorScheme.tertiary
+                            AttendanceStatus.SICK -> Color(0xFF7E22CE)
                         }
                         FilterChip(
                             selected = selected,

@@ -2,18 +2,23 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firestore.toFriendlyAdminFirestoreError
 import com.example.data.model.AppNotificationType
 import com.example.data.model.AttendanceDelegation
 import com.example.data.model.ClassSectionSubjectBatchItem
 import com.example.data.model.ClassTeacherAssignment
+import com.example.data.model.DailyTeacherAttendanceRecord
 import com.example.data.model.NotificationExpiryPreset
 import com.example.data.model.SchoolDayOfWeek
 import com.example.data.model.TeacherArrangement
+import com.example.data.model.TeacherDailyAttendanceStatus
 import com.example.data.model.TeacherSubjectMapping
 import com.example.data.model.TimetableConfig
 import com.example.data.model.TimetableEntry
 import com.example.data.repository.AcademicManagementRepository
 import com.example.util.ClassAccessAndTimetableHelper
+import com.example.util.GeneratedTimetableSlot
+import com.example.util.SandipaniMasterTimetableSeed
 import com.example.util.TimetableArrangementEngine
 import com.example.util.TimetableAutoGenerator
 import com.example.util.UnifiedTeacherRecord
@@ -26,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -56,8 +62,14 @@ class AcademicManagementViewModel(
         }
     }
 
+    val permissionNotice: StateFlow<String?> = repository.permissionNotice
+
     fun clearStatusMessage() {
         _statusMessage.value = null
+    }
+
+    fun dismissPermissionNotice() {
+        repository.clearPermissionNotice()
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -113,6 +125,19 @@ class AcademicManagementViewModel(
             }
             .catch { emit(TimetableConfig()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), TimetableConfig())
+
+    private val _lastAttendanceSyncMillis = MutableStateFlow(System.currentTimeMillis())
+    val lastAttendanceSyncMillis: StateFlow<Long> = _lastAttendanceSyncMillis.asStateFlow()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val dailyTeacherAttendance: StateFlow<List<DailyTeacherAttendanceRecord>> =
+        _workspaceOwnerId
+            .flatMapLatest { ownerId ->
+                repository.observeDailyTeacherAttendance(currentUserId, ownerId)
+            }
+            .onEach { _lastAttendanceSyncMillis.value = System.currentTimeMillis() }
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     fun assignClassTeacher(
         ownerId: String,
@@ -873,10 +898,11 @@ class AcademicManagementViewModel(
         preserveExisting: Boolean,
         targetClassName: String? = null,
         targetSection: String? = null,
+        targetWing: com.example.data.model.SchoolWing? = null,
         onComplete: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         if (!isPrincipalOrAdmin) {
-            val msg = "केवल प्राचार्य / सुपर एडमिन समय-सारिणी ऑटो-जेनरेट कर सकते हैं।"
+            val msg = "केवल प्राचार्य / सुपर एडमिन / अधिकृत विंग प्रभारी समय-सारिणी ऑटो-जेनरेट कर सकते हैं।"
             _statusMessage.value = msg
             onComplete(false, msg)
             return
@@ -892,26 +918,45 @@ class AcademicManagementViewModel(
             _isBusy.value = true
             // 1. Save config first
             repository.saveTimetableConfig(ownerId, config)
-            // 2. Run conflict-free scheduler off main thread (whole school or single class-section)
+            // 2. Run conflict-free scheduler off main thread (Fixed 6-Day Master or per-day / wing / single class)
             val result = withContext(Dispatchers.Default) {
-                TimetableAutoGenerator.generateConflictFreeTimetable(
-                    mappings = mappings,
-                    config = config,
-                    existingEntries = timetableEntries.value,
-                    preserveExisting = preserveExisting,
-                    targetClassName = targetClassName,
-                    targetSection = targetSection
-                )
+                if (config.fixedSixDayMode && targetClassName.isNullOrBlank()) {
+                    val existingTags = timetableEntries.value
+                        .filter { it.activityTags.isNotBlank() }
+                        .associate { e ->
+                            (TimetableAutoGenerator.classSectionKeyOf(e.className, e.section) to
+                                e.subjectName.trim().lowercase()) to e.activityTags
+                        }
+                    TimetableAutoGenerator.generateFixedSixDayMasterTimetable(
+                        mappings = mappings,
+                        config = config.copy(workingDays = SchoolDayOfWeek.entries.map { it.name }),
+                        existingActivityTagsByClassSubject = existingTags,
+                        existingEntries = timetableEntries.value,
+                        targetWing = targetWing,
+                        preserveExisting = preserveExisting
+                    )
+                } else {
+                    TimetableAutoGenerator.generateConflictFreeTimetable(
+                        mappings = mappings,
+                        config = config,
+                        existingEntries = timetableEntries.value,
+                        preserveExisting = preserveExisting,
+                        targetClassName = targetClassName,
+                        targetSection = targetSection,
+                        targetWing = targetWing
+                    )
+                }
             }
             if (result.generatedSlots.isEmpty()) {
                 _isBusy.value = false
                 val reason = result.unplacedReports.firstOrNull()?.reason
-                val msg = reason ?: "चयनित कक्षा/विद्यालय के लिए कोई नया पीरियड शेड्यूल नहीं हो सका। कृपया शिक्षक-विषय आवंटन जांचें।"
+                val wingHint = targetWing?.let { " (${it.hindiLabel} में पहले शिक्षक-विषय आवंटन जोड़ें)" }.orEmpty()
+                val msg = reason ?: "चयनित विंग/कक्षा के लिए कोई नया पीरियड शेड्यूल नहीं हो सका$wingHint।"
                 _statusMessage.value = msg
                 onComplete(false, msg)
                 return@launch
             }
-            // 3. Persist generated slots (preserving other classes when single-class scope is used!)
+            // 3. Persist generated slots (preserving all other wings / classes!)
             val saveRes = repository.replaceTimetableWithGeneratedSlots(
                 ownerId = ownerId,
                 authorizedUids = authorizedUids,
@@ -919,15 +964,19 @@ class AcademicManagementViewModel(
                 existingEntries = timetableEntries.value,
                 preserveExisting = preserveExisting,
                 targetClassName = targetClassName,
-                targetSection = targetSection
+                targetSection = targetSection,
+                targetWing = targetWing
             )
             _isBusy.value = false
             saveRes.onSuccess { written ->
                 val unplaced = result.unplacedRequests.sumOf { it.second }
-                val scopeLabel = if (!targetClassName.isNullOrBlank()) {
-                    "कक्षा ${targetClassName.trim()}-${targetSection?.trim()?.ifBlank { "A" } ?: "All"}"
-                } else {
-                    "संपूर्ण विद्यालय (${result.classesCovered} कक्षाएँ)"
+                val scopeLabel = when {
+                    !targetClassName.isNullOrBlank() ->
+                        "कक्षा ${targetClassName.trim()}-${targetSection?.trim()?.ifBlank { "A" } ?: "All"}"
+                    targetWing != null ->
+                        "${targetWing.hindiLabel} (${result.classesCovered} कक्षाएँ)"
+                    else ->
+                        "सभी 5 विंग (${result.classesCovered} कक्षाएँ)"
                 }
                 val msg = buildString {
                     append("टकराव-मुक्त समय-सारिणी ($scopeLabel): $written पीरियड (${result.teachersScheduled} शिक्षक, ${result.conflicts.size} टकराव)।")
@@ -1036,6 +1085,531 @@ class AcademicManagementViewModel(
                 onComplete(true, msg)
             } else {
                 val msg = (r1.exceptionOrNull() ?: r2.exceptionOrNull())?.localizedMessage ?: "पीरियड Swap विफल।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    // --- FIXED 6-DAY MASTER TIMETABLE (MON–SAT) & SVBP SANDIPANI SEED / CSV IMPORT ---
+
+    fun loadSvbpSandipaniMasterSeed(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        approvedTeachers: List<UnifiedTeacherRecord>,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन मास्टर समय-सारिणी लोड कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val seedConfig = SandipaniMasterTimetableSeed.DEFAULT_CONFIG
+            repository.saveTimetableConfig(ownerId, seedConfig)
+            val slots = withContext(Dispatchers.Default) {
+                SandipaniMasterTimetableSeed.buildSixDayGeneratedSlots(
+                    config = seedConfig,
+                    cells = SandipaniMasterTimetableSeed.MASTER_GRID_CELLS,
+                    approvedTeachers = approvedTeachers
+                )
+            }
+            val saveRes = repository.replaceTimetableWithGeneratedSlots(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                slots = slots,
+                existingEntries = timetableEntries.value,
+                preserveExisting = false
+            )
+            _isBusy.value = false
+            saveRes.onSuccess { written ->
+                val msg = "SVBP सान्दीपनि मास्टर टाइमटेबल (6A–8D, 25 शिक्षक, 6 कार्यदिवस, P7 दक्षता, 0 टकराव) लोड हो गया ($written स्लॉट)।"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.toFriendlyAdminFirestoreError("मास्टर टाइमटेबल लोड करने में त्रुटि।", "timetable_entries")
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun importMasterTimetableCsv(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        csvText: String,
+        config: TimetableConfig,
+        approvedTeachers: List<UnifiedTeacherRecord>,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन CSV इम्पोर्ट कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        val parsed = SandipaniMasterTimetableSeed.parseMasterGridCsv(csvText, config)
+        parsed.onFailure { err ->
+            val msg = err.localizedMessage ?: "CSV पढ़ने में त्रुटि।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        val cells = parsed.getOrThrow()
+        viewModelScope.launch {
+            _isBusy.value = true
+            val fixedConfig = config.copy(
+                fixedSixDayMode = true,
+                workingDays = SchoolDayOfWeek.entries.map { it.name }
+            )
+            repository.saveTimetableConfig(ownerId, fixedConfig)
+            val slots = withContext(Dispatchers.Default) {
+                SandipaniMasterTimetableSeed.buildSixDayGeneratedSlots(
+                    config = fixedConfig,
+                    cells = cells,
+                    approvedTeachers = approvedTeachers
+                )
+            }
+            val saveRes = repository.replaceTimetableWithGeneratedSlots(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                slots = slots,
+                existingEntries = timetableEntries.value,
+                preserveExisting = false
+            )
+            _isBusy.value = false
+            saveRes.onSuccess { written ->
+                val msg = "CSV मास्टर टाइमटेबल इम्पोर्ट सफल: ${cells.size} सेल × 6 दिन ($written स्लॉट) सेव किए गए।"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.toFriendlyAdminFirestoreError("CSV इम्पोर्ट सेव विफल।", "timetable_entries")
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun lockSchoolWideFixedPeriod(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        config: TimetableConfig,
+        classSections: List<Pair<String, String>>,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन स्कूल-व्यापी पीरियड लॉक कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        val periodNum = config.fixedSchoolWidePeriod.coerceIn(1, config.periodsPerDay.coerceAtLeast(1))
+        val label = config.fixedSchoolWideLabel.trim().ifBlank { SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_SUBJECT }
+        val resolvedClasses = classSections.ifEmpty { SandipaniMasterTimetableSeed.DEFAULT_CLASSES_6_TO_8 }
+        val periodTiming = TimetableAutoGenerator.computePeriodTimeSlots(config).firstOrNull { it.periodNumber == periodNum }
+        val activeDays = config.activeDayEnums.ifEmpty { SchoolDayOfWeek.entries.toList() }
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveTimetableConfig(ownerId, config.copy(fixedSchoolWidePeriod = periodNum, fixedSchoolWideLabel = label))
+            val slots = buildList {
+                for ((cls, sec) in resolvedClasses) {
+                    for (day in activeDays) {
+                        add(
+                            GeneratedTimetableSlot(
+                                className = cls.trim(),
+                                section = sec.trim().ifBlank { "A" }.uppercase(),
+                                dayOfWeek = day,
+                                periodNumber = periodNum,
+                                startTime = periodTiming?.startTime ?: "04:00",
+                                endTime = periodTiming?.endTime ?: "04:35",
+                                subjectName = label,
+                                teacherUserId = SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_CODE,
+                                teacherAuthUid = "",
+                                teacherName = SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_TEACHER,
+                                roomNo = "R-${cls.trim()}${sec.trim().uppercase()}",
+                                assignmentId = "fixed_p${periodNum}_${cls.trim()}_${sec.trim().uppercase()}",
+                                activityTags = ""
+                            )
+                        )
+                    }
+                }
+            }
+            val saveRes = repository.saveTimetableBatchEntries(ownerId, authorizedUids, slots)
+            _isBusy.value = false
+            saveRes.onSuccess {
+                val msg = "P$periodNum ('$label') सभी ${resolvedClasses.size} कक्षाओं (सोम–शनि) में लॉक कर दिया गया।"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.toFriendlyAdminFirestoreError("पीरियड लॉक विफल।", "timetable_entries")
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun saveFixedMasterCellAcrossSixDays(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        config: TimetableConfig,
+        className: String,
+        section: String,
+        periodNumber: Int,
+        teacherUserId: String,
+        teacherAuthUid: String,
+        teacherName: String,
+        subjectName: String,
+        activityTags: String,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / सुपर एडमिन / अधिकृत विंग प्रभारी मास्टर सेल संपादित कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        val periodTiming = TimetableAutoGenerator.computePeriodTimeSlots(config).firstOrNull { it.periodNumber == periodNumber }
+        val activeDays = if (config.fixedSixDayMode) SchoolDayOfWeek.entries.toList() else config.activeDayEnums
+        val cleanClass = className.trim()
+        val cleanSec = section.trim().ifBlank { "A" }.uppercase()
+        val cleanTeacherId = teacherUserId.trim().ifBlank { "TCH-${teacherName.trim().hashCode()}" }
+
+        // Enforce GLOBAL 0-Clash across all 5 wings before persisting
+        val globalClashMsg = TimetableAutoGenerator.validateGlobalCrossWingCellAssignment(
+            allEntries = timetableEntries.value,
+            config = config,
+            targetClassName = cleanClass,
+            targetSection = cleanSec,
+            periodNumber = periodNumber,
+            teacherAuthUid = teacherAuthUid,
+            teacherUserId = cleanTeacherId,
+            teacherName = teacherName
+        )
+        if (globalClashMsg != null) {
+            _statusMessage.value = globalClashMsg
+            onComplete(false, globalClashMsg)
+            return
+        }
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            val slots = activeDays.map { day ->
+                GeneratedTimetableSlot(
+                    className = cleanClass,
+                    section = cleanSec,
+                    dayOfWeek = day,
+                    periodNumber = periodNumber,
+                    startTime = periodTiming?.startTime ?: "11:00",
+                    endTime = periodTiming?.endTime ?: "11:50",
+                    subjectName = subjectName.trim(),
+                    teacherUserId = cleanTeacherId,
+                    teacherAuthUid = teacherAuthUid.trim(),
+                    teacherName = teacherName.trim(),
+                    roomNo = "R-$cleanClass$cleanSec",
+                    assignmentId = "master_${cleanClass}_${cleanSec}_P$periodNumber",
+                    activityTags = activityTags.trim()
+                )
+            }
+            val res = repository.saveTimetableBatchEntries(ownerId, authorizedUids, slots)
+            _isBusy.value = false
+            res.onSuccess {
+                val msg = "कक्षा $cleanClass$cleanSec पीरियड P$periodNumber (${teacherName.trim()} - ${subjectName.trim()}) सभी 6 दिनों में अपडेट हुआ।"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.toFriendlyAdminFirestoreError("सेल अपडेट विफल।", "timetable_entries")
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun swapFixedMasterPeriodsAcrossSixDays(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        config: TimetableConfig,
+        className: String,
+        section: String,
+        periodA: Int,
+        periodB: Int,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन पीरियड स्वैप कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        val cleanClass = className.trim()
+        val cleanSec = section.trim().ifBlank { "A" }.uppercase()
+        val masterDay = config.activeDayEnums.firstOrNull() ?: SchoolDayOfWeek.MONDAY
+        val dayEntries = timetableEntries.value.filter { it.dayEnum == masterDay }.ifEmpty { timetableEntries.value }
+        val entryA = dayEntries.firstOrNull {
+            it.className.trim().equals(cleanClass, true) &&
+                it.section.trim().ifBlank { "A" }.equals(cleanSec, true) &&
+                it.periodNumber == periodA
+        }
+        val entryB = dayEntries.firstOrNull {
+            it.className.trim().equals(cleanClass, true) &&
+                it.section.trim().ifBlank { "A" }.equals(cleanSec, true) &&
+                it.periodNumber == periodB
+        }
+        if (entryA == null && entryB == null) {
+            onComplete(false, "चयनित पीरियड खाली हैं।")
+            return
+        }
+        // Enforce GLOBAL 5-Wing 0-Clash check on both sides of the swap before writing to Firestore
+        if (entryA != null) {
+            val clashA = TimetableAutoGenerator.validateGlobalCrossWingCellAssignment(
+                allEntries = timetableEntries.value,
+                config = config,
+                targetClassName = cleanClass,
+                targetSection = cleanSec,
+                periodNumber = periodB,
+                teacherAuthUid = entryA.teacherAuthUid,
+                teacherUserId = entryA.teacherUserId,
+                teacherName = entryA.teacherName
+            )
+            if (clashA != null) {
+                _statusMessage.value = "Swap अवरुद्ध — $clashA"
+                onComplete(false, "Swap अवरुद्ध — $clashA")
+                return
+            }
+        }
+        if (entryB != null) {
+            val clashB = TimetableAutoGenerator.validateGlobalCrossWingCellAssignment(
+                allEntries = timetableEntries.value,
+                config = config,
+                targetClassName = cleanClass,
+                targetSection = cleanSec,
+                periodNumber = periodA,
+                teacherAuthUid = entryB.teacherAuthUid,
+                teacherUserId = entryB.teacherUserId,
+                teacherName = entryB.teacherName
+            )
+            if (clashB != null) {
+                _statusMessage.value = "Swap अवरुद्ध — $clashB"
+                onComplete(false, "Swap अवरुद्ध — $clashB")
+                return
+            }
+        }
+        val timingMap = TimetableAutoGenerator.computePeriodTimeSlots(config).associateBy { it.periodNumber }
+        val activeDays = if (config.fixedSixDayMode) SchoolDayOfWeek.entries.toList() else config.activeDayEnums
+        viewModelScope.launch {
+            _isBusy.value = true
+            val slotsToWrite = mutableListOf<GeneratedTimetableSlot>()
+            for (day in activeDays) {
+                if (entryA != null) {
+                    val tB = timingMap[periodB]
+                    slotsToWrite += GeneratedTimetableSlot(
+                        className = cleanClass,
+                        section = cleanSec,
+                        dayOfWeek = day,
+                        periodNumber = periodB,
+                        startTime = tB?.startTime ?: entryA.startTime,
+                        endTime = tB?.endTime ?: entryA.endTime,
+                        subjectName = entryA.subjectName,
+                        teacherUserId = entryA.teacherUserId,
+                        teacherAuthUid = entryA.teacherAuthUid,
+                        teacherName = entryA.teacherName,
+                        roomNo = entryA.roomNo.ifBlank { "R-$cleanClass$cleanSec" },
+                        assignmentId = entryA.assignmentId,
+                        activityTags = entryA.activityTags
+                    )
+                }
+                if (entryB != null) {
+                    val tA = timingMap[periodA]
+                    slotsToWrite += GeneratedTimetableSlot(
+                        className = cleanClass,
+                        section = cleanSec,
+                        dayOfWeek = day,
+                        periodNumber = periodA,
+                        startTime = tA?.startTime ?: entryB.startTime,
+                        endTime = tA?.endTime ?: entryB.endTime,
+                        subjectName = entryB.subjectName,
+                        teacherUserId = entryB.teacherUserId,
+                        teacherAuthUid = entryB.teacherAuthUid,
+                        teacherName = entryB.teacherName,
+                        roomNo = entryB.roomNo.ifBlank { "R-$cleanClass$cleanSec" },
+                        assignmentId = entryB.assignmentId,
+                        activityTags = entryB.activityTags
+                    )
+                }
+            }
+            // If one side was empty, delete the old slots for that emptied period
+            if (entryB == null) {
+                timetableEntries.value
+                    .filter {
+                        it.className.trim().equals(cleanClass, true) &&
+                            it.section.trim().ifBlank { "A" }.equals(cleanSec, true) &&
+                            it.periodNumber == periodA
+                    }
+                    .forEach { if (it.id.isNotBlank()) repository.deleteTimetableEntry(it.id) }
+            }
+            val res = repository.saveTimetableBatchEntries(ownerId, authorizedUids, slotsToWrite)
+            _isBusy.value = false
+            res.onSuccess {
+                val msg = "कक्षा $cleanClass$cleanSec: P$periodA ↔ P$periodB टकराव-मुक्त स्वैप (सोम–शनि) सफल!"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.toFriendlyAdminFirestoreError("पीरियड स्वैप विफल।", "timetable_entries")
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    // --- LIVE DAILY TEACHER ATTENDANCE & PROXY ARRANGEMENT ---
+
+    fun markTeacherDailyAttendance(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        dateIso: String,
+        teacherKey: String,
+        teacherUserId: String,
+        teacherAuthUid: String,
+        teacherName: String,
+        status: TeacherDailyAttendanceStatus,
+        remark: String = "",
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन शिक्षक उपस्थिति दर्ज कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.saveDailyTeacherAttendance(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                dateIso = dateIso,
+                teacherKey = teacherKey,
+                teacherUserId = teacherUserId,
+                teacherAuthUid = teacherAuthUid,
+                teacherName = teacherName,
+                status = status,
+                remark = remark
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _lastAttendanceSyncMillis.value = System.currentTimeMillis()
+                val msg = "$teacherName ($dateIso): ${status.englishLabel} / ${status.hindiLabel} दर्ज।"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.toFriendlyAdminFirestoreError("शिक्षक उपस्थिति सेव विफल।", "staff_daily_attendance")
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun markAllTeachersPresentForDate(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        dateIso: String,
+        teachers: List<DailyTeacherAttendanceRecord>,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन सभी शिक्षकों की उपस्थिति दर्ज कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.bulkMarkAllTeachersPresent(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                dateIso = dateIso,
+                teachers = teachers
+            )
+            _isBusy.value = false
+            res.onSuccess { count ->
+                _lastAttendanceSyncMillis.value = System.currentTimeMillis()
+                val msg = "$dateIso: सभी $count शिक्षक 'उपस्थित (Present)' चिह्नित किए गए।"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.toFriendlyAdminFirestoreError("सभी शिक्षक उपस्थिति सेव विफल।", "staff_daily_attendance")
+                _statusMessage.value = msg
+                onComplete(false, msg)
+            }
+        }
+    }
+
+    fun saveDirectProxyArrangement(
+        ownerId: String,
+        authorizedUids: List<String>,
+        isPrincipalOrAdmin: Boolean,
+        dateIso: String,
+        dayOfWeek: SchoolDayOfWeek,
+        periodNumber: Int,
+        startTime: String,
+        endTime: String,
+        className: String,
+        section: String,
+        subjectName: String,
+        absentTeacherUserId: String,
+        absentTeacherAuthUid: String,
+        absentTeacherName: String,
+        substituteTeacherUserId: String,
+        substituteTeacherAuthUid: String,
+        substituteTeacherName: String,
+        substituteTeacherEmail: String,
+        reason: String,
+        onComplete: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        if (!isPrincipalOrAdmin) {
+            val msg = "केवल प्राचार्य / एडमिन प्रॉक्सी अरेंजमेंट कर सकते हैं।"
+            _statusMessage.value = msg
+            onComplete(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.saveTeacherArrangement(
+                ownerId = ownerId,
+                authorizedUids = authorizedUids,
+                dateIso = dateIso,
+                dayOfWeek = dayOfWeek,
+                periodNumber = periodNumber,
+                startTime = startTime,
+                endTime = endTime,
+                className = className,
+                section = section,
+                subjectName = subjectName,
+                absentTeacherUserId = absentTeacherUserId,
+                absentTeacherAuthUid = absentTeacherAuthUid,
+                absentTeacherName = absentTeacherName,
+                substituteTeacherUserId = substituteTeacherUserId,
+                substituteTeacherAuthUid = substituteTeacherAuthUid,
+                substituteTeacherName = substituteTeacherName,
+                substituteTeacherEmail = substituteTeacherEmail,
+                reason = reason
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _lastAttendanceSyncMillis.value = System.currentTimeMillis()
+                val msg = "प्रॉक्सी अरेंजमेंट सेव: P$periodNumber (कक्षा $className$section, $subjectName) → $substituteTeacherName।"
+                _statusMessage.value = msg
+                onComplete(true, msg)
+            }.onFailure { err ->
+                val msg = err.toFriendlyAdminFirestoreError("प्रॉक्सी अरेंजमेंट सेव विफल।", "daily_teacher_arrangements")
                 _statusMessage.value = msg
                 onComplete(false, msg)
             }

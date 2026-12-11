@@ -130,7 +130,7 @@ data class StudentBusAttendanceBadge(
      * bus marked Absent while teacher marked Present). Leave is treated as an intentional override.
      */
     fun hasMismatchWith(classStatus: AttendanceStatus): Boolean = when (classStatus) {
-        AttendanceStatus.LEAVE -> false
+        AttendanceStatus.LEAVE, AttendanceStatus.APPROVED_LEAVE, AttendanceStatus.SICK -> false
         AttendanceStatus.PRESENT -> suggestedClassStatus == AttendanceStatus.ABSENT
         AttendanceStatus.ABSENT -> suggestedClassStatus == AttendanceStatus.PRESENT
     }

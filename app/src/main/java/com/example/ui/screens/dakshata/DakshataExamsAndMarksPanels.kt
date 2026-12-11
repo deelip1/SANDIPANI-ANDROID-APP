@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -55,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -544,9 +546,11 @@ internal fun DakshataMarksEntryPanel(
     var showQuickEntryDialog by remember { mutableStateOf(false) }
     var showAuditDialog by remember { mutableStateOf(false) }
     var showReturnDialog by remember { mutableStateOf(false) }
+    var showRejectDialog by remember { mutableStateOf(false) }
     var showUnlockDialog by remember { mutableStateOf(false) }
     var bulkPasteText by remember { mutableStateOf("") }
     var returnRemarksText by remember { mutableStateOf("") }
+    var rejectRemarksText by remember { mutableStateOf("") }
     var unlockReasonText by remember { mutableStateOf("") }
 
     fun pushUndoAndUpdate(newMap: Map<String, StudentMarkCell>) {
@@ -559,10 +563,42 @@ internal fun DakshataMarksEntryPanel(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (isPrincipalOrAdmin) {
+            val submittedCount = marksSheets.count { it.statusEnum == MarksSheetStatus.SUBMITTED }
+            val approvedCount = marksSheets.count { it.statusEnum == MarksSheetStatus.APPROVED }
+            val publishedCount = marksSheets.count { it.statusEnum == MarksSheetStatus.PUBLISHED }
+            val rejectedCount = marksSheets.count { it.statusEnum == MarksSheetStatus.REJECTED }
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "प्राचार्य परिणाम अनुमोदन एवं प्रकाशन कतार (Approval & Publication Queue)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "लंबित समीक्षा (Submitted): $submittedCount  •  स्वीकृत (Approved): $approvedCount  •  प्रकाशित (Published): $publishedCount  •  अस्वीकृत (Rejected): $rejectedCount",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "विद्यार्थी व अभिभावक केवल 'प्रकाशित (PUBLISHED)' परिणाम ही देख सकते हैं। शिक्षक परिणाम अनुमोदित या प्रकाशित नहीं कर सकते।",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
+            }
+        }
         // Selectors Card
         item {
             Card(shape = RoundedCornerShape(16.dp)) {
@@ -615,7 +651,20 @@ internal fun DakshataMarksEntryPanel(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("स्थिति: ${sheetStatus.hindiLabel}", fontWeight = FontWeight.Bold, color = RoyalIndigo)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "स्थिति: ${sheetStatus.hindiLabel} (v${existingSheet?.versionNumber ?: 1})",
+                                    fontWeight = FontWeight.Bold,
+                                    color = RoyalIndigo
+                                )
+                                if (existingSheet?.publishedByName?.isNotBlank() == true && sheetStatus == MarksSheetStatus.PUBLISHED) {
+                                    Text(
+                                        text = "प्रकाशितकर्ता: ${existingSheet.publishedByName} • अभिभावक/विद्यार्थी पोर्टल पर लाइव",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
                             Row {
                                 if (undoStack.isNotEmpty() && canEdit) {
                                     IconButton(onClick = {
@@ -749,9 +798,55 @@ internal fun DakshataMarksEntryPanel(
                                 },
                                 enabled = canEdit,
                                 singleLine = true,
-                                label = { Text("Marks/AB/EX") },
-                                modifier = Modifier.width(120.dp)
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Decimal,
+                                    imeAction = if (idx < classStudents.lastIndex) ImeAction.Next else ImeAction.Done
+                                ),
+                                label = { Text("अंक / Marks") },
+                                modifier = Modifier
+                                    .width(124.dp)
+                                    .testTag("dakshata_marks_input_${stu.id}")
                             )
+                        }
+                        if (canEdit) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    selected = cell.status == MarkEntryStatus.AB,
+                                    onClick = {
+                                        val nextVal = if (cell.status == MarkEntryStatus.AB) "" else "AB"
+                                        textValue = nextVal
+                                        inputErrors = inputErrors - stu.id
+                                        val nextCell = if (nextVal == "AB") {
+                                            StudentMarkCell(status = MarkEntryStatus.AB, marks = null, remark = cell.remark)
+                                        } else {
+                                            StudentMarkCell(status = MarkEntryStatus.PENDING, marks = null, remark = cell.remark)
+                                        }
+                                        pushUndoAndUpdate(editableCells + (stu.id to nextCell))
+                                    },
+                                    label = { Text("AB (अनुपस्थित)", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("dakshata_mark_ab_${stu.id}")
+                                )
+                                FilterChip(
+                                    selected = cell.status == MarkEntryStatus.EX,
+                                    onClick = {
+                                        val nextVal = if (cell.status == MarkEntryStatus.EX) "" else "EX"
+                                        textValue = nextVal
+                                        inputErrors = inputErrors - stu.id
+                                        val nextCell = if (nextVal == "EX") {
+                                            StudentMarkCell(status = MarkEntryStatus.EX, marks = null, remark = cell.remark)
+                                        } else {
+                                            StudentMarkCell(status = MarkEntryStatus.PENDING, marks = null, remark = cell.remark)
+                                        }
+                                        pushUndoAndUpdate(editableCells + (stu.id to nextCell))
+                                    },
+                                    label = { Text("EX (छूट)", style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("dakshata_mark_ex_${stu.id}")
+                                )
+                            }
                         }
                         if (errMsg != null) {
                             Text(errMsg, color = CrimsonAbsent, style = MaterialTheme.typography.labelSmall)
@@ -804,11 +899,11 @@ internal fun DakshataMarksEntryPanel(
 
                         if (isPrincipalOrAdmin && existingSheet != null) {
                             HorizontalDivider()
-                            Text("प्राचार्य / एडमिन अनुमोदन एवं लॉक नियंत्रण", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text("प्राचार्य / एडमिन अनुमोदन एवं प्रकाशन नियंत्रण", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = { onTransitionSheetStatus(existingSheet, MarksSheetStatus.APPROVED, "Approved by $actorName", "") },
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f).testTag("dakshata_approve_marks_btn")
                                 ) {
                                     Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
@@ -816,22 +911,28 @@ internal fun DakshataMarksEntryPanel(
                                 }
                                 OutlinedButton(
                                     onClick = { showReturnDialog = true },
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f).testTag("dakshata_return_marks_btn")
                                 ) {
                                     Text("वापस भेजें")
                                 }
+                                OutlinedButton(
+                                    onClick = { showRejectDialog = true },
+                                    modifier = Modifier.weight(1f).testTag("dakshata_reject_marks_btn")
+                                ) {
+                                    Text("अस्वीकृत", color = CrimsonAbsent)
+                                }
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = { onTransitionSheetStatus(existingSheet, MarksSheetStatus.PUBLISHED, "Published by $actorName", "") },
-                                    modifier = Modifier.weight(1f)
+                                Button(
+                                    onClick = { onTransitionSheetStatus(existingSheet, MarksSheetStatus.PUBLISHED, "Published by $actorName", "Result officially published") },
+                                    modifier = Modifier.weight(1f).testTag("dakshata_publish_marks_btn")
                                 ) {
                                     Icon(Icons.Default.Publish, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("प्रकाशित")
+                                    Text("प्रकाशित करें")
                                 }
                                 if (sheetStatus == MarksSheetStatus.LOCKED) {
-                                    Button(
+                                    OutlinedButton(
                                         onClick = { showUnlockDialog = true },
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -840,7 +941,7 @@ internal fun DakshataMarksEntryPanel(
                                         Text("अनलॉक")
                                     }
                                 } else {
-                                    Button(
+                                    OutlinedButton(
                                         onClick = { onTransitionSheetStatus(existingSheet, MarksSheetStatus.LOCKED, "Finalized & locked", "Final exam lock") },
                                         modifier = Modifier.weight(1f)
                                     ) {
@@ -927,6 +1028,37 @@ internal fun DakshataMarksEntryPanel(
                 ) { Text("वापस भेजें") }
             },
             dismissButton = { TextButton(onClick = { showReturnDialog = false }) { Text("रद्द करें") } }
+        )
+    }
+
+    if (showRejectDialog && existingSheet != null) {
+        AlertDialog(
+            onDismissRequest = { showRejectDialog = false },
+            title = { Text("परिणाम शीट अस्वीकृत करें (Reject Marks Sheet)") },
+            text = {
+                OutlinedTextField(
+                    value = rejectRemarksText,
+                    onValueChange = { rejectRemarksText = it },
+                    label = { Text("अस्वीकृति का कारण (अनिवार्य)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    enabled = rejectRemarksText.trim().length >= 3,
+                    onClick = {
+                        onTransitionSheetStatus(
+                            existingSheet,
+                            MarksSheetStatus.REJECTED,
+                            rejectRemarksText.trim(),
+                            "Rejected by Principal/Admin: ${rejectRemarksText.trim()}"
+                        )
+                        rejectRemarksText = ""
+                        showRejectDialog = false
+                    }
+                ) { Text("अस्वीकृत करें") }
+            },
+            dismissButton = { TextButton(onClick = { showRejectDialog = false }) { Text("रद्द करें") } }
         )
     }
 

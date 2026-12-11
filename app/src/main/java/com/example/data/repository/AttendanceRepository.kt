@@ -107,7 +107,8 @@ interface AttendanceRepository {
         section: String,
         entries: Map<String, String>,
         markedByRole: StaffRole,
-        markedByNameOverride: String? = null
+        markedByNameOverride: String? = null,
+        canApproveAttendance: Boolean = false
     ): Result<Unit>
 
     /**
@@ -121,13 +122,41 @@ interface AttendanceRepository {
         dateIso: String,
         status: AttendanceStatus,
         markedByRole: StaffRole,
-        markedByNameOverride: String? = null
+        markedByNameOverride: String? = null,
+        canApproveAttendance: Boolean = false
     ): Result<Unit>
 
     /**
      * Permanently deletes an attendance register document by [recordId] (Admin / Principal only).
      */
     suspend fun deleteAttendanceRecord(recordId: String): Result<Unit>
+
+    /**
+     * Reviews a server-synchronized class attendance submission:
+     * APPROVE (locks record & notifies teacher), RETURN_FOR_CORRECTION (unlocks with mandatory reason),
+     * or REJECT (preserves record & history with mandatory reason).
+     * Enforces live `attendance.approve` permission, no-self-approval, and persistent audit + notifications.
+     */
+    suspend fun reviewAttendanceSubmission(
+        ownerId: String,
+        record: AttendanceRecord,
+        decision: com.example.util.AttendanceApprovalDecision,
+        remark: String,
+        actorRole: StaffRole,
+        actorName: String,
+        canApproveAttendance: Boolean
+    ): Result<Unit>
+
+    /**
+     * Repairs previously stuck Admin/Principal/SuperAdmin `PENDING_APPROVAL` attendance records
+     * by atomically upgrading them to `APPROVED` (`autoApproved = true`) and closing stale pending alerts.
+     */
+    suspend fun repairStuckAdminAttendanceRecords(
+        ownerId: String,
+        records: List<AttendanceRecord>,
+        actorName: String,
+        actorRole: StaffRole
+    ): Result<Int>
 }
 
 /**
@@ -355,7 +384,8 @@ class FirestoreAttendanceRepository(
         section: String,
         entries: Map<String, String>,
         markedByRole: StaffRole,
-        markedByNameOverride: String?
+        markedByNameOverride: String?,
+        canApproveAttendance: Boolean
     ): Result<Unit> {
         val cleanOwner = ownerId.trim()
         val cleanDate = dateIso.trim()
@@ -378,6 +408,14 @@ class FirestoreAttendanceRepository(
                 .distinct()
                 .take(50)
             val safeRole = normalizeMarkerRole(markedByRole)
+            val isAutoApproved = com.example.util.AttendanceApprovalEngine.shouldAutoApprove(
+                role = markedByRole,
+                rawRole = markedByRole.name,
+                canApproveAttendance = canApproveAttendance,
+                actorUid = uid,
+                ownerId = cleanOwner,
+                actorEmail = auth.currentUser?.email.orEmpty()
+            )
             val markerName = markedByNameOverride
                 ?.trim()
                 ?.takeIf { it.isNotBlank() }
@@ -386,14 +424,51 @@ class FirestoreAttendanceRepository(
 
             val docRef = db.collection(COLLECTION_ATTENDANCE_RECORDS).document(recordId)
             val existing = docRef.get().await()
+            val previousEntries: Map<String, String> = if (existing.exists()) {
+                @Suppress("UNCHECKED_CAST")
+                (existing.get("entries") as? Map<*, *>)?.entries
+                    ?.mapNotNull { (k, v) ->
+                        val ks = k as? String
+                        val vs = v as? String
+                        if (ks != null && vs != null) ks to vs else null
+                    }?.toMap().orEmpty()
+            } else emptyMap()
+
+            val nowMillis = System.currentTimeMillis()
+            val academicYear = runCatching {
+                db.collection("school_settings").document(cleanOwner).get().await()
+                    .getString("academicSession").orEmpty()
+            }.getOrDefault("2026-27").ifBlank { "2026-27" }
+
+            val existingMarkedByUid = existing.getString("markedByUid").orEmpty()
+            val existingApprovalStatus = existing.getString("approvalStatus").orEmpty()
+            val conflictDetected = existing.exists() &&
+                !isAutoApproved &&
+                com.example.util.AttendanceApprovalEngine.detectSyncConflict(
+                    existingServerMarkedByUid = existingMarkedByUid,
+                    existingApprovalStatus = existingApprovalStatus,
+                    existingEntries = previousEntries,
+                    incomingMarkedByUid = uid,
+                    incomingEntries = sanitizedEntries
+                )
+            val resolvedSyncStatus = if (conflictDetected) {
+                com.example.util.AttendanceSyncStatus.CONFLICT_FLAGGED.name
+            } else {
+                com.example.util.AttendanceSyncStatus.SYNCED.name
+            }
 
             if (existing.exists()) {
                 val existingLock = com.example.data.model.AttendanceLockStatus.safeValueOf(
                     existing.getString("lockStatus")
                 )
-                if (existingLock.isLockedForNonAdmin && !markedByRole.isAdminOrPrincipal) {
+                val existingApproval = com.example.util.AttendanceApprovalStatus.safeValueOf(existingApprovalStatus)
+                if (existingLock.isLockedForNonAdmin &&
+                    existingApproval != com.example.util.AttendanceApprovalStatus.RETURNED_FOR_CORRECTION &&
+                    !isAutoApproved &&
+                    !markedByRole.isAdminOrPrincipal
+                ) {
                     return Result.failure(
-                        SecurityException("यह उपस्थिति लॉक हो चुकी है। केवल प्राचार्य/एडमिन ही संशोधन कर सकते हैं।")
+                        SecurityException("यह उपस्थिति स्वीकृत/लॉक हो चुकी है। केवल अधिकृत प्राचार्य/एडमिन ही संशोधन कर सकते हैं।")
                     )
                 }
                 docRef.update(
@@ -402,7 +477,11 @@ class FirestoreAttendanceRepository(
                         entries = sanitizedEntries,
                         markedByUid = uid,
                         markedByName = markerName,
-                        markedByRole = safeRole
+                        markedByRole = safeRole,
+                        submittedAtMillis = nowMillis,
+                        syncStatus = resolvedSyncStatus,
+                        academicYear = academicYear,
+                        autoApproved = isAutoApproved
                     )
                 ).await()
             } else {
@@ -417,36 +496,83 @@ class FirestoreAttendanceRepository(
                         entries = sanitizedEntries,
                         markedByUid = uid,
                         markedByName = markerName,
-                        markedByRole = safeRole
+                        markedByRole = safeRole,
+                        submittedAtMillis = nowMillis,
+                        syncStatus = resolvedSyncStatus,
+                        academicYear = academicYear,
+                        autoApproved = isAutoApproved
                     )
                 ).await()
             }
-            val nowMillis = System.currentTimeMillis()
-            val classAlert = com.example.util.AttendanceNotificationFormatter.buildClassAttendanceAlert(
+            syncStudentAttendanceMirrorsAndAbsenceAlerts(
+                db = db,
+                ownerId = cleanOwner,
                 dateIso = cleanDate,
                 className = cleanClass,
                 section = cleanSection,
+                previousEntries = previousEntries,
+                newEntries = sanitizedEntries,
+                markedByUid = uid,
                 markedByName = markerName,
-                markedByRole = markedByRole,
-                totalStudents = counts.totalStudents,
-                presentCount = counts.presentCount,
-                absentCount = counts.absentCount,
-                leaveCount = counts.leaveCount,
-                isLocked = false,
+                markedByRole = safeRole,
                 nowMillis = nowMillis
             )
-            AttendanceNotificationDispatcher.dispatchToAdminAndClassTeachers(
-                db = db,
-                ownerId = cleanOwner,
-                actorUid = uid,
-                actorName = markerName,
-                alert = classAlert,
-                statusTag = "SAVED",
-                idPrefix = "cls_${cleanClass}_${cleanSection}_$cleanDate",
-                affectedClasses = setOf(cleanClass to cleanSection),
-                broadcastToApprovedStaff = false,
-                nowMillis = nowMillis
-            )
+
+            val approvalNotifId = com.example.util.AttendanceApprovalEngine.buildDeterministicApprovalNotificationId(recordId)
+            if (isAutoApproved) {
+                // Admin / Super Admin / Principal / Approver submissions auto-approve immediately:
+                // NEVER create a pending approval queue notification, and resolve any stale one.
+                runCatching {
+                    val notifRef = db.collection("app_notifications").document(approvalNotifId)
+                    if (notifRef.get().await().exists()) {
+                        notifRef.update(
+                            mapOf(
+                                "isRead" to true,
+                                "readByUids" to FieldValue.arrayUnion(uid),
+                                "registrationStatus" to com.example.util.AttendanceApprovalStatus.APPROVED.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            } else {
+                // Create ONE deterministic persistent Pending Approval notification in `app_notifications`
+                // so Principal / Admin / Super Admin dashboards display the live badge & count immediately,
+                // with zero duplicates across repeated offline sync retries (Part 1B & 1F).
+                val pct = if (counts.totalStudents > 0L) ((counts.presentCount * 100.0) / counts.totalStudents) else 0.0
+                val conflictNote = if (conflictDetected) " • ⚠️ Conflict Flagged" else ""
+                val notifTitle = "उपस्थिति अनुमोदन लंबित: कक्षा $cleanClass-$cleanSection ($cleanDate)"
+                val notifMessage = "शिक्षक $markerName ने कक्षा $cleanClass-$cleanSection ($cleanDate) की उपस्थिति दर्ज की — उपस्थित: ${counts.presentCount}/${counts.totalStudents} (${String.format(java.util.Locale.US, "%.1f", pct)}%), अनुपस्थित: ${counts.absentCount}, अवकाश: ${counts.leaveCount}$conflictNote। कृपया अनुमोदन डैशबोर्ड में समीक्षा करें।"
+                runCatching {
+                    db.collection("app_notifications").document(approvalNotifId).set(
+                        hashMapOf<String, Any>(
+                            "ownerId" to cleanOwner,
+                            "type" to com.example.data.model.AppNotificationType.ATTENDANCE_PENDING_APPROVAL.name,
+                            "targetAudience" to "ADMIN_PRINCIPAL",
+                            "targetUid" to cleanOwner,
+                            "title" to notifTitle.take(160),
+                            "message" to notifMessage.take(1200),
+                            "applicantUid" to uid,
+                            "applicantName" to markerName.take(120),
+                            "applicantEmail" to "",
+                            "applicantMobile" to "",
+                            "applicantDesignation" to "कक्षा $cleanClass-$cleanSection",
+                            "applicantSubject" to cleanDate,
+                            "registrationStatus" to com.example.util.AttendanceApprovalStatus.PENDING_APPROVAL.name,
+                            "actorUid" to uid,
+                            "actorName" to markerName.take(120),
+                            "readByUids" to emptyList<String>(),
+                            "isRead" to false,
+                            "isInfinite" to false,
+                            "expiresAtMillis" to (nowMillis + 14L * 24L * 60L * 60L * 1000L),
+                            "expiryLabel" to "14 दिन (Auto-Expire)",
+                            "createdAtMillis" to nowMillis,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -463,7 +589,8 @@ class FirestoreAttendanceRepository(
         dateIso: String,
         status: AttendanceStatus,
         markedByRole: StaffRole,
-        markedByNameOverride: String?
+        markedByNameOverride: String?,
+        canApproveAttendance: Boolean
     ): Result<Unit> {
         val cleanOwner = ownerId.trim()
         val cleanDate = dateIso.trim()
@@ -508,7 +635,8 @@ class FirestoreAttendanceRepository(
                 section = student.section,
                 entries = mergedEntries,
                 markedByRole = markedByRole,
-                markedByNameOverride = markedByNameOverride
+                markedByNameOverride = markedByNameOverride,
+                canApproveAttendance = canApproveAttendance
             )
         } catch (e: CancellationException) {
             throw e
@@ -530,6 +658,329 @@ class FirestoreAttendanceRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun reviewAttendanceSubmission(
+        ownerId: String,
+        record: AttendanceRecord,
+        decision: com.example.util.AttendanceApprovalDecision,
+        remark: String,
+        actorRole: StaffRole,
+        actorName: String,
+        canApproveAttendance: Boolean
+    ): Result<Unit> {
+        val cleanOwner = ownerId.trim()
+        val recordId = record.id.trim().ifBlank {
+            buildRecordId(cleanOwner, record.dateIso, record.className, record.section)
+        }
+        val docPath = "$COLLECTION_ATTENDANCE_RECORDS/$recordId"
+        return try {
+            val actorUid = requireUserId()
+            val cleanActorName = actorName.trim().ifBlank { currentUserName() }
+            val cleanRemark = remark.trim().take(300)
+
+            val docRef = db.collection(COLLECTION_ATTENDANCE_RECORDS).document(recordId)
+            val liveSnap = docRef.get().await()
+            if (!liveSnap.exists()) {
+                return Result.failure(IllegalStateException("उपस्थिति रिकॉर्ड सर्वर पर उपलब्ध नहीं है।"))
+            }
+            val liveRecord = liveSnap.toObject(AttendanceRecord::class.java)?.copy(id = liveSnap.id)
+                ?: record.copy(id = recordId)
+
+            val validation = com.example.util.AttendanceApprovalEngine.validateDecision(
+                record = liveRecord,
+                actorUid = actorUid,
+                canApproveAttendance = canApproveAttendance,
+                decision = decision,
+                remark = cleanRemark
+            )
+            if (!validation.valid) {
+                runCatching {
+                    val deniedAt = System.currentTimeMillis()
+                    db.collection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS).document().set(
+                        mapOf(
+                            "ownerId" to cleanOwner,
+                            "action" to com.example.data.model.AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT.name,
+                            "actorUid" to actorUid,
+                            "actorName" to cleanActorName.take(120),
+                            "actorRole" to actorRole.name,
+                            "targetUid" to liveRecord.resolvedMarkedByUid.ifBlank { recordId },
+                            "targetName" to "${liveRecord.className}-${liveRecord.section} (${liveRecord.dateIso})".take(120),
+                            "targetEmail" to "",
+                            "details" to "Blocked attendance ${decision.name}: ${validation.errorMessage.orEmpty()}".take(500),
+                            "timestampMillis" to deniedAt,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+                return Result.failure(SecurityException(validation.errorMessage ?: "अनुमोदन अस्वीकृत।"))
+            }
+
+            val nowMillis = System.currentTimeMillis()
+            val newStatus = decision.targetStatus
+            val newHistoryEntry = com.example.util.AttendanceApprovalHistoryEntry(
+                action = newStatus.name,
+                actorUid = actorUid,
+                actorName = cleanActorName.take(100),
+                actorRole = actorRole.name,
+                remark = cleanRemark,
+                timestampMillis = nowMillis
+            )
+            val updatedHistory = (liveRecord.parsedApprovalHistory + newHistoryEntry).takeLast(30)
+            val serializedHistory = updatedHistory.map { it.toMap() }
+
+            val updatePayload = hashMapOf<String, Any>(
+                "approvalStatus" to newStatus.name,
+                "approvedByUid" to actorUid,
+                "approvedByName" to cleanActorName.take(120),
+                "approvedAtMillis" to nowMillis,
+                "approvalRemark" to cleanRemark,
+                "approvalHistory" to serializedHistory,
+                "lockStatus" to when (newStatus) {
+                    com.example.util.AttendanceApprovalStatus.APPROVED -> com.example.data.model.AttendanceLockStatus.LOCKED.name
+                    com.example.util.AttendanceApprovalStatus.RETURNED_FOR_CORRECTION -> com.example.data.model.AttendanceLockStatus.DRAFT.name
+                    else -> liveRecord.resolvedLockStatus.name
+                },
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (newStatus == com.example.util.AttendanceApprovalStatus.APPROVED) {
+                updatePayload["syncStatus"] = com.example.util.AttendanceSyncStatus.SYNCED.name
+                updatePayload["lockedByUid"] = actorUid
+                updatePayload["lockedByName"] = cleanActorName.take(120)
+                updatePayload["lockedAtMillis"] = nowMillis
+            }
+            docRef.update(updatePayload).await()
+
+            // Mark the deterministic pending-approval notification as read/resolved
+            runCatching {
+                val pendingNotifId = com.example.util.AttendanceApprovalEngine
+                    .buildDeterministicApprovalNotificationId(recordId)
+                val notifRef = db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
+                    .document(pendingNotifId)
+                if (notifRef.get().await().exists()) {
+                    notifRef.update(
+                        mapOf(
+                            "isRead" to true,
+                            "readByUids" to FieldValue.arrayUnion(actorUid),
+                            "registrationStatus" to newStatus.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            // Send persistent notification back to the submitting Class Teacher
+            val submitterUid = liveRecord.resolvedMarkedByUid.trim()
+            if (submitterUid.isNotBlank()) {
+                runCatching {
+                    val (notifType, notifTitle, notifMsg) = when (decision) {
+                        com.example.util.AttendanceApprovalDecision.APPROVE -> Triple(
+                            com.example.data.model.AppNotificationType.ATTENDANCE_APPROVED.name,
+                            "उपस्थिति अनुमोदित: कक्षा ${liveRecord.className}-${liveRecord.section}",
+                            "दिनांक ${liveRecord.dateIso} की उपस्थिति $cleanActorName द्वारा अनुमोदित एवं लॉक कर दी गई है।"
+                        )
+                        com.example.util.AttendanceApprovalDecision.RETURN_FOR_CORRECTION -> Triple(
+                            com.example.data.model.AppNotificationType.ATTENDANCE_RETURNED.name,
+                            "सुधार हेतु वापस: कक्षा ${liveRecord.className}-${liveRecord.section}",
+                            "दिनांक ${liveRecord.dateIso} की उपस्थिति $cleanActorName ने सुधार हेतु वापस भेजी है। कारण: $cleanRemark"
+                        )
+                        com.example.util.AttendanceApprovalDecision.REJECT -> Triple(
+                            com.example.data.model.AppNotificationType.ATTENDANCE_REJECTED.name,
+                            "उपस्थिति अस्वीकृत: कक्षा ${liveRecord.className}-${liveRecord.section}",
+                            "दिनांक ${liveRecord.dateIso} की उपस्थिति $cleanActorName द्वारा अस्वीकृत की गई। कारण: $cleanRemark"
+                        )
+                    }
+                    db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
+                        .document()
+                        .set(
+                            mapOf(
+                                "ownerId" to cleanOwner,
+                                "type" to notifType,
+                                "targetAudience" to "USER",
+                                "targetUid" to submitterUid,
+                                "title" to notifTitle.take(160),
+                                "message" to notifMsg.take(1200),
+                                "applicantUid" to submitterUid,
+                                "applicantName" to liveRecord.markedByName.take(120),
+                                "applicantEmail" to "",
+                                "applicantMobile" to "",
+                                "applicantDesignation" to "कक्षा ${liveRecord.className}-${liveRecord.section}",
+                                "applicantSubject" to liveRecord.dateIso,
+                                "registrationStatus" to newStatus.name,
+                                "actorUid" to actorUid,
+                                "actorName" to cleanActorName.take(120),
+                                "readByUids" to emptyList<String>(),
+                                "isRead" to false,
+                                "isInfinite" to false,
+                                "expiresAtMillis" to (nowMillis + 14L * 24L * 60L * 60L * 1000L),
+                                "expiryLabel" to "14 दिन (Auto-Expire)",
+                                "createdAtMillis" to nowMillis,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                }
+            }
+
+            // Immutable audit log entry
+            runCatching {
+                val auditAction = when (decision) {
+                    com.example.util.AttendanceApprovalDecision.APPROVE ->
+                        com.example.data.model.AuditLogAction.ATTENDANCE_APPROVED
+                    com.example.util.AttendanceApprovalDecision.RETURN_FOR_CORRECTION ->
+                        com.example.data.model.AuditLogAction.ATTENDANCE_RETURNED
+                    com.example.util.AttendanceApprovalDecision.REJECT ->
+                        com.example.data.model.AuditLogAction.ATTENDANCE_REJECTED
+                }
+                db.collection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS).document().set(
+                    mapOf(
+                        "ownerId" to cleanOwner,
+                        "action" to auditAction.name,
+                        "actorUid" to actorUid,
+                        "actorName" to cleanActorName.take(120),
+                        "actorRole" to actorRole.name,
+                        "targetUid" to submitterUid.ifBlank { recordId },
+                        "targetName" to "Class ${liveRecord.className}-${liveRecord.section} (${liveRecord.dateIso})".take(120),
+                        "targetEmail" to "",
+                        "details" to "Status=${newStatus.name}; Present=${liveRecord.presentCount}/${liveRecord.totalStudents}; Remark=${cleanRemark.ifBlank { "-" }}".take(500),
+                        "timestampMillis" to nowMillis,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun repairStuckAdminAttendanceRecords(
+        ownerId: String,
+        records: List<AttendanceRecord>,
+        actorName: String,
+        actorRole: StaffRole
+    ): Result<Int> {
+        val cleanOwner = ownerId.trim()
+        val stuck = records.filter { com.example.util.AttendanceApprovalEngine.isStuckAdminPendingRecord(it) }
+        if (stuck.isEmpty()) return Result.success(0)
+        return try {
+            val actorUid = requireUserId()
+            val cleanActor = actorName.trim().ifBlank { currentUserName() }.take(120)
+            val nowMillis = System.currentTimeMillis()
+            var repairedCount = 0
+
+            stuck.chunked(180).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { rec ->
+                    val recordId = rec.id.trim().ifBlank {
+                        buildRecordId(cleanOwner, rec.dateIso, rec.className, rec.section)
+                    }
+                    val docRef = db.collection(COLLECTION_ATTENDANCE_RECORDS).document(recordId)
+                    val markerUid = rec.resolvedMarkedByUid.ifBlank { actorUid }
+                    val markerName = rec.markedByName.ifBlank { cleanActor }.take(120)
+                    val markerRole = rec.markedByRole.ifBlank { actorRole.name }
+                    val historyEntry = com.example.util.AttendanceApprovalHistoryEntry(
+                        action = "AUTO_APPROVED",
+                        actorUid = actorUid,
+                        actorName = cleanActor,
+                        actorRole = actorRole.name,
+                        remark = "Auto-approved via Admin attendance sync repair",
+                        timestampMillis = nowMillis
+                    )
+                    val updatedHistory = (rec.parsedApprovalHistory + historyEntry).takeLast(30).map { it.toMap() }
+                    batch.update(
+                        docRef,
+                        hashMapOf<String, Any>(
+                            "approvalStatus" to com.example.util.AttendanceApprovalStatus.APPROVED.name,
+                            "lockStatus" to com.example.data.model.AttendanceLockStatus.LOCKED.name,
+                            "autoApproved" to true,
+                            "approvedByUid" to markerUid,
+                            "approvedByName" to markerName,
+                            "approvedByRole" to markerRole,
+                            "approvedAtMillis" to nowMillis,
+                            "approvalRemark" to "Auto-approved on Admin submission (repaired)",
+                            "approvalHistory" to updatedHistory,
+                            "syncStatus" to com.example.util.AttendanceSyncStatus.SYNCED.name,
+                            "lockedByUid" to actorUid,
+                            "lockedByName" to cleanActor,
+                            "lockedAtMillis" to nowMillis,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    repairedCount++
+                }
+                com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+            }
+
+            // Close stale pending notifications for repaired records AND any stray owner/super-admin pending alerts
+            stuck.forEach { rec ->
+                val recordId = rec.id.trim().ifBlank {
+                    buildRecordId(cleanOwner, rec.dateIso, rec.className, rec.section)
+                }
+                val pendingNotifId = com.example.util.AttendanceApprovalEngine
+                    .buildDeterministicApprovalNotificationId(recordId)
+                runCatching {
+                    val notifRef = db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
+                        .document(pendingNotifId)
+                    if (notifRef.get().await().exists()) {
+                        notifRef.update(
+                            mapOf(
+                                "isRead" to true,
+                                "readByUids" to FieldValue.arrayUnion(actorUid),
+                                "registrationStatus" to com.example.util.AttendanceApprovalStatus.APPROVED.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        ).await()
+                    }
+                }
+            }
+            if (cleanOwner.isNotBlank()) {
+                runCatching {
+                    val staleAlerts = db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .whereEqualTo("type", com.example.data.model.AppNotificationType.ATTENDANCE_PENDING_APPROVAL.name)
+                        .whereEqualTo("isRead", false)
+                        .get()
+                        .await()
+                    val adminAlertRefs = staleAlerts.documents.filter { doc ->
+                        val appUid = doc.getString("applicantUid").orEmpty().trim()
+                        val actUid = doc.getString("actorUid").orEmpty().trim()
+                        val appName = doc.getString("applicantName").orEmpty().trim().lowercase()
+                        appUid.equals(cleanOwner, ignoreCase = true) ||
+                            actUid.equals(cleanOwner, ignoreCase = true) ||
+                            appName.contains("deelip jaiswal") ||
+                            appName.contains("dilip jaiswal") ||
+                            appName.contains("दिलीप जायसवाल")
+                    }
+                    if (adminAlertRefs.isNotEmpty()) {
+                        val notifBatch = db.batch()
+                        adminAlertRefs.forEach { doc ->
+                            notifBatch.update(
+                                doc.reference,
+                                mapOf(
+                                    "isRead" to true,
+                                    "readByUids" to FieldValue.arrayUnion(actorUid),
+                                    "registrationStatus" to com.example.util.AttendanceApprovalStatus.APPROVED.name,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            )
+                        }
+                        com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(notifBatch.commit())
+                    }
+                }
+            }
+
+            Result.success(repairedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, COLLECTION_ATTENDANCE_RECORDS)
             Result.failure(e)
         }
     }
@@ -578,13 +1029,216 @@ class FirestoreAttendanceRepository(
             val total = entries.size.toLong()
             val present = entries.values.count { it == AttendanceStatus.PRESENT.name }.toLong()
             val absent = entries.values.count { it == AttendanceStatus.ABSENT.name }.toLong()
-            val leave = entries.values.count { it == AttendanceStatus.LEAVE.name }.toLong()
+            val leave = entries.values.count {
+                it == AttendanceStatus.LEAVE.name || it == AttendanceStatus.APPROVED_LEAVE.name
+            }.toLong()
             return AttendanceCounts(
                 totalStudents = total,
                 presentCount = present,
                 absentCount = absent,
                 leaveCount = leave
             )
+        }
+
+        const val COLLECTION_STUDENT_ATTENDANCE_MIRRORS = "student_attendance_records"
+        const val COLLECTION_FAMILY_NOTIFICATIONS = "student_family_notifications"
+
+        /**
+         * Mirrors per-student daily attendance records into `student_attendance_records/{ownerId}_{studentId}_{dateIso}`
+         * (enabling database-level Parent/Student privacy isolation) AND runs [com.example.util.AbsenceNotificationEngine]
+         * to emit/deduplicate Asia/Kolkata absence alerts or attendance correction notifications.
+         * Never emits an absence alert for `APPROVED_LEAVE`.
+         */
+        suspend fun syncStudentAttendanceMirrorsAndAbsenceAlerts(
+            db: FirebaseFirestore,
+            ownerId: String,
+            dateIso: String,
+            className: String,
+            section: String,
+            previousEntries: Map<String, String>,
+            newEntries: Map<String, String>,
+            markedByUid: String,
+            markedByName: String,
+            markedByRole: StaffRole,
+            nowMillis: Long = System.currentTimeMillis(),
+            leaveApplicationIdByStudent: Map<String, String> = emptyMap(),
+            remarkByStudent: Map<String, String> = emptyMap()
+        ) {
+            if (ownerId.isBlank() || newEntries.isEmpty()) return
+            val holidayDates: Set<String> = runCatching {
+                val settingsSnap = db.collection("school_settings").document(ownerId).get().await()
+                @Suppress("UNCHECKED_CAST")
+                (settingsSnap.get("holidayDatesIso") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    ?.map { it.trim() }
+                    ?.toSet()
+                    .orEmpty()
+            }.getOrDefault(emptySet())
+
+            val classStudentsById: Map<String, Student> = runCatching {
+                db.collection("students")
+                    .whereEqualTo("ownerId", ownerId)
+                    .whereEqualTo("className", className.trim())
+                    .whereEqualTo("section", section.trim())
+                    .get()
+                    .await()
+                    .toObjects(Student::class.java)
+                    .associateBy { it.id }
+            }.getOrDefault(emptyMap())
+
+            val istDateTime = com.example.util.IstDateTimeHelper.formatTimestampIst(nowMillis)
+            val mirrorsCol = db.collection(COLLECTION_STUDENT_ATTENDANCE_MIRRORS)
+            val familyNotifsCol = db.collection(COLLECTION_FAMILY_NOTIFICATIONS)
+
+            newEntries.entries.chunked(120).forEach { chunk ->
+                val batch = db.batch()
+                var ops = 0
+                chunk.forEach { (studentId, rawNewStatus) ->
+                    val newStatus = AttendanceStatus.safeValueOf(rawNewStatus)
+                    val prevStatus = previousEntries[studentId]?.let { AttendanceStatus.safeValueOf(it) }
+                    val student = classStudentsById[studentId]
+                    val studentName = student?.name?.take(120).orEmpty()
+                    val mirrorId = com.example.util.LeaveAttendanceIntegrationEngine.buildStudentDailyDocId(
+                        ownerId = ownerId,
+                        studentId = studentId,
+                        dateIso = dateIso
+                    )
+                    val mirrorPayload = hashMapOf<String, Any>(
+                        "ownerId" to ownerId,
+                        "studentId" to studentId,
+                        "studentName" to studentName,
+                        "className" to className.trim().take(20),
+                        "section" to section.trim().take(10),
+                        "dateIso" to dateIso.trim(),
+                        "status" to newStatus.name,
+                        "leaveApplicationId" to leaveApplicationIdByStudent[studentId].orEmpty().take(120),
+                        "markedByUid" to markedByUid,
+                        "markedByName" to markedByName.take(100),
+                        "markedByRole" to markedByRole.name,
+                        "markedAtMillis" to nowMillis,
+                        "remark" to remarkByStudent[studentId].orEmpty().take(300),
+                        "timezone" to com.example.data.model.SCHOOL_TIMEZONE_ID,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    batch.set(
+                        mirrorsCol.document(mirrorId),
+                        mirrorPayload,
+                        com.google.firebase.firestore.SetOptions.merge()
+                    )
+                    ops++
+
+                    val decision = com.example.util.AbsenceNotificationEngine.evaluateTransition(
+                        previousStatus = prevStatus,
+                        newStatus = newStatus,
+                        dateIso = dateIso,
+                        holidayDatesIso = holidayDates
+                    )
+                    val recipientUids = buildList {
+                        student?.linkedParentUids?.forEach { if (it.isNotBlank()) add(it.trim()) }
+                        student?.linkedStudentUid?.takeIf { it.isNotBlank() }?.let { add(it.trim()) }
+                    }.distinct().take(20)
+
+                    when (decision) {
+                        com.example.util.AbsenceNotificationAction.CREATE_OR_KEEP_ABSENCE_ALERT -> {
+                            val absDocId = com.example.util.AbsenceNotificationEngine.absenceAlertDocId(
+                                ownerId = ownerId,
+                                studentId = studentId,
+                                dateIso = dateIso
+                            )
+                            val msg = com.example.util.AbsenceNotificationEngine.buildOfficialAbsenceMessage(
+                                studentName = studentName.ifBlank { "Student" },
+                                className = className,
+                                section = section,
+                                dateIso = dateIso
+                            )
+                            batch.set(
+                                familyNotifsCol.document(absDocId),
+                                mapOf(
+                                    "ownerId" to ownerId,
+                                    "studentId" to studentId,
+                                    "studentName" to studentName.ifBlank { "Student" },
+                                    "className" to className.trim().take(20),
+                                    "section" to section.trim().take(10),
+                                    "dateIso" to dateIso.trim(),
+                                    "eventType" to com.example.data.model.FamilyNotificationType.ABSENCE_ALERT.name,
+                                    "title" to "अनुपस्थिति सूचना (Absence Alert) • ${com.example.util.IstDateTimeHelper.formatDateDdMmYyyyIst(dateIso)}",
+                                    "message" to msg,
+                                    "attendanceStatus" to AttendanceStatus.ABSENT.name,
+                                    "supersededStatus" to "",
+                                    "recipientUids" to recipientUids,
+                                    "readByUids" to emptyList<String>(),
+                                    "timezone" to com.example.data.model.SCHOOL_TIMEZONE_ID,
+                                    "dateTimeIst" to istDateTime,
+                                    "createdAtMillis" to nowMillis,
+                                    "updatedAtMillis" to nowMillis,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                ),
+                                com.google.firebase.firestore.SetOptions.merge()
+                            )
+                            ops++
+                        }
+                        com.example.util.AbsenceNotificationAction.EMIT_CORRECTION_AND_SUPERSEDE -> {
+                            val absDocId = com.example.util.AbsenceNotificationEngine.absenceAlertDocId(
+                                ownerId = ownerId,
+                                studentId = studentId,
+                                dateIso = dateIso
+                            )
+                            batch.set(
+                                familyNotifsCol.document(absDocId),
+                                mapOf(
+                                    "supersededStatus" to newStatus.name,
+                                    "updatedAtMillis" to nowMillis,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                ),
+                                com.google.firebase.firestore.SetOptions.merge()
+                            )
+                            val corrDocId = com.example.util.AbsenceNotificationEngine.absenceCorrectionDocId(
+                                ownerId = ownerId,
+                                studentId = studentId,
+                                dateIso = dateIso
+                            )
+                            val corrMsg = com.example.util.AbsenceNotificationEngine.buildCorrectionMessage(
+                                studentName = studentName.ifBlank { "Student" },
+                                className = className,
+                                section = section,
+                                dateIso = dateIso,
+                                correctedStatus = newStatus
+                            )
+                            batch.set(
+                                familyNotifsCol.document(corrDocId),
+                                mapOf(
+                                    "ownerId" to ownerId,
+                                    "studentId" to studentId,
+                                    "studentName" to studentName.ifBlank { "Student" },
+                                    "className" to className.trim().take(20),
+                                    "section" to section.trim().take(10),
+                                    "dateIso" to dateIso.trim(),
+                                    "eventType" to com.example.data.model.FamilyNotificationType.ABSENCE_CORRECTED.name,
+                                    "title" to "उपस्थिति सुधार सूचना (Attendance Corrected)",
+                                    "message" to corrMsg,
+                                    "attendanceStatus" to newStatus.name,
+                                    "supersededStatus" to "",
+                                    "recipientUids" to recipientUids,
+                                    "readByUids" to emptyList<String>(),
+                                    "timezone" to com.example.data.model.SCHOOL_TIMEZONE_ID,
+                                    "dateTimeIst" to istDateTime,
+                                    "createdAtMillis" to nowMillis,
+                                    "updatedAtMillis" to nowMillis,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                ),
+                                com.google.firebase.firestore.SetOptions.merge()
+                            )
+                            ops += 2
+                        }
+                        com.example.util.AbsenceNotificationAction.NO_ACTION -> Unit
+                    }
+                }
+                if (ops > 0) {
+                    runCatching { batch.commit().await() }
+                }
+            }
         }
 
         fun mergeSingleStudentEntry(
@@ -622,45 +1276,119 @@ class FirestoreAttendanceRepository(
             entries: Map<String, String>,
             markedByUid: String,
             markedByName: String,
-            markedByRole: StaffRole
-        ): Map<String, Any> = mapOf(
-            "ownerId" to ownerId,
-            "authorizedUids" to authorizedUids,
-            "dateIso" to dateIso,
-            "className" to className.trim().take(20),
-            "section" to section.trim().take(10),
-            "totalStudents" to counts.totalStudents,
-            "presentCount" to counts.presentCount,
-            "absentCount" to counts.absentCount,
-            "leaveCount" to counts.leaveCount,
-            "entries" to entries,
-            "markedByUid" to markedByUid,
-            "markedByName" to markedByName.take(100),
-            "markedByRole" to normalizeMarkerRole(markedByRole).name,
-            "markedBy" to markedByUid,
-            "role" to markedByRole.toAttendanceSourceRole(),
-            "createdAt" to FieldValue.serverTimestamp(),
-            "updatedAt" to FieldValue.serverTimestamp()
-        )
+            markedByRole: StaffRole,
+            submittedAtMillis: Long = System.currentTimeMillis(),
+            syncStatus: String = com.example.util.AttendanceSyncStatus.SYNCED.name,
+            academicYear: String = "2026-27",
+            autoApproved: Boolean = false
+        ): Map<String, Any> {
+            val normalizedRole = normalizeMarkerRole(markedByRole)
+            val base = hashMapOf<String, Any>(
+                "ownerId" to ownerId,
+                "authorizedUids" to authorizedUids,
+                "dateIso" to dateIso,
+                "className" to className.trim().take(20),
+                "section" to section.trim().take(10),
+                "totalStudents" to counts.totalStudents,
+                "presentCount" to counts.presentCount,
+                "absentCount" to counts.absentCount,
+                "leaveCount" to counts.leaveCount,
+                "entries" to entries,
+                "markedByUid" to markedByUid,
+                "markedByName" to markedByName.take(100),
+                "markedByRole" to normalizedRole.name,
+                "markedBy" to markedByUid,
+                "role" to markedByRole.toAttendanceSourceRole(),
+                "lockStatus" to if (autoApproved) {
+                    com.example.data.model.AttendanceLockStatus.LOCKED.name
+                } else {
+                    com.example.data.model.AttendanceLockStatus.SUBMITTED.name
+                },
+                "approvalStatus" to if (autoApproved) {
+                    com.example.util.AttendanceApprovalStatus.APPROVED.name
+                } else {
+                    com.example.util.AttendanceApprovalStatus.PENDING_APPROVAL.name
+                },
+                "autoApproved" to autoApproved,
+                "submittedAtMillis" to submittedAtMillis,
+                "syncStatus" to syncStatus,
+                "academicYear" to academicYear.take(24),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (autoApproved) {
+                base["approvedByUid"] = markedByUid
+                base["approvedByName"] = markedByName.take(120)
+                base["approvedByRole"] = normalizedRole.name
+                base["approvedAtMillis"] = submittedAtMillis
+                base["approvalRemark"] = "Auto-approved on submission by ${normalizedRole.englishLabel}"
+                base["lockedByUid"] = markedByUid
+                base["lockedByName"] = markedByName.take(120)
+                base["lockedAtMillis"] = submittedAtMillis
+                base["approvalHistory"] = listOf(
+                    com.example.util.AttendanceApprovalHistoryEntry(
+                        action = "AUTO_APPROVED",
+                        actorUid = markedByUid,
+                        actorName = markedByName.take(100),
+                        actorRole = normalizedRole.name,
+                        remark = "Auto-approved on submission",
+                        timestampMillis = submittedAtMillis
+                    ).toMap()
+                )
+            }
+            return base
+        }
 
         internal fun buildUpdatePayload(
             counts: AttendanceCounts,
             entries: Map<String, String>,
             markedByUid: String,
             markedByName: String,
-            markedByRole: StaffRole
-        ): Map<String, Any> = mapOf(
-            "totalStudents" to counts.totalStudents,
-            "presentCount" to counts.presentCount,
-            "absentCount" to counts.absentCount,
-            "leaveCount" to counts.leaveCount,
-            "entries" to entries,
-            "markedByUid" to markedByUid,
-            "markedByName" to markedByName.take(100),
-            "markedByRole" to normalizeMarkerRole(markedByRole).name,
-            "markedBy" to markedByUid,
-            "role" to markedByRole.toAttendanceSourceRole(),
-            "updatedAt" to FieldValue.serverTimestamp()
-        )
+            markedByRole: StaffRole,
+            submittedAtMillis: Long = System.currentTimeMillis(),
+            syncStatus: String = com.example.util.AttendanceSyncStatus.SYNCED.name,
+            academicYear: String = "2026-27",
+            autoApproved: Boolean = false
+        ): Map<String, Any> {
+            val normalizedRole = normalizeMarkerRole(markedByRole)
+            val base = hashMapOf<String, Any>(
+                "totalStudents" to counts.totalStudents,
+                "presentCount" to counts.presentCount,
+                "absentCount" to counts.absentCount,
+                "leaveCount" to counts.leaveCount,
+                "entries" to entries,
+                "markedByUid" to markedByUid,
+                "markedByName" to markedByName.take(100),
+                "markedByRole" to normalizedRole.name,
+                "markedBy" to markedByUid,
+                "role" to markedByRole.toAttendanceSourceRole(),
+                "lockStatus" to if (autoApproved) {
+                    com.example.data.model.AttendanceLockStatus.LOCKED.name
+                } else {
+                    com.example.data.model.AttendanceLockStatus.SUBMITTED.name
+                },
+                "approvalStatus" to if (autoApproved) {
+                    com.example.util.AttendanceApprovalStatus.APPROVED.name
+                } else {
+                    com.example.util.AttendanceApprovalStatus.PENDING_APPROVAL.name
+                },
+                "autoApproved" to autoApproved,
+                "submittedAtMillis" to submittedAtMillis,
+                "syncStatus" to syncStatus,
+                "academicYear" to academicYear.take(24),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (autoApproved) {
+                base["approvedByUid"] = markedByUid
+                base["approvedByName"] = markedByName.take(120)
+                base["approvedByRole"] = normalizedRole.name
+                base["approvedAtMillis"] = submittedAtMillis
+                base["approvalRemark"] = "Auto-approved on submission by ${normalizedRole.englishLabel}"
+                base["lockedByUid"] = markedByUid
+                base["lockedByName"] = markedByName.take(120)
+                base["lockedAtMillis"] = submittedAtMillis
+            }
+            return base
+        }
     }
 }

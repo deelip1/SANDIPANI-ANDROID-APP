@@ -57,6 +57,13 @@ class TeacherApprovalViewModel(
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
 
+    private val _locallyReadNotificationIds = MutableStateFlow(
+        repository.loadLocallyReadNotificationIds(currentUserUid)
+    )
+    private val _locallyDismissedNotificationIds = MutableStateFlow(
+        repository.loadLocallyDismissedNotificationIds(currentUserUid)
+    )
+
     /** Ephemeral in-memory credentials payload shown right after approval to send email. */
     private val _pendingCredentialsDispatch = MutableStateFlow<ApprovalCredentialsDispatch?>(null)
     val pendingCredentialsDispatch: StateFlow<ApprovalCredentialsDispatch?> =
@@ -196,8 +203,8 @@ class TeacherApprovalViewModel(
     private val syncedStaleNotificationKeys = mutableSetOf<String>()
 
     // Unified notifications relevant to the signed-in user, reconciled against live teacher_registrations
-    // so deleted teachers' orphaned "Pending Approval" notifications are immediately hidden and purged.
-    val allRelevantNotifications: StateFlow<List<AppNotification>> =
+    // and filtered against dismissed/deleted notification IDs so deleted items vanish immediately and never get stuck.
+    private val rawRelevantNotifications: StateFlow<List<AppNotification>> =
         combine(
             adminNotifications,
             userNotifications,
@@ -212,7 +219,7 @@ class TeacherApprovalViewModel(
                 (userList + staffList).distinctBy { it.id }
             }
                 .distinctBy { "${it.type}|${it.title}|${it.createdAtMillis}" }
-                .filter { !it.isExpiredAt(nowMillis) }
+                .filter { !it.isExpiredAt(nowMillis) && !it.isDismissedBy(currentUserUid) }
                 .sortedByDescending { it.createdAtMillis }
             if (!isAdmin) {
                 combined
@@ -226,6 +233,25 @@ class TeacherApprovalViewModel(
                 }
                 reconciled.activeNotifications
             }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val allRelevantNotifications: StateFlow<List<AppNotification>> =
+        combine(
+            rawRelevantNotifications,
+            _locallyDismissedNotificationIds,
+            _locallyReadNotificationIds
+        ) { list, dismissedIds, readIds ->
+            list.filter { it.id.isBlank() || it.id !in dismissedIds }
+                .map { notif ->
+                    if (notif.id.isNotBlank() && notif.id in readIds && !notif.isReadBy(currentUserUid)) {
+                        notif.copy(
+                            readByUids = (notif.readByUids + currentUserUid).distinct(),
+                            readFlag = if (notif.targetAudience == "USER") true else notif.readFlag
+                        )
+                    } else {
+                        notif
+                    }
+                }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     val unreadNotificationCount: StateFlow<Int> =
@@ -470,28 +496,54 @@ class TeacherApprovalViewModel(
     }
 
     fun markNotificationRead(notification: AppNotification) {
+        val cleanId = notification.id.trim()
+        if (cleanId.isNotBlank()) {
+            val nextRead = _locallyReadNotificationIds.value + cleanId
+            _locallyReadNotificationIds.value = nextRead
+            repository.persistLocallyReadNotificationIds(currentUserUid, nextRead)
+        }
         viewModelScope.launch {
             repository.markNotificationRead(notification, currentUserUid)
         }
     }
 
     fun markAllNotificationsRead() {
+        val allCurrent = allRelevantNotifications.value
+        val allIds = allCurrent.mapNotNull { it.id.trim().takeIf { id -> id.isNotBlank() } }.toSet()
+        if (allIds.isNotEmpty()) {
+            val nextRead = _locallyReadNotificationIds.value + allIds
+            _locallyReadNotificationIds.value = nextRead
+            repository.persistLocallyReadNotificationIds(currentUserUid, nextRead)
+        }
         viewModelScope.launch {
-            val unread = allRelevantNotifications.value.filter { !it.isReadBy(currentUserUid) }
+            val unread = allCurrent.filter { !it.isReadBy(currentUserUid) }
             unread.forEach { repository.markNotificationRead(it, currentUserUid) }
         }
     }
 
     fun deleteNotification(notification: AppNotification) {
-        if (!_isAdminOrPrincipal.value || notification.id.isBlank()) return
+        val cleanId = notification.id.trim()
+        if (cleanId.isBlank()) return
+        // Optimistically remove & persist locally first so deleted notifications NEVER get stuck!
+        val nextDismissed = _locallyDismissedNotificationIds.value + cleanId
+        val nextRead = _locallyReadNotificationIds.value + cleanId
+        _locallyDismissedNotificationIds.value = nextDismissed
+        _locallyReadNotificationIds.value = nextRead
+        repository.persistLocallyDismissedNotificationIds(currentUserUid, nextDismissed)
+        repository.persistLocallyReadNotificationIds(currentUserUid, nextRead)
+        _statusMessage.value = "नोटिफिकेशन हटाया गया। (Notification deleted.)"
+
         viewModelScope.launch {
-            repository.deleteNotification(notification.id)
-                .onSuccess {
-                    _statusMessage.value = "नोटिफिकेशन हटाया गया। (Notification dismissed.)"
+            val canHardDelete = _isAdminOrPrincipal.value || notification.targetUid == currentUserUid
+            if (canHardDelete) {
+                val res = repository.deleteNotification(cleanId)
+                if (res.isFailure) {
+                    // Fallback to per-user dismissal in Firestore if delete rule/offline defers hard delete
+                    repository.dismissNotificationForUser(notification, currentUserUid)
                 }
-                .onFailure { err ->
-                    _errorMessage.value = err.localizedMessage ?: "नोटिफिकेशन हटाने में त्रुटि हुई।"
-                }
+            } else {
+                repository.dismissNotificationForUser(notification, currentUserUid)
+            }
         }
     }
 

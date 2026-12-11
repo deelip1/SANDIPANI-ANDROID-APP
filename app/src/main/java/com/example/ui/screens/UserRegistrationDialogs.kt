@@ -70,17 +70,7 @@ import com.example.util.CommunicationAndLocationHelper
 import com.example.util.PasswordSecurityHelper
 import com.example.util.PasswordStrengthLevel
 
-val REGISTRABLE_ROLES = listOf(
-    StaffRole.TEACHER,
-    StaffRole.ADMIN,
-    StaffRole.BUS_STAFF,
-    StaffRole.BUS_INCHARGE,
-    StaffRole.DRIVER,
-    StaffRole.CONDUCTOR,
-    StaffRole.STAFF,
-    StaffRole.STUDENT,
-    StaffRole.PARENT
-)
+val REGISTRABLE_ROLES = com.example.ui.components.ALL_CREATED_ASSIGNABLE_ROLES
 
 data class IssuedCredentialSlip(
     val userId: String,

@@ -89,7 +89,9 @@ fun BatchImportScreen(
     lastVerificationReport: StudentVerificationReport? = null,
     onReconcileStudents: (List<Student>, String) -> Unit = { _, _ -> },
     onRestoreBackup: (String) -> Unit = {},
-    onSyncBundledMasterStudents: (() -> Unit)? = null
+    onSyncBundledMasterStudents: (() -> Unit)? = null,
+    lastIdCardSyncResult: com.example.util.StudentIdCardSyncResult? = null,
+    onSyncBundledStudentIdCards: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -442,6 +444,79 @@ fun BatchImportScreen(
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text("2,399 सत्यापित विद्यार्थी अपडेट व सिंक करें")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (permissions.actingAsPrincipal && onSyncBundledStudentIdCards != null) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Verified,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary
+                                )
+                                Text(
+                                    text = "छात्र ID कार्ड डेटा व पासपोर्ट फोटो सिंक (170 कार्ड)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = "पहले से मौजूद छात्र रिकॉर्ड में सत्यापित ID कार्ड की पासपोर्ट फोटो, पूरा 10-अंकीय मोबाइल नंबर, जन्मतिथि व ग्राम/पता सुरक्षित रूप से अपडेट करें (बिना किसी मौजूदा कक्षा/सेक्शन या रिकॉर्ड को हटाए)।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                            if (lastIdCardSyncResult != null) {
+                                Text(
+                                    text = "अंतिम सिंक: ${lastIdCardSyncResult.matchedExistingStudents}/${lastIdCardSyncResult.totalCards} मौजूदा छात्रों से मिलान • ${lastIdCardSyncResult.photosAttachedCount} फोटो • ${lastIdCardSyncResult.mobilesUpdatedCount} मोबाइल अपडेट",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Button(
+                                onClick = onSyncBundledStudentIdCards,
+                                enabled = !isBusy && !isParsingFile,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("sync_bundled_student_id_cards_button")
+                            ) {
+                                if (isBusy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("फोटो व डेटा सिंक जारी है...")
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Verified,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("मौजूदा छात्रों में ID कार्ड डेटा व फोटो अपडेट करें")
                                 }
                             }
                         }

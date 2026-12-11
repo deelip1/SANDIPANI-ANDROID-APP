@@ -341,6 +341,8 @@ fun StudentAttendanceOverviewCard(
                             AttendanceStatus.PRESENT -> EmeraldPresentContainer to OnEmeraldPresentContainer
                             AttendanceStatus.ABSENT -> CrimsonAbsentContainer to OnCrimsonAbsentContainer
                             AttendanceStatus.LEAVE -> AmberLeaveContainer to AmberLeave
+                            AttendanceStatus.APPROVED_LEAVE -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+                            AttendanceStatus.SICK -> Color(0xFFF3E8FF) to Color(0xFF7E22CE)
                         }
                         Row(
                             modifier = Modifier.fillMaxWidth(),

@@ -172,6 +172,7 @@ object PasswordSecurityHelper {
         StaffRole.SUPER_ADMIN -> "SUP"
         StaffRole.PRINCIPAL -> "PRN"
         StaffRole.VICE_PRINCIPAL -> "VPN"
+        StaffRole.WING_INCHARGE -> "WIC"
         StaffRole.ADMIN -> "ADM"
         StaffRole.TEACHER -> "TCH"
         StaffRole.COMPUTER_OPERATOR -> "COP"

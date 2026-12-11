@@ -1,19 +1,25 @@
 package com.example.ui.theme
 
-import android.os.Build
+import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+import com.example.util.AppThemeOption
 
-private val LightColorScheme = lightColorScheme(
+val LocalAppThemeOption = staticCompositionLocalOf { AppThemeOption.CLASSIC_LIGHT }
+
+private val ClassicLightColorScheme = lightColorScheme(
     primary = RoyalIndigo,
     onPrimary = PureWhite,
     primaryContainer = RoyalIndigoContainer,
@@ -36,62 +42,181 @@ private val LightColorScheme = lightColorScheme(
     onSurface = DeepSlateText,
     surfaceVariant = WarmSurfaceVariant,
     onSurfaceVariant = MutedSlateText,
+    surfaceContainerLowest = PureWhite,
+    surfaceContainerLow = WarmAlabaster,
+    surfaceContainer = WarmSurfaceVariant,
+    surfaceContainerHigh = Color(0xFFE9E6DF),
     outline = SubtleOutline
 )
 
-private val ColorErrorDark = androidx.compose.ui.graphics.Color(0xFFF87171)
+private val EyeComfortSepiaColorScheme = lightColorScheme(
+    primary = SepiaPrimary,
+    onPrimary = SepiaOnPrimary,
+    primaryContainer = SepiaPrimaryContainer,
+    onPrimaryContainer = SepiaOnPrimaryContainer,
+    secondary = SepiaSecondary,
+    onSecondary = PureWhite,
+    secondaryContainer = SepiaSecondaryContainer,
+    onSecondaryContainer = SepiaOnSecondaryContainer,
+    tertiary = SepiaTertiary,
+    onTertiary = PureWhite,
+    tertiaryContainer = SepiaTertiaryContainer,
+    onTertiaryContainer = SepiaOnTertiaryContainer,
+    error = Color(0xFFB91C1C),
+    onError = PureWhite,
+    errorContainer = Color(0xFFFCE2DC),
+    onErrorContainer = Color(0xFF6B1414),
+    background = SepiaBackground,
+    onBackground = SepiaTextPrimary,
+    surface = SepiaSurface,
+    onSurface = SepiaTextPrimary,
+    surfaceVariant = SepiaSurfaceVariant,
+    onSurfaceVariant = SepiaTextSecondary,
+    surfaceContainerLowest = SepiaSurface,
+    surfaceContainerLow = SepiaSurfaceContainerLow,
+    surfaceContainer = SepiaSurfaceContainer,
+    surfaceContainerHigh = SepiaSurfaceContainerHigh,
+    outline = SepiaOutline
+)
 
-private val DarkColorScheme = darkColorScheme(
+private val MidnightDarkColorScheme = darkColorScheme(
     primary = DarkPrimary,
     onPrimary = DarkOnPrimary,
     primaryContainer = DarkPrimaryContainer,
-    onPrimaryContainer = RoyalIndigoContainer,
+    onPrimaryContainer = DarkOnPrimaryContainer,
     secondary = DarkSecondary,
-    onSecondary = OnSaffronContainer,
+    onSecondary = DarkOnSecondary,
     secondaryContainer = DarkSecondaryContainer,
-    onSecondaryContainer = SaffronContainer,
-    tertiary = EmeraldPresent,
-    onTertiary = PureWhite,
-    tertiaryContainer = OnEmeraldPresentContainer,
-    onTertiaryContainer = EmeraldPresentContainer,
-    error = ColorErrorDark,
-    onError = CrimsonAbsentContainer,
-    errorContainer = OnCrimsonAbsentContainer,
-    onErrorContainer = CrimsonAbsentContainer,
+    onSecondaryContainer = DarkOnSecondaryContainer,
+    tertiary = DarkTertiary,
+    onTertiary = Color(0xFF042F21),
+    tertiaryContainer = DarkTertiaryContainer,
+    onTertiaryContainer = DarkOnTertiaryContainer,
+    error = Color(0xFFFCA5A5),
+    onError = Color(0xFF5C0B0B),
+    errorContainer = Color(0xFF7F1D1D),
+    onErrorContainer = Color(0xFFFEE2E2),
     background = DarkBackground,
     onBackground = DarkTextPrimary,
     surface = DarkSurface,
     onSurface = DarkTextPrimary,
     surfaceVariant = DarkSurfaceVariant,
     onSurfaceVariant = DarkTextSecondary,
-    outline = DarkSurfaceVariant
+    surfaceContainerLowest = DarkBackground,
+    surfaceContainerLow = DarkSurfaceContainerLow,
+    surfaceContainer = DarkSurfaceContainer,
+    surfaceContainerHigh = DarkSurfaceContainerHigh,
+    outline = DarkOutline
 )
 
-val AppShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+private val EmeraldAcademicColorScheme = lightColorScheme(
+    primary = EmeraldPrimary,
+    onPrimary = EmeraldOnPrimary,
+    primaryContainer = EmeraldPrimaryContainer,
+    onPrimaryContainer = EmeraldOnPrimaryContainer,
+    secondary = EmeraldSecondary,
+    onSecondary = PureWhite,
+    secondaryContainer = EmeraldSecondaryContainer,
+    onSecondaryContainer = EmeraldOnSecondaryContainer,
+    tertiary = EmeraldTertiary,
+    onTertiary = PureWhite,
+    tertiaryContainer = EmeraldTertiaryContainer,
+    onTertiaryContainer = EmeraldOnTertiaryContainer,
+    error = CrimsonAbsent,
+    onError = PureWhite,
+    errorContainer = CrimsonAbsentContainer,
+    onErrorContainer = OnCrimsonAbsentContainer,
+    background = EmeraldBackground,
+    onBackground = EmeraldTextPrimary,
+    surface = EmeraldSurface,
+    onSurface = EmeraldTextPrimary,
+    surfaceVariant = EmeraldSurfaceVariant,
+    onSurfaceVariant = EmeraldTextSecondary,
+    surfaceContainerLowest = EmeraldSurface,
+    surfaceContainerLow = EmeraldSurfaceContainerLow,
+    surfaceContainer = EmeraldSurfaceContainer,
+    surfaceContainerHigh = EmeraldSurfaceContainerHigh,
+    outline = EmeraldOutline
 )
+
+private val OceanicTealColorScheme = lightColorScheme(
+    primary = OceanicPrimary,
+    onPrimary = OceanicOnPrimary,
+    primaryContainer = OceanicPrimaryContainer,
+    onPrimaryContainer = OceanicOnPrimaryContainer,
+    secondary = OceanicSecondary,
+    onSecondary = PureWhite,
+    secondaryContainer = OceanicSecondaryContainer,
+    onSecondaryContainer = OceanicOnSecondaryContainer,
+    tertiary = OceanicTertiary,
+    onTertiary = PureWhite,
+    tertiaryContainer = OceanicTertiaryContainer,
+    onTertiaryContainer = OceanicOnTertiaryContainer,
+    error = CrimsonAbsent,
+    onError = PureWhite,
+    errorContainer = CrimsonAbsentContainer,
+    onErrorContainer = OnCrimsonAbsentContainer,
+    background = OceanicBackground,
+    onBackground = OceanicTextPrimary,
+    surface = OceanicSurface,
+    onSurface = OceanicTextPrimary,
+    surfaceVariant = OceanicSurfaceVariant,
+    onSurfaceVariant = OceanicTextSecondary,
+    surfaceContainerLowest = OceanicSurface,
+    surfaceContainerLow = OceanicSurfaceContainerLow,
+    surfaceContainer = OceanicSurfaceContainer,
+    surfaceContainerHigh = OceanicSurfaceContainerHigh,
+    outline = OceanicOutline
+)
+
+fun colorSchemeForTheme(option: AppThemeOption): ColorScheme = when (option) {
+    AppThemeOption.CLASSIC_LIGHT -> ClassicLightColorScheme
+    AppThemeOption.EYE_COMFORT_SEPIA -> EyeComfortSepiaColorScheme
+    AppThemeOption.MIDNIGHT_DARK -> MidnightDarkColorScheme
+    AppThemeOption.EMERALD_ACADEMIC -> EmeraldAcademicColorScheme
+    AppThemeOption.OCEANIC_TEAL -> OceanicTealColorScheme
+}
 
 @Composable
 fun SandipaniSchoolTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     fontScaleMultiplier: Float = 1.0f,
+    themeOption: AppThemeOption? = null,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
+    val resolvedOption = themeOption ?: if (darkTheme) {
+        AppThemeOption.MIDNIGHT_DARK
+    } else {
+        AppThemeOption.CLASSIC_LIGHT
+    }
+    val colorScheme = colorSchemeForTheme(resolvedOption)
+    val isDarkEffective = resolvedOption.isDark
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !isDarkEffective
+                WindowCompat.getInsetsController(window, view).isAppearanceLightNavigationBars = !isDarkEffective
+            }
+        }
+    }
+
     val currentDensity = LocalDensity.current
+    val clampedMultiplier = fontScaleMultiplier.coerceIn(0.80f, 2.00f)
     val scaledDensity = Density(
         density = currentDensity.density,
-        fontScale = (currentDensity.fontScale * fontScaleMultiplier).coerceIn(0.80f, 1.65f)
+        fontScale = (currentDensity.fontScale * clampedMultiplier).coerceIn(0.75f, 2.50f)
     )
 
-    CompositionLocalProvider(LocalDensity provides scaledDensity) {
+    CompositionLocalProvider(
+        LocalDensity provides scaledDensity,
+        LocalAppThemeOption provides resolvedOption
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = Typography,
-            shapes = AppShapes,
             content = content
         )
     }

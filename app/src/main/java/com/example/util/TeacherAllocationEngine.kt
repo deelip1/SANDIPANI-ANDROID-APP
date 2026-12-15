@@ -9,8 +9,8 @@ import com.example.data.model.TimetableEntry
 import java.util.Locale
 
 enum class TeacherAllocationStatus(val hindiLabel: String, val englishLabel: String) {
-    COMPLETE("पूर्ण (Complete)", "Complete"),
-    INCOMPLETE("अपूर्ण / अपर्याप्त", "Incomplete"),
+    COMPLETE("कोई टकराव नहीं / OK", "No Clash / OK"),
+    INCOMPLETE("अपूर्ण / शेष शेड्यूल", "Pending Slots"),
     UNASSIGNED("अनावंटित", "Unassigned"),
     OVERLOAD("अतिभार (Overload)", "Overload"),
     CONFLICT("टकराव / समीक्षा", "Conflict / Review")
@@ -580,8 +580,9 @@ object TeacherAllocationEngine {
 
         return sectionMappings.map { m ->
             val mTokens = teacherTokens(m.teacherUserId, m.teacherAuthUid, m.teacherName, m.teacherEmail)
+            val mSubjKey = normalizeSubjectKey(m.subjectName)
             val scheduled = sectionEntries.count { e ->
-                e.subjectName.trim().equals(m.subjectName.trim(), ignoreCase = true) &&
+                normalizeSubjectKey(e.subjectName) == mSubjKey &&
                     sameTeacher(teacherTokens(e.teacherUserId, e.teacherAuthUid, e.teacherName), mTokens)
             }
             SubjectQuotaStatus(
@@ -600,7 +601,48 @@ object TeacherAllocationEngine {
     }
 
     /**
+     * Normalizes bilingual or punctuated subject names (e.g. "अंग्रेज़ी (English)", "English",
+     * "अंग्रेजी") into a canonical subject key so the same subject taught across multiple
+     * classes/sections is counted once instead of once per class-section row.
+     */
+    fun normalizeSubjectKey(raw: String): String {
+        val cleaned = raw.trim().lowercase(Locale.ROOT)
+            .replace(Regex("[()\\[\\]{}/,.:;\\-_]+"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (cleaned.isBlank()) return ""
+        return when {
+            cleaned.contains("english") || cleaned.contains("अंग्रेज") || cleaned.contains("अंग्रेज़") -> "english"
+            cleaned.contains("hindi") || cleaned.contains("हिन्दी") || cleaned.contains("हिंदी") -> "hindi"
+            cleaned.contains("sanskrit") || cleaned.contains("संस्कृत") -> "sanskrit"
+            cleaned.contains("social science") || cleaned.contains("social studies") ||
+                cleaned == "sst" || cleaned.contains("सामाजिक विज्ञान") -> "social_science"
+            cleaned.contains("mathematics") || cleaned.contains("maths") ||
+                cleaned == "math" || cleaned.contains("गणित") -> "mathematics"
+            cleaned.contains("science") || cleaned.contains("विज्ञान") -> "science"
+            cleaned.contains("physics") || cleaned.contains("भौतिक") -> "physics"
+            cleaned.contains("chemistry") || cleaned.contains("रसायन") -> "chemistry"
+            cleaned.contains("biology") || cleaned.contains("जीव विज्ञान") -> "biology"
+            cleaned.contains("computer") || cleaned.contains("कंप्यूटर") || cleaned.contains("ict") -> "computer"
+            cleaned.contains("evs") || cleaned.contains("environmental") || cleaned.contains("पर्यावरण") -> "evs"
+            cleaned.contains("accountancy") || cleaned.contains("लेखांकन") -> "accountancy"
+            cleaned.contains("economics") || cleaned.contains("अर्थशास्त्र") -> "economics"
+            cleaned.contains("business") || cleaned.contains("व्यवसाय") -> "business_studies"
+            cleaned.contains("history") || cleaned.contains("इतिहास") -> "history"
+            cleaned.contains("geography") || cleaned.contains("भूगोल") -> "geography"
+            cleaned.contains("political") || cleaned.contains("राजनीति") -> "political_science"
+            cleaned.contains("agriculture") || cleaned.contains("कृषि") -> "agriculture"
+            cleaned.contains("home science") || cleaned.contains("गृह विज्ञान") -> "home_science"
+            cleaned.contains("sports") || cleaned.contains("physical education") || cleaned.contains("खेल") -> "sports"
+            else -> cleaned
+        }
+    }
+
+    /**
      * Aggregates real-time Allocation Dashboard metrics and per-teacher status cards.
+     * Deduplicates unique subjects per teacher using [normalizeSubjectKey] and flags
+     * `Conflict / Review` strictly for real slot clashes (teacher double-booking or
+     * class-slot overlap) and `Overload` strictly when periods exceed weekly maximum.
      */
     fun computeDashboardMetrics(
         teachers: List<UnifiedTeacherRecord>,
@@ -611,19 +653,36 @@ object TeacherAllocationEngine {
     ): AllocationDashboardMetrics {
         val activeMappings = mappings.filter { it.active }
         val activeClassTeachers = classTeacherAssignments.filter { it.active }
-        val allConflicts = TimetableAutoGenerator.validateTimetableConflicts(
+        val realClashTypes = setOf(
+            com.example.data.model.TimetableConflictType.TEACHER_DOUBLE_BOOKED,
+            com.example.data.model.TimetableConflictType.CLASS_TEACHER_OVERLAP,
+            com.example.data.model.TimetableConflictType.CLASS_SUBJECT_OVERLAP
+        )
+        val allRealConflicts = TimetableAutoGenerator.validateTimetableConflicts(
             entries = timetableEntries,
             mappings = activeMappings,
             config = config
-        )
+        ).filter { it.type in realClashTypes }
+
+        val regularEntries = timetableEntries.filterNot {
+            TimetableAutoGenerator.isSchoolWideFixedEntry(it, config)
+        }
+        val entriesByClassSlot = regularEntries.groupBy {
+            Triple(classSectionKey(it.className, it.section), it.dayEnum, it.periodNumber)
+        }
         val maxWeekly = config.maxTeacherPeriodsPerWeek.coerceIn(1, 60)
 
         val summaries = teachers.map { teacher ->
             val myMappings = activeMappings.filter { matchesMappingTeacher(it, teacher) }
             val myCt = activeClassTeachers.filter { matchesClassTeacher(it, teacher) }
             val myEntries = timetableEntries.filter { matchesEntryTeacher(it, teacher) }
-            val distinctSubj = myMappings.map { it.subjectName.trim() }.filter { it.isNotBlank() }
-                .distinctBy { it.lowercase(Locale.ROOT) }.sorted()
+            val myRegularEntries = regularEntries.filter { matchesEntryTeacher(it, teacher) }
+
+            val distinctSubj = myMappings
+                .map { it.subjectName.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { normalizeSubjectKey(it) }
+                .sorted()
             val distinctCs = (myMappings.map { classSectionKey(it.className, it.section) } +
                 myCt.map { classSectionKey(it.className, it.section) })
                 .distinct()
@@ -631,15 +690,36 @@ object TeacherAllocationEngine {
             val allocatedWeekly = myMappings.sumOf { it.periodsPerWeek.coerceAtLeast(0) }
             val scheduledWeekly = myEntries.size
             val reviewCount = myEntries.count { it.needsSyncReview }
-            val myConflicts = allConflicts.count { c ->
-                c.teacherName.contains(teacher.fullName, ignoreCase = true)
-            }
+
+            // Real Conflict 1: Same teacher double-booked in 2+ different classes in exact same (Day, Period)
+            val doubleBookedSlots = myRegularEntries
+                .groupBy { it.dayEnum to it.periodNumber }
+                .count { (_, slotEntries) ->
+                    slotEntries.map { classSectionKey(it.className, it.section) }.distinct().size > 1
+                }
+
+            // Real Conflict 2: Class-section slot overlap (2+ different teachers or subjects in exact same Day+Period)
+            val classOverlapSlots = myRegularEntries
+                .map { Triple(classSectionKey(it.className, it.section), it.dayEnum, it.periodNumber) }
+                .distinct()
+                .count { slotKey ->
+                    val slotGroup = entriesByClassSlot[slotKey].orEmpty()
+                    if (slotGroup.size <= 1) false
+                    else {
+                        val distinctSlotSubjects = slotGroup.map { normalizeSubjectKey(it.subjectName) }.distinct()
+                        val distinctSlotTeachers = slotGroup.map {
+                            TimetableAutoGenerator.teacherKeyOf(it.teacherAuthUid, it.teacherUserId, it.teacherName)
+                        }.distinct()
+                        distinctSlotSubjects.size > 1 || (distinctSlotTeachers.size > 1 && !config.allowTeamTeaching)
+                    }
+                }
+
+            val myConflicts = doubleBookedSlots + classOverlapSlots
 
             val status = when {
-                myConflicts > 0 || reviewCount > 0 -> TeacherAllocationStatus.CONFLICT
+                myConflicts > 0 -> TeacherAllocationStatus.CONFLICT
                 allocatedWeekly > maxWeekly || scheduledWeekly > maxWeekly -> TeacherAllocationStatus.OVERLOAD
                 myMappings.isEmpty() && myCt.isEmpty() -> TeacherAllocationStatus.UNASSIGNED
-                myMappings.isNotEmpty() && scheduledWeekly < allocatedWeekly -> TeacherAllocationStatus.INCOMPLETE
                 else -> TeacherAllocationStatus.COMPLETE
             }
 
@@ -672,9 +752,10 @@ object TeacherAllocationEngine {
         val totalUnallocated = activeMappings.sumOf { m ->
             val mTokens = teacherTokens(m.teacherUserId, m.teacherAuthUid, m.teacherName, m.teacherEmail)
             val mCs = classSectionKey(m.className, m.section)
+            val mSubjKey = normalizeSubjectKey(m.subjectName)
             val scheduled = timetableEntries.count { e ->
                 classSectionKey(e.className, e.section) == mCs &&
-                    e.subjectName.trim().equals(m.subjectName.trim(), ignoreCase = true) &&
+                    normalizeSubjectKey(e.subjectName) == mSubjKey &&
                     sameTeacher(teacherTokens(e.teacherUserId, e.teacherAuthUid, e.teacherName), mTokens)
             }
             (m.periodsPerWeek - scheduled).coerceAtLeast(0)
@@ -691,7 +772,7 @@ object TeacherAllocationEngine {
             totalAllocatedPeriodsPerWeek = totalAllocated,
             totalScheduledPeriodsPerWeek = timetableEntries.size,
             totalUnallocatedPeriods = totalUnallocated,
-            timetableConflictsCount = allConflicts.size,
+            timetableConflictsCount = allRealConflicts.size,
             reviewRequiredSlotsCount = timetableEntries.count { it.needsSyncReview },
             teacherSummaries = summaries
         )

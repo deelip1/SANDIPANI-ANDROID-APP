@@ -15,6 +15,7 @@ import com.example.data.model.AttendanceDelegation
 import com.example.data.model.AttendanceModificationAudit
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AuditLog
+import com.example.data.model.BusGpsDevice
 import com.example.data.model.BusLiveLocation
 import com.example.data.model.BusRoute
 import com.example.data.model.ClassTeacherAssignment
@@ -86,8 +87,13 @@ import com.example.ui.viewmodel.FlnViewModel
 import com.example.ui.viewmodel.LessonPlanViewModel
 import com.example.ui.viewmodel.LowAttendanceViewModel
 import com.example.ui.viewmodel.PratibhaParvViewModel
+import com.example.data.model.CounselingCaseNote
+import com.example.data.model.PsychometricTestTemplate
+import com.example.data.model.PtmCounselingRecord
+import com.example.data.model.StudentPsychometricResult
 import com.example.data.model.TermExamMarkRecord
 import com.example.data.model.TermExamSchedule
+import com.example.ui.viewmodel.PsychometricCounselingViewModel
 import com.example.ui.viewmodel.RubricAssessmentViewModel
 import com.example.ui.viewmodel.TermExaminationViewModel
 import com.example.util.FlnAiUiState
@@ -121,6 +127,8 @@ internal sealed interface SubScreen {
     data object AddStudent : SubScreen
     data object BatchImport : SubScreen
     data object StudentEnrollmentReport : SubScreen
+    data object MinorityAutoIdentify : SubScreen
+    data object MinorityStudentReport : SubScreen
     data object RecordSingleAttendance : SubScreen
     data object QrAttendanceScanner : SubScreen
     data object AiChat : SubScreen
@@ -148,6 +156,10 @@ internal sealed interface SubScreen {
     data object DakshataExamSystem : SubScreen
     data object StaffBatchImport : SubScreen
     data object StaffDirectory : SubScreen
+    data class StudentDirectory(
+        val initialGrade: String = "ALL",
+        val initialSection: String = "ALL"
+    ) : SubScreen
     data class StaffRecordForm(val editingStaffId: String?) : SubScreen
     data class StudentDetail(val studentId: String) : SubScreen
     data class StudentForm(val editingStudentId: String?) : SubScreen
@@ -171,6 +183,11 @@ internal sealed interface SubScreen {
     data object AttendanceApproval : SubScreen
     data class RubricAndLoHub(val initialTab: Int = 0) : SubScreen
     data object TermExaminationHub : SubScreen
+    data class PsychometricCounselingHub(
+        val initialTab: Int = 0,
+        val preselectedStudentId: String? = null
+    ) : SubScreen
+    data object ClassTeacherReports : SubScreen
 }
 
 internal data class WhatsAppGroupDialogState(
@@ -256,6 +273,7 @@ internal data class SchoolWorkspaceSession(
     val familyWorkflowViewModel: FamilyWorkflowViewModel,
     val rubricViewModel: RubricAssessmentViewModel,
     val termExaminationViewModel: TermExaminationViewModel,
+    val psychometricCounselingViewModel: PsychometricCounselingViewModel,
     val workspaceAccessState: WorkspaceAccessState,
     val centralSchoolOwnerId: String?,
     val workspaceReady: Boolean,
@@ -268,6 +286,7 @@ internal data class SchoolWorkspaceSession(
     val scopedAttendanceRecords: List<AttendanceRecord>,
     val transportAttendanceRecords: List<TransportAttendanceRecord>,
     val busLiveLocations: List<BusLiveLocation>,
+    val busGpsDevices: List<BusGpsDevice> = emptyList(),
     val allDocuments: List<StudentDocument>,
     val locationCheckIns: List<LocationCheckIn>,
     val schoolStaffProfiles: List<StaffProfile>,
@@ -430,7 +449,13 @@ internal data class SchoolWorkspaceSession(
     val termExamSchedules: List<TermExamSchedule> = emptyList(),
     val termExamMarks: List<TermExamMarkRecord> = emptyList(),
     val termExamIsBusy: Boolean = false,
-    val termExamStatusMessage: String? = null
+    val termExamStatusMessage: String? = null,
+    val psychometricTestTemplates: List<PsychometricTestTemplate> = emptyList(),
+    val psychometricResults: List<StudentPsychometricResult> = emptyList(),
+    val counselingCaseNotes: List<CounselingCaseNote> = emptyList(),
+    val ptmCounselingRecords: List<PtmCounselingRecord> = emptyList(),
+    val counselingIsBusy: Boolean = false,
+    val counselingStatusMessage: String? = null
 ) {
     val unifiedApprovedTeachers: List<UnifiedTeacherRecord>
         get() = unifiedTeachers.filter { it.isApprovedAndActive }

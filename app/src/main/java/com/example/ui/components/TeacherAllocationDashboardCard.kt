@@ -185,14 +185,17 @@ fun TeacherAllocationDashboardSection(
                 AllocationKpiChip("बहु-विषय", "${metrics.multiSubjectTeachers}", MaterialTheme.colorScheme.tertiary)
                 AllocationKpiChip("बहु-कक्षा", "${metrics.multiClassTeachers}", MaterialTheme.colorScheme.secondary)
                 AllocationKpiChip("शेष पीरियड", "${metrics.totalUnallocatedPeriods}", if (metrics.totalUnallocatedPeriods > 0) SaffronGold else EmeraldPresent)
+                val overloadTeachersCount = metrics.teacherSummaries.count { it.status == TeacherAllocationStatus.OVERLOAD }
+                val realAlertsCount = metrics.timetableConflictsCount + overloadTeachersCount
                 AllocationKpiChip(
                     "टकराव/समीक्षा",
-                    "${metrics.timetableConflictsCount + metrics.reviewRequiredSlotsCount}",
-                    if (metrics.timetableConflictsCount + metrics.reviewRequiredSlotsCount > 0) CrimsonAbsent else EmeraldPresent
+                    "$realAlertsCount",
+                    if (realAlertsCount > 0) CrimsonAbsent else EmeraldPresent
                 )
             }
 
-            if (metrics.reviewRequiredSlotsCount > 0 || metrics.timetableConflictsCount > 0) {
+            val overloadTeachersCount = metrics.teacherSummaries.count { it.status == TeacherAllocationStatus.OVERLOAD }
+            if (metrics.timetableConflictsCount > 0 || overloadTeachersCount > 0) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = SaffronContainer,
@@ -206,7 +209,7 @@ fun TeacherAllocationDashboardSection(
                     ) {
                         Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = OnSaffronContainer, modifier = Modifier.size(20.dp))
                         Text(
-                            text = "${metrics.timetableConflictsCount} समय टकराव और ${metrics.reviewRequiredSlotsCount} टाइमटेबल स्लॉट समीक्षा हेतु चिह्नित हैं। टाइमटेबल स्टूडियो में जाँचें।",
+                            text = "${metrics.timetableConflictsCount} वास्तविक समय टकराव और $overloadTeachersCount शिक्षक अतिभार (Overload) में हैं। टाइमटेबल स्टूडियो में जाँचें।",
                             style = MaterialTheme.typography.bodySmall,
                             color = OnSaffronContainer,
                             modifier = Modifier.weight(1f)
@@ -343,10 +346,17 @@ private fun TeacherAllocationDirectoryCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val uniqueSubjectLabel = when {
+                        summary.distinctSubjects.isEmpty() -> "0 विषय"
+                        summary.distinctSubjects.size == 1 -> "1 विषय: ${summary.distinctSubjects.first()}"
+                        else -> "${summary.distinctSubjects.size} विषय"
+                    }
                     Text(
-                        text = "${summary.teacher.displayTeacherId} • ${summary.subjectMappings.size} विषय आवंटन • ${summary.distinctClassSections.size} कक्षा-सेक्शन",
+                        text = "${summary.teacher.displayTeacherId} • $uniqueSubjectLabel • ${summary.distinctClassSections.size} कक्षा-सेक्शन",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 Surface(

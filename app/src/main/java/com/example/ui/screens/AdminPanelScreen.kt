@@ -95,6 +95,7 @@ import com.example.util.AppFontSizeOption
 
 private val ASSIGNABLE_ROLES = listOf(
     StaffRole.TEACHER,
+    StaffRole.COUNSELOR,
     StaffRole.WING_INCHARGE,
     StaffRole.VICE_PRINCIPAL,
     StaffRole.ADMIN,
@@ -116,6 +117,7 @@ private val PREVIEW_ROLES = listOf(
     StaffRole.VICE_PRINCIPAL to "उप-प्राचार्य (Vice Principal)",
     StaffRole.ADMIN to "एडमिन (Admin)",
     StaffRole.WING_INCHARGE to "विंग प्रभारी (Wing In-Charge)",
+    StaffRole.COUNSELOR to "परामर्शदाता / मेंटर (Counselor)",
     StaffRole.TEACHER to "शिक्षक (Teacher)",
     StaffRole.COMPUTER_OPERATOR to "कंप्यूटर ऑपरेटर",
     StaffRole.REPORT_VIEWER to "रिपोर्ट दर्शक",
@@ -184,7 +186,7 @@ fun AdminPanelScreen(
     onOpenStudentIdCards: () -> Unit = {},
     latestAppRelease: AppReleaseInfo? = null,
     onOpenAppReleaseManager: () -> Unit = {},
-    onOpenAppPresentation: () -> Unit = {},
+    onOpenAppPresentation: (() -> Unit)? = null,
     onOpenDakshataExamSystem: () -> Unit = {},
     onOpenStaffBatchImport: () -> Unit = {},
     staffDirectoryCount: Int = 0,
@@ -1174,8 +1176,8 @@ fun AdminPanelScreen(
             }
         }
 
-        // Official Application PowerPoint Presentation (.pptx) & PDF Slide Deck Card (STRICTLY ADMIN-ONLY)
-        if (isActualPrincipal && previewRoleOverride == null && !isTransportOnlyUser) {
+        // Official Application PowerPoint Presentation (.pptx) & PDF Slide Deck Card (Hidden here — Super Admin Console Only)
+        if (onOpenAppPresentation != null) {
             item {
                 Card(
                     modifier = Modifier
@@ -1194,19 +1196,19 @@ fun AdminPanelScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Slideshow,
-                                contentDescription = "ऐप प्रस्तुति PPT एवं PDF (केवल एडमिन)",
+                                contentDescription = "ऐप प्रस्तुति PPT एवं PDF (केवल Super Admin)",
                                 tint = MaterialTheme.colorScheme.tertiary,
                                 modifier = Modifier.size(28.dp)
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "ऐप प्रस्तुति PPT एवं PDF व्यू (केवल एडमिन • Admin Only)",
+                                    text = "ऐप प्रस्तुति PPT एवं PDF व्यू (केवल Super Admin)",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer
                                 )
                                 Text(
-                                    text = "हिंदी व अंग्रेज़ी दोनों संस्करण • 14 आकर्षक स्लाइड्स, मॉड्यूल स्क्रीनशॉट, संपूर्ण कार्यप्रणाली (Workflow) व विद्यालय/छात्र/शिक्षक/अभिभावक लाभ",
+                                    text = "हिंदी व अंग्रेज़ी दोनों संस्करण • 27 स्लाइड्स, मॉड्यूल स्क्रीनशॉट एवं संपूर्ण कार्यप्रणाली",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.88f)
                                 )
@@ -1222,7 +1224,7 @@ fun AdminPanelScreen(
                         ) {
                             Icon(Icons.Default.Slideshow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("PPT व PDF प्रीव्यू खोलें / डाउनलोड करें (Admin Only)")
+                            Text("PPT व PDF प्रीव्यू खोलें / डाउनलोड करें")
                         }
                     }
                 }

@@ -189,6 +189,7 @@ object StaffImportHelper {
             val prefix = when (role) {
                 StaffRole.PRINCIPAL -> "PRN"
                 StaffRole.ADMIN -> "ADM"
+                StaffRole.CLASS_TEACHER -> "CTR"
                 StaffRole.TEACHER -> "TCH"
                 StaffRole.BUS_STAFF -> "BST"
                 StaffRole.BUS_INCHARGE -> "BUS"

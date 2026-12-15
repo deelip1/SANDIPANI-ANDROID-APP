@@ -36,7 +36,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckBox
@@ -182,7 +184,11 @@ fun StudentsListScreen(
     attendanceNotices: List<StudentAttendanceNotice> = emptyList(),
     studentAttendancePctById: Map<String, Double> = emptyMap(),
     lowAttendanceThresholdPct: Double = 70.0,
-    onOpenStudentNotices: (String) -> Unit = {}
+    onOpenStudentNotices: (String) -> Unit = {},
+    onOpenStudentDirectory: (initialClass: String, initialSection: String) -> Unit = { _, _ -> },
+    onOpenMinorityAutoIdentify: (() -> Unit)? = null,
+    onOpenMinorityReport: (() -> Unit)? = null,
+    busRoutes: List<com.example.data.model.BusRoute> = emptyList()
 ) {
     val context = LocalContext.current
     val availableClasses = remember(allStudents) {
@@ -370,24 +376,54 @@ fun StudentsListScreen(
                             }
                         }
 
-                        Button(
-                            onClick = { onOpenStudentIdCards(null) },
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("students_open_id_cards_button")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Badge,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "विद्यार्थी पहचान पत्र बनाएं (Student ID Cards + Barcode)",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
-                            )
+                            OutlinedButton(
+                                onClick = { onOpenStudentDirectory(selectedClass, selectedSection) },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("students_open_directory_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.People,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "डायरेक्टरी व्यू (Directory)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = { onOpenStudentIdCards(null) },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("students_open_id_cards_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Badge,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = "ID कार्ड + Barcode",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
 
                         if ((permissions.actingAsPrincipal || permissions.canEditAnyStudentField) && canBulkMove) {
@@ -422,6 +458,61 @@ fun StudentsListScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                }
+                            }
+                        }
+                        if (onOpenMinorityAutoIdentify != null || onOpenMinorityReport != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (onOpenMinorityAutoIdentify != null) {
+                                    OutlinedButton(
+                                        onClick = onOpenMinorityAutoIdentify,
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("students_open_minority_auto_identify_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = "अल्पसंख्यक पहचान (Auto)",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (onOpenMinorityReport != null) {
+                                    OutlinedButton(
+                                        onClick = onOpenMinorityReport,
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("students_open_minority_report_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Assessment,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = "अल्पसंख्यक रिपोर्ट",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1088,7 +1179,8 @@ fun StudentsListScreen(
                 } else {
                     onAddStudent()
                 }
-            }
+            },
+            busRoutes = busRoutes
         )
     }
 
@@ -1274,6 +1366,14 @@ private fun StudentListCard(
                         }
                         if (student.email.isNotBlank()) {
                             MiniChip(Icons.Default.Email, student.email, MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (student.isMinorityEffective) {
+                            MiniChip(
+                                Icons.Default.Groups,
+                                "Minority: ${student.effectiveMinorityCommunity.englishLabel}",
+                                MaterialTheme.colorScheme.tertiaryContainer,
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            )
                         }
                         if (student.busRouteNo.isNotBlank()) {
                             MiniChip(Icons.Default.DirectionsBus, student.busRouteNo, SaffronContainer, SaffronGold)
@@ -1861,7 +1961,8 @@ fun StudentDetailScreen(
                         "माता का नाम" to student.motherName,
                         "जन्म तिथि (DOB)" to student.dateOfBirth,
                         "लिंग (Gender)" to StudentGender.safeValueOf(student.gender).hindiLabel,
-                        "वर्ग (Category)" to student.category,
+                        "सामाजिक वर्ग (Category)" to student.category,
+                        "अल्पसंख्यक वर्ग (Minority)" to student.minorityFullDisplay,
                         "ब्लड ग्रुप" to student.bloodGroup
                     )
                 )

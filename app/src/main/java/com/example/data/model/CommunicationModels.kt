@@ -39,6 +39,7 @@ enum class AnnouncementAudience(
         ALL -> true
         TEACHERS -> role.isAdminOrPrincipal ||
             role == StaffRole.WING_INCHARGE ||
+            role == StaffRole.CLASS_TEACHER ||
             role == StaffRole.TEACHER || role == StaffRole.STAFF ||
             role == StaffRole.COMPUTER_OPERATOR || role == StaffRole.REPORT_VIEWER
         STUDENTS_PARENTS -> role.isAdminOrPrincipal ||
@@ -89,8 +90,24 @@ data class ClassWhatsAppGroupLink(
 }
 
 /**
+ * Auto-disappear preset options for Urgent Notices / Top Bar Notifications.
+ */
+enum class AnnouncementExpiryPreset(
+    val hindiLabel: String,
+    val englishLabel: String,
+    val durationHours: Long?
+) {
+    HOURS_24("24 घंटे", "24 Hours", 24L),
+    DAYS_3("3 दिन", "3 Days", 72L),
+    DAYS_7("7 दिन", "7 Days", 168L),
+    CUSTOM("कस्टम दिनांक व समय", "Custom Date & Time", null);
+}
+
+/**
  * Real-time school-wide urgent announcement or emergency alert stored in Firestore (`school_announcements`).
  * Created/managed by Principal/Admin and streamed in real time to all registered user dashboards.
+ * Supports optional/scheduled auto-disappear expiry (`expiresAtMillis`) for top-bar banners while preserving
+ * expired items in the Notice Center archive.
  */
 @Keep
 @IgnoreExtraProperties
@@ -108,6 +125,7 @@ data class SchoolAnnouncement(
     val createdByName: String = "",
     val createdByRole: String = StaffRole.PRINCIPAL.name,
     val createdAtMillis: Long = 0L,
+    val expiresAtMillis: Long = 0L,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
@@ -119,4 +137,10 @@ data class SchoolAnnouncement(
 
     val isHighUrgency: Boolean
         get() = priorityEnum == AnnouncementPriority.EMERGENCY || priorityEnum == AnnouncementPriority.URGENT
+
+    fun isExpiredAt(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        expiresAtMillis > 0L && nowMillis >= expiresAtMillis
+
+    fun isVisibleInTopBanner(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        active && !isExpiredAt(nowMillis)
 }

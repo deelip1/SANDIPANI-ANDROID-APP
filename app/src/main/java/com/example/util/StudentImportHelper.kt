@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.example.data.model.EduPortalStatus
+import com.example.data.model.MinorityCommunity
 import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.SCHOOL_SECTIONS
 import com.example.data.model.Student
@@ -44,6 +45,8 @@ enum class StudentImportField(
     DATE_OF_BIRTH("जन्म तिथि", "Date of Birth"),
     GENDER("लिंग", "Gender"),
     CATEGORY("वर्ग", "Category"),
+    IS_MINORITY("अल्पसंख्यक (हाँ/नहीं)", "Is Minority"),
+    MINORITY_COMMUNITY("अल्पसंख्यक समुदाय", "Minority Community"),
     BLOOD_GROUP("ब्लड ग्रुप", "Blood Group"),
     MOBILE_NUMBER("मोबाइल नंबर", "Mobile Number"),
     ALTERNATE_MOBILE("वैकल्पिक मोबाइल", "Alternate Mobile"),
@@ -51,6 +54,7 @@ enum class StudentImportField(
     VILLAGE_NAME("गांव / शहर", "Village Name"),
     ADDRESS("पता", "Address"),
     BUS_ROUTE_NO("बस रूट नंबर", "Bus Route No"),
+    BUS_STOP_NAME("बस स्टॉप", "Bus Stop Name"),
     TRANSPORT_MODE("परिवहन माध्यम", "Transport Mode"),
     PREVIOUS_SCHOOL("पिछला विद्यालय", "Previous School"),
     AADHAAR_NUMBER("आधार नंबर", "Aadhaar Number"),
@@ -505,6 +509,33 @@ object StudentImportHelper {
                 else -> safeDefaultSection
             }
 
+            val rawMinorityFlag = cell(StudentImportField.IS_MINORITY)
+            val rawMinorityCommunity = cell(StudentImportField.MINORITY_COMMUNITY)
+            val parsedCommunity = MinorityCommunity.safeValueOf(rawMinorityCommunity)
+            val flagFromYesNo = MinorityCommunity.parseYesNoFlag(rawMinorityFlag)
+            // Also handle combined cell like "Yes - Muslim" or "Muslim" inside Is Minority column
+            val inferredCommunityFromFlag = if (parsedCommunity == MinorityCommunity.NOT_APPLICABLE && rawMinorityFlag.isNotBlank()) {
+                MinorityCommunity.safeValueOf(rawMinorityFlag)
+            } else {
+                MinorityCommunity.NOT_APPLICABLE
+            }
+            val effectiveCommunity = when {
+                parsedCommunity != MinorityCommunity.NOT_APPLICABLE -> parsedCommunity
+                inferredCommunityFromFlag != MinorityCommunity.NOT_APPLICABLE -> inferredCommunityFromFlag
+                else -> MinorityCommunity.NOT_APPLICABLE
+            }
+            val effectiveIsMinority = when {
+                flagFromYesNo == false -> false
+                flagFromYesNo == true -> true
+                effectiveCommunity != MinorityCommunity.NOT_APPLICABLE -> true
+                else -> false
+            }
+            val finalCommunityName = if (effectiveIsMinority) {
+                (if (effectiveCommunity == MinorityCommunity.NOT_APPLICABLE) MinorityCommunity.OTHER_MINORITY else effectiveCommunity).name
+            } else {
+                ""
+            }
+
             students.add(
                 Student(
                     scholarNo = cleanScholarNo(cell(StudentImportField.SCHOLAR_NO)).take(40),
@@ -515,10 +546,13 @@ object StudentImportHelper {
                     dateOfBirth = parseDateOfBirth(cell(StudentImportField.DATE_OF_BIRTH)),
                     gender = parseGender(cell(StudentImportField.GENDER)).name,
                     category = parseCategory(cell(StudentImportField.CATEGORY)).name,
+                    isMinority = effectiveIsMinority,
+                    minorityCommunity = finalCommunityName,
                     bloodGroup = parseBloodGroup(cell(StudentImportField.BLOOD_GROUP)),
                     className = normalizedClass,
                     section = normalizedSection,
                     busRouteNo = cleanNumericId(cell(StudentImportField.BUS_ROUTE_NO)).take(40),
+                    busStopName = cell(StudentImportField.BUS_STOP_NAME).take(120),
                     transportMode = parseTransport(cell(StudentImportField.TRANSPORT_MODE)).name,
                     previousSchool = cell(StudentImportField.PREVIOUS_SCHOOL).take(200),
                     mobileNumber = cleanPhoneOrMasked(cell(StudentImportField.MOBILE_NUMBER)).take(20),
@@ -557,7 +591,7 @@ object StudentImportHelper {
         result
     }
 
-    /** Complete ordered template headers covering all 27 importable Student model fields. */
+    /** Complete ordered template headers covering all 29 importable Student model fields. */
     val TEMPLATE_HEADERS: List<String> = listOf(
         "Roll No",
         "Scholar No",
@@ -567,6 +601,8 @@ object StudentImportHelper {
         "Gender",
         "Date of Birth",
         "Category",
+        "Is Minority",
+        "Minority Community",
         "Blood Group",
         "Father Name",
         "Mother Name",
@@ -577,6 +613,7 @@ object StudentImportHelper {
         "Address",
         "Transport Mode",
         "Bus Route No",
+        "Bus Stop Name",
         "Previous School",
         "Aadhaar Number",
         "PEN Number",
@@ -598,6 +635,8 @@ object StudentImportHelper {
             "MALE",
             "15/08/2013",
             "GEN",
+            "No",
+            "Not Applicable",
             "O+",
             "राजेश शर्मा",
             "सुनीता शर्मा",
@@ -608,6 +647,7 @@ object StudentImportHelper {
             "एबी रोड शाजापुर",
             "SCHOOL_BUS",
             "Route-01",
+            "बस स्टैंड शाजापुर",
             "शासकीय प्राथमिक विद्यालय",
             "123456789012",
             "PEN2026001",
@@ -621,22 +661,25 @@ object StudentImportHelper {
         listOf(
             "2",
             "SC-2026-002",
-            "प्रिया वर्मा",
+            "अयान खान",
             "8",
             "A",
-            "FEMALE",
+            "MALE",
             "22/11/2013",
             "OBC",
+            "Yes",
+            "Muslim",
             "B+",
-            "सुरेश वर्मा",
-            "कविता वर्मा",
+            "मोहम्मद इरफान खान",
+            "शबाना खान",
             "9988776655",
             "9988776656",
-            "priya@example.com",
-            "मक्सी",
-            "गांधी चौक मक्सी",
+            "ayaan@example.com",
+            "शाजापुर",
+            "नई सड़क शाजापुर",
             "SELF",
-            "Route-02",
+            "",
+            "",
             "सांदीपनि प्राथमिक शाला",
             "987654321098",
             "PEN2026002",
@@ -806,11 +849,20 @@ object StudentImportHelper {
         h.contains("gender") || h == "sex" || h.contains("sex ") || h.endsWith(" sex") ||
             h.contains("लिंग") || h.contains("जेंडर") || h.contains("boy girl") ||
             h.contains("m f") || h.contains("बालक बालिका") -> StudentImportField.GENDER
+        (h.contains("minority") || h.contains("अल्पसंख्यक")) &&
+            (h.contains("community") || h.contains("group") || h.contains("type") || h.contains("religion") || h.contains("समुदाय") || h.contains("धर्म")) ->
+            StudentImportField.MINORITY_COMMUNITY
+        h == "religion" || h == "धर्म" || h == "community" || h == "समुदाय" ->
+            StudentImportField.MINORITY_COMMUNITY
+        h.contains("minority") || h.contains("अल्पसंख्यक") ->
+            StudentImportField.IS_MINORITY
         h.contains("category") || h.contains("वर्ग") || h.contains("caste") ||
             h.contains("जाति") || h.contains("श्रेणी") || h == "cat" -> StudentImportField.CATEGORY
         h.contains("blood") || h.contains("ब्लड") || h.contains("रक्त") || h == "bg" -> StudentImportField.BLOOD_GROUP
         h.contains("class") || h.contains("कक्षा") || h == "std" || h == "grade" -> StudentImportField.CLASS_NAME
         h.contains("section") || h.contains("सेक्शन") || h == "sec" -> StudentImportField.SECTION
+        (h.contains("bus") || h.contains("pickup") || h.contains("drop") || h.contains("बस")) &&
+            (h.contains("stop") || h.contains("स्टॉप") || h.contains("stand") || h.contains("point")) -> StudentImportField.BUS_STOP_NAME
         h.contains("bus") || h.contains("बस") || h.contains("route") || h.contains("रूट") -> StudentImportField.BUS_ROUTE_NO
         h.contains("transport") || h.contains("conveyance") || h.contains("परिवहन") -> StudentImportField.TRANSPORT_MODE
         h.contains("previous") || h.contains("prev school") || h.contains("last school") ||

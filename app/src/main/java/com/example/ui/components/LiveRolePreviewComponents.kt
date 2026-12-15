@@ -70,6 +70,8 @@ fun previewableRolesFor(authoritativeRole: StaffRole): List<StaffRole> {
         StaffRole.VICE_PRINCIPAL,
         StaffRole.ADMIN,
         StaffRole.WING_INCHARGE,
+        StaffRole.COUNSELOR,
+        StaffRole.CLASS_TEACHER,
         StaffRole.TEACHER,
         StaffRole.COMPUTER_OPERATOR,
         StaffRole.REPORT_VIEWER,
@@ -427,6 +429,8 @@ private fun roleExperienceSummary(role: StaffRole): String = when (role) {
     StaffRole.VICE_PRINCIPAL -> "उप-प्राचार्य मॉनिटरिंग, समय-सारिणी व अकादमिक समीक्षा"
     StaffRole.ADMIN -> "प्रशासनिक मॉड्यूल, स्टाफ, छात्र व ऑटो-स्वीकृत उपस्थिति"
     StaffRole.WING_INCHARGE -> "विंग-स्तरीय डैशबोर्ड, विंग समय-सारिणी व कक्षा निगरानी"
+    StaffRole.COUNSELOR -> "मनोवैज्ञानिक परीक्षण, करियर मार्गदर्शन, गोपनीय काउंसलिंग केस व PTM ट्रैकर"
+    StaffRole.CLASS_TEACHER -> "कक्षा शिक्षक डैशबोर्ड, कक्षा उपस्थिति, 4-टैब कक्षा रिपोर्ट, रूब्रिक व PTM ट्रैकर"
     StaffRole.TEACHER -> "शिक्षक पोर्टल, कक्षा उपस्थिति, प्रतिभा पर्व व रूब्रिक प्रविष्टि"
     StaffRole.COMPUTER_OPERATOR -> "कार्यालय डेटा प्रविष्टि, छात्र सूची व दस्तावेज़ सहायता"
     StaffRole.REPORT_VIEWER -> "केवल रिपोर्ट व विश्लेषण देखने का अधिकार (Read-Only)"

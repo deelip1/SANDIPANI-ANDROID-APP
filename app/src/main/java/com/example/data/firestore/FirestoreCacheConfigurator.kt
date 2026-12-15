@@ -5,8 +5,11 @@ import android.util.Log
 import com.example.R
 import com.example.util.NetworkConnectivityMonitor
 import com.google.android.gms.tasks.Task
+import com.google.firebase.firestore.DocumentReference
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreSettings
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.persistentCacheSettings
 import kotlinx.coroutines.TimeoutCancellationException
@@ -16,8 +19,8 @@ import kotlinx.coroutines.withTimeout
 /**
  * Configures Firestore's local persistent disk cache (UNLIMITED size) once on app startup so ALL
  * modules (Attendance, Term Examinations, Pratibha Parv, Timetable, Students, Staff, Rubrics,
- * WhatsApp Groups, Notifications) work seamlessly offline and automatically sync in the background
- * as soon as internet connectivity is restored.
+ * Bus GPS, WhatsApp Groups, Notifications) work seamlessly offline and automatically sync in the
+ * background as soon as internet connectivity is restored.
  */
 object FirestoreCacheConfigurator {
     private const val TAG = "FirestoreCacheConfig"
@@ -74,6 +77,30 @@ object FirestoreCacheConfigurator {
     }
 
     /**
+     * Cache-first single-document read for instant offline-first UX:
+     * 1) Reads local persistent cache immediately (sub-5ms).
+     * 2) Only falls back to server (with a bounded timeout) if missing locally AND the device is online.
+     */
+    suspend fun getCacheFirst(
+        docRef: DocumentReference,
+        onlineTimeoutMs: Long = 3000L
+    ): DocumentSnapshot? {
+        val cached = runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
+        if (cached != null) return cached
+        val ctx = appContextRef
+        if (ctx != null && !NetworkConnectivityMonitor.isOnlineNow(ctx)) {
+            return null
+        }
+        return try {
+            withTimeout(onlineTimeoutMs) {
+                docRef.get().await()
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
      * Awaits a Firestore write/batch task safely for offline-first UX:
      * - Firestore persists the write to its local disk cache immediately before returning [task].
      * - When the device is offline, returns immediately so the UI never hangs while offline;
@@ -81,7 +108,7 @@ object FirestoreCacheConfigurator {
      * - When online, awaits server confirmation (surfacing real security/validation errors) with
      *   a bounded timeout so spotty rural connections still fall back smoothly to background sync.
      */
-    suspend fun awaitOfflineSafe(task: Task<Void>, onlineTimeoutMs: Long = 4500L) {
+    suspend fun awaitOfflineSafe(task: Task<Void>, onlineTimeoutMs: Long = 3000L) {
         val ctx = appContextRef
         if (ctx != null && !NetworkConnectivityMonitor.isOnlineNow(ctx)) {
             return

@@ -166,7 +166,9 @@ object CentralizedPermissionService {
         subjectMappings: List<TeacherSubjectMapping> = emptyList(),
         permissionGrant: TeacherPermissionGrant? = null,
         timetableEntries: List<TimetableEntry> = emptyList(),
-        teacherDisplayName: String = ""
+        teacherDisplayName: String = "",
+        availableStudents: List<Student> = emptyList(),
+        isLivePreview: Boolean = false
     ): CentralizedAccessDecision {
         // Explicit deactivation/rejection check (fail-closed)
         val profileStatus = staffProfile?.resolvedAccountStatus
@@ -243,12 +245,15 @@ object CentralizedPermissionService {
             )
         }
 
-        // Wing In-charge: strictly evaluated via custom WingPermissionEngine (NEVER implicit all-class or write access!)
+        // Wing In-charge: evaluated via custom WingPermissionEngine with live Role Matrix & Preview support
         if (effectiveRole == StaffRole.WING_INCHARGE) {
             val wingAccess = WingPermissionEngine.evaluate(
                 role = effectiveRole,
                 grant = permissionGrant,
-                todayIsoIst = dateIso
+                todayIsoIst = dateIso,
+                settings = settings,
+                availableStudents = availableStudents,
+                isLivePreview = isLivePreview
             )
             if (!wingAccess.isActiveNow) {
                 return CentralizedAccessDecision(
@@ -315,13 +320,51 @@ object CentralizedPermissionService {
             )
         }
 
-        // Strict class-section resolution for TEACHER, COMPUTER_OPERATOR, REPORT_VIEWER, STAFF
-        val classTeacherKeys = collectClassTeacherSections(
+        // 2b. School Counselor / Mentor: school-wide read-only student & counseling/PTM visibility,
+        // never flagged as an unassigned classroom teacher and never granted classroom attendance marking.
+        if (effectiveRole == StaffRole.COUNSELOR) {
+            return CentralizedAccessDecision(
+                authUid = authUid,
+                effectiveRole = effectiveRole,
+                permissionTier = AttendancePermissionTier.READ_ONLY_USER,
+                isApprovedAndActive = true,
+                isUnrestrictedSchoolWide = true,
+                assignedClassTeacherSections = emptyList(),
+                delegatedClassSections = emptyList(),
+                activeDelegationsForTeacher = emptyList(),
+                subjectAndGrantClassSections = emptyList(),
+                allAccessibleClassSections = emptyList(),
+                canAccessStudentManagement = true,
+                canAccessAttendanceModule = false,
+                canAccessDakshataAndExams = false,
+                canAccessMarksheetAndReports = true,
+                isUnassignedTeacher = false,
+                unassignedWarningMessage = null,
+                markableClassSections = emptyList(),
+                canMarkAnyClassAttendance = false
+            )
+        }
+
+        // Strict class-section resolution for CLASS_TEACHER, TEACHER, COMPUTER_OPERATOR, REPORT_VIEWER, STAFF
+        val rawClassTeacherKeys = collectClassTeacherSections(
             identity = identity,
             classTeacherAssignments = classTeacherAssignments,
             permissionGrant = permissionGrant,
             userAuthRole = userAuthRole
         )
+
+        val previewFallbackKey = if (isLivePreview && rawClassTeacherKeys.isEmpty() && effectiveRole == StaffRole.CLASS_TEACHER) {
+            availableStudents
+                .firstOrNull { it.className.isNotBlank() }
+                ?.let { ClassSectionKey(it.className, it.section.ifBlank { "A" }) }
+                ?: ClassSectionKey("8", "A")
+        } else null
+
+        val classTeacherKeys = if (previewFallbackKey != null) {
+            listOf(previewFallbackKey)
+        } else {
+            rawClassTeacherKeys
+        }
 
         val matchingDelegations = delegations.filter { del ->
             del.isActiveOnDate(dateIso) &&
@@ -367,7 +410,13 @@ object CentralizedPermissionService {
             }
         }
 
-        val allAccessible = (classTeacherKeys + delegatedKeys + subjectAndGrantKeys + fallbackPairs)
+        val effectiveClassTeacherKeys = if (effectiveRole == StaffRole.CLASS_TEACHER && classTeacherKeys.isEmpty()) {
+            fallbackPairs
+        } else {
+            classTeacherKeys
+        }
+
+        val allAccessible = (effectiveClassTeacherKeys + delegatedKeys + subjectAndGrantKeys + fallbackPairs)
             .distinct()
             .sortedWith(compareBy({ it.normalizedClass.toIntOrNull() ?: 99 }, { it.normalizedClass }, { it.normalizedSection }))
 
@@ -481,7 +530,9 @@ object CentralizedPermissionService {
         permissionGrant: TeacherPermissionGrant?,
         userAuthRole: UserAuthRoleProfile? = null,
         timetableEntries: List<TimetableEntry> = emptyList(),
-        teacherDisplayName: String = ""
+        teacherDisplayName: String = "",
+        availableStudents: List<Student> = emptyList(),
+        isLivePreview: Boolean = false
     ): ResolvedClassCapabilities {
         val normClass = className.trim()
         val normSec = section.trim().ifBlank { "A" }
@@ -513,12 +564,15 @@ object CentralizedPermissionService {
 
         val targetKey = ClassSectionKey(normClass, normSec)
 
-        // 2a. Wing In-charge: strictly bounded by custom WingPermissionEngine (NO implicit writes or extra classes!)
+        // 2a. Wing In-charge: bounded by custom WingPermissionEngine with live Role Matrix & Preview support
         if (role == StaffRole.WING_INCHARGE) {
             val wingAccess = WingPermissionEngine.evaluate(
                 role = role,
                 grant = permissionGrant,
-                todayIsoIst = dateIso
+                todayIsoIst = dateIso,
+                settings = settings,
+                availableStudents = availableStudents,
+                isLivePreview = isLivePreview
             )
             val inClass = wingAccess.canAccessClassSection(normClass, normSec)
             val canViewStu = inClass && !wingAccess.isReportOnly &&
@@ -555,6 +609,31 @@ object CentralizedPermissionService {
                 canUpdateStudentInfo = canEditStu,
                 canViewReports = canViewRep,
                 canExportReports = canExportRep,
+                canManageAssignedClasses = false,
+                isPeriodAssignedForThisClass = false
+            )
+        }
+
+        // 2a-ii. School Counselor / Mentor: read-only student/attendance/report context across school for counseling & PTM
+        if (role == StaffRole.COUNSELOR) {
+            return ResolvedClassCapabilities(
+                className = normClass,
+                section = normSec,
+                isClassTeacherForThisClass = false,
+                isDelegatedSubstituteForThisClass = false,
+                isSubjectTeacherForThisClass = false,
+                isViewOnlySubjectAccess = true,
+                canViewStudents = true,
+                canViewAttendance = true,
+                canMarkAttendance = false,
+                canEditAttendanceBeforeLock = false,
+                canModifyLockedAttendance = false,
+                canEditStudentProfile = false,
+                canUpdateStudentMobile = false,
+                canUpdateStudentAddress = false,
+                canUpdateStudentInfo = false,
+                canViewReports = true,
+                canExportReports = false,
                 canManageAssignedClasses = false,
                 isPeriodAssignedForThisClass = false
             )

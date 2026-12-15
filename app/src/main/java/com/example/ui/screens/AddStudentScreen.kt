@@ -94,8 +94,10 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.BLOOD_GROUPS
+import com.example.data.model.BusRoute
 import com.example.data.model.EduPortalStatus
 import com.example.data.model.EffectivePermissions
+import com.example.data.model.MinorityCommunity
 import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.SCHOOL_SECTIONS
 import com.example.data.model.Student
@@ -105,6 +107,7 @@ import com.example.data.model.TransportMode
 import com.example.data.model.UdiseStatus
 import com.example.ui.components.PermissionLockedBanner
 import com.example.ui.components.StudentAvatar
+import com.example.ui.components.StudentBusRoutePickerSection
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.RoyalIndigo
 import com.example.ui.theme.RoyalIndigoDark
@@ -128,7 +131,8 @@ fun AddStudentScreen(
     snackbarHostState: SnackbarHostState,
     onBack: () -> Unit,
     onSaveStudent: (student: Student, addAnother: Boolean, onResetForNext: () -> Unit) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    busRoutes: List<BusRoute> = emptyList()
 ) {
     BackHandler(onBack = onBack)
 
@@ -163,9 +167,12 @@ fun AddStudentScreen(
     var dateOfBirth by remember { mutableStateOf("") }
     var gender by remember { mutableStateOf(StudentGender.MALE.name) }
     var category by remember { mutableStateOf(StudentCategory.GEN.name) }
+    var isMinority by remember { mutableStateOf(false) }
+    var minorityCommunity by remember { mutableStateOf("") }
     var bloodGroup by remember { mutableStateOf("") }
-    var transportMode by remember { mutableStateOf(TransportMode.SCHOOL_BUS.name) }
+    var transportMode by remember { mutableStateOf(TransportMode.SELF.name) }
     var busRouteNo by remember { mutableStateOf("") }
+    var busStopName by remember { mutableStateOf("") }
     var previousSchool by remember { mutableStateOf("") }
     var aadhaarNumber by remember { mutableStateOf("") }
     var samagraId by remember { mutableStateOf("") }
@@ -228,6 +235,8 @@ fun AddStudentScreen(
         villageName = ""
         address = ""
         busRouteNo = ""
+        busStopName = ""
+        transportMode = TransportMode.SELF.name
         previousSchool = ""
         aadhaarNumber = ""
         samagraId = ""
@@ -235,6 +244,8 @@ fun AddStudentScreen(
         penNumber = ""
         photoBase64 = ""
         photoThumbnailBase64 = ""
+        isMinority = false
+        minorityCommunity = ""
     }
 
     fun submit(addAnother: Boolean) {
@@ -269,10 +280,17 @@ fun AddStudentScreen(
             dateOfBirth = dateOfBirth.trim(),
             gender = gender,
             category = category,
+            isMinority = isMinority,
+            minorityCommunity = if (isMinority) {
+                minorityCommunity.ifBlank { MinorityCommunity.MUSLIM.canonicalValue }
+            } else {
+                ""
+            },
             bloodGroup = bloodGroup,
             className = className,
             section = section,
             busRouteNo = busRouteNo.trim(),
+            busStopName = busStopName.trim(),
             transportMode = transportMode,
             previousSchool = previousSchool.trim(),
             mobileNumber = mobileNumber.trim(),
@@ -858,6 +876,48 @@ fun AddStudentScreen(
                                         }
                                     }
 
+                                    Text(
+                                        "अल्पसंख्यक वर्ग (Minority Category — सामाजिक वर्ग से पृथक)",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilterChip(
+                                            selected = !isMinority,
+                                            onClick = {
+                                                isMinority = false
+                                                minorityCommunity = ""
+                                            },
+                                            label = { Text("नहीं (No)") },
+                                            modifier = Modifier.testTag("add_student_minority_no_chip")
+                                        )
+                                        FilterChip(
+                                            selected = isMinority,
+                                            onClick = {
+                                                isMinority = true
+                                                if (minorityCommunity.isBlank()) {
+                                                    minorityCommunity = MinorityCommunity.MUSLIM.canonicalValue
+                                                }
+                                            },
+                                            label = { Text("हाँ (Yes)") },
+                                            modifier = Modifier.testTag("add_student_minority_yes_chip")
+                                        )
+                                    }
+                                    if (isMinority) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            MinorityCommunity.SELECTABLE_COMMUNITIES.forEach { comm ->
+                                                FilterChip(
+                                                    selected = MinorityCommunity.safeValueOf(minorityCommunity) == comm,
+                                                    onClick = { minorityCommunity = comm.canonicalValue },
+                                                    label = { Text(comm.bilingualLabel) },
+                                                    modifier = Modifier.testTag("add_student_minority_comm_${comm.name.lowercase()}")
+                                                )
+                                            }
+                                        }
+                                    }
+
                                     Text("ब्लड ग्रुप (Blood Group)", style = MaterialTheme.typography.labelMedium)
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         items(BLOOD_GROUPS) { bg ->
@@ -879,12 +939,18 @@ fun AddStudentScreen(
                                             )
                                         }
                                     }
-                                    OutlinedTextField(
-                                        value = busRouteNo,
-                                        onValueChange = { busRouteNo = it },
-                                        label = { Text("बस रूट क्रमांक (Bus Route No)") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
+                                    StudentBusRoutePickerSection(
+                                        busRoutes = busRoutes,
+                                        selectedRouteNo = busRouteNo,
+                                        selectedStopName = busStopName,
+                                        transportMode = transportMode,
+                                        enabled = true,
+                                        testTagPrefix = "add_student",
+                                        onRouteSelected = { nextRoute, nextStop, nextMode ->
+                                            busRouteNo = nextRoute
+                                            busStopName = nextStop
+                                            transportMode = nextMode
+                                        }
                                     )
                                     OutlinedTextField(
                                         value = previousSchool,

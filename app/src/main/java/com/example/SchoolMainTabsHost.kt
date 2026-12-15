@@ -350,7 +350,13 @@ private fun RenderDashboardTab(
             onOpenLeaveModule = { nav.subScreen = SubScreen.StudentLeaveManagement },
             onMarkNotificationRead = { id -> session.familyWorkflowViewModel.markNotificationRead(id) },
             userPhotoBase64 = session.currentUserPhotoBase64,
-            onOpenProfilePhotoEditor = { nav.showProfilePhotoDialog = true }
+            onOpenProfilePhotoEditor = { nav.showProfilePhotoDialog = true },
+            onOpenAdmitCard = if (session.permissions.canViewOwnAdmitCard) {
+                { nav.subScreen = SubScreen.TermExaminationHub }
+            } else null,
+            onOpenPsychometricAssessment = if (session.permissions.canViewCounselingReports || session.permissions.canStudentTakePsychometricTest) {
+                { nav.subScreen = SubScreen.PsychometricCounselingHub(initialTab = 1, preselectedStudentId = session.verifiedLinkedStudentIds.firstOrNull()) }
+            } else null
         )
         return
     }
@@ -369,19 +375,45 @@ private fun RenderDashboardTab(
             onOpenLeaveModule = { nav.subScreen = SubScreen.StudentLeaveManagement },
             onMarkNotificationRead = { id -> session.familyWorkflowViewModel.markNotificationRead(id) },
             userPhotoBase64 = session.currentUserPhotoBase64,
-            onOpenProfilePhotoEditor = { nav.showProfilePhotoDialog = true }
+            onOpenProfilePhotoEditor = { nav.showProfilePhotoDialog = true },
+            onOpenAdmitCard = if (session.permissions.canViewOwnAdmitCard) {
+                { nav.subScreen = SubScreen.TermExaminationHub }
+            } else null,
+            onOpenPsychometricAssessment = if (session.permissions.canStudentTakePsychometricTest || session.permissions.canViewCounselingReports) {
+                { nav.subScreen = SubScreen.PsychometricCounselingHub(initialTab = 0, preselectedStudentId = session.verifiedLinkedStudentIds.firstOrNull()) }
+            } else null
         )
         return
     }
     if (session.effectiveRole == StaffRole.WING_INCHARGE && !session.permissions.actingAsPrincipal) {
+        val effectiveWingAccess = remember(
+            session.resolvedWingAccess,
+            session.isActualPrincipal,
+            session.previewRoleOverride,
+            session.settings,
+            session.students
+        ) {
+            if (session.isActualPrincipal &&
+                session.previewRoleOverride == StaffRole.WING_INCHARGE &&
+                !session.resolvedWingAccess.isActiveNow
+            ) {
+                com.example.util.WingPermissionEngine.buildDefaultHydratedWingAccess(
+                    settings = session.settings,
+                    availableStudents = session.students,
+                    isLivePreview = true
+                )
+            } else {
+                session.resolvedWingAccess
+            }
+        }
         com.example.ui.screens.WingInchargeDashboardScreen(
             displayName = session.sessionDisplayName,
             selectedDateIso = session.selectedDateIso,
-            wingAccess = session.resolvedWingAccess,
+            wingAccess = effectiveWingAccess,
             allStudents = session.students,
             allAttendanceRecords = session.attendanceRecords,
             onOpenModule = { module ->
-                if (!session.resolvedWingAccess.canAccessModule(module)) {
+                if (!effectiveWingAccess.canAccessModule(module)) {
                     session.viewModel.showMessage("इस मॉड्यूल की अनुमति आपको नहीं दी गई है।")
                     return@WingInchargeDashboardScreen
                 }
@@ -435,7 +467,7 @@ private fun RenderDashboardTab(
         )
         return
     }
-    if (session.effectiveRole == StaffRole.TEACHER && !session.permissions.actingAsPrincipal) {
+    if ((session.effectiveRole == StaffRole.TEACHER || session.effectiveRole == StaffRole.CLASS_TEACHER) && !session.permissions.actingAsPrincipal) {
         val teacherSubjects = remember(session.teacherSubjectMappings, session.currentTeacherIdentity) {
             session.teacherSubjectMappings.filter { mapping ->
                 mapping.active && (
@@ -471,7 +503,7 @@ private fun RenderDashboardTab(
                 session.viewModel.clearStudentFilters()
                 nav.currentTab = MainTab.STUDENTS
             },
-            onOpenStudentSearch = { nav.currentTab = MainTab.STUDENTS },
+            onOpenStudentSearch = { nav.subScreen = SubScreen.StudentDirectory() },
             onOpenDailyAttendance = {
                 if (session.canMarkAnyClassAttendance && MainTab.ATTENDANCE in session.visibleTabs) {
                     nav.currentTab = MainTab.ATTENDANCE
@@ -498,6 +530,12 @@ private fun RenderDashboardTab(
             todayTimetableSnapshot = session.todayTimetableSnapshot,
             onOpenDakshataExamSystem = { nav.subScreen = SubScreen.DakshataExamSystem },
             onOpenTermExaminationHub = { nav.subScreen = SubScreen.TermExaminationHub },
+            onOpenPsychometricCounseling = if (session.permissions.canConductPsychometricTest ||
+                session.permissions.canViewCounselingReports ||
+                session.permissions.canManagePtmTracker
+            ) {
+                { nav.subScreen = SubScreen.PsychometricCounselingHub() }
+            } else null,
             onOpenPratibhaParv = { nav.subScreen = SubScreen.PratibhaParvModule },
             onOpenCompetencyAssessment = { nav.subScreen = SubScreen.CompetencyAssessmentModule },
             onOpenAiLessonPlan = { nav.subScreen = SubScreen.AiLessonPlanGenerator },
@@ -515,7 +553,10 @@ private fun RenderDashboardTab(
             onOpenEarlyDepartureReports = { nav.subScreen = SubScreen.EarlyDepartureReports },
             onOpenRubricHub = { tab -> nav.subScreen = SubScreen.RubricAndLoHub(tab) },
             userPhotoBase64 = session.currentUserPhotoBase64,
-            onOpenProfilePhotoEditor = { nav.showProfilePhotoDialog = true }
+            onOpenProfilePhotoEditor = { nav.showProfilePhotoDialog = true },
+            onOpenClassTeacherReports = if (session.permissions.canViewClassTeacherReports || session.permissions.actingAsPrincipal || session.isSuperAdmin) {
+                { nav.subScreen = SubScreen.ClassTeacherReports }
+            } else null
         )
     } else {
         DashboardScreen(
@@ -546,7 +587,7 @@ private fun RenderDashboardTab(
                 if (MainTab.ATTENDANCE in session.visibleTabs) nav.currentTab = MainTab.ATTENDANCE
             },
             classWhatsAppGroups = session.officialWhatsAppGroups,
-            canManageWhatsAppGroups = session.permissions.actingAsPrincipal || session.effectiveRole == StaffRole.TEACHER,
+            canManageWhatsAppGroups = session.permissions.actingAsPrincipal || session.effectiveRole == StaffRole.TEACHER || session.effectiveRole == StaffRole.CLASS_TEACHER,
             preferredWhatsAppClass = session.teacherAccessScope.primaryAssignedClasses.firstOrNull()?.normalizedClass
                 ?: session.activeRegisteredSession?.assignedClass?.takeIf { it.isNotBlank() }
                 ?: session.staffProfile?.assignedClass?.takeIf { it.isNotBlank() }
@@ -582,12 +623,14 @@ private fun RenderDashboardTab(
                 }
             },
             announcements = session.roleScopedAnnouncements,
-            canPostNotices = session.permissions.actingAsPrincipal || session.effectiveRole == StaffRole.TEACHER,
+            canPostNotices = session.permissions.actingAsPrincipal || session.effectiveRole == StaffRole.TEACHER || session.effectiveRole == StaffRole.CLASS_TEACHER,
             onOpenAnnouncements = { nav.subScreen = SubScreen.SchoolAnnouncements },
             onOpenDakshataExamSystem = { nav.subScreen = SubScreen.DakshataExamSystem },
             onOpenTermExaminationHub = { nav.subScreen = SubScreen.TermExaminationHub },
+            onOpenPsychometricCounseling = { nav.subScreen = SubScreen.PsychometricCounselingHub() },
             staffDirectoryCount = session.unifiedTeacherTotalCount,
             onOpenStaffDirectory = { nav.subScreen = SubScreen.StaffDirectory },
+            onOpenStudentDirectory = { nav.subScreen = SubScreen.StudentDirectory() },
             classAssignmentsCount = session.classTeacherAssignments.count { it.active },
             subjectMappingsCount = session.teacherSubjectMappings.count { it.active },
             onOpenTeacherClassMapping = { nav.subScreen = SubScreen.TeacherClassSubjectMapping() },
@@ -604,9 +647,7 @@ private fun RenderDashboardTab(
                 if (MainTab.REPORTS in session.visibleTabs) nav.currentTab = MainTab.REPORTS
             },
             onOpenEnrollmentReport = { nav.subScreen = SubScreen.StudentEnrollmentReport },
-            onOpenAppPresentation = if (session.permissions.actingAsPrincipal) {
-                { nav.showAppPresentationDialog = true }
-            } else null,
+            onOpenAppPresentation = null,
             lowAttendanceStudentsCount = remember(session.scopedStudents, session.scopedAttendanceRecords, session.attendanceNotices, session.settings) {
                 val policy = com.example.data.model.AttendancePolicyConfig.fromSettings(session.settings)
                 com.example.util.LowAttendanceAnalyticsEngine.buildAnalysisRows(
@@ -990,7 +1031,20 @@ private fun RenderStudentsTab(
         lowAttendanceThresholdPct = session.settings.lowAttendanceThresholdPercent,
         onOpenStudentNotices = { stuId ->
             nav.subScreen = SubScreen.AttendanceNoticeManagement(studentIdFilter = stuId)
-        }
+        },
+        busRoutes = session.accessibleBusRoutes,
+        onOpenStudentDirectory = { cls, sec ->
+            nav.subScreen = SubScreen.StudentDirectory(
+                initialGrade = cls.ifBlank { "ALL" },
+                initialSection = sec.ifBlank { "ALL" }
+            )
+        },
+        onOpenMinorityAutoIdentify = if (session.permissions.actingAsPrincipal || session.permissions.canEditAnyStudentField) {
+            { nav.subScreen = SubScreen.MinorityAutoIdentify }
+        } else null,
+        onOpenMinorityReport = if (session.permissions.canViewReports || session.permissions.actingAsPrincipal) {
+            { nav.subScreen = SubScreen.MinorityStudentReport }
+        } else null
     )
 }
 
@@ -999,7 +1053,7 @@ private fun RenderTransportTab(
     session: SchoolWorkspaceSession,
     nav: SchoolUiNavState
 ) {
-    val isBusInchargeTeacher = session.effectiveRole == StaffRole.TEACHER &&
+    val isBusInchargeTeacher = (session.effectiveRole == StaffRole.TEACHER || session.effectiveRole == StaffRole.CLASS_TEACHER) &&
         session.accessibleBusRoutes.any {
             it.isInchargeTeacher(session.currentUserId, session.staffProfile?.resolvedUniqueId.orEmpty())
         }
@@ -1126,11 +1180,15 @@ private fun RenderReportsTab(
             )
         },
         onOpenMonthlyAttendancePdfExport = { session.onOpenMonthlyPdfDialog(null, null, null, null) },
-        onOpenAppPresentation = { nav.showAppPresentationDialog = true },
+        onOpenAppPresentation = null,
         onOpenDakshataExamSystem = { nav.subScreen = SubScreen.DakshataExamSystem },
         onOpenTermExamHub = { nav.subScreen = SubScreen.TermExaminationHub },
         onOpenPratibhaParv = { nav.subScreen = SubScreen.PratibhaParvModule },
         onOpenEnrollmentReport = { nav.subScreen = SubScreen.StudentEnrollmentReport },
+        onOpenMinorityReport = { nav.subScreen = SubScreen.MinorityStudentReport },
+        onOpenMinorityAutoIdentify = if (session.permissions.actingAsPrincipal || session.permissions.canEditAnyStudentField) {
+            { nav.subScreen = SubScreen.MinorityAutoIdentify }
+        } else null,
         onOpenLowAttendanceAnalysis = { nav.subScreen = SubScreen.LowAttendanceAnalysis },
         onOpenAttendanceNotices = { nav.subScreen = SubScreen.AttendanceNoticeManagement(null) },
         onOpenDailyAttendanceRegister = { nav.subScreen = SubScreen.DailyAttendanceRegister },
@@ -1149,6 +1207,9 @@ private fun RenderReportsTab(
         lastAttendanceSyncMillis = session.lastAttendanceSyncMillis,
         onDownloadPdf = session.onSaveArtifactPdf,
         onDownloadCsv = session.onSaveArtifactCsv,
+        onOpenClassTeacherReports = if (session.permissions.canViewClassTeacherReports || session.permissions.actingAsPrincipal || session.isSuperAdmin) {
+            { nav.subScreen = SubScreen.ClassTeacherReports }
+        } else null,
         showAttendanceOptions = session.permissions.actingAsPrincipal ||
             session.canMarkAnyClassAttendance ||
             session.effectiveRole == StaffRole.REPORT_VIEWER ||
@@ -1227,7 +1288,7 @@ private fun RenderAdminTab(
         onOpenStudentIdCards = { nav.subScreen = SubScreen.StudentIdCard(null) },
         latestAppRelease = session.latestAppRelease,
         onOpenAppReleaseManager = { nav.showAppReleaseManagerDialog = true },
-        onOpenAppPresentation = { nav.showAppPresentationDialog = true },
+        onOpenAppPresentation = null,
         onOpenDakshataExamSystem = { nav.subScreen = SubScreen.DakshataExamSystem },
         onOpenStaffBatchImport = { nav.subScreen = SubScreen.StaffBatchImport },
         staffDirectoryCount = session.unifiedTeacherTotalCount,

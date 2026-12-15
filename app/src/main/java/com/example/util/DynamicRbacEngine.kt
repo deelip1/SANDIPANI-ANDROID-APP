@@ -24,6 +24,7 @@ enum class DynamicPermissionKey(
     ATTENDANCE_SUBMIT("attendance.submit", "Attendance Submit", "उपस्थिति दर्ज करें", "Attendance"),
     ATTENDANCE_APPROVE("attendance.approve", "Attendance Approve", "उपस्थिति अनुमोदन", "Attendance"),
     REPORTS_VIEW("reports.view", "View Reports", "रिपोर्ट देखें", "Reports"),
+    REPORTS_CLASS_TEACHER_VIEW("reports.class_teacher_view", "View Class Teacher Reports", "कक्षा शिक्षक रिपोर्ट देखें", "Reports"),
     REPORTS_PRINT("reports.print", "Print Reports", "रिपोर्ट प्रिंट करें", "Reports"),
     REPORTS_EXPORT_PDF("reports.export_pdf", "Export PDF", "PDF डाउनलोड", "Reports"),
     REPORTS_EXPORT_EXCEL("reports.export_excel", "Export Excel/CSV", "Excel/CSV डाउनलोड", "Reports"),
@@ -67,6 +68,67 @@ enum class DynamicPermissionKey(
         "Print/PDF 9–12 Marksheets",
         "कक्षा 9–12 अंकसूची प्रिंट/PDF",
         "MPBSE Exams (9–12)"
+    ),
+    EXAM_MANAGE_TIMETABLE(
+        "exam.manage_timetable",
+        "Manage Exam Time Table",
+        "परीक्षा समय-सारिणी प्रबंधन",
+        "MPBSE Exams (9–12)"
+    ),
+    EXAM_GENERATE_ADMIT_CARD(
+        "exam.generate_admit_card",
+        "Generate Roll No. & Admit Cards",
+        "रोल नं. व प्रवेश पत्र निर्माण",
+        "MPBSE Exams (9–12)"
+    ),
+    EXAM_PRINT_ADMIT_CARD(
+        "exam.print_admit_card",
+        "Print/PDF Admit Cards & Time Table",
+        "प्रवेश पत्र व समय-सारिणी प्रिंट/PDF",
+        "MPBSE Exams (9–12)"
+    ),
+    STUDENT_VIEW_OWN_ADMIT_CARD(
+        "student.view_own_admit_card",
+        "View Own Admit Card",
+        "स्वयं का प्रवेश पत्र देखें",
+        "MPBSE Exams (9–12)"
+    ),
+    // Psychological Assessment, Career Counseling & PTM Dynamic Permissions
+    COUNSELING_CONDUCT_TEST(
+        "counseling.conduct_test",
+        "Conduct Psychometric Tests",
+        "मनोवैज्ञानिक परीक्षण संचालन",
+        "Counseling & PTM"
+    ),
+    COUNSELING_VIEW_REPORTS(
+        "counseling.view_reports",
+        "View Counseling & Psychometric Reports",
+        "काउंसलिंग व मनोवैज्ञानिक रिपोर्ट देखें",
+        "Counseling & PTM"
+    ),
+    COUNSELING_MANAGE_PRIVATE_NOTES(
+        "counseling.manage_private_notes",
+        "Manage Confidential Counseling Case Notes",
+        "गोपनीय काउंसलिंग केस नोट्स प्रबंधन",
+        "Counseling & PTM"
+    ),
+    COUNSELING_PTM_TRACKER(
+        "counseling.ptm_tracker",
+        "Manage PTM Counseling Tracker",
+        "PTM काउंसलिंग ट्रैकर व अभिभावक फीडबैक",
+        "Counseling & PTM"
+    ),
+    COUNSELING_PRINT_SHARE_PDF(
+        "counseling.print_share_pdf",
+        "Export/Share Counseling PDF & WhatsApp",
+        "काउंसलिंग PDF व WhatsApp साझाकरण",
+        "Counseling & PTM"
+    ),
+    STUDENT_TAKE_PSYCHOMETRIC_TEST(
+        "student.take_psychometric_test",
+        "Student Self-Attempt Psychometric Test",
+        "विद्यार्थी स्वयं मनोवैज्ञानिक परीक्षण",
+        "Counseling & PTM"
     );
 
     companion object {
@@ -149,6 +211,82 @@ data class PrincipalAppointmentRecord(
     }
 }
 
+enum class VicePrincipalWingScope(val labelHi: String, val labelEn: String) {
+    ALL_SCHOOL("संपूर्ण विद्यालय (Overall School)", "Overall School"),
+    PRE_PRIMARY("प्री-प्राइमरी विंग (Nursery–KG2)", "Pre-Primary Wing"),
+    PRIMARY("प्राइमरी विंग (कक्षा 1–5)", "Primary Wing"),
+    MIDDLE("मिडिल विंग (कक्षा 6–8)", "Middle Wing"),
+    HIGH_SCHOOL("हाई स्कूल विंग (कक्षा 9–10)", "High School Wing"),
+    HIGHER_SECONDARY("हायर सेकेंडरी विंग (कक्षा 11–12)", "Higher Secondary Wing");
+
+    companion object {
+        fun safeValueOf(raw: String?): VicePrincipalWingScope =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: ALL_SCHOOL
+    }
+}
+
+data class VicePrincipalAppointmentRecord(
+    val id: String = "",
+    val userUid: String = "",
+    val userName: String = "",
+    val userEmail: String = "",
+    val employeeId: String = "",
+    val designation: String = "",
+    val wingScope: String = VicePrincipalWingScope.ALL_SCHOOL.name,
+    val effectiveFromDate: String = "",
+    val effectiveToDate: String = "",
+    val status: String = PrincipalAppointmentStatus.ACTIVE.name,
+    val appointedByUid: String = "",
+    val appointedByName: String = OWNER_DISPLAY_NAME,
+    val appointedAtMillis: Long = 0L,
+    val revokedAtMillis: Long = 0L,
+    val remarks: String = ""
+) {
+    val statusEnum: PrincipalAppointmentStatus
+        get() = PrincipalAppointmentStatus.safeValueOf(status)
+
+    val wingScopeEnum: VicePrincipalWingScope
+        get() = VicePrincipalWingScope.safeValueOf(wingScope)
+
+    fun toMap(): Map<String, Any> = mapOf(
+        "id" to id,
+        "userUid" to userUid,
+        "userName" to userName.take(120),
+        "userEmail" to userEmail.trim().lowercase().take(150),
+        "employeeId" to employeeId.take(40),
+        "designation" to designation.take(80),
+        "wingScope" to wingScopeEnum.name,
+        "effectiveFromDate" to effectiveFromDate.take(20),
+        "effectiveToDate" to effectiveToDate.take(20),
+        "status" to statusEnum.name,
+        "appointedByUid" to appointedByUid.take(128),
+        "appointedByName" to appointedByName.take(120),
+        "appointedAtMillis" to appointedAtMillis,
+        "revokedAtMillis" to revokedAtMillis,
+        "remarks" to remarks.take(300)
+    )
+
+    companion object {
+        fun fromMap(map: Map<String, Any>): VicePrincipalAppointmentRecord = VicePrincipalAppointmentRecord(
+            id = (map["id"] as? String).orEmpty(),
+            userUid = (map["userUid"] as? String).orEmpty(),
+            userName = (map["userName"] as? String).orEmpty(),
+            userEmail = (map["userEmail"] as? String).orEmpty(),
+            employeeId = (map["employeeId"] as? String).orEmpty(),
+            designation = (map["designation"] as? String).orEmpty(),
+            wingScope = (map["wingScope"] as? String) ?: VicePrincipalWingScope.ALL_SCHOOL.name,
+            effectiveFromDate = (map["effectiveFromDate"] as? String).orEmpty(),
+            effectiveToDate = (map["effectiveToDate"] as? String).orEmpty(),
+            status = (map["status"] as? String) ?: PrincipalAppointmentStatus.INACTIVE.name,
+            appointedByUid = (map["appointedByUid"] as? String).orEmpty(),
+            appointedByName = (map["appointedByName"] as? String).orEmpty(),
+            appointedAtMillis = (map["appointedAtMillis"] as? Number)?.toLong() ?: 0L,
+            revokedAtMillis = (map["revokedAtMillis"] as? Number)?.toLong() ?: 0L,
+            remarks = (map["remarks"] as? String).orEmpty()
+        )
+    }
+}
+
 data class RoleAssignmentGuardResult(
     val allowed: Boolean,
     val denialReason: String? = null
@@ -164,6 +302,8 @@ object DynamicRbacEngine {
         StaffRole.PRINCIPAL,
         StaffRole.VICE_PRINCIPAL,
         StaffRole.WING_INCHARGE,
+        StaffRole.COUNSELOR,
+        StaffRole.CLASS_TEACHER,
         StaffRole.TEACHER,
         StaffRole.COMPUTER_OPERATOR,
         StaffRole.REPORT_VIEWER,
@@ -184,6 +324,12 @@ object DynamicRbacEngine {
     fun isVerifiedSuperAdmin(role: StaffRole, email: String? = null): Boolean =
         role == StaffRole.SUPER_ADMIN || isVerifiedOwnerEmail(email)
 
+    fun isSuperAdminOrOwner(
+        role: StaffRole,
+        email: String? = null,
+        isSuperAdminOwnerFlag: Boolean = false
+    ): Boolean = isSuperAdminOwnerFlag || isVerifiedSuperAdmin(role, email)
+
     /**
      * Normalizes any raw role string (case-insensitive, trimmed, display name, hyphen/space/underscore,
      * or Hindi label) to a canonical [StaffRole] so UI toggles and Firestore keys never drift apart.
@@ -194,15 +340,22 @@ object DynamicRbacEngine {
         val compact = cleaned.lowercase()
             .replace('-', '_')
             .replace(' ', '_')
+            .replace(Regex("[()]+"), "_")
             .replace(Regex("_+"), "_")
+            .trim('_')
         StaffRole.entries.firstOrNull { it.name.equals(compact, ignoreCase = true) }?.let { return it }
+        if (compact.contains("wing_incharge") || compact.contains("wing_in_charge") || compact.contains("विंग_प्रभारी") || compact.contains("wing_prabhari")) {
+            return StaffRole.WING_INCHARGE
+        }
         return when (compact) {
             "super_admin", "superadmin", "owner", "owner_super_admin", "सुपर_एडमिन" -> StaffRole.SUPER_ADMIN
             "admin", "administrator", "school_admin", "एडमिन" -> StaffRole.ADMIN
             "principal", "headmaster", "प्राचार्य", "प्रधानाध्यापक" -> StaffRole.PRINCIPAL
             "vice_principal", "viceprincipal", "vp", "उप_प्राचार्य" -> StaffRole.VICE_PRINCIPAL
-            "wing_incharge", "wing_in_charge", "wing_prabhari", "विंग_प्रभारी" -> StaffRole.WING_INCHARGE
-            "teacher", "class_teacher", "subject_teacher", "शिक्षक", "कक्षा_शिक्षक", "विषय_शिक्षक" -> StaffRole.TEACHER
+            "wing_incharge", "wing_in_charge", "wingincharge", "wing_prabhari", "विंग_प्रभारी" -> StaffRole.WING_INCHARGE
+            "counselor", "school_counselor", "mentor", "counselor_mentor", "परामर्शदाता", "मेंटर", "परामर्शदाता_मेंटर" -> StaffRole.COUNSELOR
+            "class_teacher", "classteacher", "कक्षा_शिक्षक", "वर्ग_शिक्षक" -> StaffRole.CLASS_TEACHER
+            "teacher", "subject_teacher", "शिक्षक", "विषय_शिक्षक" -> StaffRole.TEACHER
             "computer_operator", "office_staff", "clerk", "office_staff_clerk", "कंप्यूटर_ऑपरेटर", "लिपिक" -> StaffRole.COMPUTER_OPERATOR
             "report_viewer", "viewer", "रिपोर्ट_दर्शक" -> StaffRole.REPORT_VIEWER
             "staff", "librarian", "lab_assistant", "non_teaching", "अन्य_स्टाफ" -> StaffRole.STAFF
@@ -260,6 +413,7 @@ object DynamicRbacEngine {
             DynamicPermissionKey.ATTENDANCE_SUBMIT to true,
             DynamicPermissionKey.ATTENDANCE_APPROVE to true,
             DynamicPermissionKey.REPORTS_VIEW to true,
+            DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW to true,
             DynamicPermissionKey.REPORTS_PRINT to true,
             DynamicPermissionKey.REPORTS_EXPORT_PDF to true,
             DynamicPermissionKey.REPORTS_EXPORT_EXCEL to true,
@@ -277,7 +431,17 @@ object DynamicRbacEngine {
             DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12 to true,
             DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE to true,
             DynamicPermissionKey.EXAM_APPROVE_RESULTS to true,
-            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to true
+            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to true,
+            DynamicPermissionKey.EXAM_MANAGE_TIMETABLE to true,
+            DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD to true,
+            DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD to true,
+            DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD to true,
+            DynamicPermissionKey.COUNSELING_CONDUCT_TEST to true,
+            DynamicPermissionKey.COUNSELING_VIEW_REPORTS to true,
+            DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to true,
+            DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
+            DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to true
         )
 
         // Principal: Print / PDF / Excel are OFF by default (Super Admin can enable or disable anytime!)
@@ -285,6 +449,7 @@ object DynamicRbacEngine {
             DynamicPermissionKey.ATTENDANCE_SUBMIT to true,
             DynamicPermissionKey.ATTENDANCE_APPROVE to true,
             DynamicPermissionKey.REPORTS_VIEW to true,
+            DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW to true,
             DynamicPermissionKey.REPORTS_PRINT to false,
             DynamicPermissionKey.REPORTS_EXPORT_PDF to false,
             DynamicPermissionKey.REPORTS_EXPORT_EXCEL to false,
@@ -302,13 +467,24 @@ object DynamicRbacEngine {
             DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12 to true,
             DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE to true,
             DynamicPermissionKey.EXAM_APPROVE_RESULTS to true,
-            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false
+            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false,
+            DynamicPermissionKey.EXAM_MANAGE_TIMETABLE to true,
+            DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD to true,
+            DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD to false,
+            DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD to true,
+            DynamicPermissionKey.COUNSELING_CONDUCT_TEST to true,
+            DynamicPermissionKey.COUNSELING_VIEW_REPORTS to true,
+            DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to true,
+            DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
+            DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to true
         )
 
         StaffRole.VICE_PRINCIPAL -> mapOf(
             DynamicPermissionKey.ATTENDANCE_SUBMIT to true,
             DynamicPermissionKey.ATTENDANCE_APPROVE to false,
             DynamicPermissionKey.REPORTS_VIEW to true,
+            DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW to true,
             DynamicPermissionKey.REPORTS_PRINT to false,
             DynamicPermissionKey.REPORTS_EXPORT_PDF to false,
             DynamicPermissionKey.REPORTS_EXPORT_EXCEL to false,
@@ -326,13 +502,24 @@ object DynamicRbacEngine {
             DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12 to true,
             DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE to true,
             DynamicPermissionKey.EXAM_APPROVE_RESULTS to false,
-            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false
+            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false,
+            DynamicPermissionKey.EXAM_MANAGE_TIMETABLE to true,
+            DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD to true,
+            DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD to false,
+            DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD to false,
+            DynamicPermissionKey.COUNSELING_CONDUCT_TEST to true,
+            DynamicPermissionKey.COUNSELING_VIEW_REPORTS to true,
+            DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
+            DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
+            DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
         )
 
         StaffRole.WING_INCHARGE -> mapOf(
             DynamicPermissionKey.ATTENDANCE_SUBMIT to true,
             DynamicPermissionKey.ATTENDANCE_APPROVE to false,
             DynamicPermissionKey.REPORTS_VIEW to true,
+            DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW to true,
             DynamicPermissionKey.REPORTS_PRINT to false,
             DynamicPermissionKey.REPORTS_EXPORT_PDF to false,
             DynamicPermissionKey.REPORTS_EXPORT_EXCEL to false,
@@ -350,13 +537,59 @@ object DynamicRbacEngine {
             DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12 to true,
             DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE to true,
             DynamicPermissionKey.EXAM_APPROVE_RESULTS to false,
-            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false
+            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false,
+            DynamicPermissionKey.EXAM_MANAGE_TIMETABLE to true,
+            DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD to true,
+            DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD to false,
+            DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD to false,
+            DynamicPermissionKey.COUNSELING_CONDUCT_TEST to true,
+            DynamicPermissionKey.COUNSELING_VIEW_REPORTS to true,
+            DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
+            DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
+            DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
         )
 
-        StaffRole.TEACHER -> mapOf(
+        StaffRole.COUNSELOR -> mapOf(
+            DynamicPermissionKey.ATTENDANCE_SUBMIT to false,
+            DynamicPermissionKey.ATTENDANCE_APPROVE to false,
+            DynamicPermissionKey.REPORTS_VIEW to true,
+            DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW to false,
+            DynamicPermissionKey.REPORTS_PRINT to true,
+            DynamicPermissionKey.REPORTS_EXPORT_PDF to true,
+            DynamicPermissionKey.REPORTS_EXPORT_EXCEL to false,
+            DynamicPermissionKey.TIMETABLE_EDIT to false,
+            DynamicPermissionKey.STUDENTS_MANAGE to false,
+            DynamicPermissionKey.TRANSPORT_MANAGE to false,
+            DynamicPermissionKey.EXAMS_MANAGE to false,
+            DynamicPermissionKey.USERS_MANAGE to false,
+            DynamicPermissionKey.RUBRIC_CREATE_EDIT to false,
+            DynamicPermissionKey.RUBRIC_EVALUATE to false,
+            DynamicPermissionKey.RUBRIC_APPROVE to false,
+            DynamicPermissionKey.RUBRIC_VIEW_REPORTS to true,
+            DynamicPermissionKey.RUBRIC_PRINT_EXPORT to false,
+            DynamicPermissionKey.EXAM_MANAGE_STREAMS_SUBJECTS to false,
+            DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12 to false,
+            DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE to true,
+            DynamicPermissionKey.EXAM_APPROVE_RESULTS to false,
+            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false,
+            DynamicPermissionKey.EXAM_MANAGE_TIMETABLE to false,
+            DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD to false,
+            DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD to false,
+            DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD to false,
+            DynamicPermissionKey.COUNSELING_CONDUCT_TEST to true,
+            DynamicPermissionKey.COUNSELING_VIEW_REPORTS to true,
+            DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to true,
+            DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
+            DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
+        )
+
+        StaffRole.CLASS_TEACHER -> mapOf(
             DynamicPermissionKey.ATTENDANCE_SUBMIT to true,
             DynamicPermissionKey.ATTENDANCE_APPROVE to false,
             DynamicPermissionKey.REPORTS_VIEW to true,
+            DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW to true,
             DynamicPermissionKey.REPORTS_PRINT to false,
             DynamicPermissionKey.REPORTS_EXPORT_PDF to false,
             DynamicPermissionKey.REPORTS_EXPORT_EXCEL to false,
@@ -374,7 +607,52 @@ object DynamicRbacEngine {
             DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12 to true,
             DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE to true,
             DynamicPermissionKey.EXAM_APPROVE_RESULTS to false,
-            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false
+            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false,
+            DynamicPermissionKey.EXAM_MANAGE_TIMETABLE to false,
+            DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD to false,
+            DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD to false,
+            DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD to false,
+            DynamicPermissionKey.COUNSELING_CONDUCT_TEST to true,
+            DynamicPermissionKey.COUNSELING_VIEW_REPORTS to true,
+            DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
+            DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
+            DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
+        )
+
+        StaffRole.TEACHER -> mapOf(
+            DynamicPermissionKey.ATTENDANCE_SUBMIT to true,
+            DynamicPermissionKey.ATTENDANCE_APPROVE to false,
+            DynamicPermissionKey.REPORTS_VIEW to true,
+            DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW to false,
+            DynamicPermissionKey.REPORTS_PRINT to false,
+            DynamicPermissionKey.REPORTS_EXPORT_PDF to false,
+            DynamicPermissionKey.REPORTS_EXPORT_EXCEL to false,
+            DynamicPermissionKey.TIMETABLE_EDIT to false,
+            DynamicPermissionKey.STUDENTS_MANAGE to false,
+            DynamicPermissionKey.TRANSPORT_MANAGE to false,
+            DynamicPermissionKey.EXAMS_MANAGE to true,
+            DynamicPermissionKey.USERS_MANAGE to false,
+            DynamicPermissionKey.RUBRIC_CREATE_EDIT to true,
+            DynamicPermissionKey.RUBRIC_EVALUATE to true,
+            DynamicPermissionKey.RUBRIC_APPROVE to false,
+            DynamicPermissionKey.RUBRIC_VIEW_REPORTS to true,
+            DynamicPermissionKey.RUBRIC_PRINT_EXPORT to false,
+            DynamicPermissionKey.EXAM_MANAGE_STREAMS_SUBJECTS to false,
+            DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12 to true,
+            DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE to true,
+            DynamicPermissionKey.EXAM_APPROVE_RESULTS to false,
+            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false,
+            DynamicPermissionKey.EXAM_MANAGE_TIMETABLE to false,
+            DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD to false,
+            DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD to false,
+            DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD to false,
+            DynamicPermissionKey.COUNSELING_CONDUCT_TEST to true,
+            DynamicPermissionKey.COUNSELING_VIEW_REPORTS to true,
+            DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
+            DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
+            DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
         )
 
         StaffRole.COMPUTER_OPERATOR -> mapOf(
@@ -398,13 +676,24 @@ object DynamicRbacEngine {
             DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12 to true,
             DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE to false,
             DynamicPermissionKey.EXAM_APPROVE_RESULTS to false,
-            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false
+            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false,
+            DynamicPermissionKey.EXAM_MANAGE_TIMETABLE to true,
+            DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD to true,
+            DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD to false,
+            DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD to false,
+            DynamicPermissionKey.COUNSELING_CONDUCT_TEST to false,
+            DynamicPermissionKey.COUNSELING_VIEW_REPORTS to false,
+            DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
+            DynamicPermissionKey.COUNSELING_PTM_TRACKER to false,
+            DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to false,
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
         )
 
         StaffRole.REPORT_VIEWER -> mapOf(
             DynamicPermissionKey.ATTENDANCE_SUBMIT to false,
             DynamicPermissionKey.ATTENDANCE_APPROVE to false,
             DynamicPermissionKey.REPORTS_VIEW to true,
+            DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW to true,
             DynamicPermissionKey.REPORTS_PRINT to false,
             DynamicPermissionKey.REPORTS_EXPORT_PDF to false,
             DynamicPermissionKey.REPORTS_EXPORT_EXCEL to false,
@@ -422,14 +711,57 @@ object DynamicRbacEngine {
             DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12 to false,
             DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE to false,
             DynamicPermissionKey.EXAM_APPROVE_RESULTS to false,
-            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false
+            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false,
+            DynamicPermissionKey.EXAM_MANAGE_TIMETABLE to false,
+            DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD to false,
+            DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD to false,
+            DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD to false,
+            DynamicPermissionKey.COUNSELING_CONDUCT_TEST to false,
+            DynamicPermissionKey.COUNSELING_VIEW_REPORTS to true,
+            DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
+            DynamicPermissionKey.COUNSELING_PTM_TRACKER to false,
+            DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to false,
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
         )
 
         StaffRole.STAFF,
         StaffRole.BUS_STAFF,
         StaffRole.BUS_INCHARGE,
         StaffRole.DRIVER,
-        StaffRole.CONDUCTOR,
+        StaffRole.CONDUCTOR -> mapOf(
+            DynamicPermissionKey.ATTENDANCE_SUBMIT to false,
+            DynamicPermissionKey.ATTENDANCE_APPROVE to false,
+            DynamicPermissionKey.REPORTS_VIEW to true,
+            DynamicPermissionKey.REPORTS_PRINT to false,
+            DynamicPermissionKey.REPORTS_EXPORT_PDF to false,
+            DynamicPermissionKey.REPORTS_EXPORT_EXCEL to false,
+            DynamicPermissionKey.TIMETABLE_EDIT to false,
+            DynamicPermissionKey.STUDENTS_MANAGE to false,
+            DynamicPermissionKey.TRANSPORT_MANAGE to false,
+            DynamicPermissionKey.EXAMS_MANAGE to false,
+            DynamicPermissionKey.USERS_MANAGE to false,
+            DynamicPermissionKey.RUBRIC_CREATE_EDIT to false,
+            DynamicPermissionKey.RUBRIC_EVALUATE to false,
+            DynamicPermissionKey.RUBRIC_APPROVE to false,
+            DynamicPermissionKey.RUBRIC_VIEW_REPORTS to false,
+            DynamicPermissionKey.RUBRIC_PRINT_EXPORT to false,
+            DynamicPermissionKey.EXAM_MANAGE_STREAMS_SUBJECTS to false,
+            DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12 to false,
+            DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE to false,
+            DynamicPermissionKey.EXAM_APPROVE_RESULTS to false,
+            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false,
+            DynamicPermissionKey.EXAM_MANAGE_TIMETABLE to false,
+            DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD to false,
+            DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD to false,
+            DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD to false,
+            DynamicPermissionKey.COUNSELING_CONDUCT_TEST to false,
+            DynamicPermissionKey.COUNSELING_VIEW_REPORTS to false,
+            DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
+            DynamicPermissionKey.COUNSELING_PTM_TRACKER to false,
+            DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to false,
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
+        )
+
         StaffRole.PARENT,
         StaffRole.STUDENT -> mapOf(
             DynamicPermissionKey.ATTENDANCE_SUBMIT to false,
@@ -452,7 +784,17 @@ object DynamicRbacEngine {
             DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12 to false,
             DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE to false,
             DynamicPermissionKey.EXAM_APPROVE_RESULTS to false,
-            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false
+            DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12 to false,
+            DynamicPermissionKey.EXAM_MANAGE_TIMETABLE to false,
+            DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD to false,
+            DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD to false,
+            DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD to true,
+            DynamicPermissionKey.COUNSELING_CONDUCT_TEST to false,
+            DynamicPermissionKey.COUNSELING_VIEW_REPORTS to true,
+            DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
+            DynamicPermissionKey.COUNSELING_PTM_TRACKER to false,
+            DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to false,
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to true
         )
     }
 
@@ -465,7 +807,8 @@ object DynamicRbacEngine {
         settings: SchoolSettings,
         role: StaffRole,
         userUid: String = "",
-        userEmail: String = ""
+        userEmail: String = "",
+        isClassTeacher: Boolean = false
     ): Map<DynamicPermissionKey, Boolean> {
         if (isVerifiedSuperAdmin(role, userEmail)) {
             return DynamicPermissionKey.entries.associateWith { true }
@@ -482,6 +825,17 @@ object DynamicRbacEngine {
         roleOverrides.forEach { (rawKey, enabled) ->
             DynamicPermissionKey.fromKey(rawKey)?.let { key ->
                 resolved[key] = enabled
+            }
+        }
+
+        // If a Teacher also holds an active Class Teacher assignment, respect CLASS_TEACHER report access
+        if (role == StaffRole.TEACHER && isClassTeacher) {
+            val ctMatrix = settings.rolePermissionsMatrix[StaffRole.CLASS_TEACHER.name].orEmpty()
+            val ctReportToggle = ctMatrix[DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW.key]
+            if (ctReportToggle != null) {
+                resolved[DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW] = ctReportToggle
+            } else if (DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW.key !in roleOverrides) {
+                resolved[DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW] = true
             }
         }
 
@@ -571,17 +925,19 @@ object DynamicRbacEngine {
             }
         }
 
-        // 2. Principal & Super Admin role assignment is EXCLUSIVE to Owner / Super Admin
-        val touchesPrincipalOrSuperAdmin =
+        // 2. Principal, Vice Principal & Super Admin role assignment is EXCLUSIVE to Owner / Super Admin
+        val touchesExecutiveRole =
             proposedRole == StaffRole.PRINCIPAL ||
+                proposedRole == StaffRole.VICE_PRINCIPAL ||
                 proposedRole == StaffRole.SUPER_ADMIN ||
                 targetExistingRole == StaffRole.PRINCIPAL ||
+                targetExistingRole == StaffRole.VICE_PRINCIPAL ||
                 targetExistingRole == StaffRole.SUPER_ADMIN
 
-        if (touchesPrincipalOrSuperAdmin && !actorIsSuperAdmin) {
+        if (touchesExecutiveRole && !actorIsSuperAdmin) {
             return RoleAssignmentGuardResult(
                 allowed = false,
-                denialReason = "केवल Owner / Super Admin (Deelip Jaiswal) ही Principal भूमिका नियुक्त, परिवर्तित या निरस्त कर सकते हैं।"
+                denialReason = "केवल Owner / Super Admin (Deelip Jaiswal) ही Principal या Vice Principal भूमिका नियुक्त, परिवर्तित या निरस्त कर सकते हैं।"
             )
         }
 
@@ -663,6 +1019,41 @@ object DynamicRbacEngine {
             ReportOutputAction.EXPORT_PDF -> permissions.isSuperAdminOwner || (permissions.canPrintMarksheet9To12 && permissions.canExportPdfReports)
             ReportOutputAction.EXPORT_EXCEL -> permissions.isSuperAdminOwner || (permissions.canPrintMarksheet9To12 && permissions.canExportExcelReports)
         }
+        return if (allowed) {
+            Result.success(Unit)
+        } else {
+            Result.failure(SecurityException(REPORT_EXPORT_DENIED_MESSAGE))
+        }
+    }
+
+    /**
+     * Dynamic guard for Official Exam Time Table & Student Admit Card Print / PDF / Excel Export.
+     */
+    fun authorizeAdmitCardOutput(
+        permissions: EffectivePermissions,
+        action: ReportOutputAction
+    ): Result<Unit> {
+        val allowed = when (action) {
+            ReportOutputAction.VIEW -> permissions.isSuperAdminOwner || permissions.canManageExamTimetable ||
+                permissions.canGenerateAdmitCard || permissions.canViewOwnAdmitCard || permissions.canViewReports
+            ReportOutputAction.PRINT -> permissions.isSuperAdminOwner || (permissions.canPrintAdmitCard && permissions.canPrintReports)
+            ReportOutputAction.EXPORT_PDF -> permissions.isSuperAdminOwner || (permissions.canPrintAdmitCard && permissions.canExportPdfReports)
+            ReportOutputAction.EXPORT_EXCEL -> permissions.isSuperAdminOwner || (permissions.canPrintAdmitCard && permissions.canExportExcelReports)
+        }
+        return if (allowed) {
+            Result.success(Unit)
+        } else {
+            Result.failure(SecurityException(REPORT_EXPORT_DENIED_MESSAGE))
+        }
+    }
+
+    /**
+     * Dynamic guard for Psychological & Career Counseling PDF Export / WhatsApp Sharing.
+     */
+    fun authorizeCounselingPdfOutput(
+        permissions: EffectivePermissions
+    ): Result<Unit> {
+        val allowed = permissions.isSuperAdminOwner || permissions.canPrintShareCounselingPdf
         return if (allowed) {
             Result.success(Unit)
         } else {

@@ -328,6 +328,32 @@ private fun renderAdminAndStaffSubScreens(
                     )
                 },
                 onOpenLiveRolePreview = { nav.showLiveRolePreviewDialog = true },
+                onOpenAppPresentation = if (session.isVerifiedSuperAdminOwner) {
+                    { nav.showAppPresentationDialog = true }
+                } else null,
+                onAppointVicePrincipal = { uid, name, email, empId, desig, wingScope, fromDate, toDate, remarks, notifyUsers ->
+                    session.viewModel.appointVicePrincipalByOwner(
+                        targetUid = uid,
+                        targetName = name,
+                        targetEmail = email,
+                        employeeId = empId,
+                        designation = desig,
+                        wingScope = wingScope,
+                        effectiveFromDate = fromDate,
+                        effectiveToDate = toDate,
+                        remarks = remarks,
+                        notifyUsers = notifyUsers
+                    )
+                },
+                onUpdateVicePrincipalStatus = { apptId, targetUid, newStatus, remarks, notifyUsers ->
+                    session.viewModel.updateVicePrincipalAppointmentStatus(
+                        appointmentId = apptId,
+                        targetUid = targetUid,
+                        newStatus = newStatus,
+                        remarks = remarks,
+                        notifyUsers = notifyUsers
+                    )
+                },
                 onBack = { nav.subScreen = SubScreen.None }
             )
             return true
@@ -475,9 +501,12 @@ private fun renderAdminAndStaffSubScreens(
             BusRouteMapScreen(
                 routes = session.accessibleBusRoutes,
                 liveLocations = session.busLiveLocations,
+                gpsDevices = session.busGpsDevices,
                 students = session.students,
                 effectiveRole = session.effectiveRole,
-                canManageRoutes = session.permissions.canManageBusRoutes,
+                canManageRoutes = session.permissions.canManageBusRoutes ||
+                    session.permissions.actingAsPrincipal ||
+                    session.effectiveRole == StaffRole.BUS_INCHARGE,
                 canBroadcastLocation = session.permissions.actingAsPrincipal ||
                     session.effectiveRole.isTransportCrew ||
                     session.permissions.canMarkTransportAttendance,
@@ -489,6 +518,40 @@ private fun renderAdminAndStaffSubScreens(
                 },
                 onSaveRouteWaypoints = { route, waypoints, onDone ->
                     session.viewModel.updateBusRouteWaypoints(route, waypoints, onDone)
+                },
+                onConnectBusGpsDevice = { route, deviceId, simProvider, mode, webhook, active, lat, lng, acc, onVerified ->
+                    session.viewModel.saveAndVerifyBusGpsDevice(
+                        route = route,
+                        deviceIdOrImei = deviceId,
+                        simOrProvider = simProvider,
+                        trackingMode = mode,
+                        webhookOrApiEndpoint = webhook,
+                        active = active,
+                        verifiedLatitude = lat,
+                        verifiedLongitude = lng,
+                        accuracyMeters = acc,
+                        onComplete = onVerified
+                    )
+                },
+                onNotifyBusUsersGpsActive = { device ->
+                    val expiry24h = System.currentTimeMillis() + 24L * 3_600_000L
+                    session.communicationViewModel.broadcastAnnouncement(
+                        ownerId = session.settings.ownerId,
+                        authorizedUids = session.settings.authorizedUids,
+                        canPostNotice = true,
+                        title = "🚌 लाइव बस GPS सक्रिय — ${device.busNumber} (${device.routeNo})",
+                        message = "बधाई हो! बस ${device.busNumber} (${device.routeNo} — ${device.routeName}) पर GPS डिवाइस (${device.deviceIdOrImei}) सफलतापूर्वक जुड़ गया है और सक्रिय रूप से कार्य कर रहा है। विद्यार्थी व अभिभावक अब 'लाइव बस मैप' में वास्तविक समय की लोकेशन और ETA देख सकते हैं।",
+                        priority = com.example.data.model.AnnouncementPriority.INFO,
+                        audience = com.example.data.model.AnnouncementAudience.STUDENTS_PARENTS,
+                        pinned = false,
+                        senderName = session.sessionDisplayName,
+                        senderRole = if (session.currentStaffRole.isAdminOrPrincipal) session.currentStaffRole.name else "PRINCIPAL",
+                        expiresAtMillis = expiry24h
+                    ) { ok ->
+                        if (ok) {
+                            session.viewModel.showMessage("📢 बस ${device.busNumber} के विद्यार्थियों व अभिभावकों को लाइव GPS सूचना भेजी गई!")
+                        }
+                    }
                 },
                 onShowMessage = { session.viewModel.showMessage(it) }
             )
@@ -1077,11 +1140,13 @@ private fun renderAcademicAndCommSubScreens(
         }
 
         SubScreen.SchoolAnnouncements -> {
-            val canPostNoticesHere = session.permissions.actingAsPrincipal || session.effectiveRole == StaffRole.TEACHER
+            val canPostNoticesHere = session.permissions.actingAsPrincipal ||
+                session.effectiveRole == StaffRole.TEACHER ||
+                session.effectiveRole == StaffRole.CLASS_TEACHER
             val resolvedAuthorRole = if (session.permissions.actingAsPrincipal) {
                 if (session.currentStaffRole.isAdminOrPrincipal) session.currentStaffRole.name else "PRINCIPAL"
             } else {
-                "TEACHER"
+                session.effectiveRole.name
             }
             SchoolAnnouncementsScreen(
                 schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
@@ -1091,7 +1156,7 @@ private fun renderAcademicAndCommSubScreens(
                 isBusy = session.isBusy || session.commIsBusy,
                 snackbarHostState = session.snackbarHostState,
                 onBack = { nav.subScreen = SubScreen.None },
-                onBroadcastAnnouncement = { title, msg, prio, aud, pinned, onDone ->
+                onBroadcastAnnouncement = { title, msg, prio, aud, pinned, expiresAtMillis, onDone ->
                     session.communicationViewModel.broadcastAnnouncement(
                         ownerId = session.settings.ownerId,
                         authorizedUids = session.settings.authorizedUids,
@@ -1103,22 +1168,28 @@ private fun renderAcademicAndCommSubScreens(
                         pinned = pinned,
                         senderName = session.sessionDisplayName,
                         senderRole = resolvedAuthorRole,
+                        expiresAtMillis = expiresAtMillis,
                         onComplete = onDone
                     )
                 },
                 onToggleActive = { ann, active ->
                     val canManage = session.permissions.actingAsPrincipal ||
-                        (session.effectiveRole == StaffRole.TEACHER && ann.createdByUid == session.currentUserId)
+                        ((session.effectiveRole == StaffRole.TEACHER || session.effectiveRole == StaffRole.CLASS_TEACHER) && ann.createdByUid == session.currentUserId)
                     session.communicationViewModel.toggleAnnouncementActive(canManage, ann, active)
                 },
                 onTogglePinned = { ann, pinned ->
                     val canManage = session.permissions.actingAsPrincipal ||
-                        (session.effectiveRole == StaffRole.TEACHER && ann.createdByUid == session.currentUserId)
+                        ((session.effectiveRole == StaffRole.TEACHER || session.effectiveRole == StaffRole.CLASS_TEACHER) && ann.createdByUid == session.currentUserId)
                     session.communicationViewModel.toggleAnnouncementPinned(canManage, ann, pinned)
+                },
+                onUpdateExpiry = { ann, newExpiresAtMillis ->
+                    val canManage = session.permissions.actingAsPrincipal ||
+                        ((session.effectiveRole == StaffRole.TEACHER || session.effectiveRole == StaffRole.CLASS_TEACHER) && ann.createdByUid == session.currentUserId)
+                    session.communicationViewModel.updateAnnouncementExpiry(canManage, ann, newExpiresAtMillis)
                 },
                 onDeleteAnnouncement = { ann ->
                     val canManage = session.permissions.actingAsPrincipal ||
-                        (session.effectiveRole == StaffRole.TEACHER && ann.createdByUid == session.currentUserId)
+                        ((session.effectiveRole == StaffRole.TEACHER || session.effectiveRole == StaffRole.CLASS_TEACHER) && ann.createdByUid == session.currentUserId)
                     session.communicationViewModel.deleteAnnouncement(canManage, ann)
                 },
                 onShareToWhatsApp = { text ->
@@ -1647,7 +1718,8 @@ private fun renderStudentAndAttendanceSubScreens(
                         }
                     }
                 },
-                onShowMessage = { session.viewModel.showMessage(it) }
+                onShowMessage = { session.viewModel.showMessage(it) },
+                busRoutes = session.accessibleBusRoutes
             )
             return true
         }
@@ -1713,6 +1785,40 @@ private fun renderStudentAndAttendanceSubScreens(
                 snackbarHostState = session.snackbarHostState,
                 onBack = { nav.subScreen = SubScreen.None },
                 onShowMessage = { session.viewModel.showMessage(it) }
+            )
+            return true
+        }
+
+        SubScreen.MinorityAutoIdentify -> {
+            com.example.ui.screens.MinorityAutoIdentifyScreen(
+                students = session.scopedStudents,
+                permissions = session.permissions,
+                isBusy = session.isBusy,
+                onBack = { nav.subScreen = SubScreen.None },
+                onOpenMinorityReport = { nav.subScreen = SubScreen.MinorityStudentReport },
+                onBulkApplyMinorityUpdates = { updates, onProgress, onDone ->
+                    session.viewModel.bulkUpdateMinorityStatus(
+                        updates = updates,
+                        onProgress = onProgress,
+                        onComplete = onDone
+                    )
+                }
+            )
+            return true
+        }
+
+        SubScreen.MinorityStudentReport -> {
+            com.example.ui.screens.MinorityStudentReportScreen(
+                schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                students = session.scopedStudents,
+                attendanceRecords = session.scopedAttendanceRecords,
+                permissions = session.permissions,
+                snackbarHostState = session.snackbarHostState,
+                onBack = { nav.subScreen = SubScreen.None },
+                onShowMessage = { session.viewModel.showMessage(it) },
+                onOpenAutoIdentify = if (session.permissions.actingAsPrincipal || session.permissions.canEditAnyStudentField) {
+                    { nav.subScreen = SubScreen.MinorityAutoIdentify }
+                } else null
             )
             return true
         }
@@ -1784,6 +1890,54 @@ private fun renderStudentAndAttendanceSubScreens(
                 },
                 onOpenStudentProfile = { stu -> nav.subScreen = SubScreen.StudentDetail(stu.id) },
                 onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        is SubScreen.StudentDirectory -> {
+            com.example.ui.screens.StudentDirectoryScreen(
+                students = session.scopedStudents,
+                attendanceRecords = session.scopedAttendanceRecords,
+                permissions = session.permissions,
+                canEditStudent = { target ->
+                    session.permissions.actingAsPrincipal ||
+                        com.example.util.CentralizedPermissionService.resolveClassCapabilities(
+                            role = session.effectiveRole,
+                            identity = session.currentTeacherIdentity,
+                            settings = session.settings,
+                            className = target.className,
+                            section = target.section,
+                            dateIso = session.selectedDateIso,
+                            classTeacherAssignments = session.classTeacherAssignments,
+                            delegations = session.attendanceDelegations,
+                            subjectMappings = session.teacherSubjectMappings,
+                            permissionGrant = session.ownPermissionGrant,
+                            timetableEntries = session.timetableEntries,
+                            teacherDisplayName = session.timetableTeacherDisplayName
+                        ).canEditAnyStudentField
+                },
+                onBack = { nav.subScreen = SubScreen.None },
+                onOpenFullStudentProfile = { target ->
+                    nav.subScreen = SubScreen.StudentDetail(target.id)
+                },
+                onOpenEditStudentForm = { target ->
+                    nav.subScreen = SubScreen.StudentForm(target.id)
+                },
+                onOpenStudentIdCard = { target ->
+                    nav.subScreen = SubScreen.StudentIdCard(target.id)
+                },
+                onOpenClassTimetable = { cls, sec ->
+                    nav.subScreen = SubScreen.DailyTimetable(initialClass = cls, initialSection = sec)
+                },
+                onShowMessage = { session.viewModel.showMessage(it) },
+                initialGrade = screen.initialGrade,
+                initialSection = screen.initialSection,
+                onOpenMinorityAutoIdentify = if (session.permissions.actingAsPrincipal || session.permissions.canEditAnyStudentField) {
+                    { nav.subScreen = SubScreen.MinorityAutoIdentify }
+                } else null,
+                onOpenMinorityReport = if (session.permissions.canViewReports || session.permissions.actingAsPrincipal) {
+                    { nav.subScreen = SubScreen.MinorityStudentReport }
+                } else null
             )
             return true
         }
@@ -1949,7 +2103,8 @@ private fun renderStudentAndAttendanceSubScreens(
                         }
                     }
                 },
-                onShowMessage = { session.viewModel.showMessage(it) }
+                onShowMessage = { session.viewModel.showMessage(it) },
+                busRoutes = session.accessibleBusRoutes
             )
             return true
         }
@@ -2855,15 +3010,21 @@ private fun renderStudentAndAttendanceSubScreens(
             val studentStreams by session.termExaminationViewModel.studentStreams.collectAsStateWithLifecycle()
             val ccleUmangSessions by session.termExaminationViewModel.ccleUmangSessions.collectAsStateWithLifecycle()
             val coScholasticRecords by session.termExaminationViewModel.coScholasticRecords.collectAsStateWithLifecycle()
+            val admitCardPolicy by session.termExaminationViewModel.admitCardPolicy.collectAsStateWithLifecycle()
+            val admitCards by session.termExaminationViewModel.admitCards.collectAsStateWithLifecycle()
+
+            val isStudentOrParentSelfView = !session.permissions.actingAsPrincipal &&
+                (session.effectiveRole == StaffRole.STUDENT || session.effectiveRole == StaffRole.PARENT)
+            val holidayDatesSet = session.settings.holidayDatesIso.map { it.trim() }.filter { it.isNotBlank() }.toSet()
 
             val canManageSchedules = session.permissions.actingAsPrincipal ||
                 session.isSuperAdmin ||
-                session.permissions.canManageStreamsSubjects ||
-                session.effectiveRole == StaffRole.WING_INCHARGE ||
-                session.effectiveRole == StaffRole.COMPUTER_OPERATOR
+                session.permissions.canManageExamTimetable ||
+                session.permissions.canManageStreamsSubjects
             val canEnterMarks = canManageSchedules ||
                 session.permissions.canEnterMarks9To12 ||
                 session.effectiveRole == StaffRole.TEACHER ||
+                session.effectiveRole == StaffRole.CLASS_TEACHER ||
                 session.effectiveRole == StaffRole.WING_INCHARGE
             com.example.ui.screens.TermExaminationHubScreen(
                 settings = session.settings,
@@ -2876,6 +3037,9 @@ private fun renderStudentAndAttendanceSubScreens(
                 studentStreams = studentStreams,
                 ccleUmangSessions = ccleUmangSessions,
                 coScholasticRecords = coScholasticRecords,
+                admitCardPolicy = admitCardPolicy,
+                admitCards = admitCards,
+                isStudentOrParentSelfView = isStudentOrParentSelfView,
                 permissions = session.permissions,
                 canManageSchedules = canManageSchedules,
                 canEnterMarks = canEnterMarks,
@@ -2886,6 +3050,15 @@ private fun renderStudentAndAttendanceSubScreens(
                 onSaveSchedule = { schedule, onDone ->
                     session.termExaminationViewModel.saveSchedule(
                         schedule = schedule,
+                        actorName = session.sessionDisplayName,
+                        holidayDatesIso = holidayDatesSet,
+                        students = session.scopedStudents,
+                        onDone = onDone
+                    )
+                },
+                onSaveSchedulesBatch = { list, onDone ->
+                    session.termExaminationViewModel.saveSchedulesBatch(
+                        newSchedules = list,
                         actorName = session.sessionDisplayName,
                         onDone = onDone
                     )
@@ -2919,14 +3092,15 @@ private fun renderStudentAndAttendanceSubScreens(
                         actorName = session.sessionDisplayName
                     )
                 },
-                onBulkAssignStream = { targetStudents, stream, mainSubjects, additionalSub, medium ->
+                onBulkAssignStream = { targetStudents, stream, mainSubjects, additionalSub, medium, mathLevel ->
                     session.termExaminationViewModel.bulkAssignStream(
                         students = targetStudents,
                         stream = stream,
                         mainSubjects = mainSubjects,
                         additionalSubject = additionalSub,
                         medium = medium,
-                        actorName = session.sessionDisplayName
+                        actorName = session.sessionDisplayName,
+                        mathLevel = mathLevel
                     )
                 },
                 onSaveCcleUmangSession = { ccleSession ->
@@ -2941,6 +3115,27 @@ private fun renderStudentAndAttendanceSubScreens(
                 onSaveCoScholastic = { rec ->
                     session.termExaminationViewModel.saveCoScholasticRecord(
                         record = rec,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onSaveAdmitCardPolicy = { updatedPolicy ->
+                    session.termExaminationViewModel.saveAdmitCardPolicy(
+                        policy = updatedPolicy,
+                        actorName = session.sessionDisplayName
+                    )
+                },
+                onSaveAdmitCardsBatch = { records, onDone ->
+                    session.termExaminationViewModel.saveAdmitCardsBatch(
+                        records = records,
+                        actorName = session.sessionDisplayName,
+                        onDone = onDone
+                    )
+                },
+                onUpdateAdmitCardEligibility = { record, newStatus, reason ->
+                    session.termExaminationViewModel.updateAdmitCardEligibility(
+                        record = record,
+                        newStatus = newStatus,
+                        reason = reason,
                         actorName = session.sessionDisplayName
                     )
                 },
@@ -2961,6 +3156,89 @@ private fun renderStudentAndAttendanceSubScreens(
                     }
                 },
                 onClearMessage = { session.termExaminationViewModel.clearMessage() },
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        is SubScreen.PsychometricCounselingHub -> {
+            com.example.ui.screens.counseling.PsychometricCounselingHubScreen(
+                ownerId = session.settings.ownerId,
+                schoolNameHi = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                effectiveRole = session.effectiveRole,
+                actorUid = session.currentUserId,
+                actorName = session.sessionDisplayName,
+                permissions = session.permissions,
+                students = session.scopedStudents,
+                attendanceRecords = session.scopedAttendanceRecords,
+                termExamMarks = session.termExamMarks,
+                testTemplates = session.psychometricTestTemplates,
+                results = session.psychometricResults,
+                privateCaseNotes = session.counselingCaseNotes,
+                ptmRecords = session.ptmCounselingRecords,
+                isBusy = session.counselingIsBusy,
+                statusMessage = session.counselingStatusMessage,
+                onClearStatusMessage = { session.psychometricCounselingViewModel.clearStatusMessage() },
+                onSaveCustomTest = { tpl, onDone ->
+                    session.psychometricCounselingViewModel.saveCustomTest(tpl, onDone)
+                },
+                onDeleteCustomTest = { id ->
+                    session.psychometricCounselingViewModel.deleteCustomTest(id)
+                },
+                onSaveOrSubmitAssessment = { student, tpl, answers, mode, lang, isFinal, existingId, onSaved ->
+                    session.psychometricCounselingViewModel.saveOrSubmitAssessment(
+                        student = student,
+                        template = tpl,
+                        rawAnswers = answers,
+                        attemptMode = mode,
+                        languageMode = lang,
+                        conductedByUid = session.currentUserId,
+                        conductedByName = session.sessionDisplayName,
+                        isFinalSubmit = isFinal,
+                        existingResultId = existingId,
+                        onSaved = onSaved
+                    )
+                },
+                onSavePrivateCaseNote = { note, onDone ->
+                    session.psychometricCounselingViewModel.savePrivateCaseNote(note, onDone)
+                },
+                onDeletePrivateCaseNote = { id ->
+                    session.psychometricCounselingViewModel.deletePrivateCaseNote(id)
+                },
+                onSavePtmRecord = { rec, onDone ->
+                    session.psychometricCounselingViewModel.savePtmRecord(rec, onDone)
+                },
+                onSavePdfArtifact = { artifact ->
+                    session.onSaveArtifactPdf(artifact)
+                },
+                onShowMessage = { msg -> session.viewModel.showMessage(msg) },
+                onBack = { nav.subScreen = SubScreen.None },
+                initialTab = screen.initialTab,
+                preselectedStudentId = screen.preselectedStudentId
+            )
+            return true
+        }
+
+        SubScreen.ClassTeacherReports -> {
+            com.example.ui.screens.ClassTeacherReportsScreen(
+                schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                academicSession = session.settings.academicSession,
+                effectiveRole = session.effectiveRole,
+                actorDisplayName = session.sessionDisplayName,
+                permissions = session.permissions,
+                students = session.scopedStudents,
+                attendanceRecords = session.scopedAttendanceRecords,
+                termExamMarks = session.termExamMarks,
+                pratibhaParvSheets = session.pratibhaParvSheets,
+                psychometricResults = session.psychometricResults,
+                ptmRecords = session.ptmCounselingRecords,
+                busRoutes = session.accessibleBusRoutes,
+                assignedClassSections = session.teacherAccessScope.classTeacherClasses
+                    .ifEmpty { session.teacherAccessScope.primaryAssignedClasses },
+                snackbarHostState = session.snackbarHostState,
+                onDownloadPdf = session.onSaveArtifactPdf,
+                onDownloadCsv = session.onSaveArtifactCsv,
+                onShowMessage = { msg -> session.viewModel.showMessage(msg) },
                 onBack = { nav.subScreen = SubScreen.None }
             )
             return true

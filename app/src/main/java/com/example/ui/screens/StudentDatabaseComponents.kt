@@ -282,6 +282,22 @@ fun StudentDatabaseDesktopTable(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (student.isMinorityEffective) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.padding(top = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "अल्पसंख्यक: ${student.effectiveMinorityCommunity.englishLabel}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                         Surface(
                             color = MaterialTheme.colorScheme.secondaryContainer,
@@ -439,6 +455,12 @@ private fun StudentInspectorPane(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Text(
+                        text = "सामाजिक वर्ग: ${student.category.ifBlank { "—" }} • अल्पसंख्यक: ${student.minorityFullDisplay}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (student.isMinorityEffective) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (student.isMinorityEffective) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
 

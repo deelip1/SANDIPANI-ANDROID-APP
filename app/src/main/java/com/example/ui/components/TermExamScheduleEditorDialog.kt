@@ -33,8 +33,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ExamShift
 import com.example.data.model.ExamTermType
+import com.example.data.model.MpbseStreamGroup
 import com.example.data.model.SchoolWing
 import com.example.data.model.TermExamSchedule
+import com.example.util.ExamTimetableAndAdmitCardEngine
 import com.example.util.TermExaminationEngine
 import com.example.util.UnifiedTeacherRecord
 import java.text.SimpleDateFormat
@@ -50,6 +52,7 @@ fun TermExamScheduleEditorDialog(
     academicSession: String,
     sectionsByClass: Map<String, List<String>>,
     teachers: List<UnifiedTeacherRecord>,
+    holidayDatesIso: Set<String> = emptySet(),
     isBusy: Boolean,
     onSave: (TermExamSchedule) -> Unit,
     onDismiss: () -> Unit
@@ -74,8 +77,15 @@ fun TermExamScheduleEditorDialog(
     }
     var examDateIso by remember { mutableStateOf(initialSchedule?.examDateIso?.ifBlank { todayIso } ?: todayIso) }
     var shift by remember { mutableStateOf(initialSchedule?.shiftEnum ?: ExamShift.MORNING) }
+    var reportingTime by remember {
+        mutableStateOf(
+            initialSchedule?.reportingTime?.ifBlank { if (shift == ExamShift.MORNING) "08:30 AM" else "12:30 PM" }
+                ?: if (shift == ExamShift.MORNING) "08:30 AM" else "12:30 PM"
+        )
+    }
     var startTime by remember { mutableStateOf(initialSchedule?.startTime?.ifBlank { shift.defaultStart } ?: shift.defaultStart) }
     var endTime by remember { mutableStateOf(initialSchedule?.endTime?.ifBlank { shift.defaultEnd } ?: shift.defaultEnd) }
+    var streamCode by remember { mutableStateOf(initialSchedule?.streamCode.orEmpty()) }
     var maxMarksText by remember {
         mutableStateOf(
             TermExaminationEngine.formatMarkNumber(initialSchedule?.maxMarks ?: term.defaultMaxMarks)
@@ -252,12 +262,43 @@ fun TermExamScheduleEditorDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("term_exam_date_input")
                 )
+                val dateWarning = remember(examDateIso, holidayDatesIso) {
+                    ExamTimetableAndAdmitCardEngine.validateSundayOrHoliday(examDateIso, holidayDatesIso)
+                }
+                if (dateWarning != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = dateWarning,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
+                if (className.trim() in setOf("11", "12")) {
+                    Text("संकाय (Stream — Optional)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FilterChip(selected = streamCode.isBlank(), onClick = { streamCode = "" }, label = { Text("सभी / कॉमन", style = MaterialTheme.typography.labelSmall) })
+                        MpbseStreamGroup.forClass(className).forEach { st ->
+                            FilterChip(
+                                selected = streamCode.equals(st.code, ignoreCase = true),
+                                onClick = { streamCode = st.code },
+                                label = { Text(ExamTimetableAndAdmitCardEngine.shortStreamTag(st.code), style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ExamShift.entries.forEach { s ->
                         FilterChip(
                             selected = shift == s,
                             onClick = {
                                 shift = s
+                                reportingTime = if (s == ExamShift.MORNING) "08:30 AM" else "12:30 PM"
                                 startTime = s.defaultStart
                                 endTime = s.defaultEnd
                             },
@@ -266,7 +307,14 @@ fun TermExamScheduleEditorDialog(
                         )
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = reportingTime,
+                        onValueChange = { reportingTime = it },
+                        label = { Text("रिपोर्टिंग") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
                     OutlinedTextField(
                         value = startTime,
                         onValueChange = { startTime = it },
@@ -398,8 +446,10 @@ fun TermExamScheduleEditorDialog(
                                 section = section.trim().uppercase(Locale.ROOT),
                                 subjectName = subjectName.trim(),
                                 subjectCode = subjectCode.trim(),
+                                streamCode = streamCode.trim(),
                                 examDateIso = examDateIso.trim(),
                                 shift = shift.name,
+                                reportingTime = reportingTime.trim().ifBlank { if (shift == ExamShift.MORNING) "08:30 AM" else "12:30 PM" },
                                 startTime = startTime.trim(),
                                 endTime = endTime.trim(),
                                 maxMarks = maxM,

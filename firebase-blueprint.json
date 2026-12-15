@@ -1005,6 +1005,22 @@
     "/term_exam_marks/{markId}": {
       "schema": { "type": "object" },
       "description": "Student marks records for 5-Wing Term-Wise Examinations with auto-calculated percentage, MP Board A+–E grade, pass/fail status, and offline-first sync."
+    },
+    "/psychometric_tests/{testId}": {
+      "schema": { "type": "object" },
+      "description": "Custom bilingual psychometric, career (RIASEC), multiple intelligence, personality, emotional well-being, and VARK questionnaires created by Counselor, Principal, or Super Admin."
+    },
+    "/student_psychometric_results/{resultId}": {
+      "schema": { "type": "object" },
+      "description": "Student psychometric assessment attempts, auto-saved drafts, and computed RIASEC, MI, Big Five OCEAN, EQ, Self-Esteem, VARK, MP Board Class 9-12 stream recommendations, and early-warning flags."
+    },
+    "/counseling_case_notes/{caseId}": {
+      "schema": { "type": "object" },
+      "description": "Strictly confidential student counseling case notes accessible ONLY to School Counselor/Mentor, Principal, Admin, and Super Admin — denied to unauthorized teachers, staff, students, and parents."
+    },
+    "/ptm_counseling_records/{ptmId}": {
+      "schema": { "type": "object" },
+      "description": "Parent-Teacher Meeting (PTM) counseling tracker records capturing parent attendance, feedback, Class 9-12 stream consent, joint home-school action plans, and follow-up dates."
     }
   }
 }

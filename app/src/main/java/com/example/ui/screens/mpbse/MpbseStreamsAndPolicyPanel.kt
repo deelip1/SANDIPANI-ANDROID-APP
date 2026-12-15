@@ -52,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AnnualWeightageMode
+import com.example.data.model.Class10MathLevel
 import com.example.data.model.EffectivePermissions
 import com.example.data.model.ExamShift
 import com.example.data.model.ExamTermType
@@ -81,7 +82,8 @@ fun MpbseStreamsAndPolicyPanel(
         stream: MpbseStreamGroup,
         mainSubjects: List<String>,
         additionalSubject: String,
-        medium: String
+        medium: String,
+        mathLevel: String
     ) -> Unit,
     onQuickGenerateSchedules: (List<TermExamSchedule>) -> Unit
 ) {
@@ -93,6 +95,7 @@ fun MpbseStreamsAndPolicyPanel(
         mutableStateOf(availableStreams.firstOrNull() ?: MpbseStreamGroup.HIGH_SCHOOL_GENERAL)
     }
     var selectedAdditional by remember(selectedClass, selectedStream) { mutableStateOf("") }
+    var selectedMathLevel by remember(selectedClass) { mutableStateOf(Class10MathLevel.STANDARD) }
     var selectedMedium by remember(policy.defaultMedium) { mutableStateOf(policy.defaultMedium) }
     var quickScheduleTerm by remember { mutableStateOf(ExamTermType.ANNUAL) }
     var showPolicyEditor by remember { mutableStateOf(false) }
@@ -252,8 +255,27 @@ fun MpbseStreamsAndPolicyPanel(
                     }
                 }
 
-                // Optional / Additional NSQF Vocational Subject
-                Text("वैकल्पिक / अतिरिक्त NSQF व्यावसायिक विषय (Optional 6th/Vocational):", style = MaterialTheme.typography.labelMedium)
+                // Class 10th Basic vs Standard Mathematics Tagging (DPI MP Pre-Board / Board norm)
+                if (selectedClass == "10") {
+                    Text(
+                        "कक्षा 10वीं गणित स्तर (Mathematics Tier — DPI MP Pre-Board / Board):",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Class10MathLevel.entries.forEach { tier ->
+                            FilterChip(
+                                selected = selectedMathLevel == tier,
+                                onClick = { selectedMathLevel = tier },
+                                label = { Text(tier.bilingualLabel) },
+                                modifier = Modifier.testTag("mpbse_class10_math_${tier.code.lowercase(Locale.ROOT)}")
+                            )
+                        }
+                    }
+                }
+
+                // Optional / Additional NSQF Vocational / AI Subject
+                Text("वैकल्पिक / अतिरिक्त NSQF व्यावसायिक / AI विषय (Optional 6th/Vocational/AI):", style = MaterialTheme.typography.labelMedium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
                         selected = selectedAdditional.isBlank(),
@@ -278,7 +300,14 @@ fun MpbseStreamsAndPolicyPanel(
                         Button(
                             onClick = {
                                 val mainNames = defaultBlueprints.map { it.bilingualName }
-                                onBulkAssignStream(classStudents, selectedStream, mainNames, selectedAdditional, selectedMedium)
+                                onBulkAssignStream(
+                                    classStudents,
+                                    selectedStream,
+                                    mainNames,
+                                    selectedAdditional,
+                                    selectedMedium,
+                                    selectedMathLevel.code
+                                )
                             },
                             enabled = !isBusy && classStudents.isNotEmpty(),
                             modifier = Modifier
@@ -397,15 +426,18 @@ fun MpbseStreamsAndPolicyPanel(
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.SemiBold
                             )
+                            val mathBadge = if (stu.className.trim() == "10") {
+                                " • ${assigned?.mathLevelEnum?.hindiLabel ?: Class10MathLevel.STANDARD.hindiLabel}"
+                            } else ""
                             Text(
-                                assigned?.streamEnum?.bilingualLabel ?: "डिफ़ॉल्ट: ${MpbseStreamGroup.safeValueOf(null, stu.className).hindiLabel}",
+                                (assigned?.streamEnum?.bilingualLabel ?: "डिफ़ॉल्ट: ${MpbseStreamGroup.safeValueOf(null, stu.className).hindiLabel}") + mathBadge,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
                             if (assigned != null && assigned.mainSubjects.isNotEmpty()) {
                                 Text(
                                     "विषय (${assigned.mainSubjects.size}): ${assigned.mainSubjects.joinToString(", ").take(90)}" +
-                                        if (assigned.additionalSubject.isNotBlank()) " + [अतिरिक्त: ${assigned.additionalSubject}]" else "",
+                                        if (assigned.additionalSubject.isNotBlank()) " + [NSQF/अतिरिक्त: ${assigned.additionalSubject}]" else "",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -616,6 +648,7 @@ private fun StudentStreamAssignmentDialog(
         }
     }
     var additionalSub by remember { mutableStateOf(existing?.additionalSubject.orEmpty()) }
+    var mathLevel by remember { mutableStateOf(existing?.mathLevelEnum ?: Class10MathLevel.STANDARD) }
     var medium by remember { mutableStateOf(existing?.medium?.ifBlank { policy.defaultMedium } ?: policy.defaultMedium) }
     var house by remember { mutableStateOf(existing?.houseName?.ifBlank { policy.effectiveHouses.first() } ?: policy.effectiveHouses.first()) }
     val candidates = remember(student.className, stream) {
@@ -640,6 +673,18 @@ private fun StudentStreamAssignmentDialog(
                         )
                     }
                 }
+                if (student.className.trim() == "10") {
+                    Text("कक्षा 10वीं गणित स्तर (Basic / Standard):", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Class10MathLevel.entries.forEach { tier ->
+                            FilterChip(
+                                selected = mathLevel == tier,
+                                onClick = { mathLevel = tier },
+                                label = { Text(tier.hindiLabel) }
+                            )
+                        }
+                    }
+                }
                 Text("मुख्य विषय चुनें (${selectedSubjects.size} चयनित):", style = MaterialTheme.typography.labelLarge)
                 candidates.filter { !it.isNsqfVocational }.forEach { bp ->
                     val checked = bp.bilingualName in selectedSubjects
@@ -657,10 +702,25 @@ private fun StudentStreamAssignmentDialog(
                         Text("${bp.subjectCode} • ${bp.bilingualName} (${bp.splitBadge})", style = MaterialTheme.typography.bodySmall)
                     }
                 }
+                Text("NSQF / AI व्यावसायिक विषय चुनें (त्वरित चयन):", style = MaterialTheme.typography.labelMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FilterChip(
+                        selected = additionalSub.isBlank(),
+                        onClick = { additionalSub = "" },
+                        label = { Text("कोई नहीं") }
+                    )
+                    MpbseSubjectCatalog.NSQF_VOCATIONAL.forEach { voc ->
+                        FilterChip(
+                            selected = additionalSub.equals(voc.bilingualName, ignoreCase = true) || additionalSub.equals(voc.subjectCode, ignoreCase = true),
+                            onClick = { additionalSub = voc.bilingualName },
+                            label = { Text(voc.nameEn.substringBefore(" (")) }
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = additionalSub,
                     onValueChange = { additionalSub = it },
-                    label = { Text("अतिरिक्त / NSQF विषय (Optional 6th)") },
+                    label = { Text("अतिरिक्त / NSQF / AI विषय (Optional 6th)") },
                     singleLine = true
                 )
                 OutlinedTextField(
@@ -695,6 +755,7 @@ private fun StudentStreamAssignmentDialog(
                             streamCode = stream.code,
                             mainSubjects = selectedSubjects.toList(),
                             additionalSubject = additionalSub.trim(),
+                            mathLevel = mathLevel.code,
                             medium = medium.trim(),
                             houseName = house
                         )

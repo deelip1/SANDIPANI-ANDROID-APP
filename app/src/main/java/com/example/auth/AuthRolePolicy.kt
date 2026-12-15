@@ -113,7 +113,8 @@ object AuthRolePolicy {
                         previewRoleOverride = StaffRole.TEACHER,
                         accessDeniedReason = null
                     )
-                    authoritativeRole == StaffRole.TEACHER ||
+                    authoritativeRole == StaffRole.CLASS_TEACHER ||
+                        authoritativeRole == StaffRole.TEACHER ||
                         authoritativeRole == StaffRole.WING_INCHARGE ||
                         authoritativeRole == StaffRole.COMPUTER_OPERATOR ||
                         authoritativeRole == StaffRole.REPORT_VIEWER ||

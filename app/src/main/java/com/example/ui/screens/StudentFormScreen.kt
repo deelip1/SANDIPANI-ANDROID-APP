@@ -63,9 +63,11 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.model.BLOOD_GROUPS
+import com.example.data.model.BusRoute
 import com.example.data.model.DocumentType
 import com.example.data.model.EduPortalStatus
 import com.example.data.model.EffectivePermissions
+import com.example.data.model.MinorityCommunity
 import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.SCHOOL_SECTIONS
 import com.example.data.model.Student
@@ -75,6 +77,7 @@ import com.example.data.model.StudentGender
 import com.example.data.model.TransportMode
 import com.example.data.model.UdiseStatus
 import com.example.ui.components.StudentAvatar
+import com.example.ui.components.StudentBusRoutePickerSection
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
 import com.example.ui.theme.SaffronGold
@@ -90,13 +93,15 @@ fun StudentFormScreen(
     isBusy: Boolean,
     onBack: () -> Unit,
     onSave: (Student, List<PendingDocumentUpload>) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    busRoutes: List<BusRoute> = emptyList()
 ) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
     val isEditing = existingStudent != null
     val initial = existingStudent ?: Student()
+    val stateKey = existingStudent?.id ?: "new_student"
 
     val canBasic = !isEditing || permissions.canEditBasicInfo
     val canAcademic = !isEditing || permissions.canEditAcademicTransport
@@ -104,41 +109,52 @@ fun StudentFormScreen(
     val canGovIds = !isEditing || permissions.canEditGovernmentIds
     val canPhotoDocs = !isEditing || permissions.canUploadPhotoDocs
 
-    var name by remember { mutableStateOf(initial.name) }
-    var fatherName by remember { mutableStateOf(initial.fatherName) }
-    var motherName by remember { mutableStateOf(initial.motherName) }
-    var dateOfBirth by remember { mutableStateOf(initial.dateOfBirth) }
-    var gender by remember { mutableStateOf(initial.gender) }
-    var category by remember { mutableStateOf(initial.category) }
-    var bloodGroup by remember { mutableStateOf(initial.bloodGroup) }
+    var name by remember(stateKey) { mutableStateOf(initial.name) }
+    var fatherName by remember(stateKey) { mutableStateOf(initial.fatherName) }
+    var motherName by remember(stateKey) { mutableStateOf(initial.motherName) }
+    var dateOfBirth by remember(stateKey) { mutableStateOf(initial.dateOfBirth) }
+    var gender by remember(stateKey) { mutableStateOf(initial.gender) }
+    var category by remember(stateKey) { mutableStateOf(initial.category) }
+    var isMinority by remember(stateKey) { mutableStateOf(initial.isMinority) }
+    var minorityCommunity by remember(stateKey) {
+        mutableStateOf(
+            if (initial.isMinority) {
+                initial.effectiveMinorityCommunity.canonicalValue
+            } else {
+                ""
+            }
+        )
+    }
+    var bloodGroup by remember(stateKey) { mutableStateOf(initial.bloodGroup) }
 
-    var scholarNo by remember { mutableStateOf(initial.scholarNo) }
-    var rollNo by remember { mutableStateOf(initial.rollNo) }
-    var className by remember { mutableStateOf(initial.className.ifBlank { "1" }) }
-    var section by remember { mutableStateOf(initial.section.ifBlank { "A" }) }
-    var transportMode by remember { mutableStateOf(initial.transportMode) }
-    var busRouteNo by remember { mutableStateOf(initial.busRouteNo) }
-    var previousSchool by remember { mutableStateOf(initial.previousSchool) }
+    var scholarNo by remember(stateKey) { mutableStateOf(initial.scholarNo) }
+    var rollNo by remember(stateKey) { mutableStateOf(initial.rollNo) }
+    var className by remember(stateKey) { mutableStateOf(initial.className.ifBlank { "1" }) }
+    var section by remember(stateKey) { mutableStateOf(initial.section.ifBlank { "A" }) }
+    var transportMode by remember(stateKey) { mutableStateOf(initial.transportMode) }
+    var busRouteNo by remember(stateKey) { mutableStateOf(initial.busRouteNo) }
+    var busStopName by remember(stateKey) { mutableStateOf(initial.busStopName) }
+    var previousSchool by remember(stateKey) { mutableStateOf(initial.previousSchool) }
 
-    var mobileNumber by remember { mutableStateOf(initial.mobileNumber) }
-    var alternateMobile by remember { mutableStateOf(initial.alternateMobile) }
-    var email by remember { mutableStateOf(initial.email) }
-    var villageName by remember { mutableStateOf(initial.villageName) }
-    var address by remember { mutableStateOf(initial.address) }
+    var mobileNumber by remember(stateKey) { mutableStateOf(initial.mobileNumber) }
+    var alternateMobile by remember(stateKey) { mutableStateOf(initial.alternateMobile) }
+    var email by remember(stateKey) { mutableStateOf(initial.email) }
+    var villageName by remember(stateKey) { mutableStateOf(initial.villageName) }
+    var address by remember(stateKey) { mutableStateOf(initial.address) }
 
-    var aadhaarNumber by remember { mutableStateOf(initial.aadhaarNumber) }
-    var penNumber by remember { mutableStateOf(initial.penNumber) }
-    var samagraId by remember { mutableStateOf(initial.samagraId) }
-    var apaarId by remember { mutableStateOf(initial.apaarId) }
-    var udiseStatus by remember { mutableStateOf(initial.udiseStatus) }
-    var eduPortalStatus by remember { mutableStateOf(initial.eduPortalStatus) }
+    var aadhaarNumber by remember(stateKey) { mutableStateOf(initial.aadhaarNumber) }
+    var penNumber by remember(stateKey) { mutableStateOf(initial.penNumber) }
+    var samagraId by remember(stateKey) { mutableStateOf(initial.samagraId) }
+    var apaarId by remember(stateKey) { mutableStateOf(initial.apaarId) }
+    var udiseStatus by remember(stateKey) { mutableStateOf(initial.udiseStatus) }
+    var eduPortalStatus by remember(stateKey) { mutableStateOf(initial.eduPortalStatus) }
 
-    var photoBase64 by remember { mutableStateOf(initial.photoBase64) }
-    var photoThumbnailBase64 by remember { mutableStateOf(initial.photoThumbnailBase64) }
-    var parentsPhotoBase64 by remember { mutableStateOf(initial.parentsPhotoBase64) }
+    var photoBase64 by remember(stateKey) { mutableStateOf(initial.photoBase64) }
+    var photoThumbnailBase64 by remember(stateKey) { mutableStateOf(initial.photoThumbnailBase64) }
+    var parentsPhotoBase64 by remember(stateKey) { mutableStateOf(initial.parentsPhotoBase64) }
 
     // Essential documents queued for secure upload right from the student form
-    val pendingDocuments = remember { mutableStateListOf<PendingDocumentUpload>() }
+    val pendingDocuments = remember(stateKey) { mutableStateListOf<PendingDocumentUpload>() }
     var activePickDocType by remember { mutableStateOf(DocumentType.AADHAAR_CARD) }
 
     val avatarPicker = rememberLauncherForActivityResult(
@@ -232,10 +248,17 @@ fun StudentFormScreen(
                                 dateOfBirth = dateOfBirth.trim(),
                                 gender = gender,
                                 category = category,
+                                isMinority = isMinority,
+                                minorityCommunity = if (isMinority) {
+                                    minorityCommunity.ifBlank { MinorityCommunity.MUSLIM.canonicalValue }
+                                } else {
+                                    ""
+                                },
                                 bloodGroup = bloodGroup,
                                 className = className,
                                 section = section,
                                 busRouteNo = busRouteNo.trim(),
+                                busStopName = busStopName.trim(),
                                 transportMode = transportMode,
                                 previousSchool = previousSchool.trim(),
                                 mobileNumber = mobileNumber.trim(),
@@ -438,7 +461,7 @@ fun StudentFormScreen(
                         }
                     }
 
-                    Text("वर्ग (Category)", style = MaterialTheme.typography.labelMedium)
+                    Text("सामाजिक वर्ग (Social Category)", style = MaterialTheme.typography.labelMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StudentCategory.entries.forEach { c ->
                             FilterChip(
@@ -447,6 +470,63 @@ fun StudentFormScreen(
                                 enabled = canBasic,
                                 label = { Text(c.name) }
                             )
+                        }
+                    }
+
+                    Text(
+                        "अल्पसंख्यक वर्ग (Minority Category — सामाजिक वर्ग से पृथक)",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = !isMinority,
+                            onClick = {
+                                if (canBasic) {
+                                    isMinority = false
+                                    minorityCommunity = ""
+                                }
+                            },
+                            enabled = canBasic,
+                            label = { Text("नहीं (No)") },
+                            modifier = Modifier.testTag("student_minority_no_chip")
+                        )
+                        FilterChip(
+                            selected = isMinority,
+                            onClick = {
+                                if (canBasic) {
+                                    isMinority = true
+                                    if (minorityCommunity.isBlank() ||
+                                        MinorityCommunity.safeValueOf(minorityCommunity) == MinorityCommunity.NOT_APPLICABLE
+                                    ) {
+                                        minorityCommunity = MinorityCommunity.MUSLIM.canonicalValue
+                                    }
+                                }
+                            },
+                            enabled = canBasic,
+                            label = { Text("हाँ (Yes)") },
+                            modifier = Modifier.testTag("student_minority_yes_chip")
+                        )
+                    }
+                    if (isMinority) {
+                        Text(
+                            "अल्पसंख्यक समुदाय चुनें (Minority Community)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            MinorityCommunity.SELECTABLE_COMMUNITIES.forEach { comm ->
+                                FilterChip(
+                                    selected = MinorityCommunity.safeValueOf(minorityCommunity) == comm,
+                                    onClick = { if (canBasic) minorityCommunity = comm.canonicalValue },
+                                    enabled = canBasic,
+                                    label = { Text(comm.bilingualLabel) },
+                                    modifier = Modifier.testTag("student_minority_comm_${comm.name.lowercase()}")
+                                )
+                            }
                         }
                     }
 
@@ -526,16 +606,18 @@ fun StudentFormScreen(
                         }
                     }
 
-                    OutlinedTextField(
-                        value = busRouteNo,
-                        onValueChange = { busRouteNo = it },
-                        label = { Text("बस रूट क्रमांक (Bus Route Number)") },
-                        placeholder = { Text("उदा. Route-03 / Bus-5") },
+                    StudentBusRoutePickerSection(
+                        busRoutes = busRoutes,
+                        selectedRouteNo = busRouteNo,
+                        selectedStopName = busStopName,
+                        transportMode = transportMode,
                         enabled = canAcademic,
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("student_bus_route_input")
+                        testTagPrefix = "edit_student",
+                        onRouteSelected = { nextRoute, nextStop, nextMode ->
+                            busRouteNo = nextRoute
+                            busStopName = nextStop
+                            transportMode = nextMode
+                        }
                     )
 
                     OutlinedTextField(

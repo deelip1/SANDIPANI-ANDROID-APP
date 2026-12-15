@@ -112,7 +112,7 @@ object TimetableAutoGenerator {
         return result
     }
 
-    private fun teacherKeyOf(teacherAuthUid: String, teacherUserId: String, teacherName: String): String {
+    internal fun teacherKeyOf(teacherAuthUid: String, teacherUserId: String, teacherName: String): String {
         return teacherAuthUid.trim().takeIf { it.isNotBlank() }
             ?: teacherUserId.trim().uppercase(Locale.ROOT).takeIf { it.isNotBlank() }
             ?: teacherName.trim().uppercase(Locale.ROOT)
@@ -614,7 +614,8 @@ object TimetableAutoGenerator {
                 val csKey = classSectionKeyOf(entry.className, entry.section)
                 val isMapped = activeMappings.any { m ->
                     classSectionKeyOf(m.className, m.section) == csKey &&
-                        m.subjectName.trim().equals(entry.subjectName.trim(), ignoreCase = true) &&
+                        TeacherAllocationEngine.normalizeSubjectKey(m.subjectName) ==
+                        TeacherAllocationEngine.normalizeSubjectKey(entry.subjectName) &&
                         sameTeacherIdentity(
                             m.teacherAuthUid, m.teacherUserId, m.teacherName,
                             entry.teacherAuthUid, entry.teacherUserId, entry.teacherName
@@ -755,7 +756,7 @@ object TimetableAutoGenerator {
         else -> null
     }
 
-    private fun isSchoolWideFixedEntry(entry: TimetableEntry, config: TimetableConfig): Boolean {
+    internal fun isSchoolWideFixedEntry(entry: TimetableEntry, config: TimetableConfig): Boolean {
         if (config.fixedSchoolWidePeriod > 0 && entry.periodNumber == config.fixedSchoolWidePeriod) {
             if (entry.teacherUserId.equals(SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_CODE, ignoreCase = true) ||
                 entry.subjectName.trim().equals(config.fixedSchoolWideLabel.trim(), ignoreCase = true)

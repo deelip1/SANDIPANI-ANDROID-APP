@@ -13,7 +13,7 @@ enum class ManualRoleFilter(
     companion object {
         fun defaultForRole(role: StaffRole): ManualRoleFilter = when {
             role.isAdminOrPrincipal -> ALL
-            role == StaffRole.TEACHER -> TEACHER
+            role == StaffRole.TEACHER || role == StaffRole.CLASS_TEACHER -> TEACHER
             role.isTransportCrew -> TRANSPORT
             role.isStudentOrParent -> STUDENT_PARENT
             else -> ALL

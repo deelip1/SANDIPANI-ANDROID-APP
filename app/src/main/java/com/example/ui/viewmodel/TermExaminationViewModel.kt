@@ -2,15 +2,20 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.model.AdmitCardEligibilityStatus
 import com.example.data.model.CcleUmangSessionRecord
+import com.example.data.model.Class10MathLevel
+import com.example.data.model.ExamAdmitCardPolicy
 import com.example.data.model.MpbseExamPolicyConfig
 import com.example.data.model.MpbseStreamGroup
 import com.example.data.model.Student
 import com.example.data.model.StudentCoScholasticRecord
+import com.example.data.model.StudentExamAdmitCardRecord
 import com.example.data.model.StudentStreamAssignment
 import com.example.data.model.TermExamMarkRecord
 import com.example.data.model.TermExamSchedule
 import com.example.data.repository.TermExaminationRepository
+import com.example.util.ExamTimetableAndAdmitCardEngine
 import com.example.util.TermExaminationEngine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -84,9 +89,25 @@ class TermExaminationViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
 
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val admitCardPolicy: StateFlow<ExamAdmitCardPolicy> = _ownerId
+        .flatMapLatest { oid ->
+            if (oid.isBlank()) flowOf(ExamAdmitCardPolicy()) else repository.observeAdmitCardPolicy(oid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), ExamAdmitCardPolicy())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val admitCards: StateFlow<List<StudentExamAdmitCardRecord>> = _ownerId
+        .flatMapLatest { oid ->
+            if (oid.isBlank()) flowOf(emptyList()) else repository.observeAdmitCards(oid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+
     fun saveSchedule(
         schedule: TermExamSchedule,
         actorName: String,
+        holidayDatesIso: Set<String> = emptySet(),
+        students: List<Student> = emptyList(),
         onDone: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         val ownerId = _ownerId.value
@@ -94,7 +115,13 @@ class TermExaminationViewModel(
             onDone(false, "विद्यालय सत्र लोड हो रहा है।")
             return
         }
-        val clash = TermExaminationEngine.detectScheduleClash(schedule, schedules.value)
+        val clash = ExamTimetableAndAdmitCardEngine.detectComprehensiveClash(
+            candidate = schedule,
+            existingSchedules = schedules.value,
+            studentStreams = studentStreams.value,
+            students = students,
+            holidayDatesIso = holidayDatesIso
+        )
         if (clash != null) {
             _statusMessage.value = clash
             onDone(false, clash)
@@ -105,6 +132,37 @@ class TermExaminationViewModel(
             repository.saveSchedule(ownerId, schedule, actorName)
                 .onSuccess {
                     val msg = "परीक्षा समय-सारिणी सहेजी गई: ${schedule.classSectionLabel} • ${schedule.subjectName}"
+                    _statusMessage.value = msg
+                    onDone(true, msg)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "समय-सारिणी सहेजने में त्रुटि हुई।"
+                    _statusMessage.value = msg
+                    onDone(false, msg)
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun saveSchedulesBatch(
+        newSchedules: List<TermExamSchedule>,
+        actorName: String,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val ownerId = _ownerId.value
+        if (ownerId.isBlank()) {
+            onDone(false, "विद्यालय सत्र लोड हो रहा है।")
+            return
+        }
+        if (newSchedules.isEmpty()) {
+            onDone(false, "सहेजने हेतु कोई परीक्षा तिथि उपलब्ध नहीं है।")
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveSchedulesBatch(ownerId, newSchedules, actorName)
+                .onSuccess { count ->
+                    val msg = "$count परीक्षा समय-सारिणी प्रविष्टियाँ सफलतापूर्वक सहेजी गईं।"
                     _statusMessage.value = msg
                     onDone(true, msg)
                 }
@@ -248,6 +306,7 @@ class TermExaminationViewModel(
         additionalSubject: String,
         medium: String,
         actorName: String,
+        mathLevel: String = Class10MathLevel.STANDARD.code,
         onDone: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         val ownerId = _ownerId.value
@@ -257,7 +316,7 @@ class TermExaminationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.bulkAssignStreamToStudents(ownerId, students, stream, mainSubjects, additionalSubject, medium, actorName)
+            repository.bulkAssignStreamToStudents(ownerId, students, stream, mainSubjects, additionalSubject, medium, actorName, mathLevel)
                 .onSuccess { count ->
                     val msg = "$count विद्यार्थियों को ${stream.hindiLabel} आवंटित किया गया।"
                     _statusMessage.value = msg
@@ -329,6 +388,89 @@ class TermExaminationViewModel(
                 }
                 .onFailure { err ->
                     val msg = err.localizedMessage ?: "सह-शैक्षिक रिकॉर्ड सहेजने में त्रुटि हुई।"
+                    _statusMessage.value = msg
+                    onDone(false, msg)
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun saveAdmitCardPolicy(
+        policy: ExamAdmitCardPolicy,
+        actorName: String,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val ownerId = _ownerId.value
+        if (ownerId.isBlank()) {
+            onDone(false, "विद्यालय सत्र लोड हो रहा है।")
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveAdmitCardPolicy(ownerId, policy, actorName)
+                .onSuccess {
+                    val msg = "प्रवेश पत्र निर्देश एवं नियम सहेजे गए।"
+                    _statusMessage.value = msg
+                    onDone(true, msg)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "प्रवेश पत्र नीति सहेजने में त्रुटि हुई।"
+                    _statusMessage.value = msg
+                    onDone(false, msg)
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun saveAdmitCardsBatch(
+        records: List<StudentExamAdmitCardRecord>,
+        actorName: String,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val ownerId = _ownerId.value
+        if (ownerId.isBlank()) {
+            onDone(false, "विद्यालय सत्र लोड हो रहा है।")
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveAdmitCardsBatch(ownerId, records, actorName)
+                .onSuccess { count ->
+                    val msg = "$count विद्यार्थियों के रोल नंबर, परीक्षा कक्ष एवं प्रवेश पत्र आवंटन सहेजे गए।"
+                    _statusMessage.value = msg
+                    onDone(true, msg)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "प्रवेश पत्र आवंटन सहेजने में त्रुटि हुई।"
+                    _statusMessage.value = msg
+                    onDone(false, msg)
+                }
+            _isBusy.value = false
+        }
+    }
+
+    fun updateAdmitCardEligibility(
+        record: StudentExamAdmitCardRecord,
+        newStatus: AdmitCardEligibilityStatus,
+        reason: String,
+        actorName: String,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val ownerId = _ownerId.value
+        if (ownerId.isBlank()) {
+            onDone(false, "विद्यालय सत्र लोड हो रहा है।")
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateAdmitCardEligibility(ownerId, record, newStatus, reason, actorName)
+                .onSuccess {
+                    val msg = "${record.studentName}: ${newStatus.hindiLabel} अपडेट किया गया।"
+                    _statusMessage.value = msg
+                    onDone(true, msg)
+                }
+                .onFailure { err ->
+                    val msg = err.localizedMessage ?: "पात्रता स्थिति अपडेट करने में त्रुटि हुई।"
                     _statusMessage.value = msg
                     onDone(false, msg)
                 }

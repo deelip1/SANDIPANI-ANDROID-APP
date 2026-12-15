@@ -3,11 +3,14 @@ package com.example.data.repository
 import android.content.Context
 import com.example.R
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.model.AdmitCardEligibilityStatus
 import com.example.data.model.CcleUmangSessionRecord
+import com.example.data.model.ExamAdmitCardPolicy
 import com.example.data.model.MpbseExamPolicyConfig
 import com.example.data.model.MpbseStreamGroup
 import com.example.data.model.Student
 import com.example.data.model.StudentCoScholasticRecord
+import com.example.data.model.StudentExamAdmitCardRecord
 import com.example.data.model.StudentStreamAssignment
 import com.example.data.model.TermExamMarkRecord
 import com.example.data.model.TermExamSchedule
@@ -50,6 +53,8 @@ class TermExaminationRepository(context: Context) {
     private val streamsCol get() = db.collection(COLLECTION_MPBSE_STUDENT_STREAMS)
     private val sessionsCol get() = db.collection(COLLECTION_CCLE_UMANG_SESSIONS)
     private val coScholasticCol get() = db.collection(COLLECTION_CCLE_UMANG_STUDENT_RECORDS)
+    private val admitCardPolicyCol get() = db.collection(COLLECTION_EXAM_ADMIT_CARD_CONFIGS)
+    private val admitCardsCol get() = db.collection(COLLECTION_EXAM_ADMIT_CARDS)
 
     private fun requireUid(): String =
         auth.currentUser?.uid ?: throw IllegalStateException("लॉगिन आवश्यक है। (Sign-in required.)")
@@ -178,6 +183,45 @@ class TermExaminationRepository(context: Context) {
         )
     }
 
+    fun observeAdmitCardPolicy(ownerId: String): Flow<ExamAdmitCardPolicy> = flow {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) {
+            emit(ExamAdmitCardPolicy())
+            return@flow
+        }
+        emitAll(
+            admitCardPolicyCol.document(cleanOwner)
+                .snapshots()
+                .map { snap ->
+                    snap.toObject(
+                        ExamAdmitCardPolicy::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ) ?: ExamAdmitCardPolicy(id = cleanOwner, ownerId = cleanOwner)
+                }
+                .catch { emit(ExamAdmitCardPolicy(id = cleanOwner, ownerId = cleanOwner)) }
+        )
+    }
+
+    fun observeAdmitCards(ownerId: String): Flow<List<StudentExamAdmitCardRecord>> = flow {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        emitAll(
+            admitCardsCol
+                .whereEqualTo("ownerId", cleanOwner)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(
+                        StudentExamAdmitCardRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+                .catch { emit(emptyList()) }
+        )
+    }
+
     suspend fun saveSchedule(
         ownerId: String,
         schedule: TermExamSchedule,
@@ -209,6 +253,7 @@ class TermExaminationRepository(context: Context) {
             "streamCode" to schedule.streamCode.trim().take(40),
             "examDateIso" to schedule.examDateIso.trim(),
             "shift" to schedule.shift,
+            "reportingTime" to schedule.reportingTime.trim().ifBlank { "08:30 AM" }.take(24),
             "startTime" to schedule.startTime.trim(),
             "endTime" to schedule.endTime.trim(),
             "maxMarks" to maxM,
@@ -237,6 +282,70 @@ class TermExaminationRepository(context: Context) {
             schedulesCol.document(docId).set(payload, SetOptions.merge())
         )
         docId
+    }
+
+    suspend fun saveSchedulesBatch(
+        ownerId: String,
+        schedules: List<TermExamSchedule>,
+        actorName: String
+    ): Result<Int> = runCatching {
+        val uid = requireUid()
+        val cleanOwner = ownerId.trim().ifBlank { uid }
+        if (schedules.isEmpty()) return@runCatching 0
+        var saved = 0
+        schedules.chunked(350).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEachIndexed { idx, schedule ->
+                val safeClass = schedule.className.trim().replace(Regex("[^a-zA-Z0-9]"), "")
+                val safeSec = schedule.section.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
+                val safeSub = schedule.subjectCode.ifBlank { schedule.subjectName }
+                    .trim().lowercase().replace(Regex("[^a-z0-9]"), "_").take(24)
+                val docId = schedule.id.trim().ifBlank {
+                    "${cleanOwner}_${schedule.termType}_${safeClass}_${safeSec}_${safeSub}_${(System.currentTimeMillis() + idx) % 100000}".take(120)
+                }
+                val maxM = schedule.maxMarks.coerceAtLeast(1.0)
+                val pracMax = schedule.practicalMaxMarks.coerceIn(0.0, maxM)
+                val theoMax = if (schedule.theoryMaxMarks > 0.0) schedule.theoryMaxMarks.coerceIn(0.0, maxM)
+                else (maxM - pracMax).coerceAtLeast(0.0)
+                val payload = hashMapOf<String, Any>(
+                    "ownerId" to cleanOwner,
+                    "academicSession" to schedule.academicSession.ifBlank { "2026-27" },
+                    "termType" to schedule.termType,
+                    "wing" to schedule.wingEnum.name,
+                    "className" to schedule.className.trim(),
+                    "section" to schedule.section.trim().uppercase(),
+                    "subjectName" to schedule.subjectName.trim(),
+                    "subjectCode" to schedule.subjectCode.trim().take(24),
+                    "streamCode" to schedule.streamCode.trim().take(40),
+                    "examDateIso" to schedule.examDateIso.trim(),
+                    "shift" to schedule.shift,
+                    "reportingTime" to schedule.reportingTime.trim().ifBlank { "08:30 AM" }.take(24),
+                    "startTime" to schedule.startTime.trim(),
+                    "endTime" to schedule.endTime.trim(),
+                    "maxMarks" to maxM,
+                    "theoryMaxMarks" to theoMax,
+                    "practicalMaxMarks" to pracMax,
+                    "hasPractical" to (pracMax > 0.0 || schedule.hasPractical),
+                    "isNsqfVocational" to schedule.isNsqfVocational,
+                    "isAdditionalSubject" to schedule.isAdditionalSubject,
+                    "passingMarks" to schedule.passingMarks.coerceIn(0.0, maxM),
+                    "roomNo" to schedule.roomNo.trim().take(40),
+                    "invigilatorName" to schedule.invigilatorName.trim().take(100),
+                    "invigilatorUid" to schedule.invigilatorUid.trim().take(128),
+                    "instructions" to schedule.instructions.trim().take(500),
+                    "status" to schedule.status.ifBlank { "SCHEDULED" },
+                    "createdByUid" to (schedule.createdByUid.ifBlank { uid }),
+                    "createdByName" to (schedule.createdByName.ifBlank { actorName }).take(100),
+                    "updatedByUid" to uid,
+                    "createdAt" to (schedule.createdAt ?: FieldValue.serverTimestamp()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                batch.set(schedulesCol.document(docId), payload, SetOptions.merge())
+                saved++
+            }
+            FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+        }
+        saved
     }
 
     suspend fun deleteSchedule(scheduleId: String): Result<Unit> = runCatching {
@@ -429,6 +538,7 @@ class TermExaminationRepository(context: Context) {
             "streamCode" to assignment.streamEnum.code,
             "mainSubjects" to assignment.mainSubjects.filter { it.isNotBlank() }.take(8),
             "additionalSubject" to assignment.additionalSubject.trim().take(80),
+            "mathLevel" to assignment.mathLevelEnum.code,
             "medium" to assignment.medium.trim().ifBlank { "हिन्दी माध्यम" }.take(60),
             "houseName" to assignment.houseName.trim().take(80),
             "updatedByUid" to uid,
@@ -447,7 +557,8 @@ class TermExaminationRepository(context: Context) {
         mainSubjects: List<String>,
         additionalSubject: String,
         medium: String,
-        actorName: String
+        actorName: String,
+        mathLevel: String = com.example.data.model.Class10MathLevel.STANDARD.code
     ): Result<Int> = runCatching {
         val uid = requireUid()
         val cleanOwner = ownerId.trim().ifBlank { uid }
@@ -468,6 +579,7 @@ class TermExaminationRepository(context: Context) {
                     "streamCode" to stream.code,
                     "mainSubjects" to mainSubjects.filter { it.isNotBlank() }.take(8),
                     "additionalSubject" to additionalSubject.trim().take(80),
+                    "mathLevel" to com.example.data.model.Class10MathLevel.safeValueOf(mathLevel).code,
                     "medium" to medium.trim().ifBlank { "हिन्दी माध्यम" }.take(60),
                     "updatedByUid" to uid,
                     "updatedByName" to actorName.take(100),
@@ -568,6 +680,115 @@ class TermExaminationRepository(context: Context) {
         )
     }
 
+    suspend fun saveAdmitCardPolicy(
+        ownerId: String,
+        policy: ExamAdmitCardPolicy,
+        actorName: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanOwner = ownerId.trim().ifBlank { uid }
+        val payload = hashMapOf<String, Any>(
+            "ownerId" to cleanOwner,
+            "academicSession" to policy.academicSession.ifBlank { "2026-27" },
+            "instructionsHi" to policy.effectiveInstructionsHi.take(12),
+            "instructionsEn" to policy.effectiveInstructionsEn.take(12),
+            "defaultRollPrefix" to policy.defaultRollPrefix.trim().take(24),
+            "defaultRollStart" to policy.defaultRollStart.coerceIn(1, 999999),
+            "defaultRoomStart" to policy.defaultRoomStart.coerceIn(1, 200),
+            "defaultRoomCapacity" to policy.defaultRoomCapacity.coerceIn(4, 120),
+            "enforceAttendance75Flag" to policy.enforceAttendance75Flag,
+            "minAttendancePercent" to policy.minAttendancePercent.coerceIn(0.0, 100.0),
+            "defaultLayoutMode" to policy.layoutEnum.name,
+            "updatedByUid" to uid,
+            "updatedByName" to actorName.take(100),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            admitCardPolicyCol.document(cleanOwner).set(payload, SetOptions.merge())
+        )
+    }
+
+    suspend fun saveAdmitCardsBatch(
+        ownerId: String,
+        records: List<StudentExamAdmitCardRecord>,
+        actorName: String
+    ): Result<Int> = runCatching {
+        val uid = requireUid()
+        val cleanOwner = ownerId.trim().ifBlank { uid }
+        if (records.isEmpty()) return@runCatching 0
+        var count = 0
+        records.chunked(350).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { rec ->
+                val safeStu = rec.studentId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(50)
+                val docId = rec.id.trim().ifBlank { "${cleanOwner}_${rec.termType}_$safeStu".take(120) }
+                val payload = hashMapOf<String, Any>(
+                    "ownerId" to cleanOwner,
+                    "academicSession" to rec.academicSession.ifBlank { "2026-27" },
+                    "termType" to rec.termEnum.name,
+                    "studentId" to rec.studentId.trim(),
+                    "studentName" to rec.studentName.trim().take(120),
+                    "className" to rec.className.trim().take(16),
+                    "section" to rec.section.trim().uppercase().take(8),
+                    "streamCode" to rec.streamCode.trim().take(40),
+                    "examRollNo" to rec.examRollNo.trim().take(40),
+                    "roomNo" to rec.roomNo.trim().take(32),
+                    "seatNo" to rec.seatNo.coerceIn(0, 500),
+                    "attendancePercent" to rec.attendancePercent.coerceIn(0.0, 100.0),
+                    "attendancePresentDays" to rec.attendancePresentDays.coerceAtLeast(0),
+                    "attendanceTotalDays" to rec.attendanceTotalDays.coerceAtLeast(0),
+                    "eligibilityStatus" to rec.eligibilityEnum.name,
+                    "holdReason" to rec.holdReason.trim().take(240),
+                    "issuedAtIso" to rec.issuedAtIso.trim().take(20),
+                    "updatedByUid" to uid,
+                    "updatedByName" to actorName.take(100),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                batch.set(admitCardsCol.document(docId), payload, SetOptions.merge())
+                count++
+            }
+            FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+        }
+        count
+    }
+
+    suspend fun updateAdmitCardEligibility(
+        ownerId: String,
+        record: StudentExamAdmitCardRecord,
+        newStatus: AdmitCardEligibilityStatus,
+        reason: String,
+        actorName: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        val cleanOwner = ownerId.trim().ifBlank { uid }
+        val safeStu = record.studentId.trim().replace(Regex("[^a-zA-Z0-9_\\-]"), "_").take(50)
+        val docId = record.id.trim().ifBlank { "${cleanOwner}_${record.termType}_$safeStu".take(120) }
+        val payload = hashMapOf<String, Any>(
+            "ownerId" to cleanOwner,
+            "academicSession" to record.academicSession.ifBlank { "2026-27" },
+            "termType" to record.termEnum.name,
+            "studentId" to record.studentId.trim(),
+            "studentName" to record.studentName.trim().take(120),
+            "className" to record.className.trim().take(16),
+            "section" to record.section.trim().uppercase().take(8),
+            "streamCode" to record.streamCode.trim().take(40),
+            "examRollNo" to record.examRollNo.trim().take(40),
+            "roomNo" to record.roomNo.trim().take(32),
+            "seatNo" to record.seatNo.coerceIn(0, 500),
+            "attendancePercent" to record.attendancePercent.coerceIn(0.0, 100.0),
+            "attendancePresentDays" to record.attendancePresentDays.coerceAtLeast(0),
+            "attendanceTotalDays" to record.attendanceTotalDays.coerceAtLeast(0),
+            "eligibilityStatus" to newStatus.name,
+            "holdReason" to reason.trim().take(240),
+            "updatedByUid" to uid,
+            "updatedByName" to actorName.take(100),
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            admitCardsCol.document(docId).set(payload, SetOptions.merge())
+        )
+    }
+
     companion object {
         const val COLLECTION_TERM_EXAM_SCHEDULES = "term_exam_schedules"
         const val COLLECTION_TERM_EXAM_MARKS = "term_exam_marks"
@@ -575,5 +796,7 @@ class TermExaminationRepository(context: Context) {
         const val COLLECTION_MPBSE_STUDENT_STREAMS = "mpbse_student_streams"
         const val COLLECTION_CCLE_UMANG_SESSIONS = "ccle_umang_sessions"
         const val COLLECTION_CCLE_UMANG_STUDENT_RECORDS = "ccle_umang_student_records"
+        const val COLLECTION_EXAM_ADMIT_CARD_CONFIGS = "exam_admit_card_configs"
+        const val COLLECTION_EXAM_ADMIT_CARDS = "exam_admit_cards"
     }
 }

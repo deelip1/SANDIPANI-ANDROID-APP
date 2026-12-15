@@ -160,6 +160,7 @@ class CommunicationViewModel(
         pinned: Boolean,
         senderName: String,
         senderRole: String,
+        expiresAtMillis: Long = 0L,
         onComplete: (Boolean) -> Unit = {}
     ) {
         if (!canPostNotice) {
@@ -179,7 +180,8 @@ class CommunicationViewModel(
                 pinned = pinned,
                 createdByUid = currentUserId,
                 createdByName = senderName,
-                createdByRole = senderRole
+                createdByRole = senderRole,
+                expiresAtMillis = expiresAtMillis
             )
             _isBusy.value = false
             result.onSuccess {
@@ -188,6 +190,31 @@ class CommunicationViewModel(
             }.onFailure { err ->
                 _statusMessage.value = err.localizedMessage ?: "सूचना पोस्ट करने में त्रुटि हुई।"
                 onComplete(false)
+            }
+        }
+    }
+
+    fun updateAnnouncementExpiry(
+        canManageAnnouncement: Boolean,
+        announcement: SchoolAnnouncement,
+        expiresAtMillis: Long
+    ) {
+        if (!canManageAnnouncement) {
+            _statusMessage.value = "आप केवल अपनी पोस्ट की गई सूचना या प्राचार्य के रूप में समाप्ति दिनांक बदल सकते हैं।"
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.updateAnnouncementFlags(
+                existing = announcement,
+                active = true,
+                expiresAtMillis = expiresAtMillis
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "सूचना की स्वतः समाप्ति दिनांक व समय अपडेट हो गई।"
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "समाप्ति दिनांक अपडेट विफल रहा।"
             }
         }
     }

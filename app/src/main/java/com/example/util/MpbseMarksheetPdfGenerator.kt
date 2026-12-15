@@ -166,6 +166,7 @@ object MpbseMarksheetPdfGenerator {
         centerBold.textSize = 10.5f
         centerBold.color = Color.WHITE
         val reportTitle = when (card.examTerm) {
+            ExamTermType.LOCAL_ANNUAL -> "स्थानीय वार्षिक परीक्षा अंकसूची / LOCAL ANNUAL PROGRESS REPORT (MP BOARD PATTERN)"
             ExamTermType.ANNUAL -> "वार्षिक परीक्षा अंकसूची / ANNUAL PROGRESS REPORT (MP BOARD PATTERN)"
             ExamTermType.HALF_YEARLY -> "अर्धवार्षिक परीक्षा अंकसूची / HALF-YEARLY PROGRESS REPORT (MP BOARD PATTERN)"
             ExamTermType.QUARTERLY -> "त्रैमासिक परीक्षा अंकसूची / QUARTERLY PROGRESS REPORT (MP BOARD PATTERN)"

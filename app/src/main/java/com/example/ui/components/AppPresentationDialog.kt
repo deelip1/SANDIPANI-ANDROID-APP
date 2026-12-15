@@ -202,7 +202,7 @@ fun AppPresentationDialog(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "ग्राफ़िकल ऐप प्रस्तुति स्टूडियो (Admin PPT & PDF)",
+                            text = "ग्राफ़िकल ऐप प्रस्तुति स्टूडियो (Super Admin Only PPT & PDF)",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
@@ -220,7 +220,7 @@ fun AppPresentationDialog(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "15 मॉड्यूल • ${slides.size} स्लाइड्स • हिंदी व English • Live Visual Deck",
+                                text = "19 मॉड्यूल • ${slides.size} स्लाइड्स • केवल Super Admin • हिंदी व English",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFFEF08A),
                                 maxLines = 1,
@@ -247,7 +247,7 @@ fun AppPresentationDialog(
                     item {
                         PresentationMetricPill(
                             icon = Icons.Default.AutoAwesome,
-                            value = "15 मॉड्यूल",
+                            value = "19 मॉड्यूल",
                             label = "${slides.size} स्लाइड्स",
                             accent = Color(0xFF1E3A8A)
                         )

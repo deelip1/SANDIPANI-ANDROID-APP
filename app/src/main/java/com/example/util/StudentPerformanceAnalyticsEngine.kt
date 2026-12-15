@@ -529,6 +529,7 @@ object StudentPerformanceAnalyticsEngine {
         ExamTermType.QUARTERLY -> 20L
         ExamTermType.HALF_YEARLY -> 30L
         ExamTermType.PRE_BOARD -> 40L
+        ExamTermType.LOCAL_ANNUAL -> 48L
         ExamTermType.ANNUAL -> 50L
         ExamTermType.SUPPLEMENTARY -> 60L
     }
@@ -538,6 +539,7 @@ object StudentPerformanceAnalyticsEngine {
         ExamTermType.QUARTERLY -> "त्रैमा."
         ExamTermType.HALF_YEARLY -> "अर्ध."
         ExamTermType.PRE_BOARD -> "प्री-बोर्ड"
+        ExamTermType.LOCAL_ANNUAL -> "स्था.वार्षि."
         ExamTermType.ANNUAL -> "वार्षिक"
         ExamTermType.SUPPLEMENTARY -> "पूरक"
     }

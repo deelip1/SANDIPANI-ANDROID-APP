@@ -59,7 +59,29 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,13 +90,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.SCHOOL_SECTIONS
@@ -819,38 +847,56 @@ fun TimetableScreen(
                 }
             }
 
-            // 6. Schedule Summary Header Line
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${selectedDay.hindiLabel} (${selectedDay.shortEnglish}) • ${snapshot.scheduledCount} पीरियड",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    if (snapshot.distinctSubjects.isNotEmpty()) {
-                        Text(
-                            text = "${snapshot.distinctSubjects.size} विषय",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+            // 6. Animated Schedule Summary Header Line
+            item(key = "tt_summary_header") {
+                AnimatedContent(
+                    targetState = Triple(selectedDay, perspective, snapshot.scheduledCount),
+                    transitionSpec = {
+                        val movingForward = targetState.first.ordinal >= initialState.first.ordinal
+                        val enterSlide = slideInHorizontally(
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            initialOffsetX = { if (movingForward) it / 4 else -it / 4 }
                         )
+                        val exitSlide = slideOutHorizontally(
+                            animationSpec = tween(160),
+                            targetOffsetX = { if (movingForward) -it / 4 else it / 4 }
+                        )
+                        (enterSlide + fadeIn(tween(220))).togetherWith(exitSlide + fadeOut(tween(150)))
+                    },
+                    label = "tt_summary_day_transition"
+                ) { (dayState, _, countState) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${dayState.hindiLabel} (${dayState.shortEnglish}) • $countState पीरियड",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (snapshot.distinctSubjects.isNotEmpty()) {
+                            Text(
+                                text = "${snapshot.distinctSubjects.size} विषय",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
 
             // 6b. Teacher's Today Arrangement Duties (when viewing My Schedule on selectedDateIso's weekday)
             if (perspective == TimetableViewPerspective.MY_SCHEDULE && myTodayArrangementDuties.isNotEmpty()) {
-                item {
+                item(key = "my_today_arrangement_duties") {
                     Card(
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(containerColor = SaffronContainer),
                         border = BorderStroke(1.dp, SaffronGold),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .animateItem()
                             .testTag("my_today_arrangement_duties_card")
                     ) {
                         Column(
@@ -920,9 +966,9 @@ fun TimetableScreen(
                 }
             }
 
-            // 7. Daily Period Timeline Cards
+            // 7. Animated Daily Period Timeline Cards (directional day/perspective transition + staggered spring reveal)
             if (snapshot.scheduledCount == 0 && !includeEmptySlots) {
-                item {
+                item(key = "empty_${selectedDay.name}_${perspective.name}") {
                     EmptyStateCard(
                         icon = Icons.Default.CalendarMonth,
                         title = "${selectedDay.hindiLabel} को कोई कक्षा निर्धारित नहीं है",
@@ -931,25 +977,28 @@ fun TimetableScreen(
                             perspective == TimetableViewPerspective.MY_SCHEDULE && effectiveRole == StaffRole.TEACHER ->
                                 "इस दिन आपके नाम या आवंटित विषय पर कोई पीरियड दर्ज नहीं है। आप 'कक्षा अनुसार' या 'विषय अनुसार' टैब से अन्य कक्षाओं का शेड्यूल देख सकते हैं।"
                             else -> "इस दिन या चयनित फ़िल्टर के लिए अभी समय सारिणी उपलब्ध नहीं है। अन्य दिन या कक्षा चुनें।"
-                        }
+                        },
+                        modifier = Modifier.animateItem()
                     )
                 }
             } else if (snapshot.slots.isEmpty()) {
-                item {
+                item(key = "empty_slots_${selectedDay.name}") {
                     EmptyStateCard(
                         icon = Icons.Default.CalendarMonth,
                         title = "${selectedDay.hindiLabel} के लिए कोई स्लॉट उपलब्ध नहीं",
-                        description = "प्रिंसिपल / एडमिन द्वारा समय सारिणी अपडेट होते ही यहाँ लाइव पीरियड दिखाई देंगे।"
+                        description = "प्रिंसिपल / एडमिन द्वारा समय सारिणी अपडेट होते ही यहाँ लाइव पीरियड दिखाई देंगे।",
+                        modifier = Modifier.animateItem()
                     )
                 }
             } else {
                 val showClassBadge = perspective != TimetableViewPerspective.BY_GRADE ||
                     selectedSection.equals("ALL", ignoreCase = true)
+                val transitionSignature = "${selectedDay.name}_${perspective.name}_${selectedClass}_${selectedSection}_${selectedSubject}"
                 snapshot.slots.forEachIndexed { index, slot ->
                     // Insert Recess / Lunch Break indicator between Period 4 and Period 5
                     if (index > 0 && snapshot.slots[index - 1].periodNumber <= 4 && slot.periodNumber >= 5) {
                         item(key = "recess_${selectedDay.name}") {
-                            RecessBreakStrip()
+                            RecessBreakStrip(modifier = Modifier.animateItem())
                         }
                     }
                     val periodArrangement = activeClassArrangementsByPeriod[slot.periodNumber]
@@ -957,7 +1006,17 @@ fun TimetableScreen(
                         DailyPeriodTimelineCard(
                             slot = slot,
                             showClassBadge = showClassBadge || effectiveRole == StaffRole.TEACHER,
-                            arrangementOverlay = periodArrangement
+                            arrangementOverlay = periodArrangement,
+                            staggerIndex = index,
+                            animationSignature = transitionSignature,
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = tween(240),
+                                fadeOutSpec = tween(160),
+                                placementSpec = spring(
+                                    dampingRatio = Spring.DampingRatioLowBouncy,
+                                    stiffness = Spring.StiffnessMediumLow
+                                )
+                            )
                         )
                     }
                 }
@@ -1064,7 +1123,7 @@ private fun TimetableHeroBanner(
         TimetableViewPerspective.MY_SCHEDULE -> when (effectiveRole) {
             StaffRole.STUDENT, StaffRole.PARENT ->
                 "मेरी कक्षा समय सारिणी (${assignedGrade?.displayKey ?: "$selectedClass-$selectedSection"})"
-            StaffRole.TEACHER -> "मेरा दैनिक शिक्षण शेड्यूल (My Classes)"
+            StaffRole.CLASS_TEACHER, StaffRole.TEACHER -> "मेरा दैनिक शिक्षण शेड्यूल (My Classes)"
             else -> "दैनिक विद्यालय समय सारिणी"
         }
         TimetableViewPerspective.BY_GRADE -> "कक्षा $selectedClass-$selectedSection समय सारिणी"
@@ -1183,19 +1242,51 @@ private fun TimetableHeroBanner(
                     }
                 }
 
-                // Live Now / Up Next Highlight Pill
+                // Live Now / Up Next Highlight Pill with subtle glowing pulse
                 if (liveHighlight?.entry != null) {
                     val isLive = liveHighlight.liveStatus == PeriodLiveStatus.ONGOING
+                    val pulseTransition = rememberInfiniteTransition(label = "hero_timing_glow")
+                    val glowProgress by pulseTransition.animateFloat(
+                        initialValue = 0f,
+                        targetValue = 1f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 1900, easing = FastOutSlowInEasing),
+                            repeatMode = RepeatMode.Reverse
+                        ),
+                        label = "hero_timing_glow_progress"
+                    )
+                    val glowColor = if (isLive) Color(0xFF6EE7B7) else Color(0xFFBAE6FD)
+                    val haloAlpha = 0.08f + (0.20f * glowProgress)
+                    val borderAlpha = 0.35f + (0.55f * glowProgress)
+
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = if (isLive) EmeraldPresent.copy(alpha = 0.92f) else Color.White.copy(alpha = 0.16f),
-                        modifier = Modifier.fillMaxWidth()
+                        border = BorderStroke(1.2.dp, glowColor.copy(alpha = borderAlpha)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .drawBehind {
+                                val spread = (2f + 4f * glowProgress).dp.toPx()
+                                drawRoundRect(
+                                    color = glowColor.copy(alpha = haloAlpha),
+                                    topLeft = Offset(-spread, -spread),
+                                    size = Size(size.width + spread * 2f, size.height + spread * 2f),
+                                    cornerRadius = CornerRadius(15.dp.toPx(), 15.dp.toPx())
+                                )
+                            }
+                            .testTag("timetable_hero_active_timing_badge")
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(glowColor.copy(alpha = 0.45f + 0.55f * glowProgress))
+                            )
                             Icon(
                                 imageVector = Icons.Default.AccessTime,
                                 contentDescription = null,
@@ -1234,15 +1325,46 @@ private fun DayPillCard(
     isToday: Boolean,
     onClick: () -> Unit
 ) {
+    val pillScale by animateFloatAsState(
+        targetValue = if (isSelected) 1.04f else 1f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "day_pill_scale"
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        animationSpec = tween(220),
+        label = "day_pill_bg"
+    )
+    val todayPulse = if (isToday) {
+        val inf = rememberInfiniteTransition(label = "today_dot_pulse")
+        val a by inf.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(900, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "today_dot_alpha"
+        )
+        a
+    } else 1f
+
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+        color = containerColor,
         border = BorderStroke(
             width = if (isSelected) 0.dp else 1.dp,
             color = if (isToday) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
         ),
         tonalElevation = if (isSelected) 4.dp else 1.dp,
         modifier = Modifier
+            .graphicsLayer {
+                scaleX = pillScale
+                scaleY = pillScale
+            }
             .heightIn(min = 62.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
@@ -1266,9 +1388,9 @@ private fun DayPillCard(
                 if (isToday) {
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .size(7.dp)
                             .background(
-                                if (isSelected) Color(0xFFFDE68A) else EmeraldPresent,
+                                (if (isSelected) Color(0xFFFDE68A) else EmeraldPresent).copy(alpha = todayPulse),
                                 CircleShape
                             )
                     )
@@ -1321,11 +1443,11 @@ private fun GradeSectionFilterBar(
 }
 
 @Composable
-private fun RecessBreakStrip() {
+private fun RecessBreakStrip(modifier: Modifier = Modifier) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = SaffronContainer.copy(alpha = 0.7f),
-        modifier = Modifier.fillMaxWidth()
+        modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -1353,12 +1475,43 @@ private fun RecessBreakStrip() {
 private fun DailyPeriodTimelineCard(
     slot: ResolvedTimetableSlot,
     showClassBadge: Boolean,
-    arrangementOverlay: EffectivePeriodSlot? = null
+    arrangementOverlay: EffectivePeriodSlot? = null,
+    staggerIndex: Int = 0,
+    animationSignature: String = "",
+    modifier: Modifier = Modifier
 ) {
     val entry = slot.entry
     val isLive = slot.liveStatus == PeriodLiveStatus.ONGOING
     val isNext = slot.isNextUp
     val isDone = slot.liveStatus == PeriodLiveStatus.COMPLETED
+
+    val entranceAnim = remember(animationSignature, slot.periodNumber) { Animatable(0f) }
+    LaunchedEffect(animationSignature, slot.periodNumber) {
+        delay((staggerIndex.coerceAtMost(8) * 38L))
+        entranceAnim.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioLowBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        )
+    }
+
+    var expanded by remember(animationSignature, slot.periodNumber) { mutableStateOf(false) }
+
+    val livePulse = if (isLive) {
+        val infiniteTransition = rememberInfiniteTransition(label = "live_period_beacon")
+        val p by infiniteTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(820, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "live_period_dot_alpha"
+        )
+        p
+    } else 1f
 
     val accentColor = when {
         isLive -> EmeraldPresent
@@ -1369,8 +1522,21 @@ private fun DailyPeriodTimelineCard(
     }
 
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                alpha = entranceAnim.value
+                translationY = (1f - entranceAnim.value) * 28f
+                scaleX = 0.97f + (0.03f * entranceAnim.value)
+                scaleY = 0.97f + (0.03f * entranceAnim.value)
+            }
+            .animateContentSize(
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+            .clickable(enabled = entry != null) { expanded = !expanded }
             .testTag("daily_tt_period_${slot.periodNumber}"),
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(
@@ -1390,82 +1556,96 @@ private fun DailyPeriodTimelineCard(
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = if (isLive || isNext) 3.dp else 1.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Left Period & Time Pill
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = when {
-                    isLive -> EmeraldPresent
-                    entry != null -> MaterialTheme.colorScheme.primaryContainer
-                    else -> MaterialTheme.colorScheme.surfaceVariant
-                }
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "P${slot.periodNumber}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isLive) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    Text(
-                        text = slot.startTime.ifBlank { "--:--" },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (isLive) Color.White.copy(alpha = 0.9f) else MaterialTheme.colorScheme.primary
-                    )
-                    if (slot.endTime.isNotBlank()) {
-                        Text(
-                            text = slot.endTime,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isLive) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                // Left Period & Time Pill
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = when {
+                        isLive -> EmeraldPresent
+                        entry != null -> MaterialTheme.colorScheme.primaryContainer
+                        else -> MaterialTheme.colorScheme.surfaceVariant
                     }
-                }
-            }
-
-            // Right Period Details
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                if (entry != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = entry.subjectName,
+                            text = "P${slot.periodNumber}",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = if (isDone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            color = if (isLive) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
                         )
-                        if (isLive || isNext) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (isLive) EmeraldPresent else RoyalIndigo
-                            ) {
-                                Text(
-                                    text = if (isLive) "LIVE" else "NEXT",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                )
-                            }
+                        Text(
+                            text = slot.startTime.ifBlank { "--:--" },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isLive) Color.White.copy(alpha = 0.9f) else MaterialTheme.colorScheme.primary
+                        )
+                        if (slot.endTime.isNotBlank()) {
+                            Text(
+                                text = slot.endTime,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isLive) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
+                }
+
+                // Right Period Details
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (entry != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = entry.subjectName,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDone) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (isLive || isNext) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isLive) EmeraldPresent else RoyalIndigo
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (isLive) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.White.copy(alpha = livePulse))
+                                            )
+                                        }
+                                        Text(
+                                            text = if (isLive) "LIVE" else "NEXT",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1551,6 +1731,45 @@ private fun DailyPeriodTimelineCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+            }
+
+            AnimatedVisibility(
+                visible = expanded && entry != null,
+                enter = expandVertically(spring(stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(180)),
+                exit = shrinkVertically() + fadeOut(tween(140))
+            ) {
+                if (entry != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "समय: ${slot.startTime} – ${slot.endTime} • कक्षा ${entry.classSectionKey}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = when {
+                                    isLive -> "● अभी जारी (Live)"
+                                    isNext -> "आगामी पीरियड"
+                                    isDone -> "संपन्न"
+                                    else -> "निर्धारित"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = accentColor
+                            )
+                        }
+                    }
                 }
             }
         }

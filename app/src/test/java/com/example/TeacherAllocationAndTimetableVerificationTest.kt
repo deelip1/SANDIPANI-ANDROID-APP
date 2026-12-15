@@ -428,7 +428,7 @@ class TeacherAllocationAndTimetableVerificationTest {
         assertTrue(genResult.generatedSlots.all { it.assignmentId.isNotBlank() })
     }
 
-    // --- ADMIN PPT DECK VERIFICATION (24 SLIDES, ALL 15 MODULES, CREDIT) ---
+    // --- SUPER ADMIN PPT DECK VERIFICATION (27 SLIDES, ALL 19 MODULES, CREDIT) ---
     @Test
     fun adminPptDeck_coversAll15ModulesInAllLanguagesWithCreatorCredit() {
         for (lang in PresentationLanguage.entries) {
@@ -442,8 +442,8 @@ class TeacherAllocationAndTimetableVerificationTest {
                     language = lang
                 )
             )
-            assertEquals("Expected 23 slides for $lang", 23, slides.size)
-            assertEquals((1..23).toList(), slides.map { it.slideNumber })
+            assertEquals("Expected 27 slides for $lang", 27, slides.size)
+            assertEquals((1..27).toList(), slides.map { it.slideNumber })
 
             val allText = slides.joinToString("\n") {
                 "${it.title} ${it.subtitle} ${it.bulletPoints.joinToString(" ")} ${it.highlightStrip}"
@@ -452,12 +452,20 @@ class TeacherAllocationAndTimetableVerificationTest {
             assertTrue("Missing AI Lesson Plan coverage in $lang", allText.contains("Lesson Plan", ignoreCase = true) || allText.contains("पाठ योजना"))
             assertTrue("Missing Teacher Allocation coverage in $lang", allText.contains("Allocation", ignoreCase = true) || allText.contains("आवंटन"))
             assertTrue("Missing Staff ID Card coverage in $lang", allText.contains("ID Card", ignoreCase = true) || allText.contains("ID कार्ड"))
+            assertTrue("Missing MPBSE 9–12 coverage in $lang", allText.contains("MPBSE", ignoreCase = true))
+            assertTrue("Missing DPI Pre-Board 2026–27 coverage in $lang", allText.contains("Pre-Board", ignoreCase = true) || allText.contains("प्रीबोर्ड"))
+            assertTrue("Missing Admit Card QR Scanner coverage in $lang", allText.contains("QR", ignoreCase = true))
+            assertTrue("Missing Vico charts coverage in $lang", allText.contains("Vico", ignoreCase = true))
             assertTrue("Missing creator credit in $lang", allText.contains("Deelip Jaiswal", ignoreCase = true))
             val templateKeys = slides.map { it.screenshotTemplateKey }.toSet()
             assertTrue(AppPresentationScreenshotRenderer.KEY_TEACHER_ALLOCATION_TIMETABLE in templateKeys)
             assertTrue(AppPresentationScreenshotRenderer.KEY_FLN_MODULE in templateKeys)
             assertTrue(AppPresentationScreenshotRenderer.KEY_LESSON_PLAN_AI in templateKeys)
             assertTrue(AppPresentationScreenshotRenderer.KEY_STAFF_ID_CARDS in templateKeys)
+            assertTrue(AppPresentationScreenshotRenderer.KEY_MPBSE_EXAMS_9_12 in templateKeys)
+            assertTrue(AppPresentationScreenshotRenderer.KEY_DPI_PREBOARD_TIMETABLE in templateKeys)
+            assertTrue(AppPresentationScreenshotRenderer.KEY_ADMIT_CARD_QR_GATE in templateKeys)
+            assertTrue(AppPresentationScreenshotRenderer.KEY_THEMES_VICO_SUPER_ADMIN in templateKeys)
         }
     }
 

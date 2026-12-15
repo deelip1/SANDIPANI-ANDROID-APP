@@ -141,6 +141,7 @@ data class StudentBusAttendanceBadge(
             StaffRole.DRIVER -> "चालक (Driver)"
             StaffRole.CONDUCTOR -> "कंडक्टर (Conductor)"
             StaffRole.BUS_INCHARGE -> "बस प्रभारी (Bus In-Charge)"
+            StaffRole.CLASS_TEACHER -> "कक्षा शिक्षक (Class Teacher)"
             StaffRole.TEACHER -> "बस प्रभारी शिक्षक (Bus In-Charge)"
             StaffRole.PRINCIPAL, StaffRole.ADMIN, StaffRole.SUPER_ADMIN, StaffRole.VICE_PRINCIPAL -> "प्राचार्य / एडमिन"
             else -> role.hindiLabel

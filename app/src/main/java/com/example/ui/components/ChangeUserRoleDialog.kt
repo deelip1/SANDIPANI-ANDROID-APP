@@ -51,6 +51,7 @@ val ALL_CREATED_ASSIGNABLE_ROLES: List<StaffRole> = listOf(
     StaffRole.VICE_PRINCIPAL,
     StaffRole.ADMIN,
     StaffRole.WING_INCHARGE,
+    StaffRole.COUNSELOR,
     StaffRole.TEACHER,
     StaffRole.COMPUTER_OPERATOR,
     StaffRole.REPORT_VIEWER,

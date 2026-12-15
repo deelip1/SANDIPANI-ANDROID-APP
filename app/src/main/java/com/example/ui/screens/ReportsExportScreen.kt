@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -84,11 +85,13 @@ fun ReportsExportScreen(
     onEditStudent: (Student) -> Unit,
     onOpenPrintableAttendanceExport: () -> Unit = {},
     onOpenMonthlyAttendancePdfExport: () -> Unit = {},
-    onOpenAppPresentation: () -> Unit = {},
+    onOpenAppPresentation: (() -> Unit)? = null,
     onOpenDakshataExamSystem: () -> Unit = {},
     onOpenTermExamHub: () -> Unit = {},
     onOpenPratibhaParv: () -> Unit = {},
     onOpenEnrollmentReport: () -> Unit = {},
+    onOpenMinorityReport: () -> Unit = {},
+    onOpenMinorityAutoIdentify: (() -> Unit)? = null,
     onOpenLowAttendanceAnalysis: () -> Unit = {},
     onOpenAttendanceNotices: () -> Unit = {},
     onOpenDailyAttendanceRegister: () -> Unit = {},
@@ -108,6 +111,7 @@ fun ReportsExportScreen(
     lastAttendanceSyncMillis: Long = System.currentTimeMillis(),
     onDownloadPdf: ((com.example.util.ExportedArtifact) -> Unit)? = null,
     onDownloadCsv: ((com.example.util.ExportedArtifact) -> Unit)? = null,
+    onOpenClassTeacherReports: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var activeTab by remember { mutableStateOf(ReportsSectionTab.EXPORT_CENTER) }
@@ -204,6 +208,8 @@ fun ReportsExportScreen(
                     onOpenAppPresentation = onOpenAppPresentation,
                     onOpenDakshataExamSystem = onOpenDakshataExamSystem,
                     onOpenEnrollmentReport = onOpenEnrollmentReport,
+                    onOpenMinorityReport = onOpenMinorityReport,
+                    onOpenMinorityAutoIdentify = onOpenMinorityAutoIdentify,
                     onOpenLowAttendanceAnalysis = onOpenLowAttendanceAnalysis,
                     onOpenAttendanceNotices = onOpenAttendanceNotices,
                     onOpenDailyAttendanceRegister = onOpenDailyAttendanceRegister,
@@ -219,6 +225,7 @@ fun ReportsExportScreen(
                     lastAttendanceSyncMillis = lastAttendanceSyncMillis,
                     onDownloadPdf = onDownloadPdf,
                     onDownloadCsv = onDownloadCsv,
+                    onOpenClassTeacherReports = onOpenClassTeacherReports,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -236,9 +243,11 @@ private fun ExportCenterContent(
     onExportIndividualStudentPdf: (student: Student, saveToDevice: Boolean) -> Unit,
     onOpenPrintableAttendanceExport: () -> Unit,
     onOpenMonthlyAttendancePdfExport: () -> Unit,
-    onOpenAppPresentation: () -> Unit,
+    onOpenAppPresentation: (() -> Unit)? = null,
     onOpenDakshataExamSystem: () -> Unit,
     onOpenEnrollmentReport: () -> Unit,
+    onOpenMinorityReport: () -> Unit,
+    onOpenMinorityAutoIdentify: (() -> Unit)? = null,
     onOpenLowAttendanceAnalysis: () -> Unit,
     onOpenAttendanceNotices: () -> Unit,
     onOpenDailyAttendanceRegister: () -> Unit,
@@ -254,6 +263,7 @@ private fun ExportCenterContent(
     lastAttendanceSyncMillis: Long = System.currentTimeMillis(),
     onDownloadPdf: ((com.example.util.ExportedArtifact) -> Unit)? = null,
     onDownloadCsv: ((com.example.util.ExportedArtifact) -> Unit)? = null,
+    onOpenClassTeacherReports: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     LazyColumn(
@@ -311,6 +321,45 @@ private fun ExportCenterContent(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text("प्रदर्शन ट्रेंड व ग्रेड ग्राफ देखें")
+                    }
+                }
+            }
+        }
+
+        if (onOpenClassTeacherReports != null &&
+            (permissions.canViewClassTeacherReports || permissions.actingAsPrincipal || permissions.isSuperAdminOwner)
+        ) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SectionHeader(
+                            title = "कक्षा शिक्षक रिपोर्ट (Class Teacher Reports)",
+                            subtitle = "उपस्थिति व <75% डिफॉल्टर अलर्ट • अकादमिक ग्रेड व प्रतिभा पर्व LO मास्टरी • मनोवैज्ञानिक व PTM ट्रैकर • वर्ग, अल्पसंख्यक व बस रोस्टर"
+                        )
+                        Button(
+                            onClick = onOpenClassTeacherReports,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("reports_open_class_teacher_reports_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.TableChart,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("कक्षा शिक्षक रिपोर्ट खोलें (Class Teacher Reports)")
+                        }
                     }
                 }
             }
@@ -403,6 +452,55 @@ private fun ExportCenterContent(
                         Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
                         Text("नामांकन रिपोर्ट देखें व PDF/Excel/CSV निकालें")
+                    }
+                }
+            }
+        }
+
+        // 0.05 Official Minority Student Report (अल्पसंख्यक वर्ग छात्र रिपोर्ट)
+        item {
+            val minorityPreview = remember(students) {
+                com.example.util.MinorityReportHelper.buildReport(students).kpis
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SectionHeader(
+                        title = "अल्पसंख्यक वर्ग छात्र रिपोर्ट (Minority Category Report)",
+                        subtitle = "MP Govt School / Scholarship Format • कुल अल्पसंख्यक: ${minorityPreview.totalMinority} (${String.format(java.util.Locale.US, "%.1f%%", minorityPreview.minorityPercent)}) • मुस्लिम: ${minorityPreview.muslimTotal} (बालक ${minorityPreview.muslimBoys} | बालिका ${minorityPreview.muslimGirls}) • अन्य अल्पसंख्यक: ${minorityPreview.otherMinorityTotal}"
+                    )
+                    Button(
+                        onClick = onOpenMinorityReport,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
+                            .testTag("reports_open_minority_report_btn")
+                    ) {
+                        Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("अल्पसंख्यक रिपोर्ट व A4 PDF/Excel/CSV खोलें")
+                    }
+                    if (onOpenMinorityAutoIdentify != null) {
+                        OutlinedButton(
+                            onClick = onOpenMinorityAutoIdentify,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("reports_open_minority_auto_identify_btn")
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("मुस्लिम छात्र ऑटो-पहचान व बल्क अपडेट (Auto-Identify)")
+                        }
                     }
                 }
             }
@@ -504,8 +602,8 @@ private fun ExportCenterContent(
             }
         }
 
-        // 0.5 Official App Presentation Deck (PowerPoint .pptx & In-App PDF View — STRICTLY ADMIN-ONLY)
-        if (permissions.actingAsPrincipal) {
+        // 0.5 Official App Presentation Deck (Shown ONLY when explicitly provided for Super Admin)
+        if (onOpenAppPresentation != null) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -518,8 +616,8 @@ private fun ExportCenterContent(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         SectionHeader(
-                            title = "ऐप प्रस्तुति PPT एवं PDF व्यू (केवल एडमिन • Admin Only)",
-                            subtitle = "हिंदी व अंग्रेज़ी दोनों संस्करण • मॉड्यूल स्क्रीनशॉट, कार्यप्रणाली (Workflow) एवं विद्यालय, छात्र, शिक्षक व अभिभावक लाभ सहित 14-स्लाइड PPTX/PDF"
+                            title = "ऐप प्रस्तुति PPT एवं PDF व्यू (केवल Super Admin)",
+                            subtitle = "हिंदी व अंग्रेज़ी दोनों संस्करण • 27-स्लाइड PPTX/PDF"
                         )
                         Button(
                             onClick = onOpenAppPresentation,

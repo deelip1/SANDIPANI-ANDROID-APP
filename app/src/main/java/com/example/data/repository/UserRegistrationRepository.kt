@@ -449,8 +449,8 @@ class UserRegistrationRepository(
                     val userRef = db.collection(com.example.auth.FirebaseAuthRoleService.COLLECTION_USERS).document(targetUid)
                     val userSnap = userRef.get().await()
                     if (userSnap.exists()) {
-                        val isCt = userSnap.getBoolean("isClassTeacher") == true
-                        val canMarkClass = if (!active) false else (role.isAdminOrPrincipal || (role == StaffRole.TEACHER && isCt))
+                        val isCt = userSnap.getBoolean("isClassTeacher") == true || role == StaffRole.CLASS_TEACHER
+                        val canMarkClass = if (!active) false else (role.isAdminOrPrincipal || role == StaffRole.CLASS_TEACHER || (role == StaffRole.TEACHER && isCt))
                         userRef.update(
                             mapOf(
                                 "role" to role.name,

@@ -115,7 +115,8 @@ interface StudentRepository {
     suspend fun scanStudentsMissingInfo(
         userId: String,
         className: String? = null,
-        section: String? = null
+        section: String? = null,
+        schoolOwnerId: String? = null
     ): Result<MissingInfoScanReport>
 
     /** One-shot retrieval of student records belonging to [className] (and optional [section]). */
@@ -175,6 +176,18 @@ interface StudentRepository {
         studentId: String,
         effectiveRoleOverride: StaffRole? = null
     ): Result<Unit>
+
+    /**
+     * Atomically updates ONLY `isMinority` and `minorityCommunity` (plus audit metadata)
+     * across multiple existing student documents in Firestore chunks of 200 without modifying
+     * Social Category, Attendance, Marks, or `createdAt`.
+     */
+    suspend fun bulkUpdateMinorityStatus(
+        ownerId: String,
+        updates: List<Triple<String, Boolean, String>>,
+        effectiveRoleOverride: StaffRole? = null,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
+    ): Result<Int>
 }
 
 /**
@@ -517,10 +530,19 @@ class FirestoreStudentRepository(
     override suspend fun scanStudentsMissingInfo(
         userId: String,
         className: String?,
-        section: String?
-    ): Result<MissingInfoScanReport> = getStudents(userId).map { students ->
-        val scoped = students.filter { matchesSearchCriteria(it, "", className, section) }
-        StudentMissingInfoScanner.analyze(scoped)
+        section: String?,
+        schoolOwnerId: String?
+    ): Result<MissingInfoScanReport> {
+        val targetOwner = schoolOwnerId?.trim().orEmpty()
+        val source = if (targetOwner.isNotBlank()) {
+            getStudentsForSchool(userId, targetOwner)
+        } else {
+            getStudents(userId)
+        }
+        return source.map { students ->
+            val scoped = students.filter { matchesSearchCriteria(it, "", className, section) }
+            StudentMissingInfoScanner.analyze(scoped)
+        }
     }
 
     override suspend fun getStudentsByClass(
@@ -767,6 +789,66 @@ class FirestoreStudentRepository(
         }
     }
 
+    override suspend fun bulkUpdateMinorityStatus(
+        ownerId: String,
+        updates: List<Triple<String, Boolean, String>>,
+        effectiveRoleOverride: StaffRole?,
+        onProgress: ((completed: Int, total: Int) -> Unit)?
+    ): Result<Int> {
+        return try {
+            val uid = requireUserId()
+            requireAuthorizedForStudentMutation(
+                uid = uid,
+                ownerId = ownerId,
+                isDelete = false,
+                actionLabel = "अल्पसंख्यक वर्ग अपडेट (Minority Tagging)",
+                effectiveRoleOverride = effectiveRoleOverride
+            )
+            val validUpdates = updates.filter { it.first.isNotBlank() }
+            if (validUpdates.isEmpty()) return Result.success(0)
+
+            val staffName = currentUserName()
+            var updatedCount = 0
+            val total = validUpdates.size
+            onProgress?.invoke(0, total)
+
+            validUpdates.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (studentId, isMin, rawCommunity) ->
+                    val normalizedCommunity = if (isMin) {
+                        val parsed = com.example.data.model.MinorityCommunity.safeValueOf(rawCommunity)
+                        if (parsed == com.example.data.model.MinorityCommunity.NOT_APPLICABLE) {
+                            com.example.data.model.MinorityCommunity.OTHER_MINORITY.canonicalValue
+                        } else {
+                            parsed.canonicalValue
+                        }
+                    } else {
+                        ""
+                    }
+                    batch.update(
+                        db.collection(COLLECTION_STUDENTS).document(studentId),
+                        mapOf(
+                            "isMinority" to isMin,
+                            "minorityCommunity" to normalizedCommunity,
+                            "updatedByUid" to uid,
+                            "updatedByName" to staffName,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    updatedCount++
+                }
+                batch.commit().await()
+                onProgress?.invoke(updatedCount, total)
+            }
+            Result.success(updatedCount)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "$COLLECTION_STUDENTS/minority_batch")
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val COLLECTION_STUDENTS = "students"
         const val COLLECTION_STAFF_PROFILES = "staff_profiles"
@@ -802,6 +884,8 @@ class FirestoreStudentRepository(
                     StaffRole.ADMIN -> 6
                     StaffRole.VICE_PRINCIPAL -> 5
                     StaffRole.WING_INCHARGE -> 4
+                    StaffRole.COUNSELOR -> 4
+                    StaffRole.CLASS_TEACHER -> 4
                     StaffRole.TEACHER -> 4
                     StaffRole.COMPUTER_OPERATOR -> 4
                     StaffRole.REPORT_VIEWER -> 3
@@ -901,7 +985,8 @@ class FirestoreStudentRepository(
                 student.penNumber.lowercase(),
                 student.villageName.lowercase(),
                 student.address.lowercase(),
-                student.busRouteNo.lowercase()
+                student.busRouteNo.lowercase(),
+                student.busStopName.lowercase()
             )
 
             return tokens.all { token ->
@@ -926,10 +1011,17 @@ class FirestoreStudentRepository(
             "dateOfBirth" to student.dateOfBirth.trim().take(20),
             "gender" to StudentGender.safeValueOf(student.gender).name,
             "category" to StudentCategory.safeValueOf(student.category).name,
+            "isMinority" to student.isMinority,
+            "minorityCommunity" to if (student.isMinority) {
+                student.effectiveMinorityCommunity.canonicalValue.take(40)
+            } else {
+                ""
+            },
             "bloodGroup" to student.bloodGroup.trim().take(10),
             "className" to student.className.trim().take(20),
             "section" to student.section.trim().take(10),
             "busRouteNo" to student.busRouteNo.trim().take(40),
+            "busStopName" to student.busStopName.trim().take(120),
             "transportMode" to TransportMode.safeValueOf(student.transportMode).name,
             "previousSchool" to student.previousSchool.trim().take(200),
             "mobileNumber" to student.mobileNumber.trim().take(20),
@@ -980,10 +1072,23 @@ class FirestoreStudentRepository(
             val newCategory = StudentCategory.safeValueOf(updated.category).name
             if (existing.category != newCategory) diff["category"] = newCategory
 
+            if (existing.isMinority != updated.isMinority) {
+                diff["isMinority"] = updated.isMinority
+            }
+            val newMinorityCommunity = if (updated.isMinority) {
+                updated.effectiveMinorityCommunity.canonicalValue.take(40)
+            } else {
+                ""
+            }
+            if (existing.minorityCommunity != newMinorityCommunity) {
+                diff["minorityCommunity"] = newMinorityCommunity
+            }
+
             putIfChanged("bloodGroup", existing.bloodGroup, updated.bloodGroup, 10)
             putIfChanged("className", existing.className, updated.className, 20)
             putIfChanged("section", existing.section, updated.section, 10)
             putIfChanged("busRouteNo", existing.busRouteNo, updated.busRouteNo, 40)
+            putIfChanged("busStopName", existing.busStopName, updated.busStopName, 120)
 
             val newTransport = TransportMode.safeValueOf(updated.transportMode).name
             if (existing.transportMode != newTransport) diff["transportMode"] = newTransport

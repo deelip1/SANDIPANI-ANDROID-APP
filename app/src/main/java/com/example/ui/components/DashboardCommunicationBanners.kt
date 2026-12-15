@@ -22,11 +22,13 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -36,8 +38,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -51,7 +59,107 @@ import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.CrimsonAbsentContainer
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
+import com.example.ui.theme.LocalAppThemeOption
+import com.example.ui.theme.OnAmberLeaveContainer
+import com.example.ui.theme.OnCrimsonAbsentContainer
+import com.example.ui.theme.PureWhite
+import com.example.util.AppThemeOption
 import com.example.util.CommunicationBroadcastHelper
+import kotlinx.coroutines.delay
+
+/**
+ * High-contrast, theme-synchronized visual tokens for Urgent / Emergency / Info alert banners
+ * across all 5 built-in Sandipani themes (Classic Light, Eye-Comfort Sepia, Midnight Dark,
+ * Emerald Academic, and Oceanic Teal).
+ */
+data class AlertBannerPalette(
+    val containerColor: Color,
+    val borderColor: Color,
+    val badgeContainerColor: Color,
+    val badgeContentColor: Color,
+    val titleColor: Color,
+    val bodyColor: Color,
+    val metaColor: Color,
+    val actionContainerColor: Color,
+    val actionContentColor: Color
+)
+
+fun resolveAlertBannerPalette(
+    priority: AnnouncementPriority,
+    themeOption: AppThemeOption,
+    colorScheme: ColorScheme
+): AlertBannerPalette {
+    val isDark = themeOption.isDark
+    return when (priority) {
+        AnnouncementPriority.EMERGENCY -> if (isDark) {
+            AlertBannerPalette(
+                containerColor = colorScheme.errorContainer,
+                borderColor = colorScheme.error.copy(alpha = 0.72f),
+                badgeContainerColor = colorScheme.error,
+                badgeContentColor = colorScheme.onError,
+                titleColor = colorScheme.onErrorContainer,
+                bodyColor = colorScheme.onErrorContainer.copy(alpha = 0.94f),
+                metaColor = colorScheme.onErrorContainer.copy(alpha = 0.80f),
+                actionContainerColor = colorScheme.error,
+                actionContentColor = colorScheme.onError
+            )
+        } else {
+            AlertBannerPalette(
+                containerColor = colorScheme.errorContainer,
+                borderColor = colorScheme.error.copy(alpha = 0.55f),
+                badgeContainerColor = colorScheme.error,
+                badgeContentColor = colorScheme.onError,
+                titleColor = OnCrimsonAbsentContainer,
+                bodyColor = colorScheme.onSurface,
+                metaColor = OnCrimsonAbsentContainer.copy(alpha = 0.82f),
+                actionContainerColor = colorScheme.error,
+                actionContentColor = colorScheme.onError
+            )
+        }
+
+        AnnouncementPriority.URGENT -> if (isDark) {
+            AlertBannerPalette(
+                containerColor = colorScheme.secondaryContainer,
+                borderColor = colorScheme.secondary.copy(alpha = 0.72f),
+                badgeContainerColor = colorScheme.secondary,
+                badgeContentColor = colorScheme.onSecondary,
+                titleColor = colorScheme.onSecondaryContainer,
+                bodyColor = colorScheme.onSurface,
+                metaColor = colorScheme.onSecondaryContainer.copy(alpha = 0.84f),
+                actionContainerColor = colorScheme.secondary,
+                actionContentColor = colorScheme.onSecondary
+            )
+        } else {
+            val lightBg = when (themeOption) {
+                AppThemeOption.EYE_COMFORT_SEPIA -> colorScheme.secondaryContainer
+                else -> AmberLeaveContainer
+            }
+            AlertBannerPalette(
+                containerColor = lightBg,
+                borderColor = AmberLeave.copy(alpha = 0.62f),
+                badgeContainerColor = AmberLeave,
+                badgeContentColor = PureWhite,
+                titleColor = OnAmberLeaveContainer,
+                bodyColor = colorScheme.onSurface,
+                metaColor = OnAmberLeaveContainer.copy(alpha = 0.84f),
+                actionContainerColor = colorScheme.primary,
+                actionContentColor = colorScheme.onPrimary
+            )
+        }
+
+        AnnouncementPriority.INFO -> AlertBannerPalette(
+            containerColor = colorScheme.primaryContainer,
+            borderColor = colorScheme.primary.copy(alpha = 0.50f),
+            badgeContainerColor = colorScheme.primary,
+            badgeContentColor = colorScheme.onPrimary,
+            titleColor = colorScheme.onPrimaryContainer,
+            bodyColor = if (isDark) colorScheme.onSurface else colorScheme.onPrimaryContainer.copy(alpha = 0.92f),
+            metaColor = colorScheme.onPrimaryContainer.copy(alpha = 0.80f),
+            actionContainerColor = colorScheme.primary,
+            actionContentColor = colorScheme.onPrimary
+        )
+    }
+}
 
 /**
  * Prominent real-time school broadcast alert banner displayed on every user dashboard
@@ -66,37 +174,42 @@ fun UrgentSchoolAlertsBanner(
     onDismissBanner: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val visibleAlerts = announcements.filter { it.active && it.id !in dismissedIds }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(announcements) {
+        nowMillis = System.currentTimeMillis()
+        while (true) {
+            delay(30_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+
+    val visibleAlerts = remember(announcements, dismissedIds, nowMillis) {
+        CommunicationBroadcastHelper.filterActiveBannerAnnouncements(
+            announcements = announcements,
+            dismissedIds = dismissedIds,
+            nowMillis = nowMillis
+        )
+    }
     val topAlert = visibleAlerts.firstOrNull()
+    val themeOption = LocalAppThemeOption.current
+    val colorScheme = MaterialTheme.colorScheme
 
     AnimatedVisibility(visible = topAlert != null, modifier = modifier) {
         if (topAlert != null) {
             val isEmergency = topAlert.priorityEnum == AnnouncementPriority.EMERGENCY
-            val isUrgent = topAlert.priorityEnum == AnnouncementPriority.URGENT
-
-            val containerColor = when {
-                isEmergency -> CrimsonAbsentContainer
-                isUrgent -> AmberLeaveContainer
-                else -> MaterialTheme.colorScheme.primaryContainer
-            }
-            val accentColor = when {
-                isEmergency -> CrimsonAbsent
-                isUrgent -> AmberLeave
-                else -> MaterialTheme.colorScheme.primary
-            }
-            val contentColor = when {
-                isEmergency -> CrimsonAbsent
-                isUrgent -> MaterialTheme.colorScheme.onSurface
-                else -> MaterialTheme.colorScheme.onPrimaryContainer
-            }
+            val palette = resolveAlertBannerPalette(
+                priority = topAlert.priorityEnum,
+                themeOption = themeOption,
+                colorScheme = colorScheme
+            )
 
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("urgent_school_alert_banner"),
                 shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = containerColor),
-                border = BorderStroke(if (isEmergency) 1.5.dp else 1.dp, accentColor.copy(alpha = 0.5f))
+                colors = CardDefaults.cardColors(containerColor = palette.containerColor),
+                border = BorderStroke(if (isEmergency) 1.5.dp else 1.2.dp, palette.borderColor)
             ) {
                 Column(
                     modifier = Modifier.padding(12.dp),
@@ -108,7 +221,7 @@ fun UrgentSchoolAlertsBanner(
                     ) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = accentColor
+                            color = palette.badgeContainerColor
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -118,14 +231,14 @@ fun UrgentSchoolAlertsBanner(
                                 Icon(
                                     imageVector = if (isEmergency) Icons.Default.WarningAmber else Icons.Default.NotificationsActive,
                                     contentDescription = topAlert.priorityEnum.hindiLabel,
-                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    tint = palette.badgeContentColor,
                                     modifier = Modifier.size(14.dp)
                                 )
                                 Text(
                                     text = topAlert.priorityEnum.hindiLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimary
+                                    color = palette.badgeContentColor
                                 )
                             }
                         }
@@ -134,7 +247,7 @@ fun UrgentSchoolAlertsBanner(
                             Icon(
                                 imageVector = Icons.Default.PushPin,
                                 contentDescription = "पिन की गई सूचना",
-                                tint = accentColor,
+                                tint = palette.titleColor,
                                 modifier = Modifier.size(15.dp)
                             )
                         }
@@ -142,7 +255,8 @@ fun UrgentSchoolAlertsBanner(
                         Text(
                             text = CommunicationBroadcastHelper.formatBroadcastTime(topAlert.createdAtMillis),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.metaColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -152,13 +266,13 @@ fun UrgentSchoolAlertsBanner(
                             IconButton(
                                 onClick = { onDismissBanner(topAlert.id) },
                                 modifier = Modifier
-                                    .size(32.dp)
+                                    .size(36.dp)
                                     .testTag("dismiss_urgent_alert_banner")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Close,
                                     contentDescription = "बैनर बंद करें",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = palette.titleColor,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -169,7 +283,7 @@ fun UrgentSchoolAlertsBanner(
                         text = topAlert.title,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
-                        color = contentColor,
+                        color = palette.titleColor,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -177,10 +291,32 @@ fun UrgentSchoolAlertsBanner(
                     Text(
                         text = topAlert.message,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = palette.bodyColor,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
+
+                    if (topAlert.expiresAtMillis > 0L) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = "स्वतः समाप्ति समय",
+                                tint = palette.metaColor,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = CommunicationBroadcastHelper.formatExpiryLabel(topAlert.expiresAtMillis, nowMillis),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.metaColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -191,7 +327,8 @@ fun UrgentSchoolAlertsBanner(
                         Text(
                             text = "— ${topAlert.createdByName.ifBlank { authorRole }} ($authorRole)",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.metaColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -200,6 +337,10 @@ fun UrgentSchoolAlertsBanner(
                         FilledTonalButton(
                             onClick = onOpenAllAnnouncements,
                             shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = palette.actionContainerColor,
+                                contentColor = palette.actionContentColor
+                            ),
                             modifier = Modifier
                                 .heightIn(min = 40.dp)
                                 .testTag("open_all_announcements_from_banner")
@@ -213,7 +354,7 @@ fun UrgentSchoolAlertsBanner(
                                     else -> "सूचना पट्ट"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
@@ -226,7 +367,7 @@ fun UrgentSchoolAlertsBanner(
 /**
  * Dedicated live "Notices & Announcements" card displayed on ALL users' home screens
  * (Principal, Admin, Teacher, Student, Parent, Staff, Bus Crew).
- * Shows latest active notices from Principals & Teachers with 1-tap Post Notice for authorized authors.
+ * Shows latest active non-expired notices from Principals & Teachers with 1-tap Post Notice for authorized authors.
  */
 @Composable
 fun SchoolNoticeBoardHomeCard(
@@ -235,7 +376,17 @@ fun SchoolNoticeBoardHomeCard(
     onOpenAnnouncements: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeNotices = announcements.filter { it.active }
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(announcements) {
+        nowMillis = System.currentTimeMillis()
+        while (true) {
+            delay(30_000L)
+            nowMillis = System.currentTimeMillis()
+        }
+    }
+    val activeNotices = remember(announcements, nowMillis) {
+        announcements.filter { it.isVisibleInTopBanner(nowMillis) }
+    }
     val previewNotices = activeNotices.take(3)
 
     Card(

@@ -247,6 +247,8 @@ enum class AuditLogAction(val hindiLabel: String, val englishLabel: String) {
     TRANSPORT_MAPPING_UPDATED("बस–रूट–स्टाफ मैपिंग परिवर्तन", "Transport Mapping Updated"),
     PRINCIPAL_APPOINTED("प्राचार्य नियुक्ति (Owner द्वारा)", "Principal Appointed by Owner"),
     PRINCIPAL_REVOKED("प्राचार्य नियुक्ति निरस्त/निष्क्रिय", "Principal Appointment Revoked"),
+    VICE_PRINCIPAL_APPOINTED("उप-प्राचार्य नियुक्ति (Owner द्वारा)", "Vice Principal Appointed by Owner"),
+    VICE_PRINCIPAL_REVOKED("उप-प्राचार्य नियुक्ति निरस्त/निष्क्रिय", "Vice Principal Appointment Revoked"),
     ATTENDANCE_APPROVED("उपस्थिति अनुमोदित", "Attendance Approved"),
     ATTENDANCE_RETURNED("उपस्थिति सुधार हेतु वापस", "Attendance Returned for Correction"),
     ATTENDANCE_REJECTED("उपस्थिति अस्वीकृत", "Attendance Rejected"),

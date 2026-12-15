@@ -153,7 +153,8 @@ object MpbseSubjectCatalog {
         MpbseSubjectBlueprint("806", "व्यावसायिक: कृषि (NSQF)", "Agriculture (NSQF)", 50.0, 50.0, "प्रायोगिक/कौशल", true, true, false, emptySet(), setOf("9", "10", "11", "12")),
         MpbseSubjectBlueprint("807", "व्यावसायिक: प्लंबिंग", "Plumbing (NSQF)", 50.0, 50.0, "प्रायोगिक/कौशल", true, true, false, emptySet(), setOf("9", "10", "11", "12")),
         MpbseSubjectBlueprint("808", "व्यावसायिक: सिक्योरिटी", "Security (NSQF)", 50.0, 50.0, "प्रायोगिक/कौशल", true, true, false, emptySet(), setOf("9", "10", "11", "12")),
-        MpbseSubjectBlueprint("809", "व्यावसायिक: टूरिज्म एंड हॉस्पिटैलिटी", "Tourism & Hospitality", 50.0, 50.0, "प्रायोगिक/कौशल", true, true, false, emptySet(), setOf("9", "10", "11", "12"))
+        MpbseSubjectBlueprint("809", "व्यावसायिक: टूरिज्म एंड हॉस्पिटैलिटी", "Tourism & Hospitality", 50.0, 50.0, "प्रायोगिक/कौशल", true, true, false, emptySet(), setOf("9", "10", "11", "12")),
+        MpbseSubjectBlueprint("810", "व्यावसायिक: ए.आई. (आर्टिफिशियल इंटेलिजेंस)", "Artificial Intelligence (AI / NSQF)", 50.0, 50.0, "प्रायोगिक/कौशल", true, true, false, emptySet(), setOf("9", "10", "11", "12"))
     )
 
     // Class 11 & 12 Compulsory Languages (80 Theory + 20 Project = 100)
@@ -305,6 +306,27 @@ data class MpbseExamPolicyConfig(
 }
 
 /**
+ * Class 10th MPBSE Mathematics paper tier selection: Basic vs Standard.
+ */
+enum class Class10MathLevel(
+    val code: String,
+    val hindiLabel: String,
+    val englishLabel: String
+) {
+    STANDARD("STANDARD", "गणित (Standard)", "Mathematics (Standard)"),
+    BASIC("BASIC", "गणित (Basic)", "Mathematics (Basic)");
+
+    val bilingualLabel: String get() = "$hindiLabel / $englishLabel"
+
+    companion object {
+        fun safeValueOf(raw: String?): Class10MathLevel =
+            entries.firstOrNull {
+                it.code.equals(raw?.trim(), ignoreCase = true) || it.name.equals(raw?.trim(), ignoreCase = true)
+            } ?: STANDARD
+    }
+}
+
+/**
  * Per-student Class 9–12 Stream & Subject Group Assignment.
  * Stored in `/mpbse_student_streams/{docId}`.
  */
@@ -320,7 +342,8 @@ data class StudentStreamAssignment(
     val section: String = "A",
     val streamCode: String = MpbseStreamGroup.HIGH_SCHOOL_GENERAL.code,
     val mainSubjects: List<String> = emptyList(), // Subject codes or bilingual names (5 or 6 core)
-    val additionalSubject: String = "", // Optional 6th / NSQF Vocational / Additional Biology
+    val additionalSubject: String = "", // Optional 6th / NSQF Vocational / AI / Additional Biology
+    val mathLevel: String = Class10MathLevel.STANDARD.code, // STANDARD | BASIC (for Class 10th)
     val medium: String = "हिन्दी माध्यम",
     val houseName: String = "",
     val updatedByUid: String = "",
@@ -329,6 +352,9 @@ data class StudentStreamAssignment(
 ) {
     val streamEnum: MpbseStreamGroup
         get() = MpbseStreamGroup.safeValueOf(streamCode, className)
+
+    val mathLevelEnum: Class10MathLevel
+        get() = Class10MathLevel.safeValueOf(mathLevel)
 }
 
 /**

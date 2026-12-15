@@ -26,7 +26,7 @@ service cloud.firestore {
 
     function isBootstrapPrincipal() {
       return isSignedIn() &&
-             request.auth.token.get('email', '') == 'jaiswaldilip8@gmail.com' &&
+             request.auth.token.get('email', '').lower() == 'jaiswaldilip8@gmail.com' &&
              request.auth.token.get('email_verified', false) == true;
     }
 
@@ -41,7 +41,7 @@ service cloud.firestore {
     function isValidRole(role) {
       return role in [
         'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL',
-        'TEACHER', 'WING_INCHARGE', 'COMPUTER_OPERATOR', 'REPORT_VIEWER',
+        'TEACHER', 'CLASS_TEACHER', 'WING_INCHARGE', 'COUNSELOR', 'COMPUTER_OPERATOR', 'REPORT_VIEWER',
         'STAFF', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR', 'STUDENT', 'PARENT'
       ];
     }
@@ -103,7 +103,8 @@ service cloud.firestore {
     }
 
     function canReadSchoolOrAuth(r) {
-      return isApprovedSchoolMember(r.ownerId) || request.auth.uid in r.authorizedUids;
+      return ('ownerId' in r && isApprovedSchoolMember(r.ownerId)) ||
+             ('authorizedUids' in r && request.auth.uid in r.authorizedUids);
     }
 
     function getSchoolSettings(ownerId) {
@@ -145,9 +146,7 @@ service cloud.firestore {
 
     function isStaffDocBlocked(uid, ownerId) {
       let p = getStaffProfile(uid);
-      return p.ownerId == ownerId &&
-             'accountStatus' in p &&
-             p.accountStatus != 'APPROVED';
+      return p.ownerId == ownerId && 'accountStatus' in p && p.accountStatus != 'APPROVED';
     }
 
     function isUserBlockedByStatus(ownerId) {
@@ -157,28 +156,26 @@ service cloud.firestore {
     }
 
     function hasVerifiedEmail() {
-      let e = request.auth.token.get('email', '');
       return isSignedIn() &&
              request.auth.token.get('email_verified', false) == true &&
-             e is string &&
-             e.size() > 0;
+             request.auth.token.get('email', '').size() > 0;
     }
 
     function isEmailInSettings(s) {
-      return hasVerifiedEmail() &&
+      return request.auth.token.get('email_verified', false) == true &&
              'authorizedEmails' in s &&
-             request.auth.token.email.lower() in s.authorizedEmails;
+             request.auth.token.get('email', '').lower() in s.authorizedEmails;
     }
 
     function isEmailAuthorizedMember(ownerId) {
-      return hasVerifiedEmail() &&
+      return request.auth.token.get('email_verified', false) == true &&
              hasSchoolSettings(ownerId) &&
              isEmailInSettings(getSchoolSettings(ownerId));
     }
 
     function isApprovedInSettings(ownerId) {
       let s = getSchoolSettings(ownerId);
-      return request.auth.uid in s.authorizedUids || isEmailInSettings(s);
+      return request.auth.uid in s.get('authorizedUids', []) || isEmailInSettings(s);
     }
 
     function isApprovedSchoolMember(ownerId) {
@@ -196,42 +193,57 @@ service cloud.firestore {
              (!('accountStatus' in p) || p.accountStatus == 'APPROVED');
     }
 
-    function getRoleFromStaffFallback(ownerId) {
-      let uid = request.auth.uid;
-      let uRole = hasUserRoleDoc(uid)
-        ? (isUserRoleDocActiveData(getUserRoleDoc(uid), ownerId) ? getUserRoleDoc(uid).role : '')
+    function getRoleFromUserDocAt(uid, ownerId) {
+      let u = getUserRoleDoc(uid);
+      return u.get('ownerId', '') == ownerId && u.get('accountStatus', '') == 'APPROVED'
+        ? ((u.get('isOwner', false) == true || u.get('isSuperAdmin', false) == true || u.get('role', '') in ['SUPER_ADMIN', 'OWNER'])
+            ? 'SUPER_ADMIN'
+            : u.get('role', ''))
         : '';
-      return uRole != ''
-        ? uRole
-        : (hasStaffProfile(uid) && isStaffProfileApprovedForOwner(getStaffProfile(uid), ownerId)
-            ? getStaffProfile(uid).role
-            : 'STUDENT');
+    }
+
+    function getRoleFromSettingsByEmail(s) {
+      let em = request.auth.token.get('email', '').lower();
+      return request.auth.token.get('email_verified', false) == true &&
+             em in s.get('authorizedEmails', []) &&
+             em in s.get('roleByEmail', {})
+        ? s.roleByEmail[em]
+        : '';
     }
 
     function getRoleFromSettingsOnly(s) {
       let uid = request.auth.uid;
       return ('roleByUid' in s && uid in s.roleByUid)
         ? s.roleByUid[uid]
-        : (isEmailInSettings(s) && 'roleByEmail' in s && request.auth.token.email.lower() in s.roleByEmail)
-          ? s.roleByEmail[request.auth.token.email.lower()]
-          : '';
+        : getRoleFromSettingsByEmail(s);
     }
 
-    function resolveSettingsRole(r, oid) {
-      return (request.auth.uid == oid && r != 'SUPER_ADMIN') ? 'PRINCIPAL' : r;
+    function getFallbackRoleFromStaff(uid, ownerId) {
+      let p = getStaffProfile(uid);
+      return p.ownerId == ownerId && (!('accountStatus' in p) || p.accountStatus == 'APPROVED')
+        ? p.get('role', '')
+        : 'STUDENT';
+    }
+
+    function computeNonBootstrapRoleForSchool(ownerId) {
+      let uid = request.auth.uid;
+      let ur = hasUserRoleDoc(uid) ? getRoleFromUserDocAt(uid, ownerId) : '';
+      let hasS = hasSchoolSettings(ownerId);
+      let sr = hasS ? getRoleFromSettingsOnly(getSchoolSettings(ownerId)) : '';
+      return (ur == 'SUPER_ADMIN' || sr in ['SUPER_ADMIN', 'OWNER'])
+        ? 'SUPER_ADMIN'
+        : ((hasS && uid == ownerId)
+            ? 'PRINCIPAL'
+            : (sr != '' ? sr : (ur != '' ? ur : (hasStaffProfile(uid) ? getFallbackRoleFromStaff(uid, ownerId) : 'STUDENT'))));
     }
 
     function getUserRoleForSchool(ownerId) {
-      let hasS = hasSchoolSettings(ownerId);
-      let sr = hasS ? getRoleFromSettingsOnly(getSchoolSettings(ownerId)) : '';
-      let r = sr != '' ? sr : getRoleFromStaffFallback(ownerId);
-      return isBootstrapPrincipal()
-        ? 'SUPER_ADMIN'
-        : (hasS ? resolveSettingsRole(r, ownerId) : r);
+      return isBootstrapPrincipal() ? 'SUPER_ADMIN' : computeNonBootstrapRoleForSchool(ownerId);
     }
 
     function isSuperAdmin(ownerId) {
-      return isBootstrapPrincipal() || getUserRoleForSchool(ownerId) == 'SUPER_ADMIN';
+      return isBootstrapPrincipal() ||
+             getUserRoleForSchool(ownerId).upper() in ['SUPER_ADMIN', 'OWNER'];
     }
 
     function isTargetSuperAdminEmail(email) {
@@ -240,6 +252,22 @@ service cloud.firestore {
 
     function isAdminRole(role) {
       return role in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL'];
+    }
+
+    function isExecOrCnsRole(role) {
+      return role in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'COUNSELOR'];
+    }
+
+    function isAcadStaffRole(role) {
+      return role in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL', 'WING_INCHARGE', 'CLASS_TEACHER', 'TEACHER'];
+    }
+
+    function isCnsStaffRole(role) {
+      return isAcadStaffRole(role) || role == 'COUNSELOR';
+    }
+
+    function isExamOpRole(role) {
+      return role in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL', 'WING_INCHARGE', 'COMPUTER_OPERATOR'];
     }
 
     function isAdminOrPrincipal(ownerId) {
@@ -369,24 +397,6 @@ service cloud.firestore {
              canWingMarkModData(getTeacherGrantDoc(ownerId, uid), cls, sec, 'ATTENDANCE_DASHBOARD');
     }
 
-    function isClassGrantAllowsMark(g, ownerId, uid, className, section) {
-      let keyUpper = className.upper() + '_' + section.upper();
-      let dashUpper = className.upper() + '-' + section.upper();
-      return g.ownerId == ownerId &&
-             g.teacherUid == uid &&
-             !isClassMarkExplicitlyRevokedInGrant(g, ownerId, uid, className, section) && (
-               g.get('globalMarkAttendance', false) == true ||
-               (g.get('isClassTeacher', false) == true &&
-                 g.get('classTeacherClass', '').upper() == className.upper() &&
-                 g.get('classTeacherSection', '').upper() == section.upper()) ||
-               ('classSpecificGrants' in g &&
-                 keyUpper in g.classSpecificGrants &&
-                 g.classSpecificGrants[keyUpper].get('canMarkAttendance', false) == true) ||
-               ('additionalClassTeacherSections' in g &&
-                 (keyUpper in g.additionalClassTeacherSections || dashUpper in g.additionalClassTeacherSections))
-             );
-    }
-
     function isClassTeacherDocMatch(d, ownerId, uid) {
       return d.ownerId == ownerId &&
              d.active == true && (
@@ -395,16 +405,6 @@ service cloud.firestore {
                  d.get('teacherEmail', '') != '' &&
                  d.teacherEmail.lower() == request.auth.token.email.lower())
              );
-    }
-
-    function isClassMarkExplicitlyRevokedInGrant(g, ownerId, uid, className, section) {
-      let keyUpper = className.upper() + '_' + section.upper();
-      return g.ownerId == ownerId &&
-             g.teacherUid == uid &&
-             'classSpecificGrants' in g &&
-             keyUpper in g.classSpecificGrants &&
-             'canMarkAttendance' in g.classSpecificGrants[keyUpper] &&
-             g.classSpecificGrants[keyUpper].canMarkAttendance == false;
     }
 
     function isClassViewAuthorizedByGrant(ownerId, uid, className, section) {
@@ -513,7 +513,7 @@ service cloud.firestore {
              (isApprovedSchoolMember(ownerId) && !(role in ['STUDENT', 'PARENT']) && (
                role == 'WING_INCHARGE'
                  ? canWingInchargeReadStudent(ownerId, className, section)
-                 : (role in ['BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR'] ||
+                 : (role in ['COUNSELOR', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR'] ||
                     isTeacherAuthorizedToReadStudent(ownerId, className, section, allowClassTeacherLookup))
              ));
     }
@@ -523,52 +523,42 @@ service cloud.firestore {
       return exists(docPath) && isClassTeacherDocMatch(get(docPath).data, ownerId, uid);
     }
 
-    function hasExplicitUserClassConfig(u, ownerId) {
-      return u.ownerId == ownerId && (
-        u.isClassTeacher == true ||
-        u.assignedClassSections.size() > 0 ||
-        u.assignedClasses.size() > 0 ||
-        u.canMarkClassAttendance == false
-      );
-    }
-
-    function isClassAuthorizedByUserDocData(u, ownerId, className, section) {
-      let cUp = className.upper();
-      let sUp = section.upper();
-      return u.ownerId == ownerId &&
-             u.accountStatus == 'APPROVED' &&
-             !(u.role in ['STUDENT', 'PARENT']) && (
-               (u.isClassTeacher == true &&
-                 u.classTeacherClass.upper() == cUp &&
-                 u.classTeacherSection.upper() == sUp) ||
-               (u.canMarkClassAttendance == true && (
-                 (cUp + '_' + sUp) in u.assignedClassSections ||
-                 (u.assignedClassSections.size() == 0 &&
-                   className in u.assignedClasses &&
-                   (u.assignedSections.size() == 0 || section in u.assignedSections))
-               ))
-             );
-    }
-
     function isClassAuthorizedByStaffProfile(ownerId, uid, className, section) {
       let p = getStaffProfile(uid);
       let cUp = className.upper();
       let sUp = section.upper();
-      let hasScoped = ('classTeacherClass' in p && p.classTeacherClass != '') ||
-                      ('assignedClass' in p && p.assignedClass != '') ||
-                      ('assignedClasses' in p && p.assignedClasses.size() > 0);
       return p.ownerId == ownerId &&
-             (!('accountStatus' in p) || p.accountStatus == 'APPROVED') &&
+             p.get('accountStatus', 'APPROVED') == 'APPROVED' &&
              !(p.role in ['STUDENT', 'PARENT']) &&
-             hasScoped &&
-             (!('canMarkAttendance' in p) || p.canMarkAttendance == true) && (
-               ('classTeacherClass' in p && p.classTeacherClass.upper() == cUp &&
-                 (!('classTeacherSection' in p) || p.classTeacherSection == '' || p.classTeacherSection.upper() == sUp)) ||
-               ('assignedClass' in p && p.assignedClass.upper() == cUp &&
-                 (!('assignedSection' in p) || p.assignedSection == '' || p.assignedSection.upper() == sUp)) ||
-               ('assignedClasses' in p && className in p.assignedClasses &&
-                 (!('assignedSections' in p) || p.assignedSections.size() == 0 || section in p.assignedSections))
+             p.get('canMarkAttendance', true) == true && (
+               (p.get('classTeacherClass', '').upper() == cUp &&
+                 (p.get('classTeacherSection', '') == '' || p.get('classTeacherSection', '').upper() == sUp)) ||
+               (p.get('assignedClass', '').upper() == cUp &&
+                 (p.get('assignedSection', '') == '' || p.get('assignedSection', '').upper() == sUp)) ||
+               (className in p.get('assignedClasses', []) &&
+                 (p.get('assignedSections', []).size() == 0 || section in p.get('assignedSections', [])))
              );
+    }
+
+    function isTeacherAssignedViaUserDoc(ownerId, uid, className, section) {
+      let u = getUserRoleDoc(uid);
+      let cUp = className.upper();
+      let sUp = section.upper();
+      let okUser = u.ownerId == ownerId &&
+        u.accountStatus == 'APPROVED' &&
+        !(u.role in ['STUDENT', 'PARENT']) && (
+          (u.isClassTeacher == true && u.classTeacherClass.upper() == cUp && u.classTeacherSection.upper() == sUp) ||
+          (u.canMarkClassAttendance == true && (
+            (cUp + '_' + sUp) in u.assignedClassSections ||
+            (u.assignedClassSections.size() == 0 && className in u.assignedClasses &&
+              (u.assignedSections.size() == 0 || section in u.assignedSections))
+          ))
+        );
+      let hasExplicit = u.ownerId == ownerId && (
+        u.isClassTeacher == true || u.assignedClassSections.size() > 0 ||
+        u.assignedClasses.size() > 0 || u.canMarkClassAttendance == false
+      );
+      return okUser || (!hasExplicit && hasStaffProfile(uid) && isClassAuthorizedByStaffProfile(ownerId, uid, className, section));
     }
 
     function isTeacherAssignedNonGrant(ownerId, uid, className, section) {
@@ -577,17 +567,26 @@ service cloud.firestore {
         : (hasStaffProfile(uid) && isClassAuthorizedByStaffProfile(ownerId, uid, className, section));
     }
 
-    function isTeacherAssignedViaUserDoc(ownerId, uid, className, section) {
-      let u = getUserRoleDoc(uid);
-      return isClassAuthorizedByUserDocData(u, ownerId, className, section) ||
-             (!hasExplicitUserClassConfig(u, ownerId) &&
-               hasStaffProfile(uid) &&
-               isClassAuthorizedByStaffProfile(ownerId, uid, className, section));
-    }
-
-    function canTeacherMarkWithGrantData(g, ownerId, uid, className, section) {
-      return !isClassMarkExplicitlyRevokedInGrant(g, ownerId, uid, className, section) && (
-        isClassGrantAllowsMark(g, ownerId, uid, className, section) ||
+    function canTeacherMarkWithGrant(ownerId, uid, className, section) {
+      let g = getTeacherGrantDoc(ownerId, uid);
+      let cUp = className.upper();
+      let sUp = section.upper();
+      let keyUpper = cUp + '_' + sUp;
+      let dashUpper = cUp + '-' + sUp;
+      let csg = g.get('classSpecificGrants', {});
+      let revoked = g.ownerId == ownerId && g.teacherUid == uid &&
+        keyUpper in csg && csg[keyUpper].get('canMarkAttendance', true) == false;
+      let granted = g.ownerId == ownerId && g.teacherUid == uid && (
+        g.get('globalMarkAttendance', false) == true ||
+        (g.get('isClassTeacher', false) == true &&
+          g.get('classTeacherClass', '').upper() == cUp &&
+          g.get('classTeacherSection', '').upper() == sUp) ||
+        (keyUpper in csg && csg[keyUpper].get('canMarkAttendance', false) == true) ||
+        keyUpper in g.get('additionalClassTeacherSections', []) ||
+        dashUpper in g.get('additionalClassTeacherSections', [])
+      );
+      return !revoked && (
+        granted ||
         isClassAuthorizedByClassTeacherDoc(ownerId, uid, className, section) ||
         (hasSchoolSettings(ownerId) &&
           getSchoolSettings(ownerId).teacherCanMarkAttendance == true &&
@@ -595,48 +594,40 @@ service cloud.firestore {
       );
     }
 
-    function isBusRouteDocMatch(r, ownerId, uid) {
+    function isBusRouteDocMatchAt(routeId, ownerId, uid) {
+      let r = get(/databases/$(database)/documents/bus_routes/$(routeId)).data;
       return r.ownerId == ownerId && (
-        r.driverUid == uid ||
-        r.conductorUid == uid ||
-        r.inchargeTeacherUid == uid ||
-        ('inchargeTeacher2Uid' in r && r.inchargeTeacher2Uid == uid)
+        r.driverUid == uid || r.conductorUid == uid ||
+        r.inchargeTeacherUid == uid || r.get('inchargeTeacher2Uid', '') == uid
       );
     }
 
-    function isUserDocAssignedToBus(u, ownerId, routeId, routeNo) {
-      return u.ownerId == ownerId &&
-             u.accountStatus == 'APPROVED' &&
-             u.canMarkBusAttendance == true && (
-               routeId in u.assignedBusRouteIds ||
-               routeNo in u.assignedBusRouteNos
-             );
+    function isUserDocAssignedToBusAt(uid, ownerId, routeId, routeNo) {
+      let u = getUserRoleDoc(uid);
+      return u.ownerId == ownerId && u.accountStatus == 'APPROVED' && u.canMarkBusAttendance == true &&
+             (routeId in u.assignedBusRouteIds || routeNo in u.assignedBusRouteNos);
     }
 
-    function isStaffDocAssignedToBus(p, ownerId, routeId, routeNo) {
-      return p.ownerId == ownerId &&
-             (!('accountStatus' in p) || p.accountStatus == 'APPROVED') &&
-             'assignedBusRoutes' in p && (
-               routeId in p.assignedBusRoutes ||
-               routeNo in p.assignedBusRoutes
-             );
+    function isStaffDocAssignedToBusAt(uid, ownerId, routeId, routeNo) {
+      let p = getStaffProfile(uid);
+      return p.ownerId == ownerId && p.get('accountStatus', 'APPROVED') == 'APPROVED' &&
+             (routeId in p.get('assignedBusRoutes', []) || routeNo in p.get('assignedBusRoutes', []));
     }
 
     // Fail-closed: Bus In-Charge, Driver, Conductor, or Bus In-Charge Teacher MUST be explicitly
     // assigned to the target bus route via bus_routes/{routeId}, /users/{uid}, or staff_profiles/{uid}.
     function isAssignedToBusRoute(ownerId, routeId, routeNo) {
       let uid = request.auth.uid;
-      let routePath = /databases/$(database)/documents/bus_routes/$(routeId);
-      return (exists(routePath) && isBusRouteDocMatch(get(routePath).data, ownerId, uid)) ||
-             (hasUserRoleDoc(uid) && isUserDocAssignedToBus(getUserRoleDoc(uid), ownerId, routeId, routeNo)) ||
-             (hasStaffProfile(uid) && isStaffDocAssignedToBus(getStaffProfile(uid), ownerId, routeId, routeNo));
+      return (exists(/databases/$(database)/documents/bus_routes/$(routeId)) && isBusRouteDocMatchAt(routeId, ownerId, uid)) ||
+             (hasUserRoleDoc(uid) && isUserDocAssignedToBusAt(uid, ownerId, routeId, routeNo)) ||
+             (hasStaffProfile(uid) && isStaffDocAssignedToBusAt(uid, ownerId, routeId, routeNo));
     }
 
     // List-safe assignment check (uses query-invariant request.auth.uid lookups only)
     function isAssignedToBusRouteForList(ownerId, routeId, routeNo) {
       let uid = request.auth.uid;
-      return (hasUserRoleDoc(uid) && isUserDocAssignedToBus(getUserRoleDoc(uid), ownerId, routeId, routeNo)) ||
-             (hasStaffProfile(uid) && isStaffDocAssignedToBus(getStaffProfile(uid), ownerId, routeId, routeNo));
+      return (hasUserRoleDoc(uid) && isUserDocAssignedToBusAt(uid, ownerId, routeId, routeNo)) ||
+             (hasStaffProfile(uid) && isStaffDocAssignedToBusAt(uid, ownerId, routeId, routeNo));
     }
 
     function isNonCrewApprovedUser(uid) {
@@ -658,7 +649,7 @@ service cloud.firestore {
     function canTeacherMarkClassNow(ownerId, className, section) {
       let uid = request.auth.uid;
       return hasTeacherGrantDoc(ownerId, uid)
-        ? canTeacherMarkWithGrantData(getTeacherGrantDoc(ownerId, uid), ownerId, uid, className, section)
+        ? canTeacherMarkWithGrant(ownerId, uid, className, section)
         : (isClassAuthorizedByClassTeacherDoc(ownerId, uid, className, section) ||
            (hasSchoolSettings(ownerId) &&
              getSchoolSettings(ownerId).teacherCanMarkAttendance == true &&
@@ -673,33 +664,34 @@ service cloud.firestore {
     }
 
     function canCreateClassAttendance(ownerId, className, section) {
-      let oid = ownerId;
-      let role = getUserRoleForSchool(oid);
+      let inc = incoming();
+      let role = getUserRoleForSchool(ownerId);
       return isAdminRole(role) ||
-             (incoming().get('autoApproved', false) == true
-               ? (incoming().get('approvalStatus', '') == 'APPROVED' && canApproveAttendanceRule(oid))
-               : (incoming().get('lockStatus', 'DRAFT') in ['DRAFT', 'SUBMITTED', 'LOCKED'] &&
-                  incoming().get('approvalStatus', 'PENDING_APPROVAL') in ['PENDING_APPROVAL', 'NOT_SUBMITTED'] &&
-                  !isUserBlockedByStatus(oid) &&
-                  canNonAdminMarkClass(role, oid, className, section)));
+             (inc.get('autoApproved', false) == true
+               ? (inc.get('approvalStatus', '') == 'APPROVED' &&
+                  hasDynamicPermForRole(ownerId, role, 'attendance.approve', false))
+               : (inc.get('lockStatus', 'DRAFT') in ['DRAFT', 'SUBMITTED', 'LOCKED'] &&
+                  inc.get('approvalStatus', 'PENDING_APPROVAL') in ['PENDING_APPROVAL', 'NOT_SUBMITTED'] &&
+                  !isUserBlockedByStatus(ownerId) &&
+                  canNonAdminMarkClass(role, ownerId, className, section)));
     }
 
-    function hasDynamicPermForRole(ownerId, role, permKey, defAllow) {
+    function checkDynamicPermFromSettings(ownerId, role, permKey, defAllow) {
       let s = hasSchoolSettings(ownerId) ? getSchoolSettings(ownerId) : {};
       let uo = s.get('userPermissionOverrides', {});
       let rm = s.get('rolePermissionsMatrix', {});
       let roleAllow = (role in rm && permKey in rm[role]) ? rm[role][permKey] == true : defAllow;
-      return role == 'SUPER_ADMIN' ||
-        (!isUserBlockedByStatus(ownerId) && (
-          (request.auth.uid in uo && permKey in uo[request.auth.uid])
-            ? uo[request.auth.uid][permKey] == true
-            : roleAllow
-        ));
+      return !isUserBlockedByStatus(ownerId) && (
+        (request.auth.uid in uo && permKey in uo[request.auth.uid])
+          ? uo[request.auth.uid][permKey] == true
+          : roleAllow
+      );
     }
 
-    function canApproveAttendanceRule(ownerId) {
-      let role = getUserRoleForSchool(ownerId);
-      return hasDynamicPermForRole(ownerId, role, 'attendance.approve', role in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL']);
+    function hasDynamicPermForRole(ownerId, role, permKey, defAllow) {
+      return isBootstrapPrincipal() ||
+        role.upper() in ['SUPER_ADMIN', 'OWNER'] ||
+        checkDynamicPermFromSettings(ownerId, role, permKey, defAllow);
     }
 
     function canEditTimetableRule(ownerId) {
@@ -718,34 +710,37 @@ service cloud.firestore {
       );
     }
 
+    function isTeacherClassAttUpdateValid(inc, ext) {
+      return (!isAttendanceLocked(ext) || ext.get('approvalStatus', '') == 'RETURNED_FOR_CORRECTION') &&
+             inc.markedByUid == request.auth.uid &&
+             (!('markedBy' in inc) || inc.markedBy == request.auth.uid) &&
+             inc.authorizedUids == ext.authorizedUids &&
+             inc.get('lockStatus', 'DRAFT') in ['DRAFT', 'SUBMITTED', 'LOCKED'] &&
+             inc.get('autoApproved', false) == false &&
+             inc.get('approvalStatus', 'PENDING_APPROVAL') in ['PENDING_APPROVAL', 'NOT_SUBMITTED'] &&
+             inc.get('lastEditedByUid', '') == ext.get('lastEditedByUid', '') &&
+             inc.get('lastEditedByName', '') == ext.get('lastEditedByName', '') &&
+             inc.get('lastEditReason', '') == ext.get('lastEditReason', '');
+    }
+
     function canUpdateClassAttendance(ownerId) {
-      let oid = ownerId;
-      let role = getUserRoleForSchool(oid);
       let inc = incoming();
       let ext = existing();
+      let role = getUserRoleForSchool(ownerId);
       let nextAppr = inc.get('approvalStatus', ext.get('approvalStatus', 'PENDING_APPROVAL'));
       let isApprovalDecision = nextAppr in ['APPROVED', 'RETURNED_FOR_CORRECTION', 'REJECTED'] &&
         nextAppr != ext.get('approvalStatus', 'PENDING_APPROVAL');
-      return (inc.get('autoApproved', false) == true && nextAppr == 'APPROVED' &&
-              (isAdminRole(role) || canApproveAttendanceRule(oid))) || (
-        isApprovalDecision
-          ? (canApproveAttendanceRule(oid) && ext.markedByUid != request.auth.uid)
-          : (isAdminRole(role)
+      return isApprovalDecision
+        ? ((ext.markedByUid != request.auth.uid || (inc.get('autoApproved', false) == true && nextAppr == 'APPROVED')) &&
+           hasDynamicPermForRole(ownerId, role, 'attendance.approve', role in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL']))
+        : (isAdminRole(role)
             ? (!isAttendanceLocked(ext) ||
                 ('lastEditReason' in inc && inc.lastEditReason is string && inc.lastEditReason.size() >= 3))
-            : ((!isAttendanceLocked(ext) || ext.get('approvalStatus', '') == 'RETURNED_FOR_CORRECTION') &&
-               inc.markedByUid == request.auth.uid &&
-               (!('markedBy' in inc) || inc.markedBy == request.auth.uid) &&
-               inc.authorizedUids == ext.authorizedUids &&
-               inc.get('lockStatus', 'DRAFT') in ['DRAFT', 'SUBMITTED', 'LOCKED'] &&
-               inc.get('autoApproved', false) == false &&
-               inc.get('approvalStatus', 'PENDING_APPROVAL') in ['PENDING_APPROVAL', 'NOT_SUBMITTED'] &&
-               inc.get('lastEditedByUid', '') == ext.get('lastEditedByUid', '') &&
-               inc.get('lastEditedByName', '') == ext.get('lastEditedByName', '') &&
-               inc.get('lastEditReason', '') == ext.get('lastEditReason', '') &&
-               !isUserBlockedByStatus(oid) &&
-               canNonAdminMarkClass(role, oid, ext.className, ext.section)))
-      );
+            : ((inc.get('autoApproved', false) == true && nextAppr == 'APPROVED' &&
+                hasDynamicPermForRole(ownerId, role, 'attendance.approve', false)) ||
+               (isTeacherClassAttUpdateValid(inc, ext) &&
+                !isUserBlockedByStatus(ownerId) &&
+                canNonAdminMarkClass(role, ownerId, ext.className, ext.section))));
     }
 
     function canGetTransportAttendance(ownerId, routeId, routeNo) {
@@ -770,7 +765,7 @@ service cloud.firestore {
       let role = getUserRoleForSchool(ownerId);
       return isAdminRole(role) ||
              (!isUserBlockedByStatus(ownerId) &&
-               role in ['TEACHER', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR'] &&
+               role in ['TEACHER', 'CLASS_TEACHER', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR'] &&
                isAssignedToBusRoute(ownerId, routeId, routeNo) &&
                (!('lockStatus' in incoming()) || incoming().lockStatus in ['DRAFT', 'SUBMITTED', 'LOCKED']));
     }
@@ -780,12 +775,12 @@ service cloud.firestore {
       return isAdminRole(role)
         ? (!isAttendanceLocked(existing()) ||
             ('lastEditReason' in incoming() && incoming().lastEditReason is string && incoming().lastEditReason.size() >= 3))
-        : (!isUserBlockedByStatus(ownerId) &&
-           !isAttendanceLocked(existing()) &&
+        : (!isAttendanceLocked(existing()) &&
            incoming().markedByUid == request.auth.uid &&
            (!('markedBy' in incoming()) || incoming().markedBy == request.auth.uid) &&
            incoming().authorizedUids == existing().authorizedUids &&
-           role in ['TEACHER', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR'] &&
+           !isUserBlockedByStatus(ownerId) &&
+           role in ['TEACHER', 'CLASS_TEACHER', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR'] &&
            isAssignedToBusRoute(ownerId, routeId, routeNo) &&
            (!('lockStatus' in incoming()) || incoming().lockStatus in ['DRAFT', 'SUBMITTED', 'LOCKED']));
     }
@@ -928,7 +923,7 @@ service cloud.firestore {
                'goodAttendanceThresholdPercent', 'excludeApprovedLeaveFromDenominator',
                'holidayDatesIso', 'noticeFollowUpCooldownDays',
                'birthdayAutoRemindersEnabled', 'birthdayPosterApprovalRequired',
-               'rolePermissionsMatrix', 'userPermissionOverrides', 'principalAppointments',
+               'rolePermissionsMatrix', 'userPermissionOverrides', 'principalAppointments', 'vicePrincipalAppointments',
                'mpBoardGradingBands', 'documentRbacMatrix',
                'defaultSchoolTheme', 'superAdminNotificationsEnabled',
                'createdAt', 'updatedAt'
@@ -940,17 +935,11 @@ service cloud.firestore {
              isOptMap(data, 'rolePermissionsMatrix', 30) &&
              isOptMap(data, 'userPermissionOverrides', 200) &&
              isOptMap(data, 'documentRbacMatrix', 25) &&
-             isOptList(data, 'principalAppointments', 60) &&
-             isOptList(data, 'mpBoardGradingBands', 12) &&
-             isOptList(data, 'adminNotificationEmails', 20) &&
-             isOptStr(data, 'defaultSchoolTheme', 40) &&
-             isOptBool(data, 'superAdminNotificationsEnabled') &&
              isNonEmptyStr(data.schoolName, 2, 160) &&
              isNonEmptyStr(data.academicSession, 2, 30) &&
              data.teacherCanAddStudent is bool &&
              data.teacherCanDeleteStudent is bool &&
              data.teacherCanMarkAttendance is bool &&
-             isOptList(data, 'holidayDatesIso', 120) &&
              hasTs(data);
     }
 
@@ -971,20 +960,15 @@ service cloud.firestore {
              isValidId(data.ownerId) &&
              isNonEmptyStr(data.displayName, 1, 100) &&
              isValidRole(data.role) &&
-             isOptList(data, 'assignedBusRoutes', 30) &&
              isOptStr(data, 'photoBase64', 350000) &&
-             isOptStr(data, 'photoThumbnailBase64', 65000) &&
-             isOptStr(data, 'photoURL', 500) &&
-             isOptStr(data, 'preferredTheme', 40) &&
              (!('accountStatus' in data) || isValidAccountStatus(data.accountStatus)) &&
-             isOptList(data, 'assignedClasses', 30) &&
-             isOptList(data, 'linkedStudentIds', 20) &&
              hasTs(data);
     }
 
     function isValidUserAuthRole(data) {
       return data.keys().hasOnly([
                'uid', 'ownerId', 'email', 'displayName', 'role', 'accountStatus',
+               'isOwner', 'isSuperAdmin',
                'isClassTeacher', 'classTeacherClass', 'classTeacherSection',
                'assignedClasses', 'assignedSections', 'assignedClassSections',
                'assignedBusRouteIds', 'assignedBusRouteNos',
@@ -999,9 +983,9 @@ service cloud.firestore {
              isNonEmptyStr(data.displayName, 1, 120) &&
              isValidRole(data.role) &&
              isValidAccountStatus(data.accountStatus) &&
+             isOptBool(data, 'isOwner') &&
+             isOptBool(data, 'isSuperAdmin') &&
              data.isClassTeacher is bool &&
-             isStr(data.classTeacherClass, 20) &&
-             isStr(data.classTeacherSection, 10) &&
              data.assignedClasses is list && data.assignedClasses.size() <= 30 &&
              data.assignedSections is list && data.assignedSections.size() <= 20 &&
              data.assignedClassSections is list && data.assignedClassSections.size() <= 60 &&
@@ -1009,11 +993,6 @@ service cloud.firestore {
              data.assignedBusRouteNos is list && data.assignedBusRouteNos.size() <= 20 &&
              data.canMarkClassAttendance is bool &&
              data.canMarkBusAttendance is bool &&
-             isOptList(data, 'linkedStudentIds', 20) &&
-             isOptStr(data, 'preferredTheme', 40) &&
-             isOptStr(data, 'photoBase64', 350000) &&
-             isOptStr(data, 'photoThumbnailBase64', 65000) &&
-             isOptStr(data, 'photoURL', 500) &&
              isValidId(data.updatedByUid) &&
              hasTs(data);
     }
@@ -1022,7 +1001,8 @@ service cloud.firestore {
       return data.keys().hasOnly([
                'ownerId', 'authorizedUids', 'scholarNo', 'rollNo', 'name',
                'fatherName', 'motherName', 'dateOfBirth', 'gender', 'category',
-               'bloodGroup', 'className', 'section', 'busRouteNo', 'transportMode',
+               'isMinority', 'minorityCommunity',
+               'bloodGroup', 'className', 'section', 'busRouteNo', 'busStopName', 'transportMode',
                'previousSchool', 'mobileNumber', 'alternateMobile', 'email',
                'villageName', 'address', 'aadhaarNumber', 'penNumber', 'panNumber', 'samagraId',
                'apaarId', 'udiseStatus', 'eduPortalStatus', 'photoBase64', 'photoThumbnailBase64',
@@ -1036,20 +1016,17 @@ service cloud.firestore {
              isNonEmptyStr(data.name, 1, 120) &&
              data.gender in ['MALE', 'FEMALE', 'OTHER'] &&
              data.category in ['GEN', 'OBC', 'SC', 'ST', 'EWS'] &&
+             (!('isMinority' in data) || data.isMinority is bool) &&
+             isOptStr(data, 'minorityCommunity', 40) &&
+             isOptStr(data, 'busStopName', 120) &&
              isNonEmptyStr(data.className, 1, 20) &&
              isNonEmptyStr(data.section, 1, 10) &&
-             data.transportMode in ['SCHOOL_BUS', 'SELF', 'PRIVATE_VAN', 'WALKING'] &&
-             data.udiseStatus in ['IMPORTED', 'PROFILE_INCOMPLETE', 'COMPLETED'] &&
-             data.eduPortalStatus in ['MAPPED', 'TC', 'UNMAPPED'] &&
-             isStr(data.photoBase64, 350000) &&
-             isOptStr(data, 'photoThumbnailBase64', 65000) &&
-             isStr(data.parentsPhotoBase64, 150000) &&
-             isIntRange(data.documentCount, 0, 100) &&
-             isOptList(data, 'linkedParentUids', 10) &&
-             isOptStr(data, 'linkedStudentUid', 128) &&
-             isOptStr(data, 'admissionDateIso', 20) &&
-             isOptStr(data, 'struckOffDateIso', 20) &&
-             isOptList(data, 'authorizedPickupGuardians', 12) &&
+             (!('transportMode' in data) || data.transportMode in ['SCHOOL_BUS', 'SELF', 'PRIVATE_VAN', 'WALKING']) &&
+             (!('udiseStatus' in data) || data.udiseStatus in ['IMPORTED', 'PROFILE_INCOMPLETE', 'COMPLETED']) &&
+             (!('eduPortalStatus' in data) || data.eduPortalStatus in ['MAPPED', 'TC', 'UNMAPPED']) &&
+             isOptStr(data, 'photoBase64', 350000) &&
+             isOptStr(data, 'parentsPhotoBase64', 150000) &&
+             isOptInt(data, 'documentCount', 0, 100) &&
              isValidId(data.updatedByUid) &&
              hasTs(data);
     }
@@ -1079,61 +1056,60 @@ service cloud.firestore {
     }
 
     function isAttendanceLocked(data) {
-      return ('lockStatus' in data) && data.lockStatus in ['LOCKED', 'ADMIN_EDITED'];
+      return data.get('lockStatus', '') in ['LOCKED', 'ADMIN_EDITED'];
     }
 
-    function isValidLockMeta(data) {
-      return (!('markedBy' in data) || isValidId(data.markedBy)) &&
-             (!('role' in data) || data.role in ['Teacher', 'Bus Staff']) &&
-             (!('lockStatus' in data) || data.lockStatus in ['DRAFT', 'SUBMITTED', 'LOCKED', 'ADMIN_EDITED']) &&
-             isOptStr(data, 'lockedByUid', 128) &&
-             isOptStr(data, 'lockedByName', 100) &&
-             (!('lockedAtMillis' in data) || (data.lockedAtMillis is int && data.lockedAtMillis >= 0)) &&
-             isOptStr(data, 'lastEditedByUid', 128) &&
-             isOptStr(data, 'lastEditedByName', 100) &&
-             isOptStr(data, 'lastEditReason', 300);
+    function isValidLockMeta() {
+      let d = request.resource.data;
+      return (!('markedBy' in d) || (d.markedBy is string && d.markedBy.size() >= 1 && d.markedBy.size() <= 128)) &&
+             (!('role' in d) || d.role in ['Teacher', 'Bus Staff']) &&
+             (!('lockStatus' in d) || d.lockStatus in ['DRAFT', 'SUBMITTED', 'LOCKED', 'ADMIN_EDITED']) &&
+             (!('lockedAtMillis' in d) || (d.lockedAtMillis is int && d.lockedAtMillis >= 0)) &&
+             (!('lastEditReason' in d) || (d.lastEditReason is string && d.lastEditReason.size() <= 300));
     }
 
-    function isValidClassAttendanceCore(data) {
-      return isIntRange(data.totalStudents, 0, 500) &&
-             isIntRange(data.presentCount, 0, 500) &&
-             isIntRange(data.absentCount, 0, 500) &&
-             isIntRange(data.leaveCount, 0, 500) &&
-             (data.presentCount + data.absentCount + data.leaveCount) <= data.totalStudents &&
-             data.entries is map && data.entries.size() <= 500 &&
-             isValidId(data.markedByUid) &&
-             data.markedByRole in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL', 'TEACHER', 'WING_INCHARGE', 'COMPUTER_OPERATOR', 'STAFF'] &&
-             isValidTimestamp(data.updatedAt);
+    function isValidClassAttendanceCore() {
+      let d = request.resource.data;
+      return d.totalStudents is int && d.totalStudents >= 0 && d.totalStudents <= 500 &&
+             d.presentCount is int && d.presentCount >= 0 &&
+             d.absentCount is int && d.absentCount >= 0 &&
+             d.leaveCount is int && d.leaveCount >= 0 &&
+             (d.presentCount + d.absentCount + d.leaveCount) <= d.totalStudents &&
+             d.entries is map && d.entries.size() <= 500 &&
+             d.markedByUid is string && d.markedByUid.size() >= 1 && d.markedByUid.size() <= 128 &&
+             d.markedByRole in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL', 'TEACHER', 'CLASS_TEACHER', 'WING_INCHARGE', 'COMPUTER_OPERATOR', 'STAFF'] &&
+             d.updatedAt is timestamp && d.updatedAt <= request.time;
     }
 
-    function isValidAttendanceRecord(data) {
-      return data.keys().hasOnly([
+    function isValidAttendanceRecord() {
+      let d = request.resource.data;
+      return d.keys().hasOnly([
                'ownerId', 'authorizedUids', 'dateIso', 'className', 'section',
                'totalStudents', 'presentCount', 'absentCount', 'leaveCount',
                'entries', 'markedByUid', 'markedByName', 'markedByRole',
                'markedBy', 'role',
                'lockStatus', 'lockedByUid', 'lockedByName', 'lockedAtMillis',
                'lastEditedByUid', 'lastEditedByName', 'lastEditReason',
-                'approvalStatus', 'submittedAtMillis', 'syncStatus',
+               'approvalStatus', 'submittedAtMillis', 'syncStatus',
                'autoApproved', 'approvedByRole',
                'approvedByUid', 'approvedByName', 'approvedAtMillis',
                'approvalRemark', 'academicYear', 'approvalHistory',
                'createdAt', 'updatedAt'
              ]) &&
-             isValidId(data.ownerId) &&
-             isValidAuthorizedUids(data.authorizedUids, data.ownerId) &&
-             isDateIso(data.dateIso) &&
-             isNonEmptyStr(data.className, 1, 20) &&
-             isNonEmptyStr(data.section, 1, 10) &&
-             isStr(data.markedByName, 100) &&
-             isValidClassAttendanceCore(data) &&
-             isValidLockMeta(data) &&
-             isOptList(data, 'approvalHistory', 40) &&
-             isValidTimestamp(data.createdAt);
+             hasOwnerAuth(d) &&
+             isDateIso(d.dateIso) &&
+             d.className is string && d.className.size() >= 1 && d.className.size() <= 20 &&
+             d.section is string && d.section.size() >= 1 && d.section.size() <= 10 &&
+             d.markedByName is string && d.markedByName.size() <= 100 &&
+             isValidClassAttendanceCore() &&
+             isValidLockMeta() &&
+             (!('approvalHistory' in d) || (d.approvalHistory is list && d.approvalHistory.size() <= 40)) &&
+             d.createdAt is timestamp && d.createdAt <= request.time;
     }
 
-    function isValidAttendanceRecordUpdate(data, prev) {
-      return data.diff(prev).affectedKeys().hasOnly([
+    function isValidAttendanceRecordUpdate() {
+      let d = request.resource.data;
+      return d.diff(resource.data).affectedKeys().hasOnly([
                'authorizedUids', 'totalStudents', 'presentCount', 'absentCount', 'leaveCount',
                'entries', 'markedByUid', 'markedByName', 'markedByRole', 'markedBy', 'role',
                'lockStatus', 'lockedByUid', 'lockedByName', 'lockedAtMillis',
@@ -1143,109 +1119,84 @@ service cloud.firestore {
                'approvedByUid', 'approvedByName', 'approvedAtMillis',
                'approvalRemark', 'academicYear', 'approvalHistory', 'updatedAt'
              ]) &&
-             isValidClassAttendanceCore(data) &&
-             isValidLockMeta(data) &&
-             isOptList(data, 'approvalHistory', 40);
+             isValidClassAttendanceCore() &&
+             isValidLockMeta() &&
+             (!('approvalHistory' in d) || (d.approvalHistory is list && d.approvalHistory.size() <= 40));
     }
 
     // --- COLLECTION RULES ---
 
     match /school_settings/{ownerId} {
-      allow get: if isSignedIn() && isValidId(ownerId) && (
-        isBootstrapPrincipal() ||
-        request.auth.uid == ownerId ||
-        request.auth.uid in existing().authorizedUids ||
-        (hasVerifiedEmail() && 'authorizedEmails' in existing() && request.auth.token.email.lower() in existing().authorizedEmails)
-      );
-
-      allow list: if isSignedIn() && (
+      allow read: if isSignedIn() && (
         isBootstrapPrincipal() ||
         resource.data.ownerId == request.auth.uid ||
+        request.auth.uid == ownerId ||
         request.auth.uid in resource.data.authorizedUids ||
         (hasVerifiedEmail() && 'authorizedEmails' in resource.data && request.auth.token.email.lower() in resource.data.authorizedEmails)
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidId(ownerId) &&
-        isValidSchoolSettings(incoming()) && (
-          resource == null
-            ? (incoming().ownerId == ownerId && (
-                isBootstrapPrincipal() ||
-                (request.auth.uid == ownerId && !exists(/databases/$(database)/documents/school_directory/primary_school))
-              ))
-            : (incoming().ownerId == existing().ownerId &&
-               incoming().createdAt == existing().createdAt && (
-                ((request.auth.uid == ownerId || isBootstrapPrincipal() || isAdminOrPrincipal(ownerId)) &&
-                  incoming().diff(existing()).affectedKeys().hasOnly([
-                    'authorizedUids', 'roleByUid', 'authorizedEmails', 'roleByEmail',
-                    'schoolName', 'schoolAddress', 'academicSession', 'schoolId', 'adminNotificationEmails',
-                    'teacherCanAddStudent', 'teacherCanDeleteStudent',
-                    'teacherCanEditBasicInfo', 'teacherCanEditContactAddress',
-                    'teacherCanEditGovernmentIds', 'teacherCanEditAcademicTransport',
-                    'teacherCanUploadPhotoDocs', 'teacherCanMarkAttendance',
-                    'teacherCanExportReports', 'teacherCanSendWhatsApp',
-                    'teacherCanTrackLocation', 'staffCanViewStudents',
-                    'staffCanEditContact', 'staffCanSendWhatsApp', 'staffCanTrackLocation',
-                    'studentParentCanViewAttendance', 'studentParentCanShareLocation',
-                    'studentParentCanEditContact',
-                    'teacherCanViewDocuments', 'teacherCanUploadDocuments', 'teacherCanDeleteDocuments',
-                    'studentCanViewDocuments', 'studentCanUploadDocuments', 'studentCanDeleteDocuments',
-                    'staffCanViewDocuments', 'staffCanUploadDocuments', 'staffCanDeleteDocuments',
-                    'restrictedDocTypesForStudents', 'restrictedDocTypesForTeachers',
-                    'customClasses', 'customSections', 'classSectionsMap',
-                    'classWhatsAppGroups',
-                    'lowAttendanceThresholdPercent', 'watchAttendanceThresholdPercent',
-                    'goodAttendanceThresholdPercent', 'excludeApprovedLeaveFromDenominator',
-                    'holidayDatesIso', 'noticeFollowUpCooldownDays',
-                    'birthdayAutoRemindersEnabled', 'birthdayPosterApprovalRequired',
-                    'rolePermissionsMatrix', 'userPermissionOverrides', 'principalAppointments',
-                    'mpBoardGradingBands', 'documentRbacMatrix',
-                    'defaultSchoolTheme', 'superAdminNotificationsEnabled',
-                    'updatedAt'
-                  ]) &&
-                  (!incoming().diff(existing()).affectedKeys().hasAny([
-                    'lowAttendanceThresholdPercent', 'watchAttendanceThresholdPercent', 'goodAttendanceThresholdPercent',
-                    'rolePermissionsMatrix', 'userPermissionOverrides', 'principalAppointments',
-                    'mpBoardGradingBands', 'defaultSchoolTheme', 'superAdminNotificationsEnabled'
-                  ]) || isSuperAdmin(ownerId))) ||
-                ((request.auth.uid in existing().authorizedUids || isEmailInSettings(existing())) &&
-                  getRoleFromSettingsData(existing(), ownerId) == 'TEACHER' &&
-                  existing().get('teacherCanSendWhatsApp', true) == true &&
-                  incoming().diff(existing()).affectedKeys().hasOnly(['classWhatsAppGroups', 'updatedAt']))
-              ))
-        );
+      function canUpdateSchoolSettings(ownerId) {
+        let role = getUserRoleForSchool(ownerId);
+        let isSA = isBootstrapPrincipal() || role.upper() in ['SUPER_ADMIN', 'OWNER'];
+        return ((request.auth.uid == ownerId || isSA || isAdminRole(role)) &&
+          (!incoming().diff(existing()).affectedKeys().hasAny([
+            'lowAttendanceThresholdPercent', 'watchAttendanceThresholdPercent', 'goodAttendanceThresholdPercent',
+            'rolePermissionsMatrix', 'userPermissionOverrides', 'principalAppointments', 'vicePrincipalAppointments',
+            'mpBoardGradingBands', 'defaultSchoolTheme', 'superAdminNotificationsEnabled'
+          ]) || isSA)) ||
+          ((request.auth.uid in existing().authorizedUids || isEmailInSettings(existing())) &&
+            getRoleFromSettingsOnly(existing()) == 'TEACHER' &&
+            existing().get('teacherCanSendWhatsApp', true) == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['classWhatsAppGroups', 'updatedAt']));
+      }
 
-      allow delete: if isSignedIn() && isValidId(ownerId) && (
-        isSuperAdmin(ownerId) || request.auth.uid == ownerId
+      allow write: if isSignedIn() && isValidId(ownerId) && (
+        request.method == 'delete'
+          ? (isSuperAdmin(ownerId) || request.auth.uid == ownerId)
+          : (isValidSchoolSettings(incoming()) && (
+               resource == null
+                 ? (incoming().ownerId == ownerId && (
+                     isBootstrapPrincipal() ||
+                     (request.auth.uid == ownerId && !exists(/databases/$(database)/documents/school_directory/primary_school))
+                   ))
+                 : (incoming().ownerId == existing().ownerId &&
+                    incoming().createdAt == existing().createdAt &&
+                    canUpdateSchoolSettings(ownerId))
+             ))
       );
     }
 
     // --- FIREBASE AUTH USER ROLE & ASSIGNMENT REGISTRY (/users/{uid}) ---
 
     match /users/{userId} {
-      allow read: if isSignedIn() && (
-        isBootstrapPrincipal() ||
-        request.auth.uid == userId ||
-        resource.data.uid == request.auth.uid ||
-        isAdminOrPrincipal(resource.data.ownerId)
-      );
-
-      allow create, update: if isSignedIn() &&
-        isValidId(userId) &&
-        isValidUserAuthRole(incoming()) && (
-          resource == null
-            ? (incoming().uid == userId &&
+      function canCreateUserDoc() {
+        let oid = incoming().ownerId;
+        let role = getUserRoleForSchool(oid);
+        let isSA = role.upper() in ['SUPER_ADMIN', 'OWNER'];
+        return incoming().uid == userId &&
                incoming().updatedByUid == request.auth.uid &&
-               (incoming().role != 'SUPER_ADMIN' || isSuperAdmin(incoming().ownerId)) && (
-                 isSuperAdmin(incoming().ownerId) ||
-                 (isAdminOrPrincipal(incoming().ownerId) &&
-                   !(incoming().role in ['SUPER_ADMIN', 'PRINCIPAL']) &&
+               (incoming().role != 'SUPER_ADMIN' || isSA) && (
+                 isSA ||
+                 (isAdminRole(role) &&
+                   !(incoming().role in ['SUPER_ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL']) &&
+                   incoming().get('isOwner', false) == false &&
+                   incoming().get('isSuperAdmin', false) == false &&
                    !isTargetSuperAdminEmail(incoming().email)) ||
                  (request.auth.uid == userId &&
-                   isApprovedSchoolMember(incoming().ownerId) &&
-                   incoming().role == getUserRoleForSchool(incoming().ownerId) &&
-                   incoming().role in ['TEACHER', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR', 'COMPUTER_OPERATOR', 'REPORT_VIEWER', 'STAFF', 'STUDENT', 'PARENT'] &&
+                   oid == userId &&
+                   incoming().role == 'PRINCIPAL' &&
+                   role == 'PRINCIPAL' &&
                    incoming().accountStatus == 'APPROVED' &&
+                   incoming().get('isOwner', false) == false &&
+                   incoming().get('isSuperAdmin', false) == false &&
+                   !isTargetSuperAdminEmail(incoming().email)) ||
+                 (request.auth.uid == userId &&
+                   incoming().role == role &&
+                   isApprovedSchoolMember(oid) &&
+                   incoming().role in ['TEACHER', 'CLASS_TEACHER', 'COUNSELOR', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR', 'COMPUTER_OPERATOR', 'REPORT_VIEWER', 'STAFF', 'STUDENT', 'PARENT'] &&
+                   incoming().accountStatus == 'APPROVED' &&
+                   incoming().get('isOwner', false) == false &&
+                   incoming().get('isSuperAdmin', false) == false &&
                    incoming().isClassTeacher == false &&
                    incoming().classTeacherClass == '' &&
                    incoming().classTeacherSection == '' &&
@@ -1256,17 +1207,29 @@ service cloud.firestore {
                    incoming().assignedBusRouteNos.size() == 0 &&
                    (!('linkedStudentIds' in incoming()) || incoming().linkedStudentIds.size() == 0) &&
                    incoming().canMarkClassAttendance == false)
-               ))
-            : (incoming().uid == existing().uid &&
+               );
+      }
+
+      function canUpdateUserDoc() {
+        let oid = existing().ownerId;
+        let role = getUserRoleForSchool(oid);
+        let isSA = role.upper() in ['SUPER_ADMIN', 'OWNER'];
+        return incoming().uid == existing().uid &&
                sameOwnerTs() && (
-                 isSuperAdmin(existing().ownerId) ||
-                 (isAdminOrPrincipal(existing().ownerId) &&
-                   !(existing().role in ['SUPER_ADMIN', 'PRINCIPAL']) &&
+                 isSA ||
+                 (isAdminRole(role) &&
+                   !(existing().role in ['SUPER_ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL']) &&
+                   existing().get('isOwner', false) == false &&
+                   existing().get('isSuperAdmin', false) == false &&
                    !isTargetSuperAdminEmail(existing().email) &&
-                   !(incoming().role in ['SUPER_ADMIN', 'PRINCIPAL'])) ||
+                   !(incoming().role in ['SUPER_ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL']) &&
+                   incoming().get('isOwner', false) == false &&
+                   incoming().get('isSuperAdmin', false) == false) ||
                  (request.auth.uid == userId &&
                    incoming().role == existing().role &&
                    incoming().accountStatus == existing().accountStatus &&
+                   incoming().get('isOwner', false) == existing().get('isOwner', false) &&
+                   incoming().get('isSuperAdmin', false) == existing().get('isSuperAdmin', false) &&
                    incoming().isClassTeacher == existing().isClassTeacher &&
                    incoming().classTeacherClass == existing().classTeacherClass &&
                    incoming().classTeacherSection == existing().classTeacherSection &&
@@ -1280,49 +1243,65 @@ service cloud.firestore {
                    incoming().diff(existing()).affectedKeys().hasOnly([
                      'displayName', 'preferredTheme', 'photoBase64', 'photoThumbnailBase64', 'photoURL', 'updatedAt'
                    ]))
-               ))
-        );
+               );
+      }
 
-      allow delete: if isSignedIn() && isValidId(userId) && (
-        (isSuperAdmin(existing().ownerId) && request.auth.uid != userId && !isTargetSuperAdminEmail(existing().email)) ||
-        (isAdminOrPrincipal(existing().ownerId) &&
-          !(existing().role in ['SUPER_ADMIN', 'PRINCIPAL']) &&
-          !isTargetSuperAdminEmail(existing().email))
+      function canDeleteUserDoc() {
+        let oid = existing().ownerId;
+        let role = getUserRoleForSchool(oid);
+        let isSA = role.upper() in ['SUPER_ADMIN', 'OWNER'];
+        return (isSA && request.auth.uid != userId && !isTargetSuperAdminEmail(existing().email)) ||
+               (isAdminRole(role) &&
+                 !(existing().role in ['SUPER_ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL']) &&
+                 !isTargetSuperAdminEmail(existing().email));
+      }
+
+      allow read: if isSignedIn() && (
+        isBootstrapPrincipal() ||
+        request.auth.uid == userId ||
+        (resource != null && (
+          resource.data.get('uid', '') == request.auth.uid ||
+          isAdminOrPrincipal(resource.data.ownerId)
+        ))
+      );
+
+      allow write: if isSignedIn() && isValidId(userId) && (
+        request.method == 'delete'
+          ? canDeleteUserDoc()
+          : (isValidUserAuthRole(incoming()) && (resource == null ? canCreateUserDoc() : canUpdateUserDoc()))
       );
     }
 
     match /staff_profiles/{userId} {
-      allow read: if isSignedIn() && (
-        isBootstrapPrincipal() ||
-        request.auth.uid == userId ||
-        resource.data.userId == request.auth.uid ||
-        resource.data.ownerId == request.auth.uid ||
-        isApprovedSchoolMember(resource.data.ownerId)
-      );
-
-      allow create, update: if isSignedIn() &&
-        isValidId(userId) &&
-        isValidStaffProfile(incoming()) && (
-          resource == null
-            ? (incoming().userId == userId &&
-               (incoming().role != 'SUPER_ADMIN' || isSuperAdmin(incoming().ownerId)) && (
-                 isSuperAdmin(incoming().ownerId) ||
-                 (isAdminOrPrincipal(incoming().ownerId) &&
-                   !(incoming().role in ['SUPER_ADMIN', 'PRINCIPAL']) &&
+      function canCreateStaffDoc() {
+        let oid = incoming().ownerId;
+        let role = getUserRoleForSchool(oid);
+        let isSA = role.upper() in ['SUPER_ADMIN', 'OWNER'];
+        return incoming().userId == userId &&
+               (incoming().role != 'SUPER_ADMIN' || isSA) && (
+                 isSA ||
+                 (isAdminRole(role) &&
+                   !(incoming().role in ['SUPER_ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL']) &&
                    !isTargetSuperAdminEmail(incoming().email)) ||
-                 (request.auth.uid == userId && incoming().ownerId == userId && incoming().role == 'PRINCIPAL' &&
+                 (request.auth.uid == userId && oid == userId && incoming().role == 'PRINCIPAL' &&
                    !exists(/databases/$(database)/documents/school_directory/primary_school)) ||
-                 (request.auth.uid == userId && incoming().ownerId != userId &&
-                   isApprovedSchoolMember(incoming().ownerId) &&
-                   incoming().role in ['TEACHER', 'COMPUTER_OPERATOR', 'REPORT_VIEWER', 'STAFF', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR', 'STUDENT', 'PARENT'])
-               ))
-            : (incoming().userId == existing().userId &&
+                 (request.auth.uid == userId && oid != userId &&
+                   isApprovedSchoolMember(oid) &&
+                   incoming().role in ['TEACHER', 'CLASS_TEACHER', 'COUNSELOR', 'COMPUTER_OPERATOR', 'REPORT_VIEWER', 'STAFF', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR', 'STUDENT', 'PARENT'])
+               );
+      }
+
+      function canUpdateStaffDoc() {
+        let oid = existing().ownerId;
+        let role = getUserRoleForSchool(oid);
+        let isSA = role.upper() in ['SUPER_ADMIN', 'OWNER'];
+        return incoming().userId == existing().userId &&
                incoming().createdAt == existing().createdAt && (
-                 ((isSuperAdmin(existing().ownerId) ||
-                   ((existing().ownerId == request.auth.uid || isAdminOrPrincipal(existing().ownerId)) &&
-                     !(existing().role in ['SUPER_ADMIN', 'PRINCIPAL']) &&
+                 ((isSA ||
+                   ((oid == request.auth.uid || isAdminRole(role)) &&
+                     !(existing().role in ['SUPER_ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL']) &&
                      !isTargetSuperAdminEmail(existing().email) &&
-                     !(incoming().role in ['SUPER_ADMIN', 'PRINCIPAL']))) &&
+                     !(incoming().role in ['SUPER_ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL']))) &&
                    incoming().diff(existing()).affectedKeys().hasOnly([
                      'staffUniqueId', 'displayName', 'designation', 'assignedClass', 'assignedSection',
                      'classTeacherClass', 'classTeacherSection', 'assignedBusRoutes',
@@ -1335,21 +1314,39 @@ service cloud.firestore {
                    ])) ||
                  (request.auth.uid == userId &&
                    incoming().role == existing().role &&
-                   incoming().ownerId == existing().ownerId &&
+                   incoming().ownerId == oid &&
                    (!('accountStatus' in incoming()) || !('accountStatus' in existing()) || incoming().accountStatus == existing().accountStatus) &&
                    incoming().diff(existing()).affectedKeys().hasOnly([
                      'staffUniqueId', 'displayName', 'designation',
                      'dateOfBirth', 'mobileNumber', 'photoBase64', 'photoThumbnailBase64',
                      'photoURL', 'preferredTheme', 'updatedAt'
                    ]))
-               ))
-        );
+               );
+      }
 
-      allow delete: if isSignedIn() && isValidId(userId) && (
-        (isSuperAdmin(existing().ownerId) && request.auth.uid != userId) ||
-        ((existing().ownerId == request.auth.uid || isAdminOrPrincipal(existing().ownerId)) &&
-          existing().role != 'SUPER_ADMIN' &&
-          !isTargetSuperAdminEmail(existing().email))
+      function canDeleteStaffDoc() {
+        let oid = existing().ownerId;
+        let role = getUserRoleForSchool(oid);
+        let isSA = role.upper() in ['SUPER_ADMIN', 'OWNER'];
+        return (isSA && request.auth.uid != userId) ||
+               ((oid == request.auth.uid || isAdminRole(role)) &&
+                 !(existing().role in ['SUPER_ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL']) &&
+                 !isTargetSuperAdminEmail(existing().email));
+      }
+
+      allow read: if isSignedIn() && (
+        request.auth.uid == userId ||
+        (resource != null && (
+          resource.data.get('userId', '') == request.auth.uid ||
+          resource.data.ownerId == request.auth.uid ||
+          isApprovedSchoolMember(resource.data.ownerId)
+        ))
+      );
+
+      allow write: if isSignedIn() && isValidId(userId) && (
+        request.method == 'delete'
+          ? canDeleteStaffDoc()
+          : (isValidStaffProfile(incoming()) && (resource == null ? canCreateStaffDoc() : canUpdateStaffDoc()))
       );
     }
 
@@ -1359,20 +1356,23 @@ service cloud.firestore {
       // - Teachers/Operators see ONLY their assigned class-section(s)
       // - Parents/Students can ONLY `get` their own officially verified linked student doc(s) (NEVER list!)
       allow get: if isSignedIn() && isValidId(studentId) && (
-        canReadStudentRecord(existing().ownerId, existing().className, existing().section, true) ||
-        (getUserRoleForSchool(existing().ownerId) in ['STUDENT', 'PARENT'] &&
-          isVerifiedLinkedStudentDoc(existing().ownerId, studentId, existing()))
+        isBootstrapPrincipal() ||
+        (resource != null && (
+          canReadStudentRecord(existing().ownerId, existing().get('className', ''), existing().get('section', ''), true) ||
+          (getUserRoleForSchool(existing().ownerId) in ['STUDENT', 'PARENT'] &&
+            isVerifiedLinkedStudentDoc(existing().ownerId, studentId, existing()))
+        ))
       );
 
       allow list: if isSignedIn() &&
-        canReadStudentRecord(resource.data.ownerId, resource.data.className, resource.data.section, false);
+        canReadStudentRecord(resource.data.ownerId, resource.data.get('className', ''), resource.data.get('section', ''), false);
 
       function canCreateStudentByRole(ownerId, cls, sec) {
         let role = getUserRoleForSchool(ownerId);
         return isAdminRole(role) ||
                (isApprovedSchoolMember(ownerId) && (
                  (role == 'WING_INCHARGE' && canWingInchargeWriteStudent(ownerId, cls, sec, 'add')) ||
-                 (role in ['TEACHER', 'COMPUTER_OPERATOR'] &&
+                 (role in ['TEACHER', 'CLASS_TEACHER', 'COMPUTER_OPERATOR'] &&
                    hasSchoolSettings(ownerId) &&
                    getSchoolSettings(ownerId).teacherCanAddStudent == true)
                ));
@@ -1384,7 +1384,7 @@ service cloud.firestore {
                (isApprovedSchoolMember(ownerId) &&
                  incoming().authorizedUids == existing().authorizedUids && (
                    (role == 'WING_INCHARGE' && canWingInchargeWriteStudent(ownerId, cls, sec, 'edit')) ||
-                   (role in ['TEACHER', 'COMPUTER_OPERATOR'] && canTeacherEditStudent(ownerId)) ||
+                   (role in ['TEACHER', 'CLASS_TEACHER', 'COMPUTER_OPERATOR'] && canTeacherEditStudent(ownerId)) ||
                    (role in ['STAFF', 'STUDENT', 'PARENT'] &&
                      ((role == 'STAFF' && 'staffCanEditContact' in getSchoolSettings(ownerId) &&
                          getSchoolSettings(ownerId).staffCanEditContact == true) ||
@@ -1395,9 +1395,9 @@ service cloud.firestore {
                        'mobileNumber', 'alternateMobile', 'email', 'villageName', 'address',
                        'updatedByUid', 'updatedByName', 'updatedAt'
                      ])) ||
-                   (role in ['TEACHER', 'DRIVER', 'CONDUCTOR'] &&
+                   (role in ['TEACHER', 'CLASS_TEACHER', 'DRIVER', 'CONDUCTOR'] &&
                      incoming().diff(existing()).affectedKeys().hasOnly([
-                       'busRouteNo', 'transportMode', 'updatedByUid', 'updatedByName', 'updatedAt'
+                       'busRouteNo', 'busStopName', 'transportMode', 'updatedByUid', 'updatedByName', 'updatedAt'
                      ]))
                  ));
       }
@@ -1407,24 +1407,22 @@ service cloud.firestore {
         return isAdminRole(role) ||
                (isApprovedSchoolMember(ownerId) && (
                  (role == 'WING_INCHARGE' && canWingInchargeWriteStudent(ownerId, cls, sec, 'delete')) ||
-                 (role == 'TEACHER' && canTeacherDeleteStudent(ownerId))
+                 (role in ['TEACHER', 'CLASS_TEACHER'] && canTeacherDeleteStudent(ownerId))
                ));
       }
 
-      allow create, update: if isSignedIn() &&
-        isValidId(studentId) &&
-        incoming().updatedByUid == request.auth.uid &&
-        isValidStudent(incoming()) && (
-          resource == null
-            ? canCreateStudentByRole(incoming().ownerId, incoming().className, incoming().section)
-            : (incoming().ownerId == existing().ownerId &&
-               incoming().createdAt == existing().createdAt &&
-               canUpdateStudentByRole(existing().ownerId, studentId, existing().className, existing().section))
-        );
-
-      allow delete: if isSignedIn() &&
-        isValidId(studentId) &&
-        canDeleteStudentByRole(existing().ownerId, existing().className, existing().section);
+      allow write: if isSignedIn() && isValidId(studentId) && (
+        request.method == 'delete'
+          ? canDeleteStudentByRole(existing().ownerId, existing().className, existing().section)
+          : (incoming().updatedByUid == request.auth.uid &&
+             isValidStudent(incoming()) && (
+               resource == null
+                 ? canCreateStudentByRole(incoming().ownerId, incoming().className, incoming().section)
+                 : (incoming().ownerId == existing().ownerId &&
+                    incoming().createdAt == existing().createdAt &&
+                    canUpdateStudentByRole(existing().ownerId, studentId, existing().className, existing().section))
+             ))
+      );
     }
 
     // Strict Role-Based & Category-Aware Document Access Control
@@ -1447,24 +1445,23 @@ service cloud.firestore {
           canRoleListDocuments(resource.data.ownerId))
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidId(docId) &&
-        isValidStudentDocument(incoming()) && (
-          resource == null
-            ? (incoming().uploadedByUid == request.auth.uid &&
-               exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
-               canRoleUploadDocument(incoming().ownerId, incoming().docType))
-            : (sameOwnerTs() && incoming().studentId == existing().studentId && (
-                (isAdminOrPrincipal(existing().ownerId) &&
-                  incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'title', 'docType', 'updatedAt'])) ||
-                (isApprovedSchoolMember(existing().ownerId) &&
-                  canRoleUploadDocument(existing().ownerId, incoming().docType) &&
-                  incoming().diff(existing()).affectedKeys().hasOnly(['title', 'docType', 'updatedAt']))
-              ))
-        );
-
-      allow delete: if isSignedIn() && isValidId(docId) &&
-        canRoleDeleteDocument(existing().ownerId, existing().docType);
+      allow write: if isSignedIn() && isValidId(docId) && (
+        request.method == 'delete'
+          ? canRoleDeleteDocument(existing().ownerId, existing().docType)
+          : (isValidStudentDocument(incoming()) && (
+               resource == null
+                 ? (incoming().uploadedByUid == request.auth.uid &&
+                    exists(/databases/$(database)/documents/students/$(incoming().studentId)) &&
+                    canRoleUploadDocument(incoming().ownerId, incoming().docType))
+                 : (sameOwnerTs() && incoming().studentId == existing().studentId && (
+                     (isAdminOrPrincipal(existing().ownerId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['authorizedUids', 'title', 'docType', 'updatedAt'])) ||
+                     (isApprovedSchoolMember(existing().ownerId) &&
+                       canRoleUploadDocument(existing().ownerId, incoming().docType) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'docType', 'updatedAt']))
+                   ))
+             ))
+      );
     }
 
     match /attendance_records/{recordId} {
@@ -1479,18 +1476,17 @@ service cloud.firestore {
       allow list: if isSignedIn() &&
         canReadClassAttendanceForDoc(resource.data.ownerId, resource.data.className, resource.data.section);
 
-      allow create, update: if isSignedIn() &&
-        isValidId(recordId) && (
-          resource == null
-            ? (isValidAttendanceRecord(incoming()) &&
-               incoming().markedByUid == request.auth.uid &&
-               (!('markedBy' in incoming()) || incoming().markedBy == request.auth.uid) &&
-               canCreateClassAttendance(incoming().ownerId, incoming().className, incoming().section))
-            : (isValidAttendanceRecordUpdate(incoming(), existing()) &&
-               canUpdateClassAttendance(existing().ownerId))
-        );
-
-      allow delete: if isSignedIn() && isValidId(recordId) && isAdminOrPrincipal(existing().ownerId);
+      allow write: if isSignedIn() && isValidId(recordId) && (
+        request.method == 'delete'
+          ? isAdminOrPrincipal(existing().ownerId)
+          : (resource == null
+              ? (isValidAttendanceRecord() &&
+                 incoming().markedByUid == request.auth.uid &&
+                 (!('markedBy' in incoming()) || incoming().markedBy == request.auth.uid) &&
+                 canCreateClassAttendance(incoming().ownerId, incoming().className, incoming().section))
+              : (isValidAttendanceRecordUpdate() &&
+                 canUpdateClassAttendance(existing().ownerId)))
+      );
     }
 
     function isValidLocationCheckIn(data) {
@@ -1520,24 +1516,21 @@ service cloud.firestore {
         resource.data.userId == request.auth.uid
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidId(checkInId) &&
-        isValidLocationCheckIn(incoming()) && (
-          resource == null
-            ? (incoming().userId == request.auth.uid && (
-                isAdminOrPrincipal(incoming().ownerId) ||
-                isApprovedSchoolMember(incoming().ownerId) ||
-                request.auth.uid in incoming().authorizedUids
-              ))
-            : (sameOwnerTs() && incoming().userId == existing().userId && (
-                isAdminOrPrincipal(existing().ownerId) ||
-                (existing().userId == request.auth.uid && incoming().authorizedUids == existing().authorizedUids)
-              ))
-        );
-
-      allow delete: if isSignedIn() && isValidId(checkInId) && (
-        isAdminOrPrincipal(existing().ownerId) ||
-        existing().userId == request.auth.uid
+      allow write: if isSignedIn() && isValidId(checkInId) && (
+        request.method == 'delete'
+          ? (isAdminOrPrincipal(existing().ownerId) || existing().userId == request.auth.uid)
+          : (isValidLocationCheckIn(incoming()) && (
+               resource == null
+                 ? (incoming().userId == request.auth.uid && (
+                     isAdminOrPrincipal(incoming().ownerId) ||
+                     isApprovedSchoolMember(incoming().ownerId) ||
+                     request.auth.uid in incoming().authorizedUids
+                   ))
+                 : (sameOwnerTs() && incoming().userId == existing().userId && (
+                     isAdminOrPrincipal(existing().ownerId) ||
+                     (existing().userId == request.auth.uid && incoming().authorizedUids == existing().authorizedUids)
+                   ))
+             ))
       );
     }
 
@@ -1571,25 +1564,39 @@ service cloud.firestore {
     match /bus_routes/{routeId} {
       allow read: if isSignedIn() && (
         canReadSchoolOrAuth(resource.data) ||
-        resource.data.driverUid == request.auth.uid ||
-        resource.data.conductorUid == request.auth.uid ||
-        resource.data.inchargeTeacherUid == request.auth.uid ||
-        ('inchargeTeacher2Uid' in resource.data && resource.data.inchargeTeacher2Uid == request.auth.uid)
+        resource.data.get('driverUid', '') == request.auth.uid ||
+        resource.data.get('conductorUid', '') == request.auth.uid ||
+        resource.data.get('inchargeTeacherUid', '') == request.auth.uid ||
+        resource.data.get('inchargeTeacher2Uid', '') == request.auth.uid
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidId(routeId) &&
-        isValidBusRoute(incoming()) &&
-        (resource == null || sameOwnerTs()) &&
-        isAdminOrPrincipal(incoming().ownerId);
-
-      allow delete: if isSignedIn() && isValidId(routeId) && isAdminOrPrincipal(existing().ownerId);
+      allow write: if isSignedIn() && isValidId(routeId) && (
+        request.method == 'delete'
+          ? isAdminOrPrincipal(existing().ownerId)
+          : (isValidBusRoute(incoming()) && (resource == null || sameOwnerTs()) && isAdminOrPrincipal(incoming().ownerId))
+      );
     }
 
     // --- BUS ROUTE ARRIVAL / DEPARTURE BOARDING ATTENDANCE ---
 
-    function isValidTransportAttendance(data) {
-      return data.keys().hasOnly([
+    function isValidTransportAttendanceCore() {
+      let d = request.resource.data;
+      return d.totalStudents is int && d.totalStudents >= 0 && d.totalStudents <= 500 &&
+             d.boardedCount is int && d.boardedCount >= 0 &&
+             d.arrivedDroppedCount is int && d.arrivedDroppedCount >= 0 &&
+             d.absentCount is int && d.absentCount >= 0 &&
+             (d.boardedCount + d.arrivedDroppedCount + d.absentCount) <= d.totalStudents &&
+             d.entries is map && d.entries.size() <= 500 &&
+             d.entryTimestamps is map && d.entryTimestamps.size() <= 500 &&
+             d.markedByUid is string && d.markedByUid.size() >= 1 && d.markedByUid.size() <= 128 &&
+             d.markedByRole in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL', 'TEACHER', 'CLASS_TEACHER', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR'] &&
+             isValidLockMeta() &&
+             d.updatedAt is timestamp && d.updatedAt <= request.time;
+    }
+
+    function isValidTransportAttendance() {
+      let d = request.resource.data;
+      return d.keys().hasOnly([
                'ownerId', 'authorizedUids', 'dateIso', 'routeId', 'routeNo',
                'busNumber', 'tripType', 'attendanceEvent', 'totalStudents', 'boardedCount',
                'arrivedDroppedCount', 'absentCount', 'entries', 'entryTimestamps', 'entryRemarks',
@@ -1600,28 +1607,28 @@ service cloud.firestore {
                'lastEditedByUid', 'lastEditedByName', 'lastEditReason',
                'createdAt', 'updatedAt'
              ]) &&
-             hasOwnerAuth(data) &&
-             isDateIso(data.dateIso) &&
-             isValidId(data.routeId) &&
-             isNonEmptyStr(data.routeNo, 1, 40) &&
-             isNonEmptyStr(data.busNumber, 1, 40) &&
-             data.tripType in ['MORNING_PICKUP', 'AFTERNOON_DROP'] &&
-             (!('attendanceEvent' in data) || data.attendanceEvent in ['', 'ARRIVAL', 'DEPARTURE']) &&
-             isIntRange(data.totalStudents, 0, 500) &&
-             isIntRange(data.boardedCount, 0, 500) &&
-             isIntRange(data.arrivedDroppedCount, 0, 500) &&
-             isIntRange(data.absentCount, 0, 500) &&
-             (data.boardedCount + data.arrivedDroppedCount + data.absentCount) <= data.totalStudents &&
-             data.entries is map && data.entries.size() <= 500 &&
-             data.entryTimestamps is map && data.entryTimestamps.size() <= 500 &&
-             isOptMap(data, 'entryRemarks', 500) &&
-             isValidId(data.markedByUid) &&
-             isStr(data.markedByName, 100) &&
-             data.markedByRole in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL', 'TEACHER', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR'] &&
-             isValidLockMeta(data) &&
-             (!('gpsLat' in data) || (data.gpsLat is number && data.gpsLat >= -90 && data.gpsLat <= 90)) &&
-             (!('gpsLng' in data) || (data.gpsLng is number && data.gpsLng >= -180 && data.gpsLng <= 180)) &&
-             hasTs(data);
+             hasOwnerAuth(d) &&
+             isDateIso(d.dateIso) &&
+             isValidId(d.routeId) &&
+             d.routeNo is string && d.routeNo.size() >= 1 && d.routeNo.size() <= 40 &&
+             d.busNumber is string && d.busNumber.size() >= 1 && d.busNumber.size() <= 40 &&
+             d.tripType in ['MORNING_PICKUP', 'AFTERNOON_DROP'] &&
+             (!('attendanceEvent' in d) || d.attendanceEvent in ['', 'ARRIVAL', 'DEPARTURE']) &&
+             isValidTransportAttendanceCore() &&
+             d.createdAt is timestamp && d.createdAt <= request.time;
+    }
+
+    function isValidTransportAttendanceUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+               'authorizedUids', 'routeNo', 'busNumber', 'attendanceEvent',
+               'totalStudents', 'boardedCount', 'arrivedDroppedCount', 'absentCount',
+               'entries', 'entryTimestamps', 'entryRemarks',
+               'markedByUid', 'markedByName', 'markedByRole', 'markedBy', 'role',
+               'lockStatus', 'lockedByUid', 'lockedByName', 'lockedAtMillis',
+               'gpsLat', 'gpsLng',
+               'lastEditedByUid', 'lastEditedByName', 'lastEditReason', 'updatedAt'
+             ]) &&
+             isValidTransportAttendanceCore();
     }
 
     match /transport_attendance/{recordId} {
@@ -1631,25 +1638,21 @@ service cloud.firestore {
       );
 
       allow list: if isSignedIn() && (
-        (request.auth.uid in resource.data.authorizedUids && isNonCrewApprovedUser(request.auth.uid)) ||
+        ('authorizedUids' in resource.data && request.auth.uid in resource.data.authorizedUids && isNonCrewApprovedUser(request.auth.uid)) ||
         canListTransportAttendance(resource.data.ownerId, resource.data.routeId, resource.data.routeNo)
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidId(recordId) &&
-        isValidTransportAttendance(incoming()) && (
-          resource == null
-            ? (incoming().markedByUid == request.auth.uid &&
-               (!('markedBy' in incoming()) || incoming().markedBy == request.auth.uid) &&
-               canCreateTransportAttendance(incoming().ownerId, incoming().routeId, incoming().routeNo))
-            : (sameOwnerTs() &&
-               incoming().dateIso == existing().dateIso &&
-               incoming().routeId == existing().routeId &&
-               incoming().tripType == existing().tripType &&
-               canUpdateTransportAttendance(existing().ownerId, existing().routeId, existing().routeNo))
-        );
-
-      allow delete: if isSignedIn() && isValidId(recordId) && isAdminOrPrincipal(existing().ownerId);
+      allow write: if isSignedIn() && isValidId(recordId) && (
+        request.method == 'delete'
+          ? isAdminOrPrincipal(existing().ownerId)
+          : (resource == null
+              ? (isValidTransportAttendance() &&
+                 incoming().markedByUid == request.auth.uid &&
+                 (!('markedBy' in incoming()) || incoming().markedBy == request.auth.uid) &&
+                 canCreateTransportAttendance(incoming().ownerId, incoming().routeId, incoming().routeNo))
+              : (isValidTransportAttendanceUpdate() &&
+                 canUpdateTransportAttendance(existing().ownerId, existing().routeId, existing().routeNo)))
+      );
     }
 
     // --- BUS LIVE GPS LOCATIONS (ADMIN ROUTE MAP VISUALIZATION) ---
@@ -1662,8 +1665,6 @@ service cloud.firestore {
                'accuracyMeters', 'statusNote', 'updatedByUid', 'updatedByName',
                'updatedByRole', 'capturedAtMillis', 'createdAt', 'updatedAt'
              ]) &&
-             hasOwnerAuth(data) &&
-             isValidId(data.routeId) &&
              isNonEmptyStr(data.routeNo, 1, 40) &&
              isNonEmptyStr(data.busNumber, 1, 40) &&
              isStr(data.driverName, 100) &&
@@ -1676,27 +1677,40 @@ service cloud.firestore {
              isValidId(data.updatedByUid) &&
              isStr(data.updatedByName, 100) &&
              data.updatedByRole in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL', 'TEACHER', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR'] &&
-             data.capturedAtMillis is int && data.capturedAtMillis > 0 &&
-             hasTs(data);
+             data.capturedAtMillis is int && data.capturedAtMillis > 0;
     }
 
-    match /bus_live_locations/{routeId} {
-      allow read: if isSignedIn() && canReadSchoolOrAuth(resource.data);
-
-      allow create, update: if isSignedIn() &&
-        isValidId(routeId) &&
-        isValidBusLiveLocation(incoming()) &&
-        incoming().routeId == routeId &&
-        incoming().updatedByUid == request.auth.uid &&
-        (resource == null || (sameOwnerTs() && incoming().routeId == existing().routeId)) && (
-          isAdminOrPrincipal(incoming().ownerId) ||
-          (isApprovedSchoolMember(incoming().ownerId) &&
-            (resource == null || incoming().authorizedUids == existing().authorizedUids) &&
-            getUserRoleForSchool(incoming().ownerId) in ['TEACHER', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR'] &&
-            isAssignedToBusRoute(incoming().ownerId, routeId, resource == null ? incoming().routeNo : existing().routeNo))
-        );
-
-      allow delete: if isSignedIn() && isValidId(routeId) && isAdminOrPrincipal(existing().ownerId);
+    match /{busGpsCol}/{routeId} {
+      function isBusGpsCol() {
+        return busGpsCol in ['bus_live_locations', 'bus_gps_devices'];
+      }
+      function canWriteBusGps() {
+        let oid = request.method == 'delete' ? existing().ownerId : incoming().ownerId;
+        let isAdmin = isAdminOrPrincipal(oid);
+        return request.method == 'delete'
+          ? isAdmin
+          : (incoming().routeId == routeId &&
+             hasOwnerAuth(incoming()) &&
+             hasTs(incoming()) &&
+             (resource == null || (incoming().ownerId == existing().ownerId && incoming().routeId == existing().routeId)) && (
+               busGpsCol == 'bus_live_locations'
+                 ? (isValidBusLiveLocation(incoming()) &&
+                    incoming().updatedByUid == request.auth.uid &&
+                    (resource == null || incoming().createdAt == existing().createdAt) &&
+                    (isAdmin || (isApprovedSchoolMember(oid) &&
+                      (resource == null || incoming().authorizedUids == existing().authorizedUids) &&
+                      getUserRoleForSchool(oid) in ['TEACHER', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR'] &&
+                      isAssignedToBusRoute(oid, routeId, resource == null ? incoming().routeNo : existing().routeNo))))
+                 : (incoming().configuredByUid == request.auth.uid &&
+                    isNonEmptyStr(incoming().deviceIdOrImei, 4, 64) &&
+                    incoming().trackingMode in ['HARDWARE_GPS_API', 'DRIVER_MOBILE_GPS'] &&
+                    incoming().active is bool && incoming().verifiedLive is bool &&
+                    incoming().lastLatitude is number && incoming().lastLongitude is number &&
+                    (isAdmin || (isApprovedSchoolMember(oid) && getUserRoleForSchool(oid) == 'BUS_INCHARGE')))
+             ));
+      }
+      allow read: if isBusGpsCol() && isSignedIn() && (resource == null || canReadSchoolOrAuth(resource.data));
+      allow write: if isBusGpsCol() && isSignedIn() && isValidId(routeId) && canWriteBusGps();
     }
 
     // --- ADMIN-REGISTERED USERS & TEACHERS (UNIQUE USER ID + SALTED PBKDF2-SHA256 CREDENTIALS) ---
@@ -1737,9 +1751,8 @@ service cloud.firestore {
         (hasVerifiedEmail() && resource.data.email != '' && resource.data.email == request.auth.token.email.lower())
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidId(regId) &&
-        isValidRegisteredUser(incoming()) && (
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidId(regId) && isValidRegisteredUser(incoming()) && (
           resource == null
             ? (incoming().userId == regId &&
                incoming().createdByUid == request.auth.uid &&
@@ -1763,9 +1776,7 @@ service cloud.firestore {
                      'linkedAuthUid', 'passwordSalt', 'passwordHash', 'updatedAt'
                    ]))
                ))
-        );
-
-      allow delete: if canAdminDeleteExisting();
+        ));
     }
 
     // --- CLASS TEACHER ASSIGNMENTS (PRINCIPAL/ADMIN ASSIGNS CLASS TEACHER PER CLASS-SECTION) ---
@@ -1813,8 +1824,8 @@ service cloud.firestore {
         );
       }
       allow read: if isSignedIn() && canReadSchoolOrAuth(resource.data);
-      allow create, update: if isSignedIn() && isValidId(assignmentId) && canMutateCt();
-      allow delete: if isSignedIn() && isValidId(assignmentId) && canEditTimetableRule(existing().ownerId);
+      allow write: if isSignedIn() && isValidId(assignmentId) &&
+        (request.method == 'delete' ? canEditTimetableRule(existing().ownerId) : canMutateCt());
     }
 
     // --- SUBSTITUTE / TEMPORARY ATTENDANCE DELEGATIONS (WHEN CLASS TEACHER IS ABSENT) ---
@@ -1854,16 +1865,15 @@ service cloud.firestore {
         request.auth.uid in resource.data.authorizedUids
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidId(delegationId) &&
-        isValidAttendanceDelegation(incoming()) &&
-        (resource == null
-          ? incoming().grantedByUid == request.auth.uid
-          : (incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt)) &&
-        isAdminOrPrincipal(incoming().ownerId);
-
-      allow delete: if isSignedIn() && isValidId(delegationId) &&
-        isAdminOrPrincipal(existing().ownerId);
+      allow write: if isSignedIn() && isValidId(delegationId) && (
+        request.method == 'delete'
+          ? isAdminOrPrincipal(existing().ownerId)
+          : (isValidAttendanceDelegation(incoming()) &&
+             (resource == null
+               ? incoming().grantedByUid == request.auth.uid
+               : (incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt)) &&
+             isAdminOrPrincipal(incoming().ownerId))
+      );
     }
 
     // --- TEACHER-SUBJECT-CLASS MAPPINGS (FOR TIMETABLE PREPARATION) ---
@@ -1915,8 +1925,8 @@ service cloud.firestore {
         );
       }
       allow read: if isSignedIn() && canReadSchoolOrAuth(resource.data);
-      allow create, update: if isSignedIn() && isValidId(mappingId) && canMutateSubjMap();
-      allow delete: if isSignedIn() && isValidId(mappingId) && canEditTimetableRule(existing().ownerId);
+      allow write: if isSignedIn() && isValidId(mappingId) &&
+        (request.method == 'delete' ? canEditTimetableRule(existing().ownerId) : canMutateSubjMap());
     }
 
     // --- SCHOOL TIMETABLE ENTRIES (DAY x PERIOD x CLASS-SECTION -> SUBJECT + TEACHER) ---
@@ -1950,17 +1960,6 @@ service cloud.firestore {
              hasTs(data);
     }
 
-    match /timetable_entries/{slotId} {
-      allow read: if isSignedIn() && canReadSchoolOrAuth(resource.data);
-      allow create, update: if isSignedIn() && isValidId(slotId) &&
-        isValidTimetableEntry(incoming()) &&
-        (resource == null ? incoming().createdByUid == request.auth.uid : sameOwnerTs()) &&
-        canEditTimetableRule(incoming().ownerId);
-      allow delete: if isSignedIn() && isValidId(slotId) && canEditTimetableRule(existing().ownerId);
-    }
-
-    // --- DAILY FREE-TEACHER ARRANGEMENTS (WHEN REGULAR TEACHER IS ABSENT) ---
-
     function isValidTeacherArrangement(data) {
       return data.size() == 23 &&
              data.keys().hasOnly([
@@ -1984,13 +1983,19 @@ service cloud.firestore {
              hasTs(data);
     }
 
-    match /daily_teacher_arrangements/{arrangementId} {
-      allow read: if isSignedIn() && canReadSchoolOrAuth(resource.data);
-      allow create, update: if isSignedIn() && isValidId(arrangementId) &&
-        isValidTeacherArrangement(incoming()) &&
-        (resource == null ? incoming().createdByUid == request.auth.uid : incoming().ownerId == existing().ownerId) &&
-        canEditTimetableRule(incoming().ownerId);
-      allow delete: if isSignedIn() && isValidId(arrangementId) && canEditTimetableRule(existing().ownerId);
+    match /{ttCol}/{docId} {
+      function isTtCol() {
+        return ttCol in ['timetable_entries', 'daily_teacher_arrangements'];
+      }
+      allow read: if isTtCol() && isSignedIn() && canReadSchoolOrAuth(resource.data);
+      allow write: if isTtCol() && isSignedIn() && isValidId(docId) && (
+        request.method == 'delete'
+          ? canEditTimetableRule(existing().ownerId)
+          : ((ttCol == 'timetable_entries'
+                ? (isValidTimetableEntry(incoming()) && (resource == null ? incoming().createdByUid == request.auth.uid : sameOwnerTs()))
+                : (isValidTeacherArrangement(incoming()) && (resource == null ? incoming().createdByUid == request.auth.uid : incoming().ownerId == existing().ownerId))) &&
+             canEditTimetableRule(incoming().ownerId))
+      );
     }
 
     // --- OFFICIAL CLASS WHATSAPP GROUP INVITE LINKS (TEACHERS STORE, STUDENTS & PARENTS JOIN) ---
@@ -2023,37 +2028,34 @@ service cloud.firestore {
     match /class_whatsapp_groups/{groupId} {
       allow read: if isSignedIn() && canReadSchoolOrAuth(resource.data);
 
-      allow create, update: if isSignedIn() &&
-        isValidId(groupId) &&
-        isValidClassWhatsAppGroup(incoming()) &&
-        incoming().updatedByUid == request.auth.uid && (
-          resource == null
-            ? (isAdminOrPrincipal(incoming().ownerId) ||
-               (isApprovedSchoolMember(incoming().ownerId) && getUserRoleForSchool(incoming().ownerId) == 'TEACHER'))
-            : (sameOwnerTs() && (
-                isAdminOrPrincipal(existing().ownerId) ||
-                (isApprovedSchoolMember(existing().ownerId) &&
-                  incoming().authorizedUids == existing().authorizedUids &&
-                  getUserRoleForSchool(existing().ownerId) == 'TEACHER')
-              ))
-        );
-
-      allow delete: if isSignedIn() && isValidId(groupId) && (
-        isAdminOrPrincipal(existing().ownerId) ||
-        (isApprovedSchoolMember(existing().ownerId) &&
-          getUserRoleForSchool(existing().ownerId) == 'TEACHER')
+      allow write: if isSignedIn() && isValidId(groupId) && (
+        request.method == 'delete'
+          ? (isAdminOrPrincipal(existing().ownerId) ||
+             (isApprovedSchoolMember(existing().ownerId) && getUserRoleForSchool(existing().ownerId) == 'TEACHER'))
+          : (isValidClassWhatsAppGroup(incoming()) &&
+             incoming().updatedByUid == request.auth.uid && (
+               resource == null
+                 ? (isAdminOrPrincipal(incoming().ownerId) ||
+                    (isApprovedSchoolMember(incoming().ownerId) && getUserRoleForSchool(incoming().ownerId) == 'TEACHER'))
+                 : (sameOwnerTs() && (
+                     isAdminOrPrincipal(existing().ownerId) ||
+                     (isApprovedSchoolMember(existing().ownerId) &&
+                       incoming().authorizedUids == existing().authorizedUids &&
+                       getUserRoleForSchool(existing().ownerId) == 'TEACHER')
+                   ))
+             ))
       );
     }
 
     // --- REAL-TIME SCHOOL-WIDE URGENT ANNOUNCEMENTS & EMERGENCY BROADCAST ALERTS ---
 
     function isValidSchoolAnnouncement(data) {
-      return data.size() == 14 &&
+      return data.size() >= 14 && data.size() <= 15 &&
              data.keys().hasOnly([
                'ownerId', 'authorizedUids', 'title', 'message', 'priority',
                'targetAudience', 'pinned', 'active', 'createdByUid',
                'createdByName', 'createdByRole', 'createdAtMillis',
-               'createdAt', 'updatedAt'
+               'expiresAtMillis', 'createdAt', 'updatedAt'
              ]) &&
              hasOwnerAuth(data) &&
              isNonEmptyStr(data.title, 1, 140) &&
@@ -2066,30 +2068,26 @@ service cloud.firestore {
              isStr(data.createdByName, 100) &&
              data.createdByRole in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL', 'TEACHER'] &&
              data.createdAtMillis is int && data.createdAtMillis > 0 &&
+             (!('expiresAtMillis' in data) || (data.expiresAtMillis is int && data.expiresAtMillis >= 0)) &&
              hasTs(data);
     }
 
     match /school_announcements/{announcementId} {
+      function canWriteAnn() {
+        let oid = request.method == 'delete' ? existing().ownerId : incoming().ownerId;
+        return (isAdminOrPrincipal(oid) ||
+          (isApprovedSchoolMember(oid) &&
+            getUserRoleForSchool(oid) == 'TEACHER' &&
+            (request.method == 'create' ? incoming().createdByRole == 'TEACHER' : existing().createdByUid == request.auth.uid))) &&
+          (request.method == 'delete' || (
+            isValidSchoolAnnouncement(incoming()) &&
+            (resource == null
+              ? incoming().createdByUid == request.auth.uid
+              : (sameOwnerTs() && incoming().createdByUid == existing().createdByUid && incoming().createdByRole == existing().createdByRole))
+          ));
+      }
       allow read: if isSignedIn() && canReadSchoolOrAuth(resource.data);
-
-      allow create, update: if isSignedIn() &&
-        isValidId(announcementId) &&
-        isValidSchoolAnnouncement(incoming()) &&
-        (resource == null
-          ? incoming().createdByUid == request.auth.uid
-          : (sameOwnerTs() && incoming().createdByUid == existing().createdByUid && incoming().createdByRole == existing().createdByRole)) && (
-          isAdminOrPrincipal(incoming().ownerId) ||
-          (isApprovedSchoolMember(incoming().ownerId) &&
-            getUserRoleForSchool(incoming().ownerId) == 'TEACHER' &&
-            (resource == null ? incoming().createdByRole == 'TEACHER' : existing().createdByUid == request.auth.uid))
-        );
-
-      allow delete: if isSignedIn() && isValidId(announcementId) && (
-        isAdminOrPrincipal(existing().ownerId) ||
-        (isApprovedSchoolMember(existing().ownerId) &&
-          getUserRoleForSchool(existing().ownerId) == 'TEACHER' &&
-          existing().createdByUid == request.auth.uid)
-      );
+      allow write: if isSignedIn() && isValidId(announcementId) && canWriteAnn();
     }
 
     // --- CENTRAL SCHOOL DIRECTORY (SINGLE SHARED SCHOOL POINTER — PREVENTS ISOLATED DATABASES) ---
@@ -2117,8 +2115,6 @@ service cloud.firestore {
           isBootstrapPrincipal() ||
           isAdminOrPrincipal(incoming().ownerId)
         );
-
-      allow delete: if false;
     }
 
     // --- TEACHER SELF-REGISTRATION & APPROVAL WORKFLOW (STRICT DEFAULT ROLE=TEACHER, STATUS=PENDING_APPROVAL) ---
@@ -2177,9 +2173,12 @@ service cloud.firestore {
     match /teacher_registrations/{authUid} {
       // Applicant can read ONLY their own registration; Principal/Admin can read & list all for their school
       allow get: if isSignedIn() && isValidId(authUid) && (
+        isBootstrapPrincipal() ||
         request.auth.uid == authUid ||
-        request.auth.uid == existing().ownerId ||
-        isAdminOrPrincipal(existing().ownerId)
+        (resource != null && (
+          request.auth.uid == existing().ownerId ||
+          isAdminOrPrincipal(existing().ownerId)
+        ))
       );
 
       allow list: if isSignedIn() && (
@@ -2188,47 +2187,43 @@ service cloud.firestore {
         isAdminOrPrincipal(resource.data.ownerId)
       );
 
-      // Public self-registration strictly enforces non-privileged role, accountStatus='PENDING_APPROVAL', and zero privileged permissions
-      allow create, update: if isSignedIn() &&
-        isValidId(authUid) &&
-        isValidTeacherRegistration(incoming()) && (
-          resource == null
-            ? (request.auth.uid == authUid &&
-               incoming().authUid == authUid &&
-               incoming().accountStatus == 'PENDING_APPROVAL' &&
-               incoming().canMarkAttendance == false &&
-               incoming().canAccessStudents == false &&
-               incoming().approvedByUid == '' &&
-               incoming().approvedAtMillis == 0 &&
-               isSelfRegisterableRole(incoming().role) &&
-               (!('requestedRole' in incoming()) || isSelfRegisterableRole(incoming().requestedRole)))
-            : (incoming().authUid == existing().authUid &&
-               incoming().ownerId == existing().ownerId &&
-               incoming().createdAt == existing().createdAt && (
-                 (request.auth.uid == authUid &&
-                   incoming().accountStatus == 'PENDING_APPROVAL' &&
-                   incoming().canMarkAttendance == false &&
-                   incoming().canAccessStudents == false &&
-                   incoming().approvedByUid == '' &&
-                   incoming().approvedAtMillis == 0 &&
-                   incoming().rejectionReason == '' &&
-                   isSelfRegisterableRole(incoming().role) &&
-                   (!('requestedRole' in incoming()) || isSelfRegisterableRole(incoming().requestedRole)) &&
-                   (existing().accountStatus in ['REJECTED', 'INACTIVE', 'PENDING_APPROVAL'] ||
-                     isRevokedFromSchoolSettings(existing().ownerId))) ||
-                 (request.auth.uid == authUid &&
-                   incoming().role == existing().role &&
-                   incoming().accountStatus == existing().accountStatus &&
-                   incoming().canMarkAttendance == existing().canMarkAttendance &&
-                   incoming().canAccessStudents == existing().canAccessStudents &&
-                   incoming().diff(existing()).affectedKeys().hasOnly(['passwordSalt', 'passwordHash', 'updatedAt'])) ||
-                 (request.auth.uid == existing().ownerId || isAdminOrPrincipal(existing().ownerId))
-               ))
-        );
-
-      allow delete: if isSignedIn() && isValidId(authUid) && (
-        request.auth.uid == existing().ownerId ||
-        isAdminOrPrincipal(existing().ownerId)
+      allow write: if isSignedIn() && isValidId(authUid) && (
+        request.method == 'delete'
+          ? (request.auth.uid == existing().ownerId || isAdminOrPrincipal(existing().ownerId))
+          : (isValidTeacherRegistration(incoming()) && (
+               resource == null
+                 ? (request.auth.uid == authUid &&
+                    incoming().authUid == authUid &&
+                    incoming().accountStatus == 'PENDING_APPROVAL' &&
+                    incoming().canMarkAttendance == false &&
+                    incoming().canAccessStudents == false &&
+                    incoming().approvedByUid == '' &&
+                    incoming().approvedAtMillis == 0 &&
+                    isSelfRegisterableRole(incoming().role) &&
+                    (!('requestedRole' in incoming()) || isSelfRegisterableRole(incoming().requestedRole)))
+                 : (incoming().authUid == existing().authUid &&
+                    incoming().ownerId == existing().ownerId &&
+                    incoming().createdAt == existing().createdAt && (
+                      (request.auth.uid == authUid &&
+                        incoming().accountStatus == 'PENDING_APPROVAL' &&
+                        incoming().canMarkAttendance == false &&
+                        incoming().canAccessStudents == false &&
+                        incoming().approvedByUid == '' &&
+                        incoming().approvedAtMillis == 0 &&
+                        incoming().rejectionReason == '' &&
+                        isSelfRegisterableRole(incoming().role) &&
+                        (!('requestedRole' in incoming()) || isSelfRegisterableRole(incoming().requestedRole)) &&
+                        (existing().accountStatus in ['REJECTED', 'INACTIVE', 'PENDING_APPROVAL'] ||
+                          isRevokedFromSchoolSettings(existing().ownerId))) ||
+                      (request.auth.uid == authUid &&
+                        incoming().role == existing().role &&
+                        incoming().accountStatus == existing().accountStatus &&
+                        incoming().canMarkAttendance == existing().canMarkAttendance &&
+                        incoming().canAccessStudents == existing().canAccessStudents &&
+                        incoming().diff(existing()).affectedKeys().hasOnly(['passwordSalt', 'passwordHash', 'updatedAt'])) ||
+                      (request.auth.uid == existing().ownerId || isAdminOrPrincipal(existing().ownerId))
+                    ))
+             ))
       );
     }
 
@@ -2316,16 +2311,15 @@ service cloud.firestore {
 
       allow read: if isSignedIn() && canReadNotif(resource.data);
 
-      allow create, update: if isSignedIn() &&
-        isValidId(notifId) &&
-        isValidAppNotification(incoming()) && (
-          resource == null
-            ? (incoming().actorUid == request.auth.uid && canCreateNotif(incoming()))
-            : (sameOwnerTs() && canUpdateNotif(existing(), incoming()))
-        );
-
-      allow delete: if canAdminDeleteExisting() ||
-        (isSignedIn() && isValidId(notifId) && existing().targetUid == request.auth.uid);
+      allow write: if isSignedIn() && isValidId(notifId) && (
+        request.method == 'delete'
+          ? (isAdminOrPrincipal(existing().ownerId) || existing().targetUid == request.auth.uid)
+          : (isValidAppNotification(incoming()) && (
+               resource == null
+                 ? (incoming().actorUid == request.auth.uid && canCreateNotif(incoming()))
+                 : (sameOwnerTs() && canUpdateNotif(existing(), incoming()))
+             ))
+      );
     }
 
     // --- IMMUTABLE SECURITY AUDIT LOGS ---
@@ -2336,28 +2330,7 @@ service cloud.firestore {
                'targetUid', 'targetName', 'targetEmail', 'details', 'timestampMillis', 'createdAt'
              ]) &&
              isValidId(data.ownerId) &&
-             data.action in [
-               'TEACHER_REGISTERED', 'TEACHER_APPROVED', 'TEACHER_REJECTED',
-               'TEACHER_DEACTIVATED', 'TEACHER_REACTIVATED', 'TEACHER_DELETED',
-               'ROLE_CHANGED', 'PERMISSIONS_UPDATED', 'PASSWORD_CHANGED',
-               'ATTENDANCE_LOCKED', 'ATTENDANCE_ADMIN_EDITED',
-               'CLASS_TEACHER_CONFIRMED_BUS', 'TEACHER_PERMISSION_GRANTED',
-               'STUDENT_RECONCILIATION', 'CLASS_TEACHER_CHANGED', 'TEACHER_ACCOUNT_ACTIVATED',
-               'TEACHER_ALLOCATION_UPDATED', 'TIMETABLE_UPDATED', 'TIMETABLE_SYNC_FLAGGED',
-               'LEAVE_APPLICATION_SUBMITTED', 'LEAVE_APPLICATION_APPROVED',
-               'LEAVE_APPLICATION_REJECTED', 'LEAVE_APPLICATION_CANCELLED',
-               'LEAVE_CONFLICT_RESOLVED', 'BUS_CROSS_ROUTE_REQUESTED',
-               'BUS_CROSS_ROUTE_APPROVED', 'BUS_CROSS_ROUTE_REJECTED',
-               'BUS_CROSS_ROUTE_USED', 'EXAM_RESULT_PUBLISHED', 'EXAM_RESULT_REJECTED',
-               'PARENT_STUDENT_LINK_UPDATED', 'PARENT_STUDENT_LINKED',
-               'BUS_CROSS_ROUTE_DECISION', 'BUS_ATTENDANCE_CORRECTION',
-               'LEAVE_APPLICATION_DECISION', 'LEAVE_ATTENDANCE_UPDATED',
-               'EXAM_RESULT_WORKFLOW', 'WING_PERMISSION_UPDATED',
-               'TRANSPORT_DATA_IMPORT', 'TRANSPORT_MAPPING_UPDATED',
-               'PRINCIPAL_APPOINTED', 'PRINCIPAL_REVOKED',
-               'ATTENDANCE_APPROVED', 'ATTENDANCE_RETURNED', 'ATTENDANCE_REJECTED',
-               'UNAUTHORIZED_ACCESS_ATTEMPT', 'REPORT_EXPORT_DENIED', 'RUBRIC_ASSESSMENT_WORKFLOW'
-             ] &&
+             data.action is string && data.action.matches('^[A-Z0-9_]{3,50}$') &&
              isValidId(data.actorUid) &&
              isStr(data.actorName, 120) &&
              isValidRole(data.actorRole) &&
@@ -2370,29 +2343,30 @@ service cloud.firestore {
     }
 
     match /audit_logs/{logId} {
+      function canCreateAuditLog() {
+        let oid = incoming().ownerId;
+        let role = getUserRoleForSchool(oid);
+        return incoming().action in ['TEACHER_REGISTERED', 'PASSWORD_CHANGED', 'TEACHER_ACCOUNT_ACTIVATED'] ||
+          (incoming().action in [
+            'ATTENDANCE_LOCKED', 'CLASS_TEACHER_CONFIRMED_BUS',
+            'LEAVE_APPLICATION_SUBMITTED', 'LEAVE_APPLICATION_APPROVED',
+            'LEAVE_APPLICATION_REJECTED', 'LEAVE_APPLICATION_CANCELLED',
+            'LEAVE_CONFLICT_RESOLVED', 'BUS_CROSS_ROUTE_REQUESTED', 'BUS_CROSS_ROUTE_USED',
+            'LEAVE_APPLICATION_DECISION', 'LEAVE_ATTENDANCE_UPDATED', 'BUS_CROSS_ROUTE_DECISION',
+            'UNAUTHORIZED_ACCESS_ATTEMPT', 'REPORT_EXPORT_DENIED'
+          ] && isApprovedSchoolMember(oid)) ||
+          isAdminRole(role) ||
+          hasDynamicPermForRole(oid, role, 'attendance.approve', role in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL']) ||
+          hasDynamicPermForRole(oid, role, 'rubric.manage', role in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL', 'WING_INCHARGE']);
+      }
+
       allow read: if isSignedIn() && isAdminOrPrincipal(resource.data.ownerId);
 
       allow create: if isSignedIn() &&
         isValidId(logId) &&
         isValidAuditLog(incoming()) &&
-        incoming().actorUid == request.auth.uid && (
-          isAdminOrPrincipal(incoming().ownerId) ||
-          canApproveAttendanceRule(incoming().ownerId) ||
-          canApproveRubricRule(incoming().ownerId) ||
-          incoming().action in ['TEACHER_REGISTERED', 'PASSWORD_CHANGED', 'TEACHER_ACCOUNT_ACTIVATED'] ||
-          (isApprovedSchoolMember(incoming().ownerId) &&
-            incoming().action in [
-              'ATTENDANCE_LOCKED', 'CLASS_TEACHER_CONFIRMED_BUS',
-              'LEAVE_APPLICATION_SUBMITTED', 'LEAVE_APPLICATION_APPROVED',
-              'LEAVE_APPLICATION_REJECTED', 'LEAVE_APPLICATION_CANCELLED',
-              'LEAVE_CONFLICT_RESOLVED', 'BUS_CROSS_ROUTE_REQUESTED', 'BUS_CROSS_ROUTE_USED',
-              'LEAVE_APPLICATION_DECISION', 'LEAVE_ATTENDANCE_UPDATED', 'BUS_CROSS_ROUTE_DECISION',
-              'UNAUTHORIZED_ACCESS_ATTEMPT', 'REPORT_EXPORT_DENIED'
-            ])
-        );
-
-      // Strictly immutable audit trail
-      allow update, delete: if false;
+        incoming().actorUid == request.auth.uid &&
+        canCreateAuditLog();
     }
 
     // --- GRANULAR CLASS-SPECIFIC TEACHER PERMISSION GRANTS (ADMIN/PRINCIPAL CONTROLLED) ---
@@ -2434,16 +2408,15 @@ service cloud.firestore {
         resource.data.teacherUid == request.auth.uid
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidId(grantId) &&
-        isValidTeacherPermissionGrant(incoming()) &&
-        incoming().updatedByUid == request.auth.uid &&
-        (incoming().teacherUid != request.auth.uid || isSuperAdmin(incoming().ownerId)) &&
-        (resource == null || (incoming().ownerId == existing().ownerId && incoming().teacherUid == existing().teacherUid && incoming().createdAt == existing().createdAt)) &&
-        isAdminOrPrincipal(incoming().ownerId);
-
-      allow delete: if isSignedIn() && isValidId(grantId) &&
-        isAdminOrPrincipal(existing().ownerId);
+      allow write: if isSignedIn() && isValidId(grantId) && (
+        request.method == 'delete'
+          ? isAdminOrPrincipal(existing().ownerId)
+          : (isValidTeacherPermissionGrant(incoming()) &&
+             incoming().updatedByUid == request.auth.uid &&
+             (incoming().teacherUid != request.auth.uid || isSuperAdmin(incoming().ownerId)) &&
+             (resource == null || (incoming().ownerId == existing().ownerId && incoming().teacherUid == existing().teacherUid && incoming().createdAt == existing().createdAt)) &&
+             isAdminOrPrincipal(incoming().ownerId))
+      );
     }
 
     // --- CLASS TEACHER BUS ATTENDANCE REVIEW CONFIRMATIONS (SEPARATE FROM LOCKED ATTENDANCE) ---
@@ -2472,16 +2445,16 @@ service cloud.firestore {
     match /class_teacher_confirmations/{confirmId} {
       allow read: if isSignedIn() && canReadSchoolOrAuth(resource.data);
 
-      allow create: if isSignedIn() &&
-        isValidId(confirmId) &&
-        isValidClassTeacherConfirmation(incoming()) &&
-        incoming().teacherUid == request.auth.uid && (
-          isAdminOrPrincipal(incoming().ownerId) ||
-          (isApprovedSchoolMember(incoming().ownerId) &&
-            getUserRoleForSchool(incoming().ownerId) == 'TEACHER')
-        );
-
-      allow update, delete: if isSignedIn() && isValidId(confirmId) && isAdminOrPrincipal(existing().ownerId);
+      allow write: if isSignedIn() && isValidId(confirmId) && (
+        resource != null
+          ? isAdminOrPrincipal(existing().ownerId)
+          : (isValidClassTeacherConfirmation(incoming()) &&
+             incoming().teacherUid == request.auth.uid && (
+               isAdminOrPrincipal(incoming().ownerId) ||
+               (isApprovedSchoolMember(incoming().ownerId) &&
+                 getUserRoleForSchool(incoming().ownerId) in ['TEACHER', 'CLASS_TEACHER'])
+             ))
+      );
     }
 
     // --- IMMUTABLE ATTENDANCE MODIFICATION AUDIT LOGS (ADMIN UNLOCK / EDIT HISTORY) ---
@@ -2511,18 +2484,13 @@ service cloud.firestore {
     }
 
     match /attendance_modification_logs/{logId} {
-      allow read: if isSignedIn() && (
-        isAdminOrPrincipal(resource.data.ownerId) ||
-        isApprovedSchoolMember(resource.data.ownerId)
-      );
+      allow read: if canReadApprovedSchool();
 
       allow create: if isSignedIn() &&
         isValidId(logId) &&
         isValidAttendanceModificationLog(incoming()) &&
         incoming().modifiedByUid == request.auth.uid &&
         isAdminOrPrincipal(incoming().ownerId);
-
-      allow update, delete: if false;
     }
 
     // --- PARENT SMS & WHATSAPP NOTIFICATION DELIVERY LOGS (IDEMPOTENT BY DOC ID) ---
@@ -2571,21 +2539,14 @@ service cloud.firestore {
             : (sameOwnerTs() && incoming().idempotencyKey == existing().idempotencyKey &&
                isAdminOrPrincipal(existing().ownerId))
         );
-
-      allow delete: if false;
     }
 
     // --- SMS / WHATSAPP TEMPLATE & GATEWAY MODE CONFIGURATION (NO API SECRETS STORED) ---
 
     match /notification_configs/{ownerId} {
-      allow read: if isSignedIn() && (isAdminOrPrincipal(ownerId) || isApprovedSchoolMember(ownerId));
-
-      allow create, update: if isSignedIn() &&
-        isValidId(ownerId) &&
-        incoming().ownerId == ownerId &&
-        isAdminOrPrincipal(ownerId);
-
-      allow delete: if isSignedIn() && isValidId(ownerId) && isAdminOrPrincipal(ownerId);
+      allow read: if isSignedIn() && isApprovedSchoolMember(ownerId);
+      allow write: if isSignedIn() && isValidId(ownerId) && isAdminOrPrincipal(ownerId) &&
+        (request.method == 'delete' || incoming().ownerId == ownerId);
     }
 
     // --- APP VERSION RELEASE & ONE-TAP UPDATE NOTIFICATIONS (PLAY-POLICY COMPLIANT) ---
@@ -2615,15 +2576,14 @@ service cloud.firestore {
 
     match /app_releases/{releaseId} {
       allow read: if isSignedIn();
-
-      allow create, update: if isSignedIn() &&
-        isValidId(releaseId) &&
-        isValidAppRelease(incoming()) &&
-        incoming().publishedByUid == request.auth.uid &&
-        (resource == null || sameOwnerTs()) &&
-        isAdminOrPrincipal(incoming().ownerId);
-
-      allow delete: if isSignedIn() && isValidId(releaseId) && isAdminOrPrincipal(existing().ownerId);
+      allow write: if isSignedIn() && isValidId(releaseId) && (
+        request.method == 'delete'
+          ? isAdminOrPrincipal(existing().ownerId)
+          : (isValidAppRelease(incoming()) &&
+             incoming().publishedByUid == request.auth.uid &&
+             (resource == null || sameOwnerTs()) &&
+             isAdminOrPrincipal(incoming().ownerId))
+      );
     }
 
     // =========================================================================
@@ -2687,16 +2647,14 @@ service cloud.firestore {
 
     match /dakshata_exam_configs/{ownerId} {
       allow read: if isSignedIn() && isValidId(ownerId) && isApprovedSchoolMember(ownerId);
-
-      allow create, update: if isSignedIn() &&
-        isValidId(ownerId) &&
-        isValidDakshataExamConfig(incoming()) &&
-        incoming().ownerId == ownerId &&
-        incoming().updatedByUid == request.auth.uid &&
-        (resource == null || incoming().createdAt == existing().createdAt) &&
-        isAdminOrPrincipal(ownerId);
-
-      allow delete: if isSignedIn() && isValidId(ownerId) && isAdminOrPrincipal(ownerId);
+      allow write: if isSignedIn() && isValidId(ownerId) && isAdminOrPrincipal(ownerId) && (
+        request.method == 'delete' || (
+          isValidDakshataExamConfig(incoming()) &&
+          incoming().ownerId == ownerId &&
+          incoming().updatedByUid == request.auth.uid &&
+          (resource == null || incoming().createdAt == existing().createdAt)
+        )
+      );
     }
 
     function isValidDakshataExam(data) {
@@ -2719,9 +2677,8 @@ service cloud.firestore {
 
     match /dakshata_exams/{examId} {
       allow read: if canReadApprovedSchool();
-
-      allow create, update: if isSignedIn() &&
-        isValidDakshataExam(incoming()) && (
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidDakshataExam(incoming()) && (
           resource == null
             ? (incoming().createdByUid == request.auth.uid && (
                 isAdminOrPrincipal(incoming().ownerId) ||
@@ -2737,21 +2694,11 @@ service cloud.firestore {
                   incoming().status in ['DRAFT', 'ACTIVE', 'MARKS_ENTRY', 'SUBMITTED'] &&
                   isTeacherAssignedToClassAcademic(existing().ownerId, existing().className, existing().section))
               ))
-        );
-
-      allow delete: if canAdminDeleteExisting();
+        ));
     }
 
     function isValidDakshataMarksSheet(data) {
-      return data.keys().hasOnly([
-               'ownerId', 'academicSession', 'examId', 'examName', 'examType',
-               'className', 'section', 'subjectName', 'maxMarks', 'passingMarks',
-               'status', 'submittedByUid', 'submittedByName', 'submittedAtMillis',
-               'reviewedByUid', 'reviewedByName', 'reviewRemarks',
-               'publishedByUid', 'publishedByName', 'publishedAtMillis', 'versionNumber',
-               'lockedByUid', 'lockedAtMillis', 'entries', 'auditHistory',
-               'updatedByUid', 'createdAt', 'updatedAt'
-             ]) &&
+      return data.size() <= 30 &&
              isValidId(data.ownerId) &&
              data.examType in ['UNIT_TEST', 'QUARTERLY', 'HALF_YEARLY', 'ANNUAL', 'CUSTOM'] &&
              data.maxMarks is number && data.maxMarks > 0 && data.maxMarks <= 1000 &&
@@ -2772,27 +2719,28 @@ service cloud.firestore {
         )
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidDakshataMarksSheet(incoming()) &&
-        incoming().updatedByUid == request.auth.uid && (
-          resource == null
-            ? (isAdminOrPrincipal(incoming().ownerId) ||
-                (incoming().status in ['DRAFT', 'SUBMITTED'] &&
-                  isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, incoming().section)))
-            : (incoming().ownerId == existing().ownerId &&
-                incoming().examId == existing().examId &&
-                incoming().className == existing().className &&
-                incoming().section == existing().section &&
-                incoming().createdAt == existing().createdAt && (
-                  isAdminOrPrincipal(existing().ownerId) ||
-                  (existing().status in ['DRAFT', 'RETURNED', 'REJECTED'] &&
-                    incoming().status in ['DRAFT', 'SUBMITTED'] &&
-                    incoming().auditHistory.size() >= existing().auditHistory.size() &&
-                    isTeacherAssignedToClassAcademic(existing().ownerId, existing().className, existing().section))
-                ))
-        );
-
-      allow delete: if isSignedIn() && isAdminOrPrincipal(existing().ownerId);
+      allow write: if isSignedIn() && (
+        request.method == 'delete'
+          ? isAdminOrPrincipal(existing().ownerId)
+          : (isValidDakshataMarksSheet(incoming()) &&
+             incoming().updatedByUid == request.auth.uid && (
+               resource == null
+                 ? (isAdminOrPrincipal(incoming().ownerId) ||
+                     (incoming().status in ['DRAFT', 'SUBMITTED'] &&
+                       isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, incoming().section)))
+                 : (incoming().ownerId == existing().ownerId &&
+                     incoming().examId == existing().examId &&
+                     incoming().className == existing().className &&
+                     incoming().section == existing().section &&
+                     incoming().createdAt == existing().createdAt && (
+                       isAdminOrPrincipal(existing().ownerId) ||
+                       (existing().status in ['DRAFT', 'RETURNED', 'REJECTED'] &&
+                         incoming().status in ['DRAFT', 'SUBMITTED'] &&
+                         incoming().auditHistory.size() >= existing().auditHistory.size() &&
+                         isTeacherAssignedToClassAcademic(existing().ownerId, existing().className, existing().section))
+                     ))
+             ))
+      );
     }
 
     function isValidDakshataCompetency(data) {
@@ -2812,13 +2760,8 @@ service cloud.firestore {
 
     match /dakshata_competencies/{competencyId} {
       allow read: if canReadApprovedSchool();
-
-      allow create, update: if isSignedIn() &&
-        isValidDakshataCompetency(incoming()) &&
-        (resource == null || sameOwnerTs()) &&
-        isAdminOrPrincipal(incoming().ownerId);
-
-      allow delete: if canAdminDeleteExisting();
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidDakshataCompetency(incoming()) && (resource == null || sameOwnerTs()) && isAdminOrPrincipal(incoming().ownerId));
     }
 
     function isValidDakshataCompetencyRecord(data) {
@@ -2843,17 +2786,14 @@ service cloud.firestore {
 
     match /dakshata_competency_records/{recordId} {
       allow read: if canReadApprovedSchool();
-
-      allow create, update: if isSignedIn() &&
-        isValidDakshataCompetencyRecord(incoming()) &&
-        (resource == null ? incoming().assessedByUid == request.auth.uid : sameOwnerTs()) && (
-          isAdminOrPrincipal(incoming().ownerId) ||
-          isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, incoming().section)
-        );
-
-      allow delete: if isSignedIn() && (
-        isAdminOrPrincipal(existing().ownerId) ||
-        existing().assessedByUid == request.auth.uid
+      allow write: if isSignedIn() && (
+        request.method == 'delete'
+          ? (isAdminOrPrincipal(existing().ownerId) || existing().assessedByUid == request.auth.uid)
+          : (isValidDakshataCompetencyRecord(incoming()) &&
+             (resource == null ? incoming().assessedByUid == request.auth.uid : sameOwnerTs()) && (
+               isAdminOrPrincipal(incoming().ownerId) ||
+               isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, incoming().section)
+             ))
       );
     }
 
@@ -2883,16 +2823,13 @@ service cloud.firestore {
 
     match /dakshata_remedial_plans/{planId} {
       allow read: if canReadApprovedSchool();
-
-      allow create, update: if isSignedIn() &&
-        isValidDakshataRemedialPlan(incoming()) &&
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidDakshataRemedialPlan(incoming()) &&
         (resource == null || sameOwnerTs()) && (
           isAdminOrPrincipal(incoming().ownerId) ||
           ((resource != null || incoming().teacherUid == request.auth.uid) &&
             isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, incoming().section))
-        );
-
-      allow delete: if canAdminDeleteExisting();
+        ));
     }
 
     // =========================================================================
@@ -2900,21 +2837,24 @@ service cloud.firestore {
     // =========================================================================
 
     function isValidStaffRecord(data) {
-      return data.keys().hasOnly([
-               'ownerId', 'employeeCode', 'fullName', 'fatherOrSpouseName',
-               'gender', 'dateOfBirth', 'bloodGroup', 'socialCategory',
-               'staffCategory', 'role', 'designation', 'department',
-               'qualification', 'experienceYears', 'employmentType', 'joiningDate',
-               'status', 'isClassTeacher', 'assignedClass', 'assignedSection',
-               'assignedSubjects', 'busRouteNo', 'mobileNumber', 'alternateMobile',
-               'email', 'address', 'teacherPortalCode', 'aadhaarLast4',
-               'samagraId', 'remarks', 'photoBase64', 'updatedByUid', 'updatedByName',
+      return data.size() <= 38 &&
+             data.keys().hasOnly([
+               'ownerId', 'employeeCode', 'fullName', 'fatherOrSpouseName', 'gender',
+               'dateOfBirth', 'bloodGroup', 'socialCategory', 'staffCategory', 'role',
+               'designation', 'department', 'qualification', 'experienceYears',
+               'employmentType', 'joiningDate', 'status', 'isClassTeacher',
+               'assignedClass', 'assignedSection', 'assignedSubjects', 'busRouteNo',
+               'mobileNumber', 'alternateMobile', 'email', 'address',
+               'teacherPortalCode', 'aadhaarLast4', 'samagraId', 'remarks',
+               'photoBase64', 'photoThumbnailBase64', 'updatedByUid', 'updatedByName',
                'createdAt', 'updatedAt'
              ]) &&
              isValidId(data.ownerId) &&
              isNonEmptyStr(data.employeeCode, 2, 40) &&
              isNonEmptyStr(data.fullName, 1, 140) &&
              isValidRole(data.role) &&
+             (!('staffCategory' in data) || data.staffCategory in ['TEACHING', 'TRANSPORT', 'ADMINISTRATION', 'SUPPORT']) &&
+             (!('experienceYears' in data) || (data.experienceYears is int && data.experienceYears >= 0 && data.experienceYears <= 65)) &&
              data.status in ['ACTIVE', 'ON_LEAVE', 'TRANSFERRED', 'RESIGNED', 'RETIRED'] &&
              isValidId(data.updatedByUid) &&
              hasTs(data);
@@ -2924,25 +2864,29 @@ service cloud.firestore {
       allow read: if isSignedIn() && (
         resource == null ||
         isApprovedSchoolMember(resource.data.ownerId) ||
-        (hasVerifiedEmail() && resource.data.email != '' && resource.data.email == request.auth.token.email.lower())
+        (hasVerifiedEmail() && (
+          resource.data.email == request.auth.token.email.lower() ||
+          resource.data.get('email', '').lower() == request.auth.token.email.lower()
+        ))
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidStaffRecord(incoming()) &&
-        incoming().updatedByUid == request.auth.uid &&
-        (resource == null || (incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt)) && (
-          isAdminOrPrincipal(incoming().ownerId) ||
-          (resource != null &&
-            isApprovedSchoolMember(existing().ownerId) &&
-            hasVerifiedEmail() &&
-            existing().email != '' &&
-            existing().email.lower() == request.auth.token.email.lower() &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'photoBase64', 'photoThumbnailBase64', 'updatedByUid', 'updatedByName', 'updatedAt'
-            ]))
-        );
-
-      allow delete: if isSignedIn() && isAdminOrPrincipal(existing().ownerId);
+      allow write: if isSignedIn() && (
+        request.method == 'delete'
+          ? isAdminOrPrincipal(existing().ownerId)
+          : (isValidStaffRecord(incoming()) &&
+             incoming().updatedByUid == request.auth.uid &&
+             (resource == null || (incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt)) && (
+               isAdminOrPrincipal(incoming().ownerId) ||
+               (resource != null &&
+                 isApprovedSchoolMember(existing().ownerId) &&
+                 hasVerifiedEmail() &&
+                 existing().email != '' &&
+                 existing().email.lower() == request.auth.token.email.lower() &&
+                 incoming().diff(existing()).affectedKeys().hasOnly([
+                   'photoBase64', 'photoThumbnailBase64', 'updatedByUid', 'updatedByName', 'updatedAt'
+                 ]))
+             ))
+      );
     }
 
     // --- STUDENT LOW ATTENDANCE NOTICE MANAGEMENT (/attendance_notices/{noticeId}) ---
@@ -2990,14 +2934,15 @@ service cloud.firestore {
           isTeacherAuthorizedToReadStudent(resource.data.ownerId, resource.data.className, resource.data.section, false))
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidAttendanceNotice(incoming()) &&
-        (resource == null
-          ? incoming().generatedByUid == request.auth.uid
-          : (incoming().ownerId == existing().ownerId && incoming().studentId == existing().studentId && incoming().createdAt == existing().createdAt)) &&
-        isAdminOrPrincipal(incoming().ownerId);
-
-      allow delete: if isSignedIn() && isAdminOrPrincipal(existing().ownerId);
+      allow write: if isSignedIn() && (
+        request.method == 'delete'
+          ? isAdminOrPrincipal(existing().ownerId)
+          : (isValidAttendanceNotice(incoming()) &&
+             (resource == null
+               ? incoming().generatedByUid == request.auth.uid
+               : (sameOwnerTs() && incoming().studentId == existing().studentId)) &&
+             isAdminOrPrincipal(incoming().ownerId))
+      );
     }
 
     // --- SCHOOL TIMETABLE SCHEDULE CONFIGURATION (/timetable_configs/{ownerId}) ---
@@ -3027,15 +2972,15 @@ service cloud.firestore {
 
     match /timetable_configs/{ownerId} {
       allow read: if isSignedIn() && (resource == null || isApprovedSchoolMember(ownerId));
-
-      allow create, update: if isSignedIn() &&
-        isValidTimetableConfig(incoming()) &&
-        incoming().ownerId == ownerId &&
-        incoming().updatedByUid == request.auth.uid &&
-        (resource == null || incoming().createdAt == existing().createdAt) &&
-        canEditTimetableRule(ownerId);
-
-      allow delete: if isSignedIn() && isSuperAdmin(ownerId);
+      allow write: if isSignedIn() && (
+        request.method == 'delete'
+          ? isSuperAdmin(ownerId)
+          : (isValidTimetableConfig(incoming()) &&
+             incoming().ownerId == ownerId &&
+             incoming().updatedByUid == request.auth.uid &&
+             (resource == null || incoming().createdAt == existing().createdAt) &&
+             canEditTimetableRule(ownerId))
+      );
     }
 
     // --- DAILY TEACHER ATTENDANCE (/staff_daily_attendance/{docId}) ---
@@ -3046,8 +2991,7 @@ service cloud.firestore {
                'teacherAuthUid', 'teacherName', 'status', 'remark',
                'markedByUid', 'markedByName', 'createdAt', 'updatedAt'
              ]) &&
-             isValidId(data.ownerId) &&
-             isValidAuthorizedUids(data.authorizedUids, data.ownerId) &&
+             hasOwnerAuth(data) &&
              isNonEmptyStr(data.dateIso, 8, 12) &&
              isNonEmptyStr(data.teacherKey, 1, 140) &&
              isStr(data.teacherUserId, 64) &&
@@ -3057,22 +3001,19 @@ service cloud.firestore {
              isStr(data.remark, 240) &&
              isValidId(data.markedByUid) &&
              isStr(data.markedByName, 120) &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
+             hasTs(data);
     }
 
     match /staff_daily_attendance/{docId} {
       allow read: if isSignedIn() && canReadSchoolOrAuth(resource.data);
-
-      allow create, update: if isSignedIn() &&
-        isValidId(docId) &&
-        isValidDailyTeacherAttendance(incoming()) &&
-        incoming().markedByUid == request.auth.uid &&
-        (resource == null || (incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt)) &&
-        isAdminOrPrincipal(incoming().ownerId);
-
-      allow delete: if isSignedIn() && isValidId(docId) &&
-        isAdminOrPrincipal(existing().ownerId);
+      allow write: if isSignedIn() && isValidId(docId) && (
+        request.method == 'delete'
+          ? isAdminOrPrincipal(existing().ownerId)
+          : (isValidDailyTeacherAttendance(incoming()) &&
+             incoming().markedByUid == request.auth.uid &&
+             (resource == null || sameOwnerTs()) &&
+             isAdminOrPrincipal(incoming().ownerId))
+      );
     }
 
     // --- PRATIBHA PARV 2026 (HALF-YEARLY EXAMINATION, QUESTION-WISE & LO ANALYSIS) ---
@@ -3101,20 +3042,16 @@ service cloud.firestore {
 
     match /pratibha_parv_exams/{examId} {
       allow read: if canReadApprovedSchool();
-
-      allow create, update: if isSignedIn() &&
-        isValidId(examId) &&
-        isValidPratibhaParvExam(incoming()) &&
-        isAuditMetaValid() && (
-          resource == null
-            ? isAdminOrPrincipal(incoming().ownerId)
-            : (isSuperAdmin(existing().ownerId) || (existing().status != 'LOCKED' && isAdminOrPrincipal(existing().ownerId)))
-        );
-
-      allow delete: if isSignedIn() &&
-        isValidId(examId) &&
-        isAdminOrPrincipal(existing().ownerId) &&
-        (existing().status != 'LOCKED' || isSuperAdmin(existing().ownerId));
+      allow write: if isSignedIn() && isValidId(examId) && (
+        request.method == 'delete'
+          ? (isAdminOrPrincipal(existing().ownerId) && (existing().status != 'LOCKED' || isSuperAdmin(existing().ownerId)))
+          : (isValidPratibhaParvExam(incoming()) &&
+             isAuditMetaValid() && (
+               resource == null
+                 ? isAdminOrPrincipal(incoming().ownerId)
+                 : (isSuperAdmin(existing().ownerId) || (existing().status != 'LOCKED' && isAdminOrPrincipal(existing().ownerId)))
+             ))
+      );
     }
 
     function isValidPratibhaParvLo(data) {
@@ -3139,30 +3076,19 @@ service cloud.firestore {
     match /pratibha_parv_los/{loId} {
       allow read: if canReadApprovedSchool();
 
-      allow create, update: if isSignedIn() &&
-        isValidId(loId) &&
-        isValidPratibhaParvLo(incoming()) &&
-        isAuditMetaValid() && (
-          isAdminOrPrincipal(incoming().ownerId) ||
-          isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, 'ALL')
-        );
-
-      allow delete: if isSignedIn() && isValidId(loId) && isAdminOrPrincipal(existing().ownerId);
+      allow write: if isSignedIn() && isValidId(loId) && (
+        request.method == 'delete'
+          ? isAdminOrPrincipal(existing().ownerId)
+          : (isValidPratibhaParvLo(incoming()) &&
+             isAuditMetaValid() && (
+               isAdminOrPrincipal(incoming().ownerId) ||
+               isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, 'ALL')
+             ))
+      );
     }
 
     function isValidPratibhaParvSheet(data) {
-      let keys = [
-        'ownerId', 'examId', 'academicSession', 'examYear', 'examName',
-        'className', 'section', 'subjectName', 'examDateIso',
-        'teacherUid', 'teacherName', 'allowDecimalMarks', 'status',
-        'totalMaxMarks', 'questionsSnapshot', 'gradeBandsSnapshot',
-        'studentEntries', 'top10Notes',
-        'submittedByUid', 'submittedByName', 'submittedAtMillis',
-        'reviewedByUid', 'reviewedByName', 'reviewRemarks',
-        'approvedAtMillis', 'publishedAtMillis',
-        'auditLogs', 'updatedByUid', 'createdAt', 'updatedAt'
-      ];
-      return data.size() == keys.size() && data.keys().hasOnly(keys) &&
+      return data.size() <= 32 &&
              isValidId(data.ownerId) &&
              isValidId(data.examId) &&
              isNonEmptyStr(data.academicSession, 2, 30) &&
@@ -3185,9 +3111,8 @@ service cloud.firestore {
 
     match /pratibha_parv_sheets/{sheetId} {
       allow read: if canReadApprovedSchool();
-
-      allow create, update: if isSignedIn() &&
-        isValidPratibhaParvSheet(incoming()) &&
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidPratibhaParvSheet(incoming()) &&
         incoming().updatedByUid == request.auth.uid && (
           resource == null
             ? (isAdminOrPrincipal(incoming().ownerId) ||
@@ -3206,9 +3131,7 @@ service cloud.firestore {
                     incoming().auditLogs.size() >= existing().auditLogs.size() &&
                     isTeacherAssignedToClassAcademic(existing().ownerId, existing().className, existing().section))
                 ))
-        );
-
-      allow delete: if canAdminDeleteExisting();
+        ));
     }
 
     function isValidPratibhaParvRemedial(data) {
@@ -3233,16 +3156,13 @@ service cloud.firestore {
 
     match /pratibha_parv_remedial/{planId} {
       allow read: if canReadApprovedSchool();
-
-      allow create, update: if isSignedIn() &&
-        isValidPratibhaParvRemedial(incoming()) &&
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidPratibhaParvRemedial(incoming()) &&
         incoming().updatedByUid == request.auth.uid &&
         (resource == null || sameOwnerTs()) && (
           isAdminOrPrincipal(incoming().ownerId) ||
           isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, incoming().section)
-        );
-
-      allow delete: if canAdminDeleteExisting();
+        ));
     }
 
     // --- STUDENT COMPETENCY ASSESSMENT & HOLISTIC PROGRESS MODULE (CLASSES 1-8) ---
@@ -3264,12 +3184,6 @@ service cloud.firestore {
              data.createdAt is timestamp && data.updatedAt is timestamp;
     }
 
-    match /competency_master_items/{itemId} {
-      allow read: if canReadApprovedSchool();
-      allow create, update: if isSignedIn() && isValidCompetencyMasterItem(incoming()) && isAuditMetaValid() && isAdminOrPrincipal(incoming().ownerId);
-      allow delete: if canAdminDeleteExisting();
-    }
-
     function isValidCompetencySchedule(data) {
       let keys = [
         'ownerId', 'academicSession', 'title', 'frequency', 'targetClasses',
@@ -3286,24 +3200,61 @@ service cloud.firestore {
              data.createdAt is timestamp && data.updatedAt is timestamp;
     }
 
-    match /competency_assessment_schedules/{scheduleId} {
-      allow read: if canReadApprovedSchool();
-      allow create, update: if isSignedIn() && isValidCompetencySchedule(incoming()) && isAuditMetaValid() && isAdminOrPrincipal(incoming().ownerId);
-      allow delete: if canAdminDeleteExisting();
+    function isValidLessonSyllabusChapter(data) {
+      return data.size() == 14 &&
+             data.keys().hasOnly([
+               'ownerId', 'className', 'subjectName', 'textbookName', 'chapterNumber',
+               'chapterName', 'topics', 'boardTag', 'verified', 'active',
+               'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.className is string && data.className.size() > 0 && data.className.size() <= 24 &&
+             data.subjectName is string && data.subjectName.size() > 0 &&
+             data.chapterNumber is int && data.chapterNumber >= 0 && data.chapterNumber <= 100 &&
+             data.chapterName is string && data.chapterName.size() > 0 &&
+             data.topics is list && data.topics.size() <= 40 &&
+             data.verified is bool && data.active is bool &&
+             data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function isValidFlnFramework(data) {
+      return data.size() == 17 &&
+             data.keys().hasOnly([
+               'ownerId', 'academicSession', 'className', 'subject', 'formCode',
+               'titleHi', 'officialOriginal', 'janShikshaKendra', 'janShikshakName',
+               'defaultWeek', 'defaultDay', 'competencies', 'assessmentPeriods',
+               'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             isValidId(data.ownerId) &&
+             data.className in ['1', '2', '3', '4', '5', 'SCHOOL_META'] &&
+             data.subject in ['HINDI', 'MATH', 'ALL'] &&
+             data.officialOriginal is bool &&
+             data.competencies is list && data.competencies.size() <= 25 &&
+             data.assessmentPeriods is list && data.assessmentPeriods.size() <= 20 &&
+             data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    // Unified Admin-Master catalog block (competency master/schedules, syllabus chapters, FLN frameworks)
+    match /{masterCol}/{docId} {
+      function isAdminMasterCol() {
+        return masterCol in ['competency_master_items', 'competency_assessment_schedules', 'lesson_syllabus_chapters', 'fln_frameworks'];
+      }
+      function isValidAdminMasterDoc(d) {
+        return masterCol == 'competency_master_items' ? isValidCompetencyMasterItem(d)
+          : (masterCol == 'competency_assessment_schedules' ? isValidCompetencySchedule(d)
+            : (masterCol == 'lesson_syllabus_chapters' ? isValidLessonSyllabusChapter(d)
+              : isValidFlnFramework(d)));
+      }
+      allow read: if isAdminMasterCol() && canReadApprovedSchool();
+      allow write: if isAdminMasterCol() && (
+        request.method == 'delete'
+          ? canAdminDeleteExisting()
+          : (isSignedIn() && isValidAdminMasterDoc(incoming()) && isAuditMetaValid() && isAdminOrPrincipal(incoming().ownerId))
+      );
     }
 
     function isValidCompetencyAssessment(data) {
-      return data.keys().hasOnly([
-               'ownerId', 'academicSession', 'assessmentPeriod', 'assessmentDateIso',
-               'className', 'section', 'subjectName', 'studentId', 'studentName',
-               'rollNo', 'scholarNo', 'teacherUid', 'teacherName',
-               'assessmentMode', 'subType', 'activityOrPassageTitle', 'promptQuestion',
-               'isGroupActivity', 'participationNote', 'attachmentReference',
-               'competencyScores', 'languageMetricLevels', 'overallLevel',
-               'obtainedMarks', 'maxMarks', 'teacherObservation', 'recommendations',
-               'remarks', 'reviewStatus', 'reviewedByUid', 'reviewedByName', 'reviewRemarks',
-               'auditLogs', 'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
-             ]) &&
+      return data.size() <= 40 &&
              isValidId(data.ownerId) &&
              data.academicSession is string && data.assessmentDateIso is string &&
              data.className in ['1', '2', '3', '4', '5', '6', '7', '8'] &&
@@ -3324,26 +3275,26 @@ service cloud.firestore {
 
     match /competency_assessments/{assessmentId} {
       allow read: if canReadApprovedSchool();
-      allow create, update: if isSignedIn() && isValidCompetencyAssessment(incoming()) && isAuditMetaValid() && (
-        resource == null
-          ? (isAdminOrPrincipal(incoming().ownerId) ||
-             (incoming().reviewStatus in ['DRAFT', 'SUBMITTED'] &&
-              incoming().teacherUid == request.auth.uid &&
-              isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, incoming().section)))
-          : (incoming().studentId == existing().studentId &&
-             incoming().className == existing().className &&
-             incoming().section == existing().section &&
-             incoming().subjectName == existing().subjectName && (
-               isAdminOrPrincipal(existing().ownerId) ||
-               (existing().reviewStatus in ['DRAFT', 'SUBMITTED', 'RETURNED'] &&
-                incoming().reviewStatus in ['DRAFT', 'SUBMITTED'] &&
-                existing().teacherUid == request.auth.uid &&
-                incoming().teacherUid == existing().teacherUid &&
-                incoming().auditLogs.size() >= existing().auditLogs.size() &&
-                isTeacherAssignedToClassAcademic(existing().ownerId, existing().className, existing().section))
-             ))
-      );
-      allow delete: if canAdminDeleteExisting();
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidCompetencyAssessment(incoming()) && isAuditMetaValid() && (
+          resource == null
+            ? (isAdminOrPrincipal(incoming().ownerId) ||
+               (incoming().reviewStatus in ['DRAFT', 'SUBMITTED'] &&
+                incoming().teacherUid == request.auth.uid &&
+                isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, incoming().section)))
+            : (incoming().studentId == existing().studentId &&
+               incoming().className == existing().className &&
+               incoming().section == existing().section &&
+               incoming().subjectName == existing().subjectName && (
+                 isAdminOrPrincipal(existing().ownerId) ||
+                 (existing().reviewStatus in ['DRAFT', 'SUBMITTED', 'RETURNED'] &&
+                  incoming().reviewStatus in ['DRAFT', 'SUBMITTED'] &&
+                  existing().teacherUid == request.auth.uid &&
+                  incoming().teacherUid == existing().teacherUid &&
+                  incoming().auditLogs.size() >= existing().auditLogs.size() &&
+                  isTeacherAssignedToClassAcademic(existing().ownerId, existing().className, existing().section))
+               ))
+        ));
     }
 
     function isValidCompetencyWrittenTest(data) {
@@ -3373,21 +3324,21 @@ service cloud.firestore {
 
     match /competency_written_tests/{testId} {
       allow read: if canReadApprovedSchool();
-      allow create, update: if isSignedIn() && isValidCompetencyWrittenTest(incoming()) && isAuditMetaValid() && (
-        resource == null
-          ? (isAdminOrPrincipal(incoming().ownerId) ||
-             (incoming().reviewStatus in ['DRAFT', 'SUBMITTED'] && incoming().teacherUid == request.auth.uid &&
-              isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, incoming().section)))
-          : (incoming().className == existing().className &&
-             incoming().section == existing().section && incoming().subjectName == existing().subjectName && (
-               isAdminOrPrincipal(existing().ownerId) ||
-               (existing().reviewStatus in ['DRAFT', 'SUBMITTED', 'RETURNED'] && incoming().reviewStatus in ['DRAFT', 'SUBMITTED'] &&
-                existing().teacherUid == request.auth.uid && incoming().teacherUid == existing().teacherUid &&
-                incoming().auditLogs.size() >= existing().auditLogs.size() &&
-                isTeacherAssignedToClassAcademic(existing().ownerId, existing().className, existing().section))
-             ))
-      );
-      allow delete: if canAdminDeleteExisting();
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidCompetencyWrittenTest(incoming()) && isAuditMetaValid() && (
+          resource == null
+            ? (isAdminOrPrincipal(incoming().ownerId) ||
+               (incoming().reviewStatus in ['DRAFT', 'SUBMITTED'] && incoming().teacherUid == request.auth.uid &&
+                isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, incoming().section)))
+            : (incoming().className == existing().className &&
+               incoming().section == existing().section && incoming().subjectName == existing().subjectName && (
+                 isAdminOrPrincipal(existing().ownerId) ||
+                 (existing().reviewStatus in ['DRAFT', 'SUBMITTED', 'RETURNED'] && incoming().reviewStatus in ['DRAFT', 'SUBMITTED'] &&
+                  existing().teacherUid == request.auth.uid && incoming().teacherUid == existing().teacherUid &&
+                  incoming().auditLogs.size() >= existing().auditLogs.size() &&
+                  isTeacherAssignedToClassAcademic(existing().ownerId, existing().className, existing().section))
+               ))
+        ));
     }
 
     match /competency_remedial_plans/{planId} {
@@ -3417,12 +3368,12 @@ service cloud.firestore {
       }
 
       allow read: if canReadApprovedSchool();
-      allow create, update: if isSignedIn() && isValidCompetencyRemedialPlan(incoming()) && isAuditMetaValid() &&
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidCompetencyRemedialPlan(incoming()) && isAuditMetaValid() &&
         (resource == null || incoming().studentId == existing().studentId) && (
           isAdminOrPrincipal(incoming().ownerId) ||
           isTeacherAssignedToClassAcademic(incoming().ownerId, incoming().className, incoming().section)
-        );
-      allow delete: if canAdminDeleteExisting();
+        ));
     }
 
     // --- AI DAILY LESSON PLAN GENERATOR & EDITABLE SYLLABUS CATALOG (ALL CLASSES) ---
@@ -3435,52 +3386,14 @@ service cloud.firestore {
                getTeacherGrantDoc(ownerId, uid).get('globalMarkAttendance', false) == true);
     }
 
-    match /lesson_syllabus_chapters/{chapterId} {
-      function isValidLessonSyllabusChapter(data) {
-        return data.size() == 14 &&
-               data.keys().hasOnly([
-                 'ownerId', 'className', 'subjectName', 'textbookName', 'chapterNumber',
-                 'chapterName', 'topics', 'boardTag', 'verified', 'active',
-                 'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
-               ]) &&
-               isValidId(data.ownerId) &&
-               data.className is string && data.className.size() > 0 && data.className.size() <= 24 &&
-               data.subjectName is string && data.subjectName.size() > 0 &&
-               data.chapterNumber is int && data.chapterNumber >= 0 && data.chapterNumber <= 100 &&
-               data.chapterName is string && data.chapterName.size() > 0 &&
-               data.topics is list && data.topics.size() <= 40 &&
-               data.verified is bool && data.active is bool &&
-               data.createdAt is timestamp && data.updatedAt is timestamp;
-      }
-
-      allow read: if canReadApprovedSchool();
-      allow create, update: if isSignedIn() && isValidLessonSyllabusChapter(incoming()) && isAuditMetaValid() && isAdminOrPrincipal(incoming().ownerId);
-      allow delete: if canAdminDeleteExisting();
-    }
+    // lesson_syllabus_chapters is secured in the unified Admin-Master catalog block above.
 
     match /lesson_plans/{planId} {
       function isValidLessonPlan(data) {
-        return data.keys().hasOnly([
-                 'ownerId', 'academicSession', 'schoolName', 'teachingDateIso',
-                 'className', 'section', 'subjectName', 'chapterName', 'topicName',
-                 'periodNumber', 'durationMinutes', 'medium', 'lessonType',
-                 'preferredFormat', 'sourceMode', 'sourceSummary',
-                 'syllabusVerificationStatus', 'syllabusVerificationNote',
-                 'generalObjectives', 'specificLearningOutcomes', 'previousKnowledge',
-                 'tlmMaterials', 'teachingMethodAndActivities', 'teacherRole',
-                 'studentParticipation', 'teachingProcessIntro', 'teachingProcessPresentation',
-                 'teachingProcessExplanation', 'teachingProcessPractice', 'blackboardWork',
-                 'oralQuestions', 'writtenQuestions', 'applicationActivityQuestion',
-                 'homework', 'expectedLearningOutcome',
-                 'diarySubjectAndLesson', 'diaryLearningObjective', 'diaryPreviousKnowledge',
-                 'diaryTlm', 'diaryTeachingProcess', 'diaryActivity', 'diaryEvaluation',
-                 'diaryHomework', 'fastLearnersTask', 'remedialSupportTask',
-                 'multiLevelSupportNote', 'teacherUid', 'teacherName', 'teacherUniqueId',
-                 'aiModelUsed', 'editedByTeacher', 'duplicatedFromPlanId',
-                 'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
-               ]) &&
+        return data.size() <= 60 &&
                isValidId(data.ownerId) &&
                isValidId(data.teacherUid) &&
+               isNonEmptyStr(data.className, 1, 24) &&
                data.medium in ['HINDI', 'ENGLISH', 'BILINGUAL'] &&
                data.preferredFormat in ['BRIEF_DIARY', 'DETAILED'] &&
                hasTs(data);
@@ -3491,42 +3404,22 @@ service cloud.firestore {
         isAdminOrPrincipal(resource.data.ownerId) ||
         (resource.data.teacherUid == request.auth.uid && isApprovedSchoolMember(resource.data.ownerId))
       );
-      allow create, update: if isSignedIn() && isValidLessonPlan(incoming()) && isAuditMetaValid() &&
-        (resource == null || incoming().teacherUid == existing().teacherUid) && (
-          isAdminOrPrincipal(incoming().ownerId) ||
-          (incoming().teacherUid == request.auth.uid &&
-            isTeacherAuthorizedForLessonPlan(incoming().ownerId, incoming().className, incoming().section))
-        );
-      allow delete: if isSignedIn() && (
-        isAdminOrPrincipal(existing().ownerId) ||
-        (existing().teacherUid == request.auth.uid && isApprovedSchoolMember(existing().ownerId))
+      allow write: if isSignedIn() && (
+        request.method == 'delete'
+          ? (isAdminOrPrincipal(existing().ownerId) ||
+             (existing().teacherUid == request.auth.uid && isApprovedSchoolMember(existing().ownerId)))
+          : (isValidLessonPlan(incoming()) && isAuditMetaValid() &&
+             (resource == null || incoming().teacherUid == existing().teacherUid) && (
+               isAdminOrPrincipal(incoming().ownerId) ||
+               (incoming().teacherUid == request.auth.uid &&
+                 isTeacherAuthorizedForLessonPlan(incoming().ownerId, incoming().className, incoming().section))
+             ))
       );
     }
 
     // --- AI-POWERED FLN MODULE (CLASSES 1-5: H1/M1/H2/M2/H3/M3 + CONFIGURABLE 4-5) ---
 
-    match /fln_frameworks/{frameworkId} {
-      function isValidFlnFramework(data) {
-        return data.size() == 17 &&
-               data.keys().hasOnly([
-                 'ownerId', 'academicSession', 'className', 'subject', 'formCode',
-                 'titleHi', 'officialOriginal', 'janShikshaKendra', 'janShikshakName',
-                 'defaultWeek', 'defaultDay', 'competencies', 'assessmentPeriods',
-                 'createdByUid', 'updatedByUid', 'createdAt', 'updatedAt'
-               ]) &&
-               isValidId(data.ownerId) &&
-               data.className in ['1', '2', '3', '4', '5', 'SCHOOL_META'] &&
-               data.subject in ['HINDI', 'MATH', 'ALL'] &&
-               data.officialOriginal is bool &&
-               data.competencies is list && data.competencies.size() <= 25 &&
-               data.assessmentPeriods is list && data.assessmentPeriods.size() <= 20 &&
-               data.createdAt is timestamp && data.updatedAt is timestamp;
-      }
-
-      allow read: if canReadApprovedSchool();
-      allow create, update: if isSignedIn() && isValidFlnFramework(incoming()) && isAuditMetaValid() && isAdminOrPrincipal(incoming().ownerId);
-      allow delete: if canAdminDeleteExisting();
-    }
+    // fln_frameworks is secured in the unified Admin-Master catalog block above.
 
     match /fln_assessments/{assessmentId} {
       function isValidFlnAssessment(data) {
@@ -3554,20 +3447,20 @@ service cloud.firestore {
       }
 
       allow read: if canReadApprovedSchool();
-      allow create, update: if isSignedIn() && isValidFlnAssessment(incoming()) && isAuditMetaValid() && (
-        resource == null
-          ? (isAdminOrPrincipal(incoming().ownerId) ||
-             (incoming().teacherUid == request.auth.uid &&
-              isTeacherAuthorizedForLessonPlan(incoming().ownerId, incoming().className, incoming().section)))
-          : (incoming().studentId == existing().studentId &&
-             incoming().className == existing().className && incoming().subject == existing().subject &&
-             incoming().assessmentPeriod == existing().assessmentPeriod &&
-             incoming().auditLogs.size() >= existing().auditLogs.size() && (
-               isAdminOrPrincipal(existing().ownerId) ||
-               isTeacherAuthorizedForLessonPlan(existing().ownerId, existing().className, existing().section)
-             ))
-      );
-      allow delete: if canAdminDeleteExisting();
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidFlnAssessment(incoming()) && isAuditMetaValid() && (
+          resource == null
+            ? (isAdminOrPrincipal(incoming().ownerId) ||
+               (incoming().teacherUid == request.auth.uid &&
+                isTeacherAuthorizedForLessonPlan(incoming().ownerId, incoming().className, incoming().section)))
+            : (incoming().studentId == existing().studentId &&
+               incoming().className == existing().className && incoming().subject == existing().subject &&
+               incoming().assessmentPeriod == existing().assessmentPeriod &&
+               incoming().auditLogs.size() >= existing().auditLogs.size() && (
+                 isAdminOrPrincipal(existing().ownerId) ||
+                 isTeacherAuthorizedForLessonPlan(existing().ownerId, existing().className, existing().section)
+               ))
+        ));
     }
 
     match /fln_support_records/{recordId} {
@@ -3590,22 +3483,23 @@ service cloud.firestore {
       }
 
       allow read: if canReadApprovedSchool();
-      allow create, update: if isSignedIn() && isValidFlnSupportRecord(incoming()) && isAuditMetaValid() && (
-        resource == null
-          ? (isAdminOrPrincipal(incoming().ownerId) ||
-             (incoming().teacherUid == request.auth.uid && (
-               incoming().className == 'ALL'
-                 ? isApprovedSchoolMember(incoming().ownerId)
-                 : isTeacherAuthorizedForLessonPlan(incoming().ownerId, incoming().className, incoming().section)
-             )))
-          : (incoming().recordType == existing().recordType && (
-               isAdminOrPrincipal(existing().ownerId) ||
-               (existing().teacherUid == request.auth.uid && isApprovedSchoolMember(existing().ownerId))
+      allow write: if isSignedIn() && (
+        request.method == 'delete'
+          ? (isAdminOrPrincipal(existing().ownerId) ||
+             (existing().teacherUid == request.auth.uid && isApprovedSchoolMember(existing().ownerId)))
+          : (isValidFlnSupportRecord(incoming()) && isAuditMetaValid() && (
+               resource == null
+                 ? (isAdminOrPrincipal(incoming().ownerId) ||
+                    (incoming().teacherUid == request.auth.uid && (
+                      incoming().className == 'ALL'
+                        ? isApprovedSchoolMember(incoming().ownerId)
+                        : isTeacherAuthorizedForLessonPlan(incoming().ownerId, incoming().className, incoming().section)
+                    )))
+                 : (incoming().recordType == existing().recordType && (
+                      isAdminOrPrincipal(existing().ownerId) ||
+                      (existing().teacherUid == request.auth.uid && isApprovedSchoolMember(existing().ownerId))
+                    ))
              ))
-      );
-      allow delete: if isSignedIn() && (
-        isAdminOrPrincipal(existing().ownerId) ||
-        (existing().teacherUid == request.auth.uid && isApprovedSchoolMember(existing().ownerId))
       );
     }
 
@@ -3639,15 +3533,14 @@ service cloud.firestore {
       );
 
       // Parents & Students have ZERO write/edit/delete permissions on attendance!
-      allow create, update: if isSignedIn() &&
-        isValidStudentDailyAttendance(incoming()) &&
-        incoming().markedByUid == request.auth.uid &&
-        canCreateClassAttendance(incoming().ownerId, incoming().className, incoming().section);
-
-      allow delete: if isSignedIn() && (
-        isAdminOrPrincipal(existing().ownerId) ||
-        (existing().status == 'APPROVED_LEAVE' &&
-          canCreateClassAttendance(existing().ownerId, existing().className, existing().section))
+      allow write: if isSignedIn() && (
+        request.method == 'delete'
+          ? (isAdminOrPrincipal(existing().ownerId) ||
+             (existing().status == 'APPROVED_LEAVE' &&
+               canCreateClassAttendance(existing().ownerId, existing().className, existing().section)))
+          : (isValidStudentDailyAttendance(incoming()) &&
+             incoming().markedByUid == request.auth.uid &&
+             canCreateClassAttendance(incoming().ownerId, incoming().className, incoming().section))
       );
     }
 
@@ -3678,8 +3571,8 @@ service cloud.firestore {
         isStaffNonFamily(resource.data.ownerId)
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidStudentBusAttendance(incoming()) && (
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidStudentBusAttendance(incoming()) && (
           resource == null
             ? (incoming().markedByUid == request.auth.uid &&
                canCreateTransportAttendance(incoming().ownerId, incoming().busRouteId, incoming().busRouteNo))
@@ -3688,23 +3581,12 @@ service cloud.firestore {
                incoming().dateIso == existing().dateIso &&
                incoming().eventCode == existing().eventCode &&
                isAdminOrPrincipal(existing().ownerId))
-        );
-
-      allow delete: if canAdminDeleteExisting();
+        ));
     }
 
     match /bus_cross_route_requests/{requestId} {
       function isValidCrossRouteRequest(data) {
-        return data.keys().hasOnly([
-                 'ownerId', 'authorizedUids', 'studentId', 'studentName', 'admissionNo',
-                 'className', 'section', 'assignedBusRouteNo',
-                 'requestedBusRouteId', 'requestedBusRouteNo', 'requestedBusNumber',
-                 'tripType', 'dateIso', 'reason', 'status',
-                 'requestedByUid', 'requestedByName', 'requestedByRole', 'requestedAtMillis',
-                 'reviewedByUid', 'reviewedByName', 'reviewedAtMillis',
-                 'reviewerRemarks', 'usedAtMillis', 'usedAttendanceDocId', 'timezone',
-                 'createdAt', 'updatedAt'
-               ]) &&
+        return data.size() <= 30 &&
                isValidId(data.ownerId) &&
                isValidId(data.studentId) &&
                isDateIso(data.dateIso) &&
@@ -3722,8 +3604,8 @@ service cloud.firestore {
         canListTransportAttendance(resource.data.ownerId, resource.data.requestedBusRouteId, resource.data.requestedBusRouteNo)
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidCrossRouteRequest(incoming()) && (
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidCrossRouteRequest(incoming()) && (
           resource == null
             ? (incoming().status == 'PENDING' &&
                incoming().requestedByUid == request.auth.uid &&
@@ -3741,21 +3623,12 @@ service cloud.firestore {
                    incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedAtMillis', 'usedAttendanceDocId', 'updatedAt']) &&
                    canCreateTransportAttendance(existing().ownerId, existing().requestedBusRouteId, existing().requestedBusRouteNo))
                ))
-        );
-
-      allow delete: if canAdminDeleteExisting();
+        ));
     }
 
     match /published_student_results/{resultId} {
       function isValidPublishedStudentResult(data) {
-        return data.keys().hasOnly([
-                 'ownerId', 'academicSession', 'examId', 'examName', 'examType', 'sheetId',
-                 'studentId', 'studentName', 'admissionNo', 'className', 'section', 'subjectName',
-                 'markStatus', 'marksObtained', 'maxMarks', 'passingMarks', 'percentage',
-                 'grade', 'remark', 'published', 'versionNumber',
-                 'approvedByUid', 'approvedByName', 'publishedByUid', 'publishedByName',
-                 'publishedAtMillis', 'correctionHistory', 'createdAt', 'updatedAt'
-               ]) &&
+        return data.size() <= 32 &&
                isValidId(data.ownerId) &&
                isValidId(data.studentId) &&
                isNonEmptyStr(data.examId, 1, 140) &&
@@ -3774,27 +3647,13 @@ service cloud.firestore {
       );
 
       // Teachers NEVER publish or edit published results; strictly Principal/Admin only!
-      allow create, update: if isSignedIn() &&
-        isValidPublishedStudentResult(incoming()) &&
-        isAdminOrPrincipal(incoming().ownerId);
-
-      allow delete: if canAdminDeleteExisting();
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidPublishedStudentResult(incoming()) && isAdminOrPrincipal(incoming().ownerId));
     }
 
     match /student_leave_applications/{leaveId} {
       function isValidStudentLeave(data) {
-        return data.keys().hasOnly([
-                 'ownerId', 'authorizedUids', 'studentId', 'studentName', 'admissionNo',
-                 'className', 'section', 'applicantUid', 'applicantName', 'applicantRole',
-                 'startDateIso', 'endDateIso', 'totalCalendarDays', 'workingDaysList',
-                 'totalWorkingDays', 'reason', 'attachmentName', 'attachmentMimeType',
-                 'attachmentBase64', 'submittedAtMillis', 'submittedDateTimeIst', 'status',
-                 'assignedClassTeacherUid', 'assignedClassTeacherName',
-                 'reviewedByUid', 'reviewedByName', 'reviewedByRole',
-                 'reviewedAtMillis', 'reviewerRemarks', 'generatedAttendanceIds',
-                 'conflictDates', 'conflictDetails', 'auditHistory', 'timezone',
-                 'createdAt', 'updatedAt'
-               ]) &&
+        return data.size() <= 40 &&
                isValidId(data.ownerId) &&
                isValidId(data.studentId) &&
                isDateIso(data.startDateIso) &&
@@ -3811,8 +3670,8 @@ service cloud.firestore {
         isAcademicNonFamily(resource.data.ownerId)
       );
 
-      allow create, update: if isSignedIn() &&
-        isValidStudentLeave(incoming()) && (
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && isValidStudentLeave(incoming()) && (
           resource == null
             ? (incoming().status == 'PENDING' &&
                incoming().applicantUid == request.auth.uid && (
@@ -3822,9 +3681,7 @@ service cloud.firestore {
             : (incoming().ownerId == existing().ownerId &&
                incoming().studentId == existing().studentId &&
                canCreateClassAttendance(existing().ownerId, existing().className, existing().section))
-        );
-
-      allow delete: if canAdminDeleteExisting();
+        ));
     }
 
     match /student_family_notifications/{notifId} {
@@ -3857,21 +3714,20 @@ service cloud.firestore {
         isAdminOrPrincipal(resource.data.ownerId)
       );
 
-      allow create, update: if isSignedIn() && (
-        resource == null
-          ? (isValidFamilyNotification(incoming()) && isStaffNonFamily(incoming().ownerId))
-          : (incoming().ownerId == existing().ownerId &&
-             incoming().studentId == existing().studentId && (
-               ((request.auth.uid in existing().recipientUids ||
-                   isVerifiedLinkedStudentById(existing().ownerId, existing().studentId)) &&
-                 incoming().diff(existing()).affectedKeys().hasOnly(['readByUids', 'updatedAt']) &&
-                 incoming().readByUids is list && incoming().readByUids.size() <= 40 &&
-                 isValidTimestamp(incoming().updatedAt)) ||
-               (isValidFamilyNotification(incoming()) && isStaffNonFamily(existing().ownerId))
-             ))
-      );
-
-      allow delete: if canAdminDeleteExisting();
+      allow write: if request.method == 'delete' ? canAdminDeleteExisting() : (
+        isSignedIn() && (
+          resource == null
+            ? (isValidFamilyNotification(incoming()) && isStaffNonFamily(incoming().ownerId))
+            : (incoming().ownerId == existing().ownerId &&
+               incoming().studentId == existing().studentId && (
+                 ((request.auth.uid in existing().recipientUids ||
+                     isVerifiedLinkedStudentById(existing().ownerId, existing().studentId)) &&
+                   incoming().diff(existing()).affectedKeys().hasOnly(['readByUids', 'updatedAt']) &&
+                   incoming().readByUids is list && incoming().readByUids.size() <= 40 &&
+                   isValidTimestamp(incoming().updatedAt)) ||
+                 (isValidFamilyNotification(incoming()) && isStaffNonFamily(existing().ownerId))
+               ))
+        ));
     }
 
     match /student_early_departures/{departureId} {
@@ -3941,8 +3797,7 @@ service cloud.firestore {
       }
 
       allow read: if isSignedIn() && (resource == null || canReadEarlyDep(resource.data));
-      allow create, update: if isSignedIn() && canMutateEarlyDep(incoming());
-      allow delete: if isSignedIn() && isExecAdmin(existing().ownerId);
+      allow write: if isSignedIn() && (request.method == 'delete' ? isExecAdmin(existing().ownerId) : canMutateEarlyDep(incoming()));
     }
 
     // --- MP BOARD / RSKMP RUBRIC ASSESSMENT, LEARNING LEVEL & LEARNING OUTCOME (LO) MODULE ---
@@ -3967,18 +3822,6 @@ service cloud.firestore {
              hasTs(d);
     }
 
-    match /learning_outcomes/{loId} {
-      allow read: if isSignedIn() && canReadSchoolOrAuth(resource.data);
-      allow write: if isSignedIn() && isValidId(loId) && (
-        request.method == 'delete'
-          ? canManageRubricRule(existing().ownerId)
-          : (isValidLearningOutcome(incoming()) &&
-             incoming().updatedByUid == request.auth.uid &&
-             (resource == null ? incoming().createdByUid == request.auth.uid : sameOwnerTs()) &&
-             canManageRubricRule(incoming().ownerId))
-      );
-    }
-
     function isValidAssessmentRubric(d) {
       return d.keys().hasOnly([
                'ownerId', 'authorizedUids', 'titleEn', 'titleHi', 'academicYear', 'wing',
@@ -4001,12 +3844,15 @@ service cloud.firestore {
              hasTs(d);
     }
 
-    match /assessment_rubrics/{rubricId} {
-      allow read: if isSignedIn() && canReadSchoolOrAuth(resource.data);
-      allow write: if isSignedIn() && isValidId(rubricId) && (
+    match /{rubDefCol}/{docId} {
+      function isRubDefCol() {
+        return rubDefCol in ['learning_outcomes', 'assessment_rubrics'];
+      }
+      allow read: if isRubDefCol() && isSignedIn() && canReadSchoolOrAuth(resource.data);
+      allow write: if isRubDefCol() && isSignedIn() && isValidId(docId) && (
         request.method == 'delete'
           ? canManageRubricRule(existing().ownerId)
-          : (isValidAssessmentRubric(incoming()) &&
+          : ((rubDefCol == 'learning_outcomes' ? isValidLearningOutcome(incoming()) : isValidAssessmentRubric(incoming())) &&
              incoming().updatedByUid == request.auth.uid &&
              (resource == null ? incoming().createdByUid == request.auth.uid : sameOwnerTs()) &&
              canManageRubricRule(incoming().ownerId))
@@ -4075,23 +3921,10 @@ service cloud.firestore {
 
     // --- 5-WING TERM-WISE EXAMINATION SCHEDULER, MPBSE 9–12 & CCLE / UMANG ---
 
-    function canMpbsePerm(oid, permKey, defRoles) {
-      let role = getUserRoleForSchool(oid);
-      return hasDynamicPermForRole(oid, role, permKey, role in defRoles);
-    }
-
     function isValidTermExamSchedule(d) {
-      return d.keys().hasOnly([
-               'ownerId', 'academicSession', 'termType', 'wing', 'className', 'section',
-               'subjectName', 'subjectCode', 'streamCode', 'examDateIso', 'shift', 'startTime', 'endTime',
-               'maxMarks', 'theoryMaxMarks', 'practicalMaxMarks', 'hasPractical',
-               'isNsqfVocational', 'isAdditionalSubject', 'passingMarks',
-               'roomNo', 'invigilatorName', 'invigilatorUid',
-               'instructions', 'status', 'createdByUid', 'createdByName', 'updatedByUid',
-               'createdAt', 'updatedAt'
-             ]) &&
+      return d.size() <= 34 &&
              isValidId(d.ownerId) &&
-             d.termType in ['QUARTERLY', 'HALF_YEARLY', 'ANNUAL', 'MONTHLY_UNIT', 'UNIT_TEST', 'PRE_BOARD', 'SUPPLEMENTARY'] &&
+             d.termType in ['QUARTERLY', 'HALF_YEARLY', 'LOCAL_ANNUAL', 'ANNUAL', 'MONTHLY_UNIT', 'UNIT_TEST', 'PRE_BOARD', 'SUPPLEMENTARY'] &&
              d.wing in ['PRE_PRIMARY', 'PRIMARY', 'MIDDLE', 'HIGH_SCHOOL', 'HIGHER_SECONDARY'] &&
              isNonEmptyStr(d.className, 1, 20) &&
              isNonEmptyStr(d.section, 1, 10) &&
@@ -4103,51 +3936,128 @@ service cloud.firestore {
              hasTs(d);
     }
 
-    match /term_exam_schedules/{scheduleId} {
-      function canWriteSched() {
-        let oid = request.method == 'delete' ? existing().ownerId : incoming().ownerId;
-        return canMpbsePerm(oid, 'exam.manage_streams_subjects', ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL', 'WING_INCHARGE', 'COMPUTER_OPERATOR']) &&
-          (request.method == 'delete' || (isValidTermExamSchedule(incoming()) && incoming().updatedByUid == request.auth.uid && (resource == null ? incoming().createdByUid == request.auth.uid : sameOwnerTs())));
+    match /{termCol}/{docId} {
+      function isTermCol() {
+        return termCol in ['term_exam_schedules', 'term_exam_marks'];
       }
-      allow read: if canReadApprovedSchool();
-      allow write: if isSignedIn() && isValidId(scheduleId) && canWriteSched();
+      function canWriteTerm() {
+        let isDel = request.method == 'delete';
+        let oid = isDel ? existing().ownerId : incoming().ownerId;
+        let role = getUserRoleForSchool(oid);
+        let isAppr = !isDel && termCol == 'term_exam_marks' && resource != null &&
+          incoming().get('approvalStatus', 'DRAFT') in ['APPROVED', 'PUBLISHED'] &&
+          incoming().get('approvalStatus', 'DRAFT') != existing().get('approvalStatus', 'DRAFT');
+        return termCol == 'term_exam_schedules'
+          ? (hasDynamicPermForRole(oid, role, 'exam.manage_timetable', isExamOpRole(role)) &&
+             (isDel || (isValidTermExamSchedule(incoming()) && incoming().updatedByUid == request.auth.uid && (resource == null ? incoming().createdByUid == request.auth.uid : sameOwnerTs()))))
+          : (isDel
+              ? isAdminRole(role)
+              : (isValidId(oid) && isValidId(incoming().scheduleId) && isValidId(incoming().studentId) &&
+                 incoming().maxMarks is number && incoming().maxMarks > 0 && incoming().maxMarks <= 500 &&
+                 incoming().obtainedMarks is number && incoming().obtainedMarks >= 0 && incoming().obtainedMarks <= incoming().maxMarks &&
+                 incoming().absent is bool && incoming().passed is bool &&
+                 incoming().grade in ['A+', 'A', 'B+', 'B', 'C+', 'C', 'D', 'E', 'AB'] &&
+                 incoming().updatedByUid == request.auth.uid &&
+                 (resource == null ? (incoming().createdByUid == request.auth.uid && incoming().enteredByUid == request.auth.uid) : sameOwnerTs()) &&
+                 hasDynamicPermForRole(oid, role, isAppr ? 'exam.approve_results' : 'exam.marks_entry_9_12', isAppr ? (role in ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL']) : (isExamOpRole(role) || role == 'TEACHER'))));
+      }
+      allow read: if isTermCol() && canReadApprovedSchool();
+      allow write: if isTermCol() && isSignedIn() && isValidId(docId) && canWriteTerm();
     }
 
-    match /term_exam_marks/{markId} {
-      function canWriteMark() {
-        let oid = incoming().ownerId;
-        let isAppr = resource != null && incoming().get('approvalStatus', 'DRAFT') in ['APPROVED', 'PUBLISHED'] && incoming().get('approvalStatus', 'DRAFT') != existing().get('approvalStatus', 'DRAFT');
-        return isValidId(oid) && isValidId(incoming().scheduleId) && isValidId(incoming().studentId) &&
-          incoming().maxMarks is number && incoming().maxMarks > 0 && incoming().maxMarks <= 500 &&
-          incoming().obtainedMarks is number && incoming().obtainedMarks >= 0 && incoming().obtainedMarks <= incoming().maxMarks &&
-          incoming().absent is bool && incoming().passed is bool &&
-          incoming().grade in ['A+', 'A', 'B+', 'B', 'C+', 'C', 'D', 'E', 'AB'] &&
-          incoming().updatedByUid == request.auth.uid &&
-          (resource == null ? (incoming().createdByUid == request.auth.uid && incoming().enteredByUid == request.auth.uid) : sameOwnerTs()) &&
-          canMpbsePerm(oid, isAppr ? 'exam.approve_results' : 'exam.marks_entry_9_12', isAppr ? ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL'] : ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL', 'WING_INCHARGE', 'TEACHER', 'COMPUTER_OPERATOR']);
-      }
-      allow read: if canReadApprovedSchool();
-      allow delete: if isSignedIn() && isValidId(markId) && isAdminRole(getUserRoleForSchool(existing().ownerId));
-      allow create, update: if isSignedIn() && isValidId(markId) && canWriteMark();
-    }
-
-    // Explicit 4-collection block for MPBSE 9–12 Config/Streams and CCLE/UMANG Sessions/Grades
-    match /{mpbseCol}/{docId} {
+    // Unified block for MPBSE 9–12, CCLE/UMANG, Admit Cards, Psychometric Tests/Results, Private Case Notes & PTM Tracker
+    match /{modCol}/{docId} {
       function isMpbseCol() {
-        return mpbseCol in ['mpbse_exam_configs', 'mpbse_student_streams', 'ccle_umang_sessions', 'ccle_umang_student_records'];
+        return modCol in ['mpbse_exam_configs', 'mpbse_student_streams', 'ccle_umang_sessions', 'ccle_umang_student_records', 'exam_admit_card_configs', 'exam_admit_cards'];
       }
-      function canWriteMpbseDoc() {
-        let isStream = mpbseCol in ['mpbse_exam_configs', 'mpbse_student_streams'];
-        let oid = request.method == 'delete' ? existing().ownerId : (mpbseCol == 'mpbse_exam_configs' ? docId : incoming().ownerId);
-        return isValidId(oid) &&
-          canMpbsePerm(oid, isStream ? 'exam.manage_streams_subjects' : 'exam.ccle_umang_manage', isStream ? ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL'] : ['SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'VICE_PRINCIPAL', 'WING_INCHARGE', 'TEACHER']) &&
-          (request.method == 'delete' || (
-            incoming().ownerId == oid &&
-            (mpbseCol != 'ccle_umang_sessions' || incoming().programType in ['CCLE', 'UMANG', 'OTHER_ACTIVITY'])
-          ));
+      function isPsyTestCol() {
+        return modCol in ['psychometric_tests', 'psychological_tests', 'psychometric_questions'];
       }
-      allow read: if isMpbseCol() && canReadApprovedSchool();
-      allow write: if isMpbseCol() && isSignedIn() && isValidId(docId) && canWriteMpbseDoc();
+      function isPsyResultCol() {
+        return modCol in ['student_psychometric_results', 'psychometric_results'];
+      }
+      function isCnsCol() {
+        return isPsyTestCol() || isPsyResultCol() || modCol in ['counseling_case_notes', 'ptm_counseling_records'];
+      }
+      function isStaffNonTransport(role) {
+        return !(role in ['STUDENT', 'PARENT', 'BUS_STAFF', 'BUS_INCHARGE', 'DRIVER', 'CONDUCTOR', '']);
+      }
+      function canModRead() {
+        return (isMpbseCol() || isPsyTestCol())
+          ? (canReadApprovedSchool() || (resource != null && isSuperAdmin(resource.data.ownerId)))
+          : (resource == null
+              ? (isBootstrapPrincipal() || modCol != 'counseling_case_notes' || (hasUserRoleDoc(request.auth.uid) && isExecOrCnsRole(getUserRoleDoc(request.auth.uid).role)))
+              : (isSuperAdmin(resource.data.ownerId) || canCnsReadDoc()));
+      }
+      function canCnsReadDoc() {
+        let oid = resource.data.ownerId;
+        let role = getUserRoleForSchool(oid);
+        let isFamily = role in ['STUDENT', 'PARENT'];
+        let isStaff = isStaffNonTransport(role);
+        let permKey = modCol == 'counseling_case_notes'
+          ? 'counseling.manage_private_notes'
+          : (modCol == 'ptm_counseling_records' ? 'counseling.ptm_tracker' : 'counseling.view_reports');
+        let defAllow = modCol == 'counseling_case_notes'
+          ? isExecOrCnsRole(role)
+          : (modCol == 'ptm_counseling_records'
+              ? isCnsStaffRole(role)
+              : (isFamily || isCnsStaffRole(role) || role == 'REPORT_VIEWER'));
+        let scopeOk = isPsyResultCol()
+          ? (isStaff || (isFamily && isVerifiedLinkedStudentById(oid, resource.data.studentId)))
+          : isStaff;
+        return scopeOk && hasDynamicPermForRole(oid, role, permKey, defAllow);
+      }
+      function canModWrite() {
+        let isMpbse = isMpbseCol();
+        let isDel = request.method == 'delete';
+        let oid = isDel ? existing().ownerId : (modCol in ['mpbse_exam_configs', 'exam_admit_card_configs'] ? docId : incoming().ownerId);
+        let role = getUserRoleForSchool(oid);
+        let superAdminOk = isValidId(oid) && (isBootstrapPrincipal() || role.upper() in ['SUPER_ADMIN', 'OWNER']);
+        let d = isDel ? existing() : incoming();
+        let permKey = isMpbse
+          ? (modCol in ['exam_admit_card_configs', 'exam_admit_cards'] ? 'exam.generate_admit_card' : (modCol in ['mpbse_exam_configs', 'mpbse_student_streams'] ? 'exam.manage_streams_subjects' : 'exam.ccle_umang_manage'))
+          : (isDel
+              ? (isPsyTestCol() ? 'counseling.conduct_test' : 'counseling.manage_private_notes')
+              : (modCol == 'counseling_case_notes'
+                  ? 'counseling.manage_private_notes'
+                  : (modCol == 'ptm_counseling_records'
+                      ? 'counseling.ptm_tracker'
+                      : ((isPsyResultCol() && role in ['STUDENT', 'PARENT']) ? 'student.take_psychometric_test' : 'counseling.conduct_test'))));
+        let defAllow = isMpbse
+          ? (modCol in ['exam_admit_card_configs', 'exam_admit_cards']
+              ? isExamOpRole(role)
+              : (modCol in ['mpbse_exam_configs', 'mpbse_student_streams'] ? isAdminRole(role) : isAcadStaffRole(role)))
+          : (isDel
+              ? (isPsyTestCol() ? (isAdminRole(role) || role == 'COUNSELOR') : isExecOrCnsRole(role))
+              : (modCol == 'counseling_case_notes'
+                  ? isExecOrCnsRole(role)
+                  : ((isPsyResultCol() && role in ['STUDENT', 'PARENT']) ? true : isCnsStaffRole(role))));
+        let schemaOk = isMpbse
+          ? (isDel || (incoming().ownerId == oid && (modCol != 'ccle_umang_sessions' || incoming().programType in ['CCLE', 'UMANG', 'OTHER_ACTIVITY'])))
+          : (isDel
+              ? (isPsyTestCol() || isStaffNonTransport(role) || superAdminOk)
+              : (d.updatedByUid == request.auth.uid &&
+                 (resource == null ? d.createdByUid == request.auth.uid : sameOwnerTs()) &&
+                 hasTs(d) && (
+                   modCol == 'psychometric_tests' || modCol == 'psychological_tests'
+                     ? (d.questions is list && d.questions.size() >= 1 && d.questions.size() <= 60 &&
+                        d.batteryType in ['COMPLETE_30Q', 'CAREER_RIASEC', 'PERSONALITY_EQ_PEER', 'LEARNING_VARK_MOTIVATION', 'CUSTOM'])
+                     : (modCol == 'psychometric_questions'
+                         ? isValidId(d.ownerId)
+                         : (modCol == 'counseling_case_notes'
+                             ? ((superAdminOk || isStaffNonTransport(role)) && isNonEmptyStr(d.studentId, 1, 128) && d.summaryNotes is string && d.summaryNotes.size() >= 3 && d.summaryNotes.size() <= 2000 &&
+                                d.followUpStatus in ['OPEN', 'IN_PROGRESS', 'RESOLVED'])
+                             : (modCol == 'ptm_counseling_records'
+                                 ? ((superAdminOk || isStaffNonTransport(role)) && isNonEmptyStr(d.studentId, 1, 128) && d.attendedBy in ['FATHER', 'MOTHER', 'GUARDIAN', 'ABSENT'] &&
+                                    d.streamConsentStatus in ['AGREED', 'NEEDS_DISCUSSION', 'PENDING', 'NOT_APPLICABLE'])
+                                 : (isNonEmptyStr(d.studentId, 1, 128) && d.attemptMode in ['STUDENT_SELF', 'COUNSELOR_ASSISTED'] &&
+                                    d.attemptStatus in ['IN_PROGRESS', 'COMPLETED'] &&
+                                    (superAdminOk || isStaffNonTransport(role) || (role in ['STUDENT', 'PARENT'] && d.attemptMode == 'STUDENT_SELF' && isVerifiedLinkedStudentById(oid, d.studentId)))))))
+                 )));
+        return isValidId(oid) && schemaOk && (superAdminOk || hasDynamicPermForRole(oid, role, permKey, defAllow));
+      }
+      allow read: if (isMpbseCol() || isCnsCol()) && isSignedIn() && canModRead();
+      allow write: if (isMpbseCol() || isCnsCol()) && isSignedIn() && isValidId(docId) && canModWrite();
     }
   }
 }

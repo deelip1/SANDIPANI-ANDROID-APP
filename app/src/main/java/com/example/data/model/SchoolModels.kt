@@ -43,6 +43,8 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
     PRINCIPAL("प्राचार्य (Principal)", "Principal"),
     VICE_PRINCIPAL("उप-प्राचार्य (Vice Principal)", "Vice Principal"),
     WING_INCHARGE("विंग प्रभारी (Wing In-Charge)", "Wing In-Charge"),
+    COUNSELOR("परामर्शदाता / मेंटर (Counselor / Mentor)", "School Counselor / Mentor"),
+    CLASS_TEACHER("कक्षा शिक्षक (Class Teacher)", "Class Teacher"),
     TEACHER("शिक्षक (Teacher)", "Teacher"),
     COMPUTER_OPERATOR("कंप्यूटर ऑपरेटर (Computer Operator)", "Computer Operator"),
     REPORT_VIEWER("रिपोर्ट दर्शक (Report Viewer)", "Report Viewer"),
@@ -63,8 +65,14 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
     val isWingIncharge: Boolean
         get() = this == WING_INCHARGE
 
+    val isCounselor: Boolean
+        get() = this == COUNSELOR
+
+    val isClassTeacherRole: Boolean
+        get() = this == CLASS_TEACHER
+
     val isTeacherOrHigher: Boolean
-        get() = isAdminOrPrincipal || this == TEACHER || this == COMPUTER_OPERATOR || this == WING_INCHARGE
+        get() = isAdminOrPrincipal || this == CLASS_TEACHER || this == TEACHER || this == COMPUTER_OPERATOR || this == WING_INCHARGE || this == COUNSELOR
 
     val isTransportCrew: Boolean
         get() = this == BUS_STAFF || this == BUS_INCHARGE || this == DRIVER || this == CONDUCTOR
@@ -87,13 +95,16 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
         const val ATTENDANCE_SOURCE_BUS_STAFF = "Bus Staff"
 
         fun safeValueOf(raw: String?): StaffRole {
-            val normalized = raw?.trim()?.uppercase()?.replace('-', '_')?.replace(' ', '_')
-                ?: return TEACHER
+            if (raw.isNullOrBlank()) return TEACHER
+            com.example.util.DynamicRbacEngine.normalizeRoleKey(raw)?.let { return it }
+            val normalized = raw.trim().uppercase().replace('-', '_').replace(' ', '_')
             return entries.firstOrNull { it.name == normalized } ?: TEACHER
         }
 
         val ASSIGNABLE_SCHOOL_ROLES: List<StaffRole> = listOf(
+            CLASS_TEACHER,
             TEACHER,
+            COUNSELOR,
             WING_INCHARGE,
             BUS_STAFF,
             BUS_INCHARGE,
@@ -115,6 +126,7 @@ enum class StaffRole(val hindiLabel: String, val englishLabel: String) {
          */
         val SELF_REGISTERABLE_ROLES: List<StaffRole> = listOf(
             TEACHER,
+            COUNSELOR,
             BUS_STAFF,
             BUS_INCHARGE,
             DRIVER,
@@ -263,6 +275,57 @@ enum class StudentCategory(val label: String) {
     companion object {
         fun safeValueOf(raw: String?): StudentCategory =
             entries.firstOrNull { it.name == raw } ?: GEN
+    }
+}
+
+enum class MinorityCommunity(
+    val canonicalValue: String,
+    val hindiLabel: String,
+    val englishLabel: String
+) {
+    NOT_APPLICABLE("Not Applicable", "लागू नहीं", "Not Applicable"),
+    MUSLIM("Muslim", "मुस्लिम", "Muslim"),
+    JAIN("Jain", "जैन", "Jain"),
+    SIKH("Sikh", "सिख", "Sikh"),
+    CHRISTIAN("Christian", "ईसाई", "Christian"),
+    BUDDHIST("Buddhist", "बौद्ध", "Buddhist"),
+    PARSI("Parsi", "पारसी", "Parsi"),
+    OTHER_MINORITY("Other Minority", "अन्य अल्पसंख्यक", "Other Minority");
+
+    val bilingualLabel: String
+        get() = if (this == NOT_APPLICABLE) "$hindiLabel ($englishLabel)" else "$englishLabel / $hindiLabel"
+
+    companion object {
+        val SELECTABLE_COMMUNITIES: List<MinorityCommunity> = listOf(
+            MUSLIM, JAIN, SIKH, CHRISTIAN, BUDDHIST, PARSI, OTHER_MINORITY
+        )
+
+        fun safeValueOf(raw: String?): MinorityCommunity {
+            val cleaned = raw?.trim()?.lowercase() ?: return NOT_APPLICABLE
+            if (cleaned.isBlank() || cleaned in setOf("na", "n/a", "none", "no", "नहीं", "लागू नहीं", "not applicable", "-")) {
+                return NOT_APPLICABLE
+            }
+            return when {
+                cleaned.contains("muslim") || cleaned.contains("islam") || cleaned.contains("मुस्लिम") || cleaned.contains("इस्लाम") || cleaned.contains("मुसलमान") -> MUSLIM
+                cleaned.contains("jain") || cleaned.contains("जैन") -> JAIN
+                cleaned.contains("sikh") || cleaned.contains("सिख") || cleaned.contains("सिक्ख") -> SIKH
+                cleaned.contains("christian") || cleaned.contains("ईसाई") || cleaned.contains("क्रिश्चियन") -> CHRISTIAN
+                cleaned.contains("buddhist") || cleaned.contains("buddh") || cleaned.contains("बौद्ध") -> BUDDHIST
+                cleaned.contains("parsi") || cleaned.contains("zoroastrian") || cleaned.contains("पारसी") -> PARSI
+                cleaned.contains("other") || cleaned.contains("अन्य") || cleaned.contains("minority") || cleaned.contains("अल्पसंख्यक") -> OTHER_MINORITY
+                else -> entries.firstOrNull {
+                    it.name.equals(cleaned, ignoreCase = true) ||
+                        it.canonicalValue.equals(cleaned, ignoreCase = true)
+                } ?: NOT_APPLICABLE
+            }
+        }
+
+        fun parseYesNoFlag(raw: String?): Boolean {
+            val c = raw?.trim()?.lowercase() ?: return false
+            if (c.isBlank()) return false
+            if (c in setOf("yes", "y", "true", "1", "हाँ", "हां", "ha", "haan", "minority", "अल्पसंख्यक")) return true
+            return safeValueOf(c) != NOT_APPLICABLE
+        }
     }
 }
 
@@ -463,6 +526,7 @@ data class SchoolSettings(
     val userPermissionOverrides: Map<String, Map<String, Boolean>> = emptyMap(),
     val documentRbacMatrix: Map<String, Map<String, Boolean>> = emptyMap(),
     val principalAppointments: List<Map<String, Any>> = emptyList(),
+    val vicePrincipalAppointments: List<Map<String, Any>> = emptyList(),
     // MP Board / RSKMP Grading Bands (editable by Super Admin)
     val mpBoardGradingBands: List<Map<String, Any>> = emptyList(),
     // School-wide default theme & Super Admin task notification master switch
@@ -474,6 +538,11 @@ data class SchoolSettings(
     val parsedPrincipalAppointments: List<com.example.util.PrincipalAppointmentRecord>
         get() = principalAppointments
             .map { com.example.util.PrincipalAppointmentRecord.fromMap(it) }
+            .sortedByDescending { it.appointedAtMillis }
+
+    val parsedVicePrincipalAppointments: List<com.example.util.VicePrincipalAppointmentRecord>
+        get() = vicePrincipalAppointments
+            .map { com.example.util.VicePrincipalAppointmentRecord.fromMap(it) }
             .sortedByDescending { it.appointedAtMillis }
 
     val parsedMpBoardGradingBands: List<MpBoardGradeBand>
@@ -592,7 +661,9 @@ data class StaffProfile(
             StaffRole.PRINCIPAL -> "PRN"
             StaffRole.VICE_PRINCIPAL -> "VPN"
             StaffRole.WING_INCHARGE -> "WIC"
+            StaffRole.COUNSELOR -> "CNS"
             StaffRole.ADMIN -> "ADM"
+            StaffRole.CLASS_TEACHER -> "CTR"
             StaffRole.TEACHER -> "TCH"
             StaffRole.COMPUTER_OPERATOR -> "COP"
             StaffRole.REPORT_VIEWER -> "RPV"
@@ -666,10 +737,15 @@ data class Student(
     val dateOfBirth: String = "",
     val gender: String = StudentGender.MALE.name,
     val category: String = StudentCategory.GEN.name,
+    @get:PropertyName("isMinority")
+    @PropertyName("isMinority")
+    val isMinority: Boolean = false,
+    val minorityCommunity: String = "",
     val bloodGroup: String = "",
     val className: String = "1",
     val section: String = "A",
     val busRouteNo: String = "",
+    val busStopName: String = "",
     val transportMode: String = TransportMode.SCHOOL_BUS.name,
     val previousSchool: String = "",
     val mobileNumber: String = "",
@@ -704,6 +780,33 @@ data class Student(
 ) {
     val transportModeEnum: TransportMode
         get() = TransportMode.safeValueOf(transportMode)
+
+    val effectiveMinorityCommunity: MinorityCommunity
+        get() {
+            val parsed = MinorityCommunity.safeValueOf(minorityCommunity)
+            return when {
+                isMinority && parsed != MinorityCommunity.NOT_APPLICABLE -> parsed
+                isMinority -> MinorityCommunity.OTHER_MINORITY
+                else -> MinorityCommunity.NOT_APPLICABLE
+            }
+        }
+
+    val isMinorityEffective: Boolean
+        get() = isMinority
+
+    val minorityShortBadge: String
+        get() = if (isMinorityEffective) {
+            "अल्पसंख्यक: ${effectiveMinorityCommunity.englishLabel}"
+        } else {
+            "नहीं"
+        }
+
+    val minorityFullDisplay: String
+        get() = if (isMinorityEffective) {
+            "हाँ (Yes) • ${effectiveMinorityCommunity.bilingualLabel}"
+        } else {
+            "नहीं (No)"
+        }
 }
 
 @Keep
@@ -936,6 +1039,51 @@ data class BusLiveLocation(
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
+enum class GpsTrackingMode(val hindiLabel: String, val englishLabel: String) {
+    HARDWARE_GPS_API("हार्डवेयर GPS डिवाइस / API", "Hardware GPS Device / API"),
+    DRIVER_MOBILE_GPS("ड्राइवर मोबाइल ऐप GPS", "Driver Mobile App GPS");
+
+    companion object {
+        fun safeValueOf(raw: String?): GpsTrackingMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: DRIVER_MOBILE_GPS
+    }
+}
+
+/**
+ * GPS Hardware / Driver Mobile device binding for a school bus route stored in Firestore (`bus_gps_devices/{routeId}`).
+ */
+@Keep
+@IgnoreExtraProperties
+data class BusGpsDevice(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val authorizedUids: List<String> = emptyList(),
+    val routeId: String = "",
+    val routeNo: String = "",
+    val routeName: String = "",
+    val busNumber: String = "",
+    val deviceIdOrImei: String = "",
+    val simOrProvider: String = "",
+    val trackingMode: String = GpsTrackingMode.DRIVER_MOBILE_GPS.name,
+    val webhookOrApiEndpoint: String = "",
+    val active: Boolean = true,
+    val verifiedLive: Boolean = false,
+    val signalStrength: String = "उत्कृष्ट (Excellent)",
+    val lastLatitude: Double = 0.0,
+    val lastLongitude: Double = 0.0,
+    val lastVerifiedAtMillis: Long = 0L,
+    val configuredByUid: String = "",
+    val configuredByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val trackingModeEnum: GpsTrackingMode
+        get() = GpsTrackingMode.safeValueOf(trackingMode)
+
+    val isActivelyWorking: Boolean
+        get() = active && verifiedLive && deviceIdOrImei.isNotBlank()
+}
+
 @Keep
 @IgnoreExtraProperties
 data class TransportAttendanceRecord(
@@ -1135,7 +1283,20 @@ data class EffectivePermissions(
     val canEnterMarks9To12: Boolean = false,
     val canManageCcleUmang: Boolean = false,
     val canApproveExamResults: Boolean = false,
-    val canPrintMarksheet9To12: Boolean = false
+    val canPrintMarksheet9To12: Boolean = false,
+    // Exam Time Table & Student Admit Card Dynamic Permissions
+    val canManageExamTimetable: Boolean = false,
+    val canGenerateAdmitCard: Boolean = false,
+    val canPrintAdmitCard: Boolean = false,
+    val canViewOwnAdmitCard: Boolean = false,
+    // Student Psychological Assessment, Career Counseling & PTM Dynamic Permissions
+    val canConductPsychometricTest: Boolean = false,
+    val canViewCounselingReports: Boolean = false,
+    val canManagePrivateCounselingNotes: Boolean = false,
+    val canManagePtmTracker: Boolean = false,
+    val canPrintShareCounselingPdf: Boolean = false,
+    val canStudentTakePsychometricTest: Boolean = false,
+    val canViewClassTeacherReports: Boolean = false
 ) {
     val canEditAnyStudentField: Boolean
         get() = canEditBasicInfo || canEditContactAddress || canEditGovernmentIds ||
@@ -1167,11 +1328,15 @@ data class EffectivePermissions(
                 settings = settings,
                 role = resolvedRole,
                 userUid = userUid,
-                userEmail = userEmail
+                userEmail = userEmail,
+                isClassTeacher = (resolvedRole == StaffRole.CLASS_TEACHER) ||
+                    (staffProfile?.classTeacherClass?.isNotBlank() == true) ||
+                    (staffProfile?.roleEnum == StaffRole.CLASS_TEACHER)
             )
             val dynSubmitAtt = dyn[com.example.util.DynamicPermissionKey.ATTENDANCE_SUBMIT] == true
             val dynApproveAtt = dyn[com.example.util.DynamicPermissionKey.ATTENDANCE_APPROVE] == true
             val dynViewReports = dyn[com.example.util.DynamicPermissionKey.REPORTS_VIEW] == true
+            val dynViewClassTeacherReports = dyn[com.example.util.DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW] == true
             val dynPrint = dyn[com.example.util.DynamicPermissionKey.REPORTS_PRINT] == true
             val dynPdf = dyn[com.example.util.DynamicPermissionKey.REPORTS_EXPORT_PDF] == true
             val dynExcel = dyn[com.example.util.DynamicPermissionKey.REPORTS_EXPORT_EXCEL] == true
@@ -1191,6 +1356,16 @@ data class EffectivePermissions(
             val dynCcleUmang = dyn[com.example.util.DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE] == true
             val dynApproveResults = dyn[com.example.util.DynamicPermissionKey.EXAM_APPROVE_RESULTS] == true
             val dynPrintMarksheet = dyn[com.example.util.DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12] == true
+            val dynManageTimetable = dyn[com.example.util.DynamicPermissionKey.EXAM_MANAGE_TIMETABLE] == true
+            val dynGenAdmitCard = dyn[com.example.util.DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD] == true
+            val dynPrintAdmitCard = dyn[com.example.util.DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD] == true
+            val dynViewOwnAdmit = dyn[com.example.util.DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD] == true
+            val dynCounselConduct = dyn[com.example.util.DynamicPermissionKey.COUNSELING_CONDUCT_TEST] == true
+            val dynCounselView = dyn[com.example.util.DynamicPermissionKey.COUNSELING_VIEW_REPORTS] == true
+            val dynCounselPrivate = dyn[com.example.util.DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES] == true
+            val dynCounselPtm = dyn[com.example.util.DynamicPermissionKey.COUNSELING_PTM_TRACKER] == true
+            val dynCounselPdf = dyn[com.example.util.DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF] == true
+            val dynStudentTakeTest = dyn[com.example.util.DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST] == true
 
             return when (resolvedRole) {
                 StaffRole.SUPER_ADMIN,
@@ -1241,16 +1416,77 @@ data class EffectivePermissions(
                     canEnterMarks9To12 = isOwnerSuperAdmin || dynMarks9To12,
                     canManageCcleUmang = isOwnerSuperAdmin || dynCcleUmang,
                     canApproveExamResults = isOwnerSuperAdmin || dynApproveResults,
-                    canPrintMarksheet9To12 = isOwnerSuperAdmin || dynPrintMarksheet
+                    canPrintMarksheet9To12 = isOwnerSuperAdmin || dynPrintMarksheet,
+                    canManageExamTimetable = isOwnerSuperAdmin || dynManageTimetable,
+                    canGenerateAdmitCard = isOwnerSuperAdmin || dynGenAdmitCard,
+                    canPrintAdmitCard = isOwnerSuperAdmin || dynPrintAdmitCard,
+                    canViewOwnAdmitCard = isOwnerSuperAdmin || dynViewOwnAdmit,
+                    canConductPsychometricTest = isOwnerSuperAdmin || dynCounselConduct,
+                    canViewCounselingReports = isOwnerSuperAdmin || dynCounselView,
+                    canManagePrivateCounselingNotes = isOwnerSuperAdmin || dynCounselPrivate,
+                    canManagePtmTracker = isOwnerSuperAdmin || dynCounselPtm,
+                    canPrintShareCounselingPdf = isOwnerSuperAdmin || dynCounselPdf,
+                    canStudentTakePsychometricTest = isOwnerSuperAdmin || dynStudentTakeTest,
+                    canViewClassTeacherReports = isOwnerSuperAdmin || dynViewClassTeacherReports
                 )
 
+                StaffRole.COUNSELOR -> {
+                    val counselorDocRights = com.example.util.DocumentRbacEngine.resolveRightsForRole(
+                        settings,
+                        com.example.util.DocumentRbacRole.COUNSELOR
+                    )
+                    EffectivePermissions(
+                        activeRole = StaffRole.COUNSELOR,
+                        actingAsPrincipal = false,
+                        canAddStudent = false,
+                        canDeleteStudent = false,
+                        canEditBasicInfo = false,
+                        canEditContactAddress = false,
+                        canEditGovernmentIds = false,
+                        canEditAcademicTransport = false,
+                        canUploadPhotoDocs = false,
+                        canMarkAttendance = false,
+                        canExportReports = dynAnyExport || dynCounselPdf,
+                        canManagePermissions = false,
+                        canSendWhatsApp = true,
+                        canTrackLocation = false,
+                        canShareOwnLocation = false,
+                        canViewAttendance = true,
+                        canUseAiAssistant = true,
+                        canViewDocuments = counselorDocRights.canView,
+                        canUploadDocuments = counselorDocRights.canUpload,
+                        canDeleteDocuments = counselorDocRights.canDelete,
+                    restrictedDocTypes = emptySet(),
+                    canManageBusRoutes = false,
+                    canMarkTransportAttendance = false,
+                    canAssignStudentRoutes = false,
+                    isTransportOnlyUser = false,
+                    canApproveAttendance = false,
+                    canViewReports = dynViewReports,
+                    canPrintReports = dynPrint || dynCounselPdf,
+                    canExportPdfReports = dynPdf || dynCounselPdf,
+                    canExportExcelReports = dynExcel,
+                    canEditTimetable = false,
+                    canManageExams = false,
+                    canManageCcleUmang = dynCcleUmang,
+                    canViewRubricReports = dynRubricView,
+                    canConductPsychometricTest = dynCounselConduct,
+                    canViewCounselingReports = dynCounselView,
+                    canManagePrivateCounselingNotes = dynCounselPrivate,
+                    canManagePtmTracker = dynCounselPtm,
+                    canPrintShareCounselingPdf = dynCounselPdf,
+                    canStudentTakePsychometricTest = dynStudentTakeTest
+                    )
+                }
+
+                StaffRole.CLASS_TEACHER,
                 StaffRole.TEACHER -> {
                     val teacherAttendanceEnabled = dynSubmitAtt &&
                         settings.teacherCanMarkAttendance &&
                         (staffProfile?.canMarkAttendance ?: true)
                     val teacherStudentsEnabled = staffProfile?.canAccessStudents ?: true
                     EffectivePermissions(
-                        activeRole = StaffRole.TEACHER,
+                        activeRole = resolvedRole,
                         actingAsPrincipal = false,
                         canAddStudent = teacherStudentsEnabled && (settings.teacherCanAddStudent || dynStudents),
                         canDeleteStudent = teacherStudentsEnabled && settings.teacherCanDeleteStudent,
@@ -1294,7 +1530,18 @@ data class EffectivePermissions(
                         canEnterMarks9To12 = dynMarks9To12,
                         canManageCcleUmang = dynCcleUmang,
                         canApproveExamResults = dynApproveResults,
-                        canPrintMarksheet9To12 = dynPrintMarksheet
+                        canPrintMarksheet9To12 = dynPrintMarksheet,
+                        canManageExamTimetable = dynManageTimetable,
+                        canGenerateAdmitCard = dynGenAdmitCard,
+                        canPrintAdmitCard = dynPrintAdmitCard,
+                        canViewOwnAdmitCard = dynViewOwnAdmit,
+                        canConductPsychometricTest = dynCounselConduct,
+                        canViewCounselingReports = dynCounselView,
+                        canManagePrivateCounselingNotes = dynCounselPrivate,
+                        canManagePtmTracker = dynCounselPtm,
+                        canPrintShareCounselingPdf = dynCounselPdf,
+                        canStudentTakePsychometricTest = dynStudentTakeTest,
+                        canViewClassTeacherReports = dynViewClassTeacherReports || resolvedRole == StaffRole.CLASS_TEACHER
                     )
                 }
 
@@ -1340,7 +1587,17 @@ data class EffectivePermissions(
                     canEnterMarks9To12 = dynMarks9To12,
                     canManageCcleUmang = dynCcleUmang,
                     canApproveExamResults = dynApproveResults,
-                    canPrintMarksheet9To12 = dynPrintMarksheet
+                    canPrintMarksheet9To12 = dynPrintMarksheet,
+                    canManageExamTimetable = dynManageTimetable,
+                    canGenerateAdmitCard = dynGenAdmitCard,
+                    canPrintAdmitCard = dynPrintAdmitCard,
+                    canViewOwnAdmitCard = dynViewOwnAdmit,
+                    canConductPsychometricTest = dynCounselConduct,
+                    canViewCounselingReports = dynCounselView,
+                    canManagePrivateCounselingNotes = dynCounselPrivate,
+                    canManagePtmTracker = dynCounselPtm,
+                    canPrintShareCounselingPdf = dynCounselPdf,
+                    canStudentTakePsychometricTest = dynStudentTakeTest
                 )
 
                 StaffRole.WING_INCHARGE -> EffectivePermissions(
@@ -1385,7 +1642,18 @@ data class EffectivePermissions(
                     canEnterMarks9To12 = dynMarks9To12,
                     canManageCcleUmang = dynCcleUmang,
                     canApproveExamResults = dynApproveResults,
-                    canPrintMarksheet9To12 = dynPrintMarksheet
+                    canPrintMarksheet9To12 = dynPrintMarksheet,
+                    canManageExamTimetable = dynManageTimetable,
+                    canGenerateAdmitCard = dynGenAdmitCard,
+                    canPrintAdmitCard = dynPrintAdmitCard,
+                    canViewOwnAdmitCard = dynViewOwnAdmit,
+                    canConductPsychometricTest = dynCounselConduct,
+                    canViewCounselingReports = dynCounselView,
+                    canManagePrivateCounselingNotes = dynCounselPrivate,
+                    canManagePtmTracker = dynCounselPtm,
+                    canPrintShareCounselingPdf = dynCounselPdf,
+                    canStudentTakePsychometricTest = dynStudentTakeTest,
+                    canViewClassTeacherReports = dynViewClassTeacherReports
                 )
 
                 StaffRole.REPORT_VIEWER -> EffectivePermissions(
@@ -1425,7 +1693,18 @@ data class EffectivePermissions(
                     canEnterMarks9To12 = dynMarks9To12,
                     canManageCcleUmang = dynCcleUmang,
                     canApproveExamResults = dynApproveResults,
-                    canPrintMarksheet9To12 = dynPrintMarksheet
+                    canPrintMarksheet9To12 = dynPrintMarksheet,
+                    canManageExamTimetable = dynManageTimetable,
+                    canGenerateAdmitCard = dynGenAdmitCard,
+                    canPrintAdmitCard = dynPrintAdmitCard,
+                    canViewOwnAdmitCard = dynViewOwnAdmit,
+                    canConductPsychometricTest = dynCounselConduct,
+                    canViewCounselingReports = dynCounselView,
+                    canManagePrivateCounselingNotes = dynCounselPrivate,
+                    canManagePtmTracker = dynCounselPtm,
+                    canPrintShareCounselingPdf = dynCounselPdf,
+                    canStudentTakePsychometricTest = dynStudentTakeTest,
+                    canViewClassTeacherReports = dynViewClassTeacherReports
                 )
 
                 StaffRole.BUS_STAFF, StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR -> EffectivePermissions(
@@ -1458,7 +1737,13 @@ data class EffectivePermissions(
                     canViewReports = dynViewReports,
                     canPrintReports = dynPrint,
                     canExportPdfReports = dynPdf,
-                    canExportExcelReports = dynExcel
+                    canExportExcelReports = dynExcel,
+                    canConductPsychometricTest = dynCounselConduct,
+                    canViewCounselingReports = dynCounselView,
+                    canManagePrivateCounselingNotes = dynCounselPrivate,
+                    canManagePtmTracker = dynCounselPtm,
+                    canPrintShareCounselingPdf = dynCounselPdf,
+                    canStudentTakePsychometricTest = dynStudentTakeTest
                 )
 
                 StaffRole.STAFF -> EffectivePermissions(
@@ -1491,7 +1776,13 @@ data class EffectivePermissions(
                     canViewReports = dynViewReports,
                     canPrintReports = dynPrint,
                     canExportPdfReports = dynPdf,
-                    canExportExcelReports = dynExcel
+                    canExportExcelReports = dynExcel,
+                    canConductPsychometricTest = dynCounselConduct,
+                    canViewCounselingReports = dynCounselView,
+                    canManagePrivateCounselingNotes = dynCounselPrivate,
+                    canManagePtmTracker = dynCounselPtm,
+                    canPrintShareCounselingPdf = dynCounselPdf,
+                    canStudentTakePsychometricTest = dynStudentTakeTest
                 )
 
                 StaffRole.STUDENT, StaffRole.PARENT -> EffectivePermissions(
@@ -1529,7 +1820,17 @@ data class EffectivePermissions(
                     canEnterMarks9To12 = dynMarks9To12,
                     canManageCcleUmang = dynCcleUmang,
                     canApproveExamResults = dynApproveResults,
-                    canPrintMarksheet9To12 = dynPrintMarksheet
+                    canPrintMarksheet9To12 = dynPrintMarksheet,
+                    canManageExamTimetable = dynManageTimetable,
+                    canGenerateAdmitCard = dynGenAdmitCard,
+                    canPrintAdmitCard = dynPrintAdmitCard,
+                    canViewOwnAdmitCard = dynViewOwnAdmit,
+                    canConductPsychometricTest = dynCounselConduct,
+                    canViewCounselingReports = dynCounselView,
+                    canManagePrivateCounselingNotes = false,
+                    canManagePtmTracker = false,
+                    canPrintShareCounselingPdf = dynCounselPdf,
+                    canStudentTakePsychometricTest = dynStudentTakeTest
                 )
             }
         }

@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.EditCalendar
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.WarningAmber
@@ -171,8 +172,10 @@ fun DashboardScreen(
     onOpenAnnouncements: () -> Unit = {},
     onOpenDakshataExamSystem: () -> Unit = {},
     onOpenTermExaminationHub: () -> Unit = {},
+    onOpenPsychometricCounseling: () -> Unit = {},
     staffDirectoryCount: Int = 0,
     onOpenStaffDirectory: () -> Unit = {},
+    onOpenStudentDirectory: () -> Unit = {},
     classAssignmentsCount: Int = 0,
     subjectMappingsCount: Int = 0,
     onOpenTeacherClassMapping: () -> Unit = {},
@@ -667,6 +670,71 @@ fun DashboardScreen(
             }
         }
 
+        // 1.54b Quick Access: Student Psychological Assessment, Career Counseling & PTM Guidance Hub
+        if (permissions.isSuperAdminOwner ||
+            permissions.actingAsPrincipal ||
+            permissions.canConductPsychometricTest ||
+            permissions.canViewCounselingReports ||
+            permissions.canManagePrivateCounselingNotes ||
+            permissions.canManagePtmTracker
+        ) {
+            item {
+                Card(
+                    onClick = onOpenPsychometricCounseling,
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("dashboard_psychometric_counseling_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(42.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = androidx.compose.material.icons.Icons.Default.Psychology,
+                                    contentDescription = "मनोवैज्ञानिक परीक्षण एवं करियर काउंसलिंग",
+                                    tint = MaterialTheme.colorScheme.onSecondary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "मनोवैज्ञानिक परीक्षण, करियर काउंसलिंग व PTM हब",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = "RIASEC (MP Board स्ट्रीम), MI, OCEAN, VARK • 30-प्रश्न टेस्ट, गोपनीय केस लॉग, PDF व WhatsApp",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = onOpenPsychometricCounseling,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("dashboard_open_psychometric_counseling_button")
+                        ) {
+                            Text("खोलें", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
         // 1.55 Quick Access: Dakshata Tracker & Student Examination Management System (Classes 1–8)
         item {
             Card(
@@ -1022,6 +1090,63 @@ fun DashboardScreen(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("dashboard_open_fln_module_button")
+                    ) {
+                        Text("खोलें", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+
+        // 1.57 Quick Access: Student Directory (Search, Grade/Section Filter & Profile Details)
+        item {
+            Card(
+                onClick = onOpenStudentDirectory,
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_student_directory_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(42.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.School,
+                                contentDescription = "विद्यार्थी डायरेक्टरी",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "विद्यार्थी डायरेक्टरी (${students.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "खोज, कक्षा/सेक्शन फ़िल्टर एवं विद्यार्थी प्रोफ़ाइल विवरण",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenStudentDirectory,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("dashboard_open_student_directory_button")
                     ) {
                         Text("खोलें", fontWeight = FontWeight.Bold)
                     }

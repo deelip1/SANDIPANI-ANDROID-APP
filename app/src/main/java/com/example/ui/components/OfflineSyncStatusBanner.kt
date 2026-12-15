@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -8,9 +9,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -22,11 +25,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
- * Compact Material 3 banner indicating offline local-save mode, pending local records,
- * or live automatic cloud synchronization when connectivity is restored.
+ * Sleek, compact, non-blocking Material 3 pill indicating fast offline-first local cache mode,
+ * queued background writes, or automatic cloud synchronization when connectivity returns.
  */
 @Composable
 fun OfflineSyncStatusBanner(
@@ -38,22 +42,29 @@ fun OfflineSyncStatusBanner(
 ) {
     if (isOnline && pendingSyncCount == 0 && !isAutoSyncing) return
 
+    val colorScheme = MaterialTheme.colorScheme
     val containerColor = when {
-        !isOnline -> MaterialTheme.colorScheme.tertiaryContainer
-        isAutoSyncing -> MaterialTheme.colorScheme.primaryContainer
-        else -> MaterialTheme.colorScheme.secondaryContainer
+        !isOnline -> colorScheme.secondaryContainer
+        isAutoSyncing -> colorScheme.primaryContainer
+        else -> colorScheme.tertiaryContainer
     }
     val contentColor = when {
-        !isOnline -> MaterialTheme.colorScheme.onTertiaryContainer
-        isAutoSyncing -> MaterialTheme.colorScheme.onPrimaryContainer
-        else -> MaterialTheme.colorScheme.onSecondaryContainer
+        !isOnline -> colorScheme.onSecondaryContainer
+        isAutoSyncing -> colorScheme.onPrimaryContainer
+        else -> colorScheme.onTertiaryContainer
+    }
+    val accentBorder = when {
+        !isOnline -> colorScheme.secondary.copy(alpha = 0.55f)
+        isAutoSyncing -> colorScheme.primary.copy(alpha = 0.50f)
+        else -> colorScheme.tertiary.copy(alpha = 0.50f)
     }
 
     Surface(
         color = containerColor,
         contentColor = contentColor,
-        shape = MaterialTheme.shapes.medium,
-        tonalElevation = 2.dp,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, accentBorder),
+        tonalElevation = 1.dp,
         modifier = modifier
             .fillMaxWidth()
             .testTag("offline_sync_status_banner")
@@ -61,46 +72,53 @@ fun OfflineSyncStatusBanner(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (isAutoSyncing) {
                 CircularProgressIndicator(
-                    modifier = Modifier.size(20.dp),
-                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
                     color = contentColor
                 )
             } else {
                 Icon(
                     imageVector = if (!isOnline) Icons.Filled.CloudOff else Icons.Filled.CloudSync,
                     contentDescription = if (!isOnline) "Offline mode" else "Pending cloud sync",
-                    modifier = Modifier.size(22.dp)
+                    tint = contentColor,
+                    modifier = Modifier.size(19.dp)
                 )
             }
 
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when {
-                        !isOnline -> "ऑफ़लाइन मोड सक्रिय (Offline Mode)"
-                        isAutoSyncing -> "ऑटो-सिंक जारी है (Auto-Syncing...)"
+                        !isOnline -> "ऑफ़लाइन मोड • तेज़ लोकल कैश (Offline • Fast Local Cache)"
+                        isAutoSyncing -> "ऑटो-सिंक जारी है (Background Syncing...)"
                         else -> "सिंक के लिए लंबित डेटा ($pendingSyncCount Pending)"
                     },
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = when {
                         !isOnline && pendingSyncCount > 0 ->
-                            "$pendingSyncCount रिकॉर्ड लोकल सेव हैं — सभी मॉड्यूल (उपस्थिति, परीक्षा, अंक, टाइमटेबल, छात्र) ऑफ़लाइन काम कर रहे हैं; नेटवर्क आते ही ऑटो-सिंक होंगे।"
+                            "$pendingSyncCount बदलाव लोकल सेव • नेटवर्क आते ही ऑटो-सिंक होंगे"
                         !isOnline ->
-                            "सभी मॉड्यूल ऑफ़लाइन चालू हैं — उपस्थिति, परीक्षा अंक, टाइमटेबल व सभी बदलाव लोकल सेव होंगे और नेटवर्क आते ही स्वतः सिंक होंगे।"
+                            "तुरंत कार्य जारी रखें — उपस्थिति, अंक, टाइमटेबल व बस डेटा लोकल सेव होगा"
                         isAutoSyncing ->
-                            "सभी मॉड्यूल का लोकल सेव डेटा क्लाउड पर बैकग्राउंड में सुरक्षित सिंक किया जा रहा है..."
+                            "लोकल डेटा क्लाउड पर बैकग्राउंड में सुरक्षित सिंक हो रहा है..."
                         else ->
-                            "$pendingSyncCount लोकल रिकॉर्ड क्लाउड पर सिंक होने बाकी हैं।"
+                            "$pendingSyncCount लोकल रिकॉर्ड क्लाउड सिंक के लिए तैयार हैं"
                     },
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.labelSmall,
+                    color = contentColor.copy(alpha = 0.88f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
@@ -108,9 +126,14 @@ fun OfflineSyncStatusBanner(
                 Spacer(modifier = Modifier.width(4.dp))
                 FilledTonalButton(
                     onClick = onRetrySyncNow,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = colorScheme.primary,
+                        contentColor = colorScheme.onPrimary
+                    ),
                     modifier = Modifier.testTag("offline_sync_now_button")
                 ) {
-                    Text(text = "सिंक करें")
+                    Text(text = "सिंक करें", style = MaterialTheme.typography.labelMedium)
                 }
             }
         }

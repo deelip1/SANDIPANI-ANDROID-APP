@@ -40,6 +40,7 @@ enum class DocumentRbacRole(
     VICE_PRINCIPAL("VICE_PRINCIPAL", "उप-प्राचार्य", "Vice Principal", StaffRole.VICE_PRINCIPAL),
     ADMIN("ADMIN", "एडमिन", "Admin", StaffRole.ADMIN),
     WING_INCHARGE("WING_INCHARGE", "विंग प्रभारी", "Wing In-charge", StaffRole.WING_INCHARGE),
+    COUNSELOR("COUNSELOR", "परामर्शदाता / मेंटर", "School Counselor / Mentor", StaffRole.COUNSELOR),
     CLASS_TEACHER("CLASS_TEACHER", "कक्षा शिक्षक", "Class Teacher", StaffRole.TEACHER),
     SUBJECT_TEACHER("SUBJECT_TEACHER", "विषय शिक्षक", "Subject Teacher", StaffRole.TEACHER),
     OFFICE_STAFF("OFFICE_STAFF", "कार्यालय स्टाफ / लिपिक", "Office Staff / Clerk", StaffRole.COMPUTER_OPERATOR),
@@ -73,6 +74,8 @@ enum class DocumentRbacRole(
                 StaffRole.VICE_PRINCIPAL -> VICE_PRINCIPAL
                 StaffRole.ADMIN -> ADMIN
                 StaffRole.WING_INCHARGE -> WING_INCHARGE
+                StaffRole.COUNSELOR -> COUNSELOR
+                StaffRole.CLASS_TEACHER -> CLASS_TEACHER
                 StaffRole.TEACHER -> if (isClassTeacher) CLASS_TEACHER else SUBJECT_TEACHER
                 StaffRole.COMPUTER_OPERATOR -> OFFICE_STAFF
                 StaffRole.STAFF, StaffRole.REPORT_VIEWER -> when {
@@ -120,6 +123,9 @@ object DocumentRbacEngine {
         )
         DocumentRbacRole.WING_INCHARGE -> RoleDocumentAccessRights(
             canView = true, canUpload = true, canEdit = false, canDelete = false, canDownload = false
+        )
+        DocumentRbacRole.COUNSELOR -> RoleDocumentAccessRights(
+            canView = true, canUpload = false, canEdit = false, canDelete = false, canDownload = true
         )
         DocumentRbacRole.CLASS_TEACHER -> RoleDocumentAccessRights(
             canView = settings?.teacherCanViewDocuments ?: true,

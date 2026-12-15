@@ -284,7 +284,7 @@ object BirthdayHelper {
     }
 
     private fun categoryForRole(role: StaffRole): BirthdayCelebrantCategory = when (role) {
-        StaffRole.TEACHER, StaffRole.PRINCIPAL, StaffRole.VICE_PRINCIPAL -> BirthdayCelebrantCategory.TEACHER
+        StaffRole.CLASS_TEACHER, StaffRole.TEACHER, StaffRole.PRINCIPAL, StaffRole.VICE_PRINCIPAL -> BirthdayCelebrantCategory.TEACHER
         StaffRole.STUDENT -> BirthdayCelebrantCategory.STUDENT
         else -> BirthdayCelebrantCategory.STAFF
     }

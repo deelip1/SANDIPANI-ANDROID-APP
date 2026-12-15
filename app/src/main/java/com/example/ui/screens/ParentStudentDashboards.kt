@@ -112,6 +112,8 @@ fun ParentDashboardScreen(
     earlyDepartures: List<com.example.data.model.StudentEarlyDepartureRecord> = emptyList(),
     userPhotoBase64: String = "",
     onOpenProfilePhotoEditor: (() -> Unit)? = null,
+    onOpenAdmitCard: (() -> Unit)? = null,
+    onOpenPsychometricAssessment: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     FamilyPortalContent(
@@ -131,6 +133,8 @@ fun ParentDashboardScreen(
         onMarkNotificationRead = onMarkNotificationRead,
         userPhotoBase64 = userPhotoBase64,
         onOpenProfilePhotoEditor = onOpenProfilePhotoEditor,
+        onOpenAdmitCard = onOpenAdmitCard,
+        onOpenPsychometricAssessment = onOpenPsychometricAssessment,
         modifier = modifier.testTag("parent_dashboard_screen")
     )
 }
@@ -158,6 +162,8 @@ fun StudentDashboardScreen(
     earlyDepartures: List<com.example.data.model.StudentEarlyDepartureRecord> = emptyList(),
     userPhotoBase64: String = "",
     onOpenProfilePhotoEditor: (() -> Unit)? = null,
+    onOpenAdmitCard: (() -> Unit)? = null,
+    onOpenPsychometricAssessment: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     FamilyPortalContent(
@@ -177,6 +183,8 @@ fun StudentDashboardScreen(
         onMarkNotificationRead = onMarkNotificationRead,
         userPhotoBase64 = userPhotoBase64.ifBlank { ownStudentProfile?.photoBase64.orEmpty() },
         onOpenProfilePhotoEditor = onOpenProfilePhotoEditor,
+        onOpenAdmitCard = onOpenAdmitCard,
+        onOpenPsychometricAssessment = onOpenPsychometricAssessment,
         modifier = modifier.testTag("student_dashboard_screen")
     )
 }
@@ -199,6 +207,8 @@ private fun FamilyPortalContent(
     onMarkNotificationRead: (String) -> Unit,
     userPhotoBase64: String = "",
     onOpenProfilePhotoEditor: (() -> Unit)? = null,
+    onOpenAdmitCard: (() -> Unit)? = null,
+    onOpenPsychometricAssessment: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var selectedStudentIndex by remember { mutableIntStateOf(0) }
@@ -349,6 +359,37 @@ private fun FamilyPortalContent(
                                     },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        if (onOpenAdmitCard != null) {
+                            Button(
+                                onClick = onOpenAdmitCard,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("family_open_admit_card_btn")
+                            ) {
+                                Text(
+                                    text = if (isParentPortal) "बच्चों का परीक्षा प्रवेश पत्र देखें (View Admit Card)" else "मेरा परीक्षा प्रवेश पत्र देखें / PDF (My Admit Card)",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                        if (onOpenPsychometricAssessment != null) {
+                            androidx.compose.material3.FilledTonalButton(
+                                onClick = onOpenPsychometricAssessment,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("family_open_psychometric_btn")
+                            ) {
+                                Text(
+                                    text = if (isParentPortal) {
+                                        "करियर एवं मनोवैज्ञानिक रिपोर्ट देखें (Career & Psychometric Report)"
+                                    } else {
+                                        "मनोवैज्ञानिक एवं करियर परीक्षण दें / रिपोर्ट (Psychometric Test)"
+                                    },
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }

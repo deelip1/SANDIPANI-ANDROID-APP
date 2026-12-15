@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.Search
@@ -119,6 +120,7 @@ fun TeacherDashboardScreen(
     todayTimetableSnapshot: DailyScheduleSnapshot? = null,
     onOpenDakshataExamSystem: () -> Unit = {},
     onOpenTermExaminationHub: () -> Unit = {},
+    onOpenPsychometricCounseling: (() -> Unit)? = null,
     onOpenPratibhaParv: () -> Unit = {},
     onOpenCompetencyAssessment: () -> Unit = {},
     onOpenAiLessonPlan: () -> Unit = {},
@@ -134,7 +136,8 @@ fun TeacherDashboardScreen(
     onOpenEarlyDepartureReports: () -> Unit = {},
     onOpenRubricHub: (Int) -> Unit = {},
     userPhotoBase64: String = "",
-    onOpenProfilePhotoEditor: (() -> Unit)? = null
+    onOpenProfilePhotoEditor: (() -> Unit)? = null,
+    onOpenClassTeacherReports: (() -> Unit)? = null
 ) {
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showAssignedClassesDialog by remember { mutableStateOf(false) }
@@ -484,6 +487,40 @@ fun TeacherDashboardScreen(
                         Spacer(Modifier.width(8.dp))
                         Text("टर्म-वार परीक्षा शेड्यूल व अंक प्रविष्टि (सभी 5 विंग • स्वतः ग्रेड)")
                     }
+                    if (onOpenPsychometricCounseling != null) {
+                        Button(
+                            onClick = onOpenPsychometricCounseling,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("teacher_dash_psychometric_counseling_cta"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.Icons.Default.Psychology,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("मनोवैज्ञानिक परीक्षण, करियर काउंसलिंग व PTM ट्रैकर")
+                        }
+                    }
+                    if (onOpenClassTeacherReports != null) {
+                        Button(
+                            onClick = onOpenClassTeacherReports,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("teacher_dash_class_teacher_reports_cta"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Assessment,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("कक्षा शिक्षक रिपोर्ट (उपस्थिति <75%, LO, PTM व वर्ग रोस्टर)")
+                        }
+                    }
                     Button(
                         onClick = onOpenDakshataExamSystem,
                         modifier = Modifier
@@ -669,6 +706,16 @@ fun TeacherDashboardScreen(
                         tint = Color(0xFF9333EA),
                         testTag = "tmenu_monthly_att_pdf",
                         onClick = onOpenMonthlyAttendancePdfExport ?: onOpenReports
+                    ))
+                }
+                if (onOpenClassTeacherReports != null) {
+                    add(TeacherMenuTile(
+                        hindiTitle = "कक्षा शिक्षक रिपोर्ट",
+                        englishTitle = "Class Teacher Reports",
+                        icon = Icons.Default.Assessment,
+                        tint = Color(0xFF0F766E),
+                        testTag = "tmenu_class_teacher_reports",
+                        onClick = onOpenClassTeacherReports
                     ))
                 }
                 add(TeacherMenuTile(

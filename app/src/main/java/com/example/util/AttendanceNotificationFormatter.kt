@@ -36,6 +36,7 @@ object AttendanceNotificationFormatter {
         StaffRole.DRIVER -> "चालक (Driver)"
         StaffRole.BUS_STAFF -> "बस स्टाफ (Bus Staff)"
         StaffRole.BUS_INCHARGE -> "बस प्रभारी (Bus In-Charge)"
+        StaffRole.CLASS_TEACHER -> "कक्षा शिक्षक (Class Teacher)"
         StaffRole.TEACHER -> "कक्षा / बस प्रभारी शिक्षक (Teacher)"
         StaffRole.PRINCIPAL, StaffRole.ADMIN, StaffRole.SUPER_ADMIN, StaffRole.VICE_PRINCIPAL -> "प्राचार्य / एडमिन (Admin)"
         else -> role.englishLabel

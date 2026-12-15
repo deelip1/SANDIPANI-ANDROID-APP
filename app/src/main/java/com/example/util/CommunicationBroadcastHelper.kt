@@ -14,11 +14,13 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.model.AnnouncementAudience
+import com.example.data.model.AnnouncementExpiryPreset
 import com.example.data.model.AnnouncementPriority
 import com.example.data.model.ClassWhatsAppGroupLink
 import com.example.data.model.SchoolAnnouncement
 import com.example.data.model.StaffRole
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
@@ -79,7 +81,7 @@ object CommunicationBroadcastHelper {
         section: String
     ): Boolean {
         if (effectiveRole.isAdminOrPrincipal) return true
-        if (effectiveRole != StaffRole.TEACHER) return false
+        if (effectiveRole != StaffRole.TEACHER && effectiveRole != StaffRole.CLASS_TEACHER) return false
         if (!teacherScope.isRestrictedToAssignedClasses) return true
         return teacherScope.canAccessClass(className, section)
     }
@@ -116,13 +118,97 @@ object CommunicationBroadcastHelper {
     }
 
     /**
-     * Filters active announcements relevant to [role] and sorts them so Pinned and Emergency alerts
-     * always appear first, followed by newest timestamp.
+     * Computes scheduled auto-disappear timestamp (`expiresAtMillis`) from a quick preset
+     * (`24 Hours`, `3 Days`, `7 Days`) or custom date (`YYYY-MM-DD`) and time (`HH:mm`).
+     * Returns null when custom date/time is invalid or already in the past.
+     */
+    fun computeExpiryMillis(
+        preset: AnnouncementExpiryPreset,
+        customDateIso: String = "",
+        customTimeHm: String = "23:59",
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long? {
+        val hours = preset.durationHours
+        if (hours != null) {
+            return nowMillis + hours * 3_600_000L
+        }
+        val parsed = parseCustomExpiryMillis(customDateIso, customTimeHm) ?: return null
+        return parsed.takeIf { it > nowMillis + 60_000L }
+    }
+
+    fun parseCustomExpiryMillis(dateIso: String, timeHm: String): Long? {
+        val cleanDate = dateIso.trim()
+        val cleanTime = timeHm.trim().ifBlank { "23:59" }
+        val dateMatch = Regex("^(\\d{4})-(\\d{2})-(\\d{2})$").matchEntire(cleanDate) ?: return null
+        val timeMatch = Regex("^(\\d{1,2}):(\\d{2})$").matchEntire(cleanTime) ?: return null
+        val year = dateMatch.groupValues[1].toIntOrNull() ?: return null
+        val month = dateMatch.groupValues[2].toIntOrNull() ?: return null
+        val day = dateMatch.groupValues[3].toIntOrNull() ?: return null
+        val hour = timeMatch.groupValues[1].toIntOrNull() ?: return null
+        val minute = timeMatch.groupValues[2].toIntOrNull() ?: return null
+        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59) return null
+        return try {
+            val cal = Calendar.getInstance().apply {
+                isLenient = false
+                set(Calendar.YEAR, year)
+                set(Calendar.MONTH, month - 1)
+                set(Calendar.DAY_OF_MONTH, day)
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, minute)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            cal.timeInMillis
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Default suggested custom expiry date (3 days from now, formatted YYYY-MM-DD).
+     */
+    fun defaultCustomExpiryDateIso(nowMillis: Long = System.currentTimeMillis()): String {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = nowMillis + 3L * 24L * 3_600_000L
+        }
+        return String.format(
+            Locale.ROOT,
+            "%04d-%02d-%02d",
+            cal.get(Calendar.YEAR),
+            cal.get(Calendar.MONTH) + 1,
+            cal.get(Calendar.DAY_OF_MONTH)
+        )
+    }
+
+    /**
+     * Filters announcements eligible for the Top Bar Urgent Banner:
+     * must be active, NOT expired as of [nowMillis], and NOT dismissed in the current session.
+     */
+    fun filterActiveBannerAnnouncements(
+        announcements: List<SchoolAnnouncement>,
+        dismissedIds: Set<String>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<SchoolAnnouncement> = announcements
+        .filter { ann ->
+            ann.isVisibleInTopBanner(nowMillis) && ann.id !in dismissedIds
+        }
+        .sortedWith(
+            compareBy<SchoolAnnouncement>(
+                { !it.pinned },
+                { it.priorityEnum.sortWeight },
+                { -it.createdAtMillis }
+            )
+        )
+
+    /**
+     * Filters announcements relevant to [role] for the Notice Center.
+     * Expired notices remain archived in Notice Center history, ordered after currently active ones.
      */
     fun filterAndSortAnnouncementsForRole(
         announcements: List<SchoolAnnouncement>,
         role: StaffRole,
-        includeInactiveForAdmin: Boolean = false
+        includeInactiveForAdmin: Boolean = false,
+        nowMillis: Long = System.currentTimeMillis()
     ): List<SchoolAnnouncement> {
         val isAdmin = role.isAdminOrPrincipal
         return announcements
@@ -134,6 +220,7 @@ object CommunicationBroadcastHelper {
             .sortedWith(
                 compareBy<SchoolAnnouncement>(
                     { !it.active },
+                    { it.isExpiredAt(nowMillis) },
                     { !it.pinned },
                     { it.priorityEnum.sortWeight },
                     { -it.createdAtMillis }
@@ -142,17 +229,18 @@ object CommunicationBroadcastHelper {
     }
 
     /**
-     * Identifies newly arrived active announcements (for triggering instant heads-up notifications
+     * Identifies newly arrived active, non-expired announcements (for triggering instant heads-up notifications
      * and in-app emergency alert banners when the Principal broadcasts in real time).
      */
     fun findNewlyArrivedAlerts(
         previousIds: Set<String>,
         currentAnnouncements: List<SchoolAnnouncement>,
-        currentUserUid: String
+        currentUserUid: String,
+        nowMillis: Long = System.currentTimeMillis()
     ): List<SchoolAnnouncement> {
         if (previousIds.isEmpty()) return emptyList()
         return currentAnnouncements.filter { ann ->
-            ann.active &&
+            ann.isVisibleInTopBanner(nowMillis) &&
                 ann.id.isNotBlank() &&
                 ann.id !in previousIds &&
                 ann.createdByUid != currentUserUid
@@ -169,6 +257,19 @@ object CommunicationBroadcastHelper {
             fmt.format(Date(millis))
         } catch (_: Exception) {
             SimpleDateFormat("dd MMM, hh:mm a", Locale.ENGLISH).format(Date(millis))
+        }
+    }
+
+    /**
+     * Formats scheduled auto-disappear expiry date/time for display in top bar banner and Notice Center.
+     */
+    fun formatExpiryLabel(expiresAtMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
+        if (expiresAtMillis <= 0L) return ""
+        val formatted = formatBroadcastTime(expiresAtMillis)
+        return if (nowMillis >= expiresAtMillis) {
+            "समाप्त (Expired): $formatted"
+        } else {
+            "स्वतः समाप्ति: $formatted"
         }
     }
 

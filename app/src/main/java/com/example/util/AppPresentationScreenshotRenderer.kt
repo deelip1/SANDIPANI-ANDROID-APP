@@ -38,6 +38,10 @@ object AppPresentationScreenshotRenderer {
     const val KEY_ACADEMIC_AI_CHAT = "ACADEMIC_AI_CHAT"
     const val KEY_REPORTS_CENTER = "REPORTS_CENTER"
     const val KEY_RBAC_SECURITY = "RBAC_SECURITY"
+    const val KEY_MPBSE_EXAMS_9_12 = "MPBSE_EXAMS_9_12"
+    const val KEY_DPI_PREBOARD_TIMETABLE = "DPI_PREBOARD_TIMETABLE"
+    const val KEY_ADMIT_CARD_QR_GATE = "ADMIT_CARD_QR_GATE"
+    const val KEY_THEMES_VICO_SUPER_ADMIN = "THEMES_VICO_SUPER_ADMIN"
 
     fun renderModuleScreenshot(
         context: Context,
@@ -94,10 +98,10 @@ object AppPresentationScreenshotRenderer {
         }
 
         val headerTitle = when (templateKey) {
-            KEY_MODULES_OVERVIEW -> "सांदीपनि स्मार्ट स्कूल • 15-मॉड्यूल संपूर्ण इकोसिस्टम"
+            KEY_MODULES_OVERVIEW -> "सांदीपनि स्मार्ट स्कूल • 19-मॉड्यूल संपूर्ण इकोसिस्टम"
             KEY_LOW_ATTENDANCE -> "कम उपस्थिति निगरानी (<70%) व नोटिस हब"
             KEY_ENROLLMENT_REPORTS -> "कक्षा, सेक्शन व जेंडर नामांकन रिपोर्ट + विद्यार्थी ID"
-            KEY_TEACHER_ALLOCATION_TIMETABLE -> "शिक्षक–विषय–कक्षा आवंटन व संघर्ष-मुक्त समय-सारणी"
+            KEY_TEACHER_ALLOCATION_TIMETABLE -> "शिक्षक–विषय–कक्षा आवंटन व एनिमेटेड समय-सारणी"
             KEY_PRATIBHA_PARV -> "प्रतिभा पर्व 2026 • अर्धवार्षिक विश्लेषण (कक्षा 3–8)"
             KEY_AI_PAPER_SCANNER -> "AI प्रश्नपत्र फोटो स्कैनर (MP Board / NCERT)"
             KEY_COMPETENCY_HPC -> "विद्यार्थी दक्षता मूल्यांकन एवं समग्र प्रगति (HPC)"
@@ -106,15 +110,19 @@ object AppPresentationScreenshotRenderer {
             KEY_STAFF_ID_CARDS -> "आधिकारिक शिक्षक, स्टाफ व विद्यार्थी ID कार्ड स्टूडियो"
             KEY_BIRTHDAY_STUDIO -> "जन्मदिन बधाई हब एवं ब्रांडेड पोस्टर स्टूडियो"
             KEY_ACADEMIC_AI_CHAT -> "शैक्षणिक हब, नोटिस बोर्ड एवं Gemini AI सहायक"
-            KEY_REPORTS_CENTER -> "आधिकारिक रिपोर्ट्स एवं PDF / Excel / PPT एक्सपोर्ट"
-            KEY_RBAC_SECURITY -> "सुपर एडमिन, रोल-आधारित सुरक्षा व ऑफ़लाइन सिंक"
+            KEY_REPORTS_CENTER -> "आधिकारिक रिपोर्ट्स, Vico ग्राफ एवं PDF / Excel एक्सपोर्ट"
+            KEY_RBAC_SECURITY -> "सुपर एडमिन, डायनामिक RBAC मैट्रिक्स व सुरक्षा"
+            KEY_MPBSE_EXAMS_9_12 -> "MPBSE कक्षा 9–12 संकाय, विभाजित अंक व अंकसूची हब"
+            KEY_DPI_PREBOARD_TIMETABLE -> "DPI म.प्र. प्रीबोर्ड 2026–27 व एनिमेटेड डेटशीट"
+            KEY_ADMIT_CARD_QR_GATE -> "प्रवेश पत्र (Admit Card) एवं कक्ष प्रवेश QR स्कैनर"
+            KEY_THEMES_VICO_SUPER_ADMIN -> "5 आई-फ्रेंडली थीम, Vico चार्ट्स व Super Admin कंसोल"
             else -> "सांदीपनि विद्यालय स्मार्ट ऐप"
         }
         val headerSub = when (templateKey) {
-            KEY_MODULES_OVERVIEW -> "15 Core Modules • 60+ Sub-Modules • Gemini AI • Offline-First Cloud Sync"
+            KEY_MODULES_OVERVIEW -> "19 Core Modules • 75+ Sub-Modules • DPI Pre-Board • QR Entry Verify • 5 Themes"
             KEY_LOW_ATTENDANCE -> "Low Attendance Analysis • Auto Categories • Parent Notice Escalation"
             KEY_ENROLLMENT_REPORTS -> "CSV Bulk Import • Gender/Section Analytics • School Logo + Address IDs"
-            KEY_TEACHER_ALLOCATION_TIMETABLE -> "Multi-Subject Same-Class Mapping • Zero Double-Booking • Auto-Timetable"
+            KEY_TEACHER_ALLOCATION_TIMETABLE -> "Multi-Subject Mapping • Zero Clash • Animated Live Timetable & Glow Badges"
             KEY_PRATIBHA_PARV -> "7-Tab Suite • 26-Q / 60-Mark Grid • LO & Sheet-2 Summary PDF"
             KEY_AI_PAPER_SCANNER -> "Camera Photo -> Gemini AI NCERT LO Extraction -> 1-Tap Auto-Fill"
             KEY_COMPETENCY_HPC -> "Classes 1–8 • Oral, Written, Reading, Listening, Practical & HPC PDF"
@@ -123,8 +131,12 @@ object AppPresentationScreenshotRenderer {
             KEY_STAFF_ID_CARDS -> "Full-Space Bold Typography • Photo • Official Logo • Full School Address"
             KEY_BIRTHDAY_STUDIO -> "Hindi & English Pre-Messages • Dismissible Alerts • Poster Maker"
             KEY_ACADEMIC_AI_CHAT -> "Homework • Timed Circulars • Gemini WhatsApp & Bus Route Guide"
-            KEY_REPORTS_CENTER -> "Monthly 1–31 Register • Single-Logo Official PDFs • 24-Slide PPTX Studio"
-            KEY_RBAC_SECURITY -> "Zero-Trust Firestore Rules • Google Sign-In • App Check • Audit Log"
+            KEY_REPORTS_CENTER -> "Vico Trend & Grade Charts • Monthly 1–31 PDF • Super Admin 27-Slide PPTX"
+            KEY_RBAC_SECURITY -> "Dynamic Role Matrix • User Overrides • Google Sign-In • App Check"
+            KEY_MPBSE_EXAMS_9_12 -> "PCM/PCB/Commerce/Arts • Basic/Std Maths • Best-of-5 • CCLE/UMANG & A4 PDF"
+            KEY_DPI_PREBOARD_TIMETABLE -> "Class 10 & 12 (परिशिष्ट-2) • 11:00–02:00 Glowing Shift • Gap Auto-Schedule"
+            KEY_ADMIT_CARD_QR_GATE -> "Auto Roll/Room • 75% Hold Gate • CameraX + ML Kit Instant Entry Verify"
+            KEY_THEMES_VICO_SUPER_ADMIN -> "5 Eye-Comfort Themes • Vico Performance Graphs • Super Admin Exclusive PPTX"
             else -> "Sandipani Vidyalaya, Shajapur (M.P.)"
         }
 
@@ -151,6 +163,10 @@ object AppPresentationScreenshotRenderer {
             KEY_ACADEMIC_AI_CHAT -> drawAcademicAiChatScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
             KEY_REPORTS_CENTER -> drawReportsCenterScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
             KEY_RBAC_SECURITY -> drawRbacSecurityScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_MPBSE_EXAMS_9_12 -> drawMpbseExams912Screen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_DPI_PREBOARD_TIMETABLE -> drawDpiPreBoardTimetableScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_ADMIT_CARD_QR_GATE -> drawAdmitCardQrGateScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_THEMES_VICO_SUPER_ADMIN -> drawThemesVicoSuperAdminScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
             else -> drawModulesOverview(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
         }
 
@@ -732,6 +748,157 @@ object AppPresentationScreenshotRenderer {
             y += rowH + 10f
         }
         drawPill(c, l, b - 44f, r - l, 40f, Color.rgb(15, 23, 42), "Google Sign-In (Credential Manager) • Firebase App Check • Zero-Trust Rules • Offline Cache")
+    }
+
+    private fun drawMpbseExams912Screen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        drawKpiRow(
+            c, l, t, r,
+            listOf(
+                Triple("संकाय 9–12", "PCM • PCB • Com • Arts", Color.rgb(30, 58, 138)),
+                Triple("Best of 5", "MPBSE Auto Result", Color.rgb(21, 128, 61)),
+                Triple("Basic / Std", "Class 10 Maths Tag", Color.rgb(124, 58, 237)),
+                Triple("CCLE / UMANG", "Co-Scholastic A+–D", Color.rgb(217, 119, 6))
+            )
+        )
+        val midTop = t + 114f
+        val leftR = RectF(l, midTop, l + (r - l) * 0.52f, b - 54f)
+        val rightR = RectF(leftR.right + 14f, midTop, r, b - 54f)
+        drawCard(c, leftR, Color.WHITE, Color.rgb(30, 58, 138), 2f)
+        drawText(c, "MPBSE 11–12 संकाय एवं विषय समूह", leftR.left + 16f, leftR.top + 34f, 18f, Color.rgb(30, 58, 138), true)
+        val streams = listOf(
+            "• Science (PCM / PCB / PCMB) + AI / NSQF",
+            "• Commerce (Accountancy, Business, Econ)",
+            "• Arts / Humanities (History, Pol Sci, Geo, Soc)",
+            "• Agriculture & Home Science + Vocational",
+            "• 70 Theory + 30 Practical / 75+25 Split Marks"
+        )
+        var sy = leftR.top + 70f
+        streams.forEach { s ->
+            drawText(c, s, leftR.left + 16f, sy, 15.5f, Color.rgb(30, 41, 59), false)
+            sy += 44f
+        }
+
+        drawCard(c, rightR, Color.rgb(248, 250, 252), Color.rgb(15, 118, 110), 2f)
+        drawText(c, "आधिकारिक MP Board A4 अंकसूची", rightR.left + 16f, rightR.top + 34f, 18f, Color.rgb(15, 118, 110), true)
+        drawPill(c, rightR.left + 16f, rightR.top + 56f, 155f, 30f, Color.rgb(21, 128, 61), "Theory + Practical")
+        drawPill(c, rightR.left + 182f, rightR.top + 56f, 145f, 30f, Color.rgb(124, 58, 237), "Best-of-5 Auto")
+        drawText(c, "✓ 1st/2nd/3rd Division • Distinction (75%+)", rightR.left + 16f, rightR.top + 124f, 15f, Color.rgb(30, 41, 59), true)
+        drawText(c, "✓ Supplementary (1–2 Subjects) Auto Flag", rightR.left + 16f, rightR.top + 162f, 15f, Color.rgb(30, 41, 59), false)
+        drawText(c, "✓ Single-Student & Class Bulk A4 PDF Print", rightR.left + 16f, rightR.top + 200f, 15f, Color.rgb(30, 41, 59), false)
+        drawText(c, "✓ Principal Seal, Photo & Verification QR", rightR.left + 16f, rightR.top + 238f, 15f, Color.rgb(30, 41, 59), false)
+
+        drawPill(c, l, b - 42f, r - l, 38f, Color.rgb(15, 23, 42), "MPBSE High School (9–10) & Higher Secondary (11–12) • Full Hindi/English Bilingual Engine")
+    }
+
+    private fun drawDpiPreBoardTimetableScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        drawCard(c, RectF(l, t, r, t + 86f), Color.rgb(239, 246, 255), Color.rgb(30, 58, 138), 2.2f)
+        drawText(c, "DPI म.प्र. प्रीबोर्ड परीक्षा समय-सारिणी 2026–27 (परिशिष्ट-2)", l + 18f, t + 32f, 19f, Color.rgb(30, 58, 138), true)
+        drawPill(c, l + 18f, t + 46f, 250f, 28f, Color.rgb(30, 58, 138), "● समय: प्रातः 11:00 से 2:00 तक")
+        drawPill(c, l + 280f, t + 46f, 195f, 28f, Color.rgb(21, 128, 61), "● रिपोर्टिंग: 10:30 AM")
+        drawPill(c, l + 488f, t + 46f, 220f, 28f, Color.rgb(217, 119, 6), "● Glowing Shift Badge")
+
+        val rows = listOf(
+            Triple("09.01.2027 (शनिवार)", "कक्षा 12वीं: अंग्रेज़ी (English)", "UPCOMING"),
+            Triple("11.01.2027 (सोमवार)", "10वीं: अंग्रेज़ी  |  12वीं: भौतिक/अर्थशास्त्र/एनिमल हसबैण्डरी", "TODAY ●"),
+            Triple("16.01.2027 (शनिवार)", "10वीं: गणित (Basic/Standard)  |  12वीं: रसायन/इतिहास/लेखाशास्त्र", "UPCOMING"),
+            Triple("20.01.2027 (बुधवार)", "10वीं: NSQF / AI  |  12वीं: हिन्दी (Hindi)", "UPCOMING"),
+            Triple("22.01.2027 (शुक्रवार)", "12वीं: एन.एस.क्यू.एफ. के समस्त विषय / ए.आई.", "UPCOMING")
+        )
+        var y = t + 102f
+        val rowH = (b - y - 54f) / rows.size - 8f
+        rows.forEachIndexed { idx, (dt, subj, badge) ->
+            val clr = if (idx == 1) Color.rgb(21, 128, 61) else Color.rgb(30, 58, 138)
+            drawCard(c, RectF(l, y, r, y + rowH), if (idx == 1) Color.rgb(236, 253, 245) else Color.WHITE, clr, 2f)
+            drawText(c, dt, l + 16f, y + rowH * 0.42f, 16f, clr, true)
+            drawText(c, subj, l + 16f, y + rowH * 0.78f, 15f, Color.rgb(30, 41, 59), false)
+            drawPill(c, r - 128f, y + (rowH - 26f) / 2f, 114f, 26f, clr, badge)
+            y += rowH + 8f
+        }
+        drawPill(c, l, b - 42f, r - l, 38f, Color.rgb(15, 23, 42), "7 Exam Categories • Gap-Days Auto-Scheduler • Holiday Reschedule • Animated UI • A4 Notice PDF")
+    }
+
+    private fun drawAdmitCardQrGateScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        val midX = l + (r - l) * 0.48f
+        // Left: Student Admit Card Preview
+        drawCard(c, RectF(l, t, midX - 8f, b - 54f), Color.WHITE, Color.rgb(30, 58, 138), 2.2f)
+        drawText(c, "प्रवेश पत्र (ADMIT CARD 2026–27)", l + 16f, t + 34f, 18f, Color.rgb(30, 58, 138), true)
+        drawText(c, "रोल नं.: 2610A001 • कक्ष: Room 01 • सीट #5", l + 16f, t + 66f, 15f, Color.rgb(15, 118, 110), true)
+        drawText(c, "• छात्र फोटो + आधिकारिक QR सत्यापन कोड", l + 16f, t + 108f, 15f, Color.rgb(30, 41, 59), false)
+        drawText(c, "• केवल पंजीकृत संकाय व Basic/Std गणित", l + 16f, t + 144f, 15f, Color.rgb(30, 41, 59), false)
+        drawText(c, "• 75% उपस्थिति नियम + प्राचार्य Hold/Allow", l + 16f, t + 180f, 15f, Color.rgb(30, 41, 59), false)
+        drawText(c, "• 2-per-A4 (कटिंग लाइन) व फुल-पेज PDF", l + 16f, t + 216f, 15f, Color.rgb(30, 41, 59), false)
+        drawText(c, "• तिथि-वार कक्ष व पर्यवेक्षक ड्यूटी मांग PDF", l + 16f, t + 252f, 15f, Color.rgb(30, 41, 59), false)
+        drawPill(c, l + 16f, b - 102f, 180f, 30f, Color.rgb(30, 58, 138), "2-per-A4 Bulk PDF")
+        drawPill(c, l + 206f, b - 102f, 165f, 30f, Color.rgb(21, 128, 61), "Student Self-View")
+
+        // Right: Teacher Live CameraX QR Entry Gate Scanner
+        drawCard(c, RectF(midX + 8f, t, r, b - 54f), Color.rgb(15, 23, 42), Color.rgb(16, 185, 129), 2.5f)
+        drawText(c, "लाइव कक्ष प्रवेश QR स्कैनर (CameraX + ML Kit)", midX + 24f, t + 34f, 17f, Color.rgb(110, 231, 183), true)
+        drawCard(c, RectF(midX + 24f, t + 52f, r - 16f, t + 150f), Color.rgb(6, 78, 59), Color.rgb(52, 211, 153), 2f)
+        drawText(c, "✓ प्रवेश स्वीकृत (VERIFIED ENTRY)", midX + 38f, t + 86f, 17f, Color.WHITE, true)
+        drawText(c, "Room 01 • Seat #5 • गणित (Basic) • उप. 89%", midX + 38f, t + 118f, 14.5f, Color.rgb(209, 250, 229), false)
+        drawCard(c, RectF(midX + 24f, t + 166f, r - 16f, t + 236f), Color.rgb(120, 53, 15), Color.rgb(251, 191, 36), 1.8f)
+        drawText(c, "⚠ गलत कक्ष चेतावनी (Wrong Room -> Room 03)", midX + 38f, t + 208f, 14.5f, Color.rgb(254, 243, 199), true)
+        drawCard(c, RectF(midX + 24f, t + 250f, r - 16f, t + 320f), Color.rgb(127, 29, 29), Color.rgb(248, 113, 113), 1.8f)
+        drawText(c, "✕ प्रवेश रोका गया (ON HOLD <75% / Principal)", midX + 38f, t + 292f, 14.5f, Color.rgb(254, 226, 226), true)
+        drawText(c, "Torch • Haptic/Audio Beep • Manual Roll Lookup • Live Gate Log", midX + 24f, b - 74f, 13.5f, Color.rgb(203, 213, 225), false)
+
+        drawPill(c, l, b - 42f, r - l, 38f, Color.rgb(21, 128, 61), "Zero Proxy Entry • Instant Student Photo Verification • Real-Time Room Check-In Counter")
+    }
+
+    private fun drawThemesVicoSuperAdminScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        // Top Row: 5 Eye-Friendly Themes
+        val themes = listOf(
+            Triple("Classic Light", "Royal Navy", Color.rgb(30, 58, 138)),
+            Triple("Warm Sepia", "Low Blue-Light", Color.rgb(146, 64, 14)),
+            Triple("Midnight Dark", "Night Slate", Color.rgb(15, 23, 42)),
+            Triple("Emerald Green", "Calm Sage", Color.rgb(5, 122, 85)),
+            Triple("Oceanic Teal", "High Clarity", Color.rgb(14, 116, 144))
+        )
+        val gap = 10f
+        val tw = (r - l - gap * 4) / 5f
+        themes.forEachIndexed { i, (name, sub, clr) ->
+            val x = l + i * (tw + gap)
+            drawCard(c, RectF(x, t, x + tw, t + 86f), Color.WHITE, clr, 2.2f)
+            c.drawRoundRect(RectF(x, t, x + tw, t + 14f), 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = clr })
+            drawText(c, name, x + 10f, t + 46f, 15f, clr, true)
+            drawText(c, sub, x + 10f, t + 70f, 13f, Color.rgb(71, 85, 105), false)
+        }
+
+        val midTop = t + 104f
+        val midX = l + (r - l) * 0.50f
+        // Bottom-Left: Vico Performance Trend & Grade Distribution
+        drawCard(c, RectF(l, midTop, midX - 8f, b - 54f), Color.WHITE, Color.rgb(14, 116, 144), 2f)
+        drawText(c, "Vico ग्राफ़: प्रदर्शन ट्रेंड व ग्रेड वितरण", l + 16f, midTop + 34f, 17.5f, Color.rgb(14, 116, 144), true)
+        val barHeights = listOf(0.85f, 0.92f, 0.78f, 0.62f, 0.45f, 0.22f)
+        val barLabels = listOf("A+", "A", "B", "C", "D", "E")
+        val barColors = listOf(Color.rgb(21, 128, 61), Color.rgb(15, 118, 110), Color.rgb(29, 78, 216), Color.rgb(217, 119, 6), Color.rgb(234, 88, 12), Color.rgb(220, 38, 38))
+        val chartBaseY = b - 96f
+        val chartMaxH = 155f
+        barHeights.forEachIndexed { idx, frac ->
+            val bx = l + 24f + idx * 62f
+            val bh = chartMaxH * frac
+            c.drawRoundRect(RectF(bx, chartBaseY - bh, bx + 42f, chartBaseY), 8f, 8f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = barColors[idx] })
+            drawText(c, barLabels[idx], bx + 11f, chartBaseY + 24f, 14.5f, Color.rgb(30, 41, 59), true)
+        }
+
+        // Bottom-Right: Super Admin Governance Console
+        drawCard(c, RectF(midX + 8f, midTop, r, b - 54f), Color.rgb(248, 250, 252), Color.rgb(190, 18, 60), 2f)
+        drawText(c, "Super Admin कंसोल (Deelip Jaiswal)", midX + 24f, midTop + 34f, 17.5f, Color.rgb(190, 18, 60), true)
+        val controls = listOf(
+            "✓ 8-Role Dynamic Permission Matrix (Live Sync)",
+            "✓ Individual User Permission Overrides",
+            "✓ Principal Appointment & Term Control",
+            "✓ School-Wide Default Theme & Silent Mode",
+            "✓ Exclusive Super Admin 27-Slide PPTX Studio"
+        )
+        var cy = midTop + 72f
+        controls.forEach { line ->
+            drawText(c, line, midX + 24f, cy, 14.5f, Color.rgb(30, 41, 59), false)
+            cy += 42f
+        }
+
+        drawPill(c, l, b - 42f, r - l, 38f, Color.rgb(15, 23, 42), "Zero-Flicker Local + Firestore Theme Sync • Vico Charts • Exclusive Super Admin Controls")
     }
 
     private fun drawKpiRow(c: Canvas, l: Float, t: Float, r: Float, kpis: List<Triple<String, String, Int>>) {

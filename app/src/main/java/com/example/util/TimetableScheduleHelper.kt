@@ -292,7 +292,7 @@ object TimetableScheduleHelper {
         return when (perspective) {
             TimetableViewPerspective.MY_SCHEDULE -> {
                 when {
-                    effectiveRole == StaffRole.TEACHER -> {
+                    effectiveRole == StaffRole.TEACHER || effectiveRole == StaffRole.CLASS_TEACHER -> {
                         val direct = entries.filter { matchesTeacher(it, teacherIdentity, teacherDisplayName) }
                         val subjectScoped = if (teacherAssignedSubjects.isNotEmpty()) {
                             entries.filter { entry ->

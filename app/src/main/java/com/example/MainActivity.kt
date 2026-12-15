@@ -379,6 +379,9 @@ private fun AuthenticatedSchoolApp(
             }
         }
     )
+    val psychometricCounselingViewModel: com.example.ui.viewmodel.PsychometricCounselingViewModel = viewModel(
+        key = "psychometric_counseling_$currentUserId"
+    )
 
     val exportLaunchers = rememberSafExportLaunchers(context = context, onMessage = { viewModel.showMessage(it) })
 
@@ -412,7 +415,8 @@ private fun AuthenticatedSchoolApp(
         flnViewModel = flnViewModel,
         familyWorkflowViewModel = familyWorkflowViewModel,
         rubricViewModel = rubricViewModel,
-        termExaminationViewModel = termExaminationViewModel
+        termExaminationViewModel = termExaminationViewModel,
+        psychometricCounselingViewModel = psychometricCounselingViewModel
     )
 
     ObserveWorkspaceSideEffects(session = session, nav = nav)
@@ -556,13 +560,20 @@ private fun collectSchoolWorkspaceSession(
     flnViewModel: com.example.ui.viewmodel.FlnViewModel,
     familyWorkflowViewModel: com.example.ui.viewmodel.FamilyWorkflowViewModel,
     rubricViewModel: com.example.ui.viewmodel.RubricAssessmentViewModel,
-    termExaminationViewModel: com.example.ui.viewmodel.TermExaminationViewModel
+    termExaminationViewModel: com.example.ui.viewmodel.TermExaminationViewModel,
+    psychometricCounselingViewModel: com.example.ui.viewmodel.PsychometricCounselingViewModel
 ): SchoolWorkspaceSession {
     val rubricEvaluationSheets by rubricViewModel.evaluationSheets.collectAsStateWithLifecycle()
     val termExamSchedules by termExaminationViewModel.schedules.collectAsStateWithLifecycle()
     val termExamMarks by termExaminationViewModel.marks.collectAsStateWithLifecycle()
     val termExamIsBusy by termExaminationViewModel.isBusy.collectAsStateWithLifecycle()
     val termExamStatusMessage by termExaminationViewModel.statusMessage.collectAsStateWithLifecycle()
+    val psychometricTestTemplates by psychometricCounselingViewModel.allTestTemplates.collectAsStateWithLifecycle()
+    val psychometricResults by psychometricCounselingViewModel.results.collectAsStateWithLifecycle()
+    val counselingCaseNotes by psychometricCounselingViewModel.privateCaseNotes.collectAsStateWithLifecycle()
+    val ptmCounselingRecords by psychometricCounselingViewModel.ptmRecords.collectAsStateWithLifecycle()
+    val counselingIsBusy by psychometricCounselingViewModel.isBusy.collectAsStateWithLifecycle()
+    val counselingStatusMessage by psychometricCounselingViewModel.statusMessage.collectAsStateWithLifecycle()
     val workspaceAccessState by viewModel.workspaceAccessState.collectAsStateWithLifecycle()
     val centralSchoolOwnerId by viewModel.centralSchoolOwnerId.collectAsStateWithLifecycle()
     val workspaceReady by viewModel.workspaceReady.collectAsStateWithLifecycle()
@@ -597,6 +608,7 @@ private fun collectSchoolWorkspaceSession(
     val accessibleBusRoutes by viewModel.accessibleBusRoutes.collectAsStateWithLifecycle()
     val transportAttendanceState by viewModel.transportAttendanceState.collectAsStateWithLifecycle()
     val busLiveLocationsState by viewModel.busLiveLocationsState.collectAsStateWithLifecycle()
+    val busGpsDevicesState by viewModel.busGpsDevicesState.collectAsStateWithLifecycle()
     val filteredStudents by viewModel.filteredStudents.collectAsStateWithLifecycle()
     val classTeacherAssignments by academicViewModel.classTeacherAssignments.collectAsStateWithLifecycle()
     val attendanceDelegations by academicViewModel.attendanceDelegations.collectAsStateWithLifecycle()
@@ -743,6 +755,7 @@ private fun collectSchoolWorkspaceSession(
     val attendanceRecords = (attendanceState as? UiState.Success)?.data.orEmpty()
     val transportAttendanceRecords = (transportAttendanceState as? UiState.Success)?.data.orEmpty()
     val busLiveLocations = (busLiveLocationsState as? UiState.Success)?.data.orEmpty()
+    val busGpsDevices = (busGpsDevicesState as? UiState.Success)?.data.orEmpty()
     val locationCheckIns = (locationCheckInsState as? UiState.Success)?.data.orEmpty()
 
     val currentTeacherIdentity = remember(activeRegisteredSession, staffProfile, ownRegistration, currentUserId, authUser) {
@@ -778,10 +791,14 @@ private fun collectSchoolWorkspaceSession(
             ?: authUser?.displayName.orEmpty()
     }
 
+    val isWingInchargePreview = (previewRoleOverride == StaffRole.WING_INCHARGE) ||
+        (isActualPrincipal && effectiveRole == StaffRole.WING_INCHARGE)
+    val isLiveRolePreviewActive = (previewRoleOverride != null) || (isActualPrincipal && effectiveRole != StaffRole.SUPER_ADMIN && effectiveRole != StaffRole.PRINCIPAL)
+
     val centralizedAccess = remember(
         currentUserId, effectiveRole, currentTeacherIdentity, settings, selectedDateIso,
         staffProfile, userAuthRole, classTeacherAssignments, attendanceDelegations, teacherSubjectMappings,
-        ownPermissionGrant, timetableEntries, timetableTeacherDisplayName
+        ownPermissionGrant, timetableEntries, timetableTeacherDisplayName, students, isWingInchargePreview, isLiveRolePreviewActive
     ) {
         CentralizedPermissionService.resolveAccess(
             authUid = currentUserId,
@@ -796,7 +813,9 @@ private fun collectSchoolWorkspaceSession(
             subjectMappings = teacherSubjectMappings,
             permissionGrant = ownPermissionGrant,
             timetableEntries = timetableEntries,
-            teacherDisplayName = timetableTeacherDisplayName
+            teacherDisplayName = timetableTeacherDisplayName,
+            availableStudents = students,
+            isLivePreview = isWingInchargePreview || isLiveRolePreviewActive
         )
     }
 
@@ -804,16 +823,19 @@ private fun collectSchoolWorkspaceSession(
         CentralizedPermissionService.toTeacherClassAccessScope(centralizedAccess)
     }
 
-    val resolvedWingAccess = remember(effectiveRole, ownPermissionGrant, selectedDateIso) {
+    val resolvedWingAccess = remember(effectiveRole, ownPermissionGrant, selectedDateIso, settings, students, isWingInchargePreview) {
         com.example.util.WingPermissionEngine.evaluate(
             role = effectiveRole,
             grant = ownPermissionGrant,
-            todayIsoIst = selectedDateIso
+            todayIsoIst = selectedDateIso,
+            settings = settings,
+            availableStudents = students,
+            isLivePreview = isWingInchargePreview
         )
     }
-    val runtimePermissions = remember(permissions, effectiveRole, resolvedWingAccess) {
+    val runtimePermissions = remember(permissions, effectiveRole, resolvedWingAccess, settings) {
         if (effectiveRole == StaffRole.WING_INCHARGE && !permissions.actingAsPrincipal) {
-            com.example.util.WingPermissionEngine.toEffectivePermissions(resolvedWingAccess)
+            com.example.util.WingPermissionEngine.toEffectivePermissions(resolvedWingAccess, settings)
         } else {
             permissions
         }
@@ -865,7 +887,7 @@ private fun collectSchoolWorkspaceSession(
     ) {
         val (todayDay, isSunday) = TimetableScheduleHelper.resolveTodaySchoolDay()
         val perspective = when (effectiveRole) {
-            StaffRole.TEACHER, StaffRole.STUDENT, StaffRole.PARENT -> TimetableViewPerspective.MY_SCHEDULE
+            StaffRole.CLASS_TEACHER, StaffRole.TEACHER, StaffRole.STUDENT, StaffRole.PARENT -> TimetableViewPerspective.MY_SCHEDULE
             else -> TimetableViewPerspective.BY_GRADE
         }
         val filtered = TimetableScheduleHelper.filterEntriesForPerspective(
@@ -1014,10 +1036,17 @@ private fun collectSchoolWorkspaceSession(
         familyWorkflowViewModel = familyWorkflowViewModel,
         rubricViewModel = rubricViewModel,
         termExaminationViewModel = termExaminationViewModel,
+        psychometricCounselingViewModel = psychometricCounselingViewModel,
         termExamSchedules = termExamSchedules,
         termExamMarks = termExamMarks,
         termExamIsBusy = termExamIsBusy,
         termExamStatusMessage = termExamStatusMessage,
+        psychometricTestTemplates = psychometricTestTemplates,
+        psychometricResults = psychometricResults,
+        counselingCaseNotes = counselingCaseNotes,
+        ptmCounselingRecords = ptmCounselingRecords,
+        counselingIsBusy = counselingIsBusy,
+        counselingStatusMessage = counselingStatusMessage,
         workspaceAccessState = workspaceAccessState,
         centralSchoolOwnerId = centralSchoolOwnerId,
         workspaceReady = workspaceReady,
@@ -1030,6 +1059,7 @@ private fun collectSchoolWorkspaceSession(
         scopedAttendanceRecords = scopedAttendanceRecords,
         transportAttendanceRecords = transportAttendanceRecords,
         busLiveLocations = busLiveLocations,
+        busGpsDevices = busGpsDevices,
         allDocuments = accessibleDocuments,
         locationCheckIns = locationCheckIns,
         schoolStaffProfiles = schoolStaffProfiles,
@@ -1496,6 +1526,28 @@ private fun ObserveWorkspaceSideEffects(
                     selectedDateIso = session.selectedDateIso
                 )
             )
+            session.psychometricCounselingViewModel.bindSession(
+                com.example.ui.viewmodel.CounselingSessionBinding(
+                    ownerId = ownerId,
+                    canViewAllResults = !isFamily && (
+                        session.permissions.actingAsPrincipal ||
+                            session.isSuperAdmin ||
+                            session.permissions.canViewCounselingReports ||
+                            session.permissions.canConductPsychometricTest ||
+                            session.effectiveRole == StaffRole.COUNSELOR
+                        ),
+                    canManagePrivateNotes = !isFamily && (
+                        session.permissions.isSuperAdminOwner ||
+                            session.permissions.canManagePrivateCounselingNotes
+                        ),
+                    canManagePtm = !isFamily && (
+                        session.permissions.actingAsPrincipal ||
+                            session.permissions.canManagePtmTracker ||
+                            session.effectiveRole == StaffRole.COUNSELOR
+                        ),
+                    linkedStudentId = session.verifiedLinkedStudentIds.firstOrNull()
+                )
+            )
         }
     }
 
@@ -1536,12 +1588,12 @@ private fun ObserveWorkspaceSideEffects(
                 SubScreen.TeacherPermissions,
                 SubScreen.WingInchargeManagement,
                 is SubScreen.TeacherClassSubjectMapping,
-                SubScreen.SchoolTimetableStudio,
                 SubScreen.StaffBatchImport,
                 SubScreen.AdminBusRoutes,
                 SubScreen.TransportationImport,
                 SubScreen.ParentStudentLinking,
                 SubScreen.BusCrossRouteApprovals -> true
+                SubScreen.SchoolTimetableStudio -> !session.permissions.canEditTimetable
                 else -> false
             }
             if (!session.permissions.actingAsPrincipal && isAdminOnlyScreen) {
@@ -2065,12 +2117,19 @@ private fun resolveVisibleTabs(
         }
         add(MainTab.ADMIN)
     }
-    effectiveRole == StaffRole.TEACHER -> buildList {
+    effectiveRole == StaffRole.TEACHER || effectiveRole == StaffRole.CLASS_TEACHER -> buildList {
         add(MainTab.DASHBOARD)
         if (canMarkAnyClassAttendance) add(MainTab.ATTENDANCE)
         add(MainTab.STUDENTS)
         add(MainTab.BIRTHDAYS)
         add(MainTab.TRANSPORT)
+        add(MainTab.REPORTS)
+        add(MainTab.ADMIN)
+    }
+    effectiveRole == StaffRole.COUNSELOR -> buildList {
+        add(MainTab.DASHBOARD)
+        add(MainTab.STUDENTS)
+        add(MainTab.BIRTHDAYS)
         add(MainTab.REPORTS)
         add(MainTab.ADMIN)
     }
@@ -2131,10 +2190,16 @@ internal fun isWingInchargeAllowedSubScreen(
             )
         }
         is SubScreen.StudentDetail,
+        is SubScreen.StudentDirectory,
         SubScreen.StudentEnrollmentReport,
+        SubScreen.MinorityStudentReport,
         is SubScreen.StudentIdCard -> !wingAccess.isReportOnly && wingAccess.canPerform(
             com.example.data.model.WingModuleKey.STUDENT_INFORMATION,
             com.example.data.model.WingModuleAction.VIEW
+        )
+        SubScreen.MinorityAutoIdentify -> !wingAccess.isReportOnly && wingAccess.canPerform(
+            com.example.data.model.WingModuleKey.STUDENT_INFORMATION,
+            com.example.data.model.WingModuleAction.EDIT
         )
         SubScreen.RecordSingleAttendance,
         SubScreen.QrAttendanceScanner -> wingAccess.canMarkOrSubmitAttendance
@@ -2146,13 +2211,18 @@ internal fun isWingInchargeAllowedSubScreen(
         ) || wingAccess.canAccessModule(
             com.example.data.model.WingModuleKey.ATTENDANCE_DASHBOARD
         )
-        is SubScreen.DailyTimetable -> wingAccess.canAccessModule(
+        is SubScreen.DailyTimetable,
+        SubScreen.SchoolTimetableStudio -> wingAccess.canAccessModule(
             com.example.data.model.WingModuleKey.TIMETABLE
         )
-        SubScreen.DakshataExamSystem -> wingAccess.canAccessModule(
+        SubScreen.DakshataExamSystem,
+        SubScreen.TermExaminationHub,
+        is SubScreen.RubricAndLoHub -> wingAccess.canAccessModule(
             com.example.data.model.WingModuleKey.DAKSHATA
         ) || wingAccess.canAccessModule(
             com.example.data.model.WingModuleKey.EXAMINATION_REPORTS
+        ) || wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.PUBLISHED_RESULTS
         )
         SubScreen.PratibhaParvModule -> wingAccess.canAccessModule(
             com.example.data.model.WingModuleKey.PRATIBHA_PARV
@@ -2169,7 +2239,9 @@ internal fun isWingInchargeAllowedSubScreen(
         SubScreen.StudentLeaveManagement -> wingAccess.canAccessModule(
             com.example.data.model.WingModuleKey.LEAVE_REPORTS
         )
-        SubScreen.SchoolAnnouncements -> true
+        SubScreen.SchoolAnnouncements,
+        is SubScreen.PsychometricCounselingHub,
+        SubScreen.ClassTeacherReports -> true
         else -> false
     }
 }

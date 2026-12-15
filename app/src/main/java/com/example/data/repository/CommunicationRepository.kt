@@ -183,7 +183,8 @@ class CommunicationRepository(
         pinned: Boolean,
         createdByUid: String,
         createdByName: String,
-        createdByRole: String
+        createdByRole: String,
+        expiresAtMillis: Long = 0L
     ): Result<SchoolAnnouncement> = runCatching {
         val cleanTitle = title.trim()
         val cleanMsg = message.trim()
@@ -202,6 +203,7 @@ class CommunicationRepository(
             "SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL", "TEACHER" -> createdByRole.trim().uppercase()
             else -> "TEACHER"
         }
+        val safeExpiryMillis = expiresAtMillis.coerceAtLeast(0L)
 
         val payload = hashMapOf<String, Any>(
             "ownerId" to ownerId,
@@ -219,9 +221,14 @@ class CommunicationRepository(
             "createdAt" to now,
             "updatedAt" to now
         )
+        if (safeExpiryMillis > 0L) {
+            payload["expiresAtMillis"] = safeExpiryMillis
+        }
 
         try {
-            announcementsCol.document(docId).set(payload).await()
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                announcementsCol.document(docId).set(payload)
+            )
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, "school_announcements/$docId")
         }
@@ -240,6 +247,7 @@ class CommunicationRepository(
             createdByName = createdByName.trim(),
             createdByRole = cleanRole,
             createdAtMillis = nowMillis,
+            expiresAtMillis = safeExpiryMillis,
             createdAt = now,
             updatedAt = now
         )
@@ -248,9 +256,11 @@ class CommunicationRepository(
     suspend fun updateAnnouncementFlags(
         existing: SchoolAnnouncement,
         active: Boolean = existing.active,
-        pinned: Boolean = existing.pinned
+        pinned: Boolean = existing.pinned,
+        expiresAtMillis: Long = existing.expiresAtMillis
     ): Result<Unit> = runCatching {
         val now = Timestamp.now()
+        val safeExpiryMillis = expiresAtMillis.coerceAtLeast(0L)
         val payload = hashMapOf<String, Any>(
             "ownerId" to existing.ownerId,
             "authorizedUids" to existing.authorizedUids,
@@ -267,8 +277,13 @@ class CommunicationRepository(
             "createdAt" to (existing.createdAt ?: now),
             "updatedAt" to now
         )
+        if (safeExpiryMillis > 0L) {
+            payload["expiresAtMillis"] = safeExpiryMillis
+        }
         try {
-            announcementsCol.document(existing.id).set(payload).await()
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                announcementsCol.document(existing.id).set(payload)
+            )
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, "school_announcements/${existing.id}")
         }
@@ -276,7 +291,9 @@ class CommunicationRepository(
 
     suspend fun deleteAnnouncement(announcementId: String): Result<Unit> = runCatching {
         try {
-            announcementsCol.document(announcementId).delete().await()
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                announcementsCol.document(announcementId).delete()
+            )
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, "school_announcements/$announcementId")
         }

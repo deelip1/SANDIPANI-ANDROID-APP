@@ -202,7 +202,11 @@ class StaffManagementRepository(
                     val dupCount = (raw.size - unique.size).coerceAtLeast(0)
                     unique to dupCount
                 }
-                .catch { emit(emptyList<StaffRecord>() to 0) }
+                .catch { error ->
+                    if (error is CancellationException) throw error
+                    handleFirestoreError(error, OperationType.LIST, COLLECTION_STAFF_RECORDS)
+                    emit(emptyList<StaffRecord>() to 0)
+                }
         )
     }
 
@@ -390,8 +394,8 @@ class StaffManagementRepository(
                     val userRef = db.collection(com.example.auth.FirebaseAuthRoleService.COLLECTION_USERS).document(targetUid)
                     val userSnap = userRef.get().await()
                     if (userSnap.exists()) {
-                        val isCt = userSnap.getBoolean("isClassTeacher") == true
-                        val canMarkClass = isServiceActive && (newRole.isAdminOrPrincipal || (newRole == StaffRole.TEACHER && isCt))
+                        val isCt = userSnap.getBoolean("isClassTeacher") == true || newRole == StaffRole.CLASS_TEACHER
+                        val canMarkClass = isServiceActive && (newRole.isAdminOrPrincipal || newRole == StaffRole.CLASS_TEACHER || (newRole == StaffRole.TEACHER && isCt))
                         userRef.update(
                             mapOf(
                                 "role" to newRole.name,

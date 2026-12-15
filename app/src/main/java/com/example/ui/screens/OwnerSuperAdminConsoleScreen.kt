@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -87,6 +88,7 @@ import java.util.Locale
 
 private enum class OwnerConsoleTab(val labelHi: String, val labelEn: String) {
     PRINCIPAL_MGMT("प्राचार्य नियुक्ति", "Principal Management"),
+    VICE_PRINCIPAL_MGMT("उप-प्राचार्य नियुक्ति", "Vice Principal"),
     ROLE_MATRIX("रोल अनुमति मैट्रिक्स", "Role Matrix"),
     USER_OVERRIDES("यूज़र ओवरराइड", "User Overrides"),
     AUDIT_TRAIL("ऑडिट लॉग", "Audit Trail")
@@ -151,7 +153,27 @@ fun OwnerSuperAdminConsoleScreen(
         remarks: String,
         notifyUsers: Boolean
     ) -> Unit)? = null,
-    onOpenLiveRolePreview: (() -> Unit)? = null
+    onOpenLiveRolePreview: (() -> Unit)? = null,
+    onOpenAppPresentation: (() -> Unit)? = null,
+    onAppointVicePrincipal: ((
+        targetUid: String,
+        targetName: String,
+        targetEmail: String,
+        employeeId: String,
+        designation: String,
+        wingScope: com.example.util.VicePrincipalWingScope,
+        effectiveFromDate: String,
+        effectiveToDate: String,
+        remarks: String,
+        notifyUsers: Boolean
+    ) -> Unit)? = null,
+    onUpdateVicePrincipalStatus: ((
+        appointmentId: String,
+        targetUid: String,
+        newStatus: PrincipalAppointmentStatus,
+        remarks: String,
+        notifyUsers: Boolean
+    ) -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -298,6 +320,18 @@ fun OwnerSuperAdminConsoleScreen(
                     }
                 },
                 actions = {
+                    if (onOpenAppPresentation != null) {
+                        IconButton(
+                            onClick = onOpenAppPresentation,
+                            modifier = Modifier.testTag("owner_console_open_ppt_top_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Slideshow,
+                                contentDescription = "Super Admin PPT एवं PDF प्रस्तुति खोलें",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
                     if (onOpenLiveRolePreview != null) {
                         TextButton(
                             onClick = onOpenLiveRolePreview,
@@ -468,6 +502,63 @@ fun OwnerSuperAdminConsoleScreen(
                             }
                         }
                     }
+
+                    // Super Admin Exclusive Official 27-Slide PPTX & PDF Studio
+                    if (onOpenAppPresentation != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("owner_console_ppt_card")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Slideshow,
+                                    contentDescription = "Super Admin PPT Studio",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "आधिकारिक ऐप प्रस्तुति PPTX / PDF (केवल Super Admin)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = "27 स्लाइड्स • MPBSE 9–12, DPI Pre-Board 2026–27, QR Admit Card, Psychometric Counseling & PTM, Vico Charts व 5 Themes",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Button(
+                                    onClick = onOpenAppPresentation,
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.testTag("owner_console_open_ppt_card_btn")
+                                ) {
+                                    Text(
+                                        text = "PPT खोलें",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -517,6 +608,23 @@ fun OwnerSuperAdminConsoleScreen(
                     }
                 )
 
+                OwnerConsoleTab.VICE_PRINCIPAL_MGMT -> VicePrincipalManagementTab(
+                    settings = settings,
+                    staffProfiles = staffProfiles,
+                    isBusy = isBusy,
+                    defaultNotifyUsers = masterNotifyEnabled,
+                    onAppointVicePrincipal = { uid, name, email, empId, desig, wingScope, fromDate, toDate, rem, notify ->
+                        onAppointVicePrincipal?.invoke(uid, name, email, empId, desig, wingScope, fromDate, toDate, rem, notify)
+                    },
+                    onUpdateVicePrincipalStatus = { apptId, targetUid, newStatus, rem, notify ->
+                        onUpdateVicePrincipalStatus?.invoke(apptId, targetUid, newStatus, rem, notify)
+                    },
+                    onJumpToVicePrincipalPermissions = {
+                        focusedMatrixRole = StaffRole.VICE_PRINCIPAL
+                        selectedTabIndex = OwnerConsoleTab.ROLE_MATRIX.ordinal
+                    }
+                )
+
                 OwnerConsoleTab.ROLE_MATRIX -> RolePermissionMatrixTab(
                     selectedRole = focusedMatrixRole,
                     onSelectRole = { focusedMatrixRole = it },
@@ -524,6 +632,19 @@ fun OwnerSuperAdminConsoleScreen(
                     onTogglePermission = { role, perm, enabled ->
                         val updatedRoleMap = (draftRoleMatrix[role.name].orEmpty() + (perm.key to enabled))
                         draftRoleMatrix = draftRoleMatrix + (role.name to updatedRoleMap)
+                    },
+                    onToggleGroupPermissions = { role, perms, enabled ->
+                        val existing = draftRoleMatrix[role.name].orEmpty().toMutableMap()
+                        perms.forEach { perm ->
+                            val blockedForStudentParent = enabled &&
+                                (role == StaffRole.STUDENT || role == StaffRole.PARENT) &&
+                                (perm == DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES ||
+                                    perm == DynamicPermissionKey.COUNSELING_PTM_TRACKER)
+                            if (!blockedForStudentParent) {
+                                existing[perm.key] = enabled
+                            }
+                        }
+                        draftRoleMatrix = draftRoleMatrix + (role.name to existing)
                     },
                     onResetRoleDefaults = { role ->
                         val defaults = DynamicRbacEngine.defaultPermissionsForRole(role)
@@ -993,6 +1114,7 @@ private fun RolePermissionMatrixTab(
     onSelectRole: (StaffRole) -> Unit,
     draftRoleMatrix: Map<String, Map<String, Boolean>>,
     onTogglePermission: (StaffRole, DynamicPermissionKey, Boolean) -> Unit,
+    onToggleGroupPermissions: (StaffRole, List<DynamicPermissionKey>, Boolean) -> Unit,
     onResetRoleDefaults: (StaffRole) -> Unit,
     notifyUsers: Boolean,
     onToggleNotifyUsers: (Boolean) -> Unit,
@@ -1003,6 +1125,15 @@ private fun RolePermissionMatrixTab(
 ) {
     val currentMap = draftRoleMatrix[selectedRole.name].orEmpty()
     val groupedPerms = remember { DynamicPermissionKey.entries.groupBy { it.group } }
+    val groupNames = remember(groupedPerms) { groupedPerms.keys.toList() }
+    var selectedGroupFilter by remember { mutableStateOf("ALL") }
+    val totalEnabledCount = remember(currentMap) {
+        DynamicPermissionKey.entries.count { currentMap[it.key] == true }
+    }
+    val visibleGroups = remember(groupedPerms, selectedGroupFilter) {
+        if (selectedGroupFilter == "ALL") groupedPerms
+        else groupedPerms.filterKeys { it == selectedGroupFilter }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -1011,7 +1142,7 @@ private fun RolePermissionMatrixTab(
     ) {
         item {
             Text(
-                "भूमिका चुनें (Select Role to Configure Live Permissions)",
+                "भूमिका चुनें (Select Role — ${DynamicRbacEngine.MATRIX_ROLES.size} Roles)",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold
             )
@@ -1039,18 +1170,45 @@ private fun RolePermissionMatrixTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            "${selectedRole.hindiLabel} (${selectedRole.name})",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "${selectedRole.hindiLabel} (${selectedRole.name})",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    "$totalEnabledCount/${DynamicPermissionKey.entries.size} ON",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
                         Text(
                             when (selectedRole) {
                                 StaffRole.PRINCIPAL ->
-                                    "डिफ़ॉल्ट: View Reports = ON, Print / PDF / Excel = OFF — आप नीचे से कभी भी ON/OFF कर सकते हैं।"
+                                    "डिफ़ॉल्ट: View Reports व Counseling & PTM (Private Notes सहित) = ON, Print / PDF / Excel = OFF — आप नीचे से कभी भी ON/OFF कर सकते हैं।"
                                 StaffRole.WING_INCHARGE ->
-                                    "डिफ़ॉल्ट (विंग प्रभारी): Wing Dashboard, Master Timetable & Cross-Wing Assignment, Attendance/Rubric View = ON • Approve/Print/PDF/Excel/Governance = OFF (कभी भी संपादन योग्य)।"
+                                    "डिफ़ॉल्ट (विंग प्रभारी): Wing Dashboard, Master Timetable, Attendance/Rubric View, Counseling Reports व PTM Tracker = ON • Private Notes/Approve/Print/PDF = OFF।"
+                                StaffRole.COUNSELOR ->
+                                    "डिफ़ॉल्ट (परामर्शदाता / मेंटर): Psychometric Testing, Counseling Reports, Strictly Confidential Private Notes, PTM Tracker व Counseling PDF Export = ON।"
+                                StaffRole.TEACHER ->
+                                    "डिफ़ॉल्ट (शिक्षक): Attendance, Rubrics, MPBSE Marks Entry, Counseling Reports व PTM Tracker = ON • Confidential Private Notes = OFF (Super Admin द्वारा नियंत्रित)।"
+                                StaffRole.STUDENT, StaffRole.PARENT ->
+                                    "डिफ़ॉल्ट: Own Admit Card, Counseling Report View, Self-Attempt Psychometric Test = ON • Confidential Private Notes व PTM Admin Tracker हमेशा सुरक्षित रूप से प्रतिबंधित।"
                                 else ->
                                     "नीचे किसी भी अनुमति को ON/OFF करें और Save दबाते ही यह लाइव लागू हो जाएगी।"
                             },
@@ -1067,21 +1225,122 @@ private fun RolePermissionMatrixTab(
             }
         }
 
-        groupedPerms.forEach { (groupName, keys) ->
+        // Category / Module Quick-Filter Chips (including Counseling & PTM)
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    "अनुमति श्रेणी फ़िल्टर (Filter Permission Category)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item(key = "cat_ALL") {
+                        FilterChip(
+                            selected = selectedGroupFilter == "ALL",
+                            onClick = { selectedGroupFilter = "ALL" },
+                            modifier = Modifier.testTag("matrix_group_filter_all"),
+                            label = { Text("सभी (${DynamicPermissionKey.entries.size})") }
+                        )
+                    }
+                    items(groupNames, key = { "cat_$it" }) { group ->
+                        val groupKeys = groupedPerms[group].orEmpty()
+                        val enabledInGroup = groupKeys.count { currentMap[it.key] == true }
+                        val chipTag = "matrix_group_filter_${group.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"
+                        FilterChip(
+                            selected = selectedGroupFilter == group,
+                            onClick = { selectedGroupFilter = group },
+                            modifier = Modifier.testTag(chipTag),
+                            label = { Text("$group ($enabledInGroup/${groupKeys.size})") }
+                        )
+                    }
+                }
+            }
+        }
+
+        visibleGroups.forEach { (groupName, keys) ->
+            val enabledInGroup = keys.count { currentMap[it.key] == true }
+            val isCounselingGroup = groupName == "Counseling & PTM"
             item(key = "group_$groupName") {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isCounselingGroup) {
+                            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.28f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerLow
+                        }
+                    ),
+                    border = if (isCounselingGroup) {
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.45f))
+                    } else null
+                ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            groupName,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    groupName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isCounselingGroup) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                ) {
+                                    Text(
+                                        "$enabledInGroup/${keys.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                TextButton(
+                                    onClick = { onToggleGroupPermissions(selectedRole, keys, true) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("group_all_on_${groupName.lowercase().replace(Regex("[^a-z0-9]+"), "_")}")
+                                ) {
+                                    Text("All ON", style = MaterialTheme.typography.labelSmall)
+                                }
+                                TextButton(
+                                    onClick = { onToggleGroupPermissions(selectedRole, keys, false) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("group_all_off_${groupName.lowercase().replace(Regex("[^a-z0-9]+"), "_")}")
+                                ) {
+                                    Text("All OFF", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+
+                        if (isCounselingGroup) {
+                            Text(
+                                "मनोवैज्ञानिक परीक्षण, करियर व व्यक्तिगत काउंसलिंग तथा PTM ट्रैकर अधिकार (Firestore Rules सिंक्ड)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
                         keys.forEachIndexed { index, perm ->
                             val checked = currentMap[perm.key] == true
+                            val isConfidentialPerm = perm == DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES
+                            val isStudentSelfTest = perm == DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST
+                            val isRestrictedForStudentParent =
+                                (selectedRole == StaffRole.STUDENT || selectedRole == StaffRole.PARENT) &&
+                                    (isConfidentialPerm || perm == DynamicPermissionKey.COUNSELING_PTM_TRACKER)
+
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1089,20 +1348,74 @@ private fun RolePermissionMatrixTab(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
                                     Text(
                                         "${perm.labelHi} (${perm.labelEn})",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium
                                     )
-                                    Text(
-                                        perm.key,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            perm.key,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (isConfidentialPerm) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.errorContainer
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Filled.Lock,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                        modifier = Modifier.size(11.dp)
+                                                    )
+                                                    Text(
+                                                        "Confidential",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                                    )
+                                                }
+                                            }
+                                        } else if (isStudentSelfTest) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.primaryContainer
+                                            ) {
+                                                Text(
+                                                    "Self-Attempt",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (isRestrictedForStudentParent) {
+                                        Text(
+                                            "छात्र/अभिभावक के लिए सुरक्षा नियम द्वारा प्रतिबंधित (Server-Enforced)",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
                                 }
                                 Switch(
-                                    checked = checked,
+                                    checked = if (isRestrictedForStudentParent) false else checked,
+                                    enabled = !isRestrictedForStudentParent,
                                     onCheckedChange = { onTogglePermission(selectedRole, perm, it) },
                                     modifier = Modifier.testTag("perm_switch_${selectedRole.name.lowercase()}_${perm.key}")
                                 )
@@ -1208,6 +1521,9 @@ private fun UserPermissionOverridesTab(
 ) {
     var query by remember { mutableStateOf("") }
     var selectedUser by remember { mutableStateOf<StaffProfile?>(null) }
+    var selectedGroupFilter by remember { mutableStateOf("ALL") }
+    val groupedPerms = remember { DynamicPermissionKey.entries.groupBy { it.group } }
+    val groupNames = remember(groupedPerms) { groupedPerms.keys.toList() }
 
     val users = remember(staffProfiles, query, settings.ownerId) {
         val q = query.trim().lowercase()
@@ -1260,7 +1576,7 @@ private fun UserPermissionOverridesTab(
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                     Text(
-                        "किसी भी यूज़र को चुनें और उसकी बेस भूमिका (Base Role) के ऊपर व्यक्तिगत अनुमति ओवरराइड (Inherit / Allow / Deny) सेट करें।",
+                        "किसी भी यूज़र को चुनें और उसकी बेस भूमिका (Base Role) के ऊपर व्यक्तिगत अनुमति ओवरराइड (Inherit / Allow / Deny) सेट करें — Counseling & PTM सहित सभी ${DynamicPermissionKey.entries.size} अनुमतियाँ उपलब्ध हैं।",
                         modifier = Modifier.padding(16.dp),
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -1271,6 +1587,11 @@ private fun UserPermissionOverridesTab(
             val userRole = settings.roleForUser(uid, target.email)
             val baseMatrix = draftRoleMatrix[userRole.name].orEmpty()
             val userOverridesMap = draftUserOverrides[uid].orEmpty()
+            val visibleGroups = if (selectedGroupFilter == "ALL") {
+                groupedPerms
+            } else {
+                groupedPerms.filterKeys { it == selectedGroupFilter }
+            }
 
             item {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))) {
@@ -1281,53 +1602,114 @@ private fun UserPermissionOverridesTab(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "भूमिका: ${userRole.hindiLabel} • ${target.email}",
+                            "भूमिका: ${userRole.hindiLabel} • ${target.email} • सक्रिय ओवरराइड: ${userOverridesMap.size}",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
                 }
             }
 
-            items(DynamicPermissionKey.entries, key = { it.key }) { perm ->
-                val baseVal = baseMatrix[perm.key] ?: DynamicRbacEngine.defaultPermissionsForRole(userRole)[perm] ?: false
-                val overrideVal: Boolean? = userOverridesMap[perm.key]
-                val effective = overrideVal ?: baseVal
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item(key = "uo_cat_ALL") {
+                        FilterChip(
+                            selected = selectedGroupFilter == "ALL",
+                            onClick = { selectedGroupFilter = "ALL" },
+                            modifier = Modifier.testTag("user_override_group_all"),
+                            label = { Text("सभी (${DynamicPermissionKey.entries.size})") }
+                        )
+                    }
+                    items(groupNames, key = { "uo_cat_$it" }) { group ->
+                        val groupKeys = groupedPerms[group].orEmpty()
+                        val customCount = groupKeys.count { userOverridesMap.containsKey(it.key) }
+                        FilterChip(
+                            selected = selectedGroupFilter == group,
+                            onClick = { selectedGroupFilter = group },
+                            modifier = Modifier.testTag("user_override_group_${group.lowercase().replace(Regex("[^a-z0-9]+"), "_")}"),
+                            label = {
+                                val suffix = if (customCount > 0) " • $customCount" else ""
+                                Text("$group$suffix")
+                            }
+                        )
+                    }
+                }
+            }
 
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+            visibleGroups.forEach { (groupName, perms) ->
+                item(key = "uo_header_$groupName") {
+                    Text(
+                        groupName,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (groupName == "Counseling & PTM") MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+
+                items(perms, key = { it.key }) { perm ->
+                    val baseVal = baseMatrix[perm.key] ?: DynamicRbacEngine.defaultPermissionsForRole(userRole)[perm] ?: false
+                    val overrideVal: Boolean? = userOverridesMap[perm.key]
+                    val effective = overrideVal ?: baseVal
+                    val isConfidentialPerm = perm == DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES
+
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("${perm.labelHi} (${perm.labelEn})", fontWeight = FontWeight.Medium)
-                                Text(
-                                    "Base Role: ${if (baseVal) "Allow" else "Deny"} → Effective: ${if (effective) "ALLOWED" else "DENIED"}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (effective) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text("${perm.labelHi} (${perm.labelEn})", fontWeight = FontWeight.Medium)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            "Base Role: ${if (baseVal) "Allow" else "Deny"} → Effective: ${if (effective) "ALLOWED" else "DENIED"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (effective) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                        )
+                                        if (isConfidentialPerm) {
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.errorContainer
+                                            ) {
+                                                Text(
+                                                    "Confidential",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(
+                                    selected = overrideVal == null,
+                                    onClick = { onSetUserOverride(uid, perm.key, null) },
+                                    label = { Text("Inherit") }
+                                )
+                                FilterChip(
+                                    selected = overrideVal == true,
+                                    onClick = { onSetUserOverride(uid, perm.key, true) },
+                                    label = { Text("Allow") }
+                                )
+                                FilterChip(
+                                    selected = overrideVal == false,
+                                    onClick = { onSetUserOverride(uid, perm.key, false) },
+                                    label = { Text("Deny") }
                                 )
                             }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(
-                                selected = overrideVal == null,
-                                onClick = { onSetUserOverride(uid, perm.key, null) },
-                                label = { Text("Inherit") }
-                            )
-                            FilterChip(
-                                selected = overrideVal == true,
-                                onClick = { onSetUserOverride(uid, perm.key, true) },
-                                label = { Text("Allow") }
-                            )
-                            FilterChip(
-                                selected = overrideVal == false,
-                                onClick = { onSetUserOverride(uid, perm.key, false) },
-                                label = { Text("Deny") }
-                            )
                         }
                     }
                 }
@@ -1395,6 +1777,8 @@ private fun GovernanceAuditTrailTab(auditLogs: List<AuditLog>) {
             when (filterKey) {
                 "PRINCIPAL" -> log.actionEnum == AuditLogAction.PRINCIPAL_APPOINTED ||
                     log.actionEnum == AuditLogAction.PRINCIPAL_REVOKED ||
+                    log.actionEnum == AuditLogAction.VICE_PRINCIPAL_APPOINTED ||
+                    log.actionEnum == AuditLogAction.VICE_PRINCIPAL_REVOKED ||
                     log.actionEnum == AuditLogAction.ROLE_CHANGED
                 "PERMS" -> log.actionEnum == AuditLogAction.PERMISSIONS_UPDATED ||
                     log.actionEnum == AuditLogAction.REPORT_EXPORT_DENIED

@@ -2,6 +2,7 @@ package com.example.util
 
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.EffectivePermissions
+import com.example.data.model.SchoolSettings
 import com.example.data.model.SchoolWing
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
@@ -215,20 +216,188 @@ object WingPermissionEngine {
     }
 
     /**
+     * Auto-hydrates a live, ready-to-use [ResolvedWingAccess] directly from the Super Admin's
+     * Dynamic Role Permission Matrix (`settings.rolePermissionsMatrix`) with safe defaults for
+     * Wing In-charge (View Wing Dashboard, View/Edit Wing Master Timetable, Cross-Wing Period
+     * Assignment with 0-clash protection, View Wing Attendance & Reports, View Rubric/LO Assessments,
+     * View Wing Staff & Students). Used during Super Admin Live Preview (`👁️`) and whenever a
+     * Wing In-charge account has no explicit per-user grant override yet.
+     */
+    fun buildDefaultHydratedWingAccess(
+        settings: SchoolSettings?,
+        availableStudents: List<Student> = emptyList(),
+        isLivePreview: Boolean = false
+    ): ResolvedWingAccess {
+        val matrix = DynamicRbacEngine.resolveEffectivePermissions(settings ?: SchoolSettings(), StaffRole.WING_INCHARGE)
+        val canSubmitAtt = matrix[DynamicPermissionKey.ATTENDANCE_SUBMIT] == true
+        val canApproveAtt = matrix[DynamicPermissionKey.ATTENDANCE_APPROVE] == true
+        val canViewReports = matrix[DynamicPermissionKey.REPORTS_VIEW] == true
+        val canPrintOrPdf = matrix[DynamicPermissionKey.REPORTS_PRINT] == true ||
+            matrix[DynamicPermissionKey.REPORTS_EXPORT_PDF] == true
+        val canExportAny = canPrintOrPdf || matrix[DynamicPermissionKey.REPORTS_EXPORT_EXCEL] == true
+        val canEditTimetable = matrix[DynamicPermissionKey.TIMETABLE_EDIT] == true
+        val canManageStudents = matrix[DynamicPermissionKey.STUDENTS_MANAGE] == true
+        val canManageExams = matrix[DynamicPermissionKey.EXAMS_MANAGE] == true ||
+            matrix[DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12] == true ||
+            matrix[DynamicPermissionKey.EXAM_MANAGE_TIMETABLE] == true
+        val canRubricsView = matrix[DynamicPermissionKey.RUBRIC_VIEW_REPORTS] == true ||
+            matrix[DynamicPermissionKey.RUBRIC_EVALUATE] == true ||
+            matrix[DynamicPermissionKey.RUBRIC_CREATE_EDIT] == true
+        val canRubricsEdit = matrix[DynamicPermissionKey.RUBRIC_CREATE_EDIT] == true ||
+            matrix[DynamicPermissionKey.RUBRIC_EVALUATE] == true
+
+        val derivedClassSections = availableStudents
+            .map { ClassSectionKey(it.className, it.section.ifBlank { "A" }) }
+            .filter { it.normalizedClass.isNotBlank() }
+            .distinct()
+            .sortedWith(compareBy({ it.normalizedClass.toIntOrNull() ?: 99 }, { it.normalizedClass }, { it.normalizedSection }))
+            .ifEmpty {
+                (1..12).map { ClassSectionKey(it.toString(), "A") }
+            }
+
+        val modulePermissions = linkedMapOf<WingModuleKey, WingModulePermissionSet>(
+            WingModuleKey.STUDENT_INFORMATION to WingModulePermissionSet(
+                view = true,
+                add = canManageStudents,
+                edit = canManageStudents,
+                delete = false
+            ),
+            WingModuleKey.ATTENDANCE_DASHBOARD to WingModulePermissionSet(
+                view = true,
+                add = canSubmitAtt,
+                edit = canSubmitAtt,
+                submit = canSubmitAtt,
+                approve = canApproveAtt,
+                reject = canApproveAtt
+            ),
+            WingModuleKey.ATTENDANCE_REPORTS to WingModulePermissionSet(
+                view = canViewReports,
+                downloadReports = canExportAny,
+                generatePdf = canPrintOrPdf
+            ),
+            WingModuleKey.TIMETABLE to WingModulePermissionSet(
+                view = true,
+                add = canEditTimetable,
+                edit = canEditTimetable,
+                submit = canEditTimetable
+            ),
+            WingModuleKey.EXAMINATION_REPORTS to WingModulePermissionSet(
+                view = canViewReports || canManageExams,
+                edit = canManageExams,
+                downloadReports = canExportAny,
+                generatePdf = canPrintOrPdf
+            ),
+            WingModuleKey.PUBLISHED_RESULTS to WingModulePermissionSet(
+                view = canViewReports || canManageExams,
+                downloadReports = canExportAny,
+                generatePdf = canPrintOrPdf
+            ),
+            WingModuleKey.DAKSHATA to WingModulePermissionSet(
+                view = canRubricsView,
+                add = canRubricsEdit,
+                edit = canRubricsEdit
+            ),
+            WingModuleKey.PRATIBHA_PARV to WingModulePermissionSet(
+                view = canRubricsView || canManageExams,
+                add = canRubricsEdit,
+                edit = canRubricsEdit
+            ),
+            WingModuleKey.FLN to WingModulePermissionSet(
+                view = canRubricsView,
+                add = canRubricsEdit,
+                edit = canRubricsEdit
+            ),
+            WingModuleKey.HOMEWORK to WingModulePermissionSet(
+                view = true,
+                add = canEditTimetable,
+                edit = canEditTimetable
+            ),
+            WingModuleKey.TRANSPORT_REPORTS to WingModulePermissionSet(
+                view = canViewReports,
+                downloadReports = canExportAny,
+                generatePdf = canPrintOrPdf
+            ),
+            WingModuleKey.LEAVE_REPORTS to WingModulePermissionSet(
+                view = canViewReports,
+                approve = canApproveAtt,
+                reject = canApproveAtt,
+                downloadReports = canExportAny
+            )
+        ).filterValues { it.hasAnyPermission }
+
+        val badge = if (isLivePreview) {
+            "WING IN-CHARGE – LIVE PREVIEW (ROLE MATRIX)"
+        } else {
+            "WING IN-CHARGE – ACTIVE (ROLE MATRIX)"
+        }
+        val detail = if (isLivePreview) {
+            "Wing In-charge • Live Preview • All Wings • Super Admin Role Matrix Active"
+        } else {
+            "Wing In-charge • Active Default & Super Admin Role Matrix Permissions"
+        }
+
+        return ResolvedWingAccess(
+            isWingInchargeAccount = true,
+            isActiveNow = true,
+            effectiveStatus = WingAccessStatus.ACTIVE,
+            accessLevel = WingAccessLevel.CUSTOM,
+            assignedWings = SchoolWing.entries.toList(),
+            authorizedClassSections = derivedClassSections,
+            effectiveModulePermissions = modulePermissions,
+            allowedReportScopes = setOf(
+                WingReportScope.ASSIGNED_WING,
+                WingReportScope.SELECTED_CLASSES,
+                WingReportScope.CROSS_WING_CONSOLIDATED,
+                WingReportScope.SCHOOL_WIDE_SUMMARY
+            ),
+            crossWingReportWings = SchoolWing.entries.toList(),
+            crossWingReportModules = WingModuleKey.entries.filter { it.isReportModule }.toSet(),
+            primaryBannerLabel = badge,
+            detailedAccessLabel = detail
+        )
+    }
+
+    /**
      * Evaluates a user's live [TeacherPermissionGrant] into an authoritative [ResolvedWingAccess].
-     * Strictly fails closed when grant is missing, disabled, suspended, revoked, not yet started, or expired.
+     * - During Super Admin Live Preview (`isLivePreview == true`), always auto-hydrates active
+     *   Wing In-charge permissions directly from `settings.rolePermissionsMatrix` so Live Preview
+     *   works immediately and reflects live Super Admin permission toggles.
+     * - When a Wing In-charge has no explicit per-user override grant yet and `settings != null`,
+     *   auto-hydrates safe default Wing In-charge permissions merged with `settings.rolePermissionsMatrix`.
+     * - Explicitly SUSPENDED / REVOKED / EXPIRED grants remain strictly enforced.
      */
     fun evaluate(
         role: StaffRole,
         grant: TeacherPermissionGrant?,
         todayIsoIst: String = IstDateTimeHelper.todayIsoIst(),
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        settings: SchoolSettings? = null,
+        availableStudents: List<Student> = emptyList(),
+        isLivePreview: Boolean = false
     ): ResolvedWingAccess {
         val isWingRole = role == StaffRole.WING_INCHARGE || (grant?.wingAccessEnabled == true)
         if (!isWingRole) {
             return ResolvedWingAccess(isWingInchargeAccount = false, isActiveNow = false)
         }
+        if (isLivePreview && role == StaffRole.WING_INCHARGE) {
+            return buildDefaultHydratedWingAccess(
+                settings = settings,
+                availableStudents = availableStudents,
+                isLivePreview = true
+            )
+        }
         if (grant == null || !grant.wingAccessEnabled) {
+            val explicitlyBlocked = grant != null && (
+                grant.wingStatusEnum == WingAccessStatus.SUSPENDED ||
+                    (grant.wingStatusEnum == WingAccessStatus.REVOKED && grant.wingPermissionHistory.isNotEmpty())
+                )
+            if (role == StaffRole.WING_INCHARGE && settings != null && !explicitlyBlocked) {
+                return buildDefaultHydratedWingAccess(
+                    settings = settings,
+                    availableStudents = availableStudents,
+                    isLivePreview = false
+                )
+            }
             return ResolvedWingAccess(
                 isWingInchargeAccount = true,
                 isActiveNow = false,
@@ -366,11 +535,13 @@ object WingPermissionEngine {
     }
 
     /**
-     * Converts a [ResolvedWingAccess] into [EffectivePermissions] while enforcing strict role precedence:
-     * - Viewer-only or inactive grants NEVER grant write/edit/delete/mark permissions.
-     * - Report-only grants NEVER grant student profile edit or attendance edit permissions.
+     * Converts a [ResolvedWingAccess] into [EffectivePermissions] while enforcing strict role precedence
+     * and honoring live Super Admin Role Matrix toggles (`settings.rolePermissionsMatrix`) for Wing In-charge.
      */
-    fun toEffectivePermissions(wingAccess: ResolvedWingAccess): EffectivePermissions {
+    fun toEffectivePermissions(
+        wingAccess: ResolvedWingAccess,
+        settings: SchoolSettings? = null
+    ): EffectivePermissions {
         if (!wingAccess.isActiveNow) {
             return EffectivePermissions(
                 activeRole = StaffRole.WING_INCHARGE,
@@ -387,13 +558,41 @@ object WingPermissionEngine {
                 canManagePermissions = false
             )
         }
+        val matrix = if (settings != null) {
+            DynamicRbacEngine.resolveEffectivePermissions(settings, StaffRole.WING_INCHARGE)
+        } else {
+            emptyMap()
+        }
+        val isReadOnlyLevel = wingAccess.isViewerOnly || wingAccess.isReportOnly
+
         val canAddStu = wingAccess.canPerform(WingModuleKey.STUDENT_INFORMATION, WingModuleAction.ADD)
         val canEditStu = wingAccess.canPerform(WingModuleKey.STUDENT_INFORMATION, WingModuleAction.EDIT)
         val canDelStu = wingAccess.canPerform(WingModuleKey.STUDENT_INFORMATION, WingModuleAction.DELETE)
         val canViewAtt = wingAccess.canPerform(WingModuleKey.ATTENDANCE_DASHBOARD, WingModuleAction.VIEW) ||
             wingAccess.canPerform(WingModuleKey.ATTENDANCE_REPORTS, WingModuleAction.VIEW)
-        val canMarkAtt = wingAccess.canMarkOrSubmitAttendance
-        val canExport = wingAccess.canDownloadOrExportAnyReport
+        val canMarkAtt = wingAccess.canMarkOrSubmitAttendance &&
+            (matrix[DynamicPermissionKey.ATTENDANCE_SUBMIT] ?: true)
+        val canApproveAtt = !isReadOnlyLevel && (
+            wingAccess.canPerform(WingModuleKey.ATTENDANCE_DASHBOARD, WingModuleAction.APPROVE) ||
+                matrix[DynamicPermissionKey.ATTENDANCE_APPROVE] == true
+            )
+        val canViewReports = (matrix[DynamicPermissionKey.REPORTS_VIEW] ?: true) && (
+            wingAccess.canPerform(WingModuleKey.ATTENDANCE_REPORTS, WingModuleAction.VIEW) ||
+                wingAccess.canPerform(WingModuleKey.EXAMINATION_REPORTS, WingModuleAction.VIEW) ||
+                wingAccess.canPerform(WingModuleKey.PUBLISHED_RESULTS, WingModuleAction.VIEW) ||
+                canViewAtt
+            )
+        val canPrintReports = matrix[DynamicPermissionKey.REPORTS_PRINT] == true
+        val canExportPdf = matrix[DynamicPermissionKey.REPORTS_EXPORT_PDF] == true ||
+            wingAccess.canDownloadOrExportAnyReport
+        val canExportExcel = matrix[DynamicPermissionKey.REPORTS_EXPORT_EXCEL] == true
+        val canExport = wingAccess.canDownloadOrExportAnyReport || canPrintReports || canExportPdf || canExportExcel
+        val matrixTimetableToggle = matrix[DynamicPermissionKey.TIMETABLE_EDIT]
+        val canEditTimetable = !isReadOnlyLevel && when (matrixTimetableToggle) {
+            false -> false
+            true -> true
+            null -> wingAccess.canPerform(WingModuleKey.TIMETABLE, WingModuleAction.EDIT)
+        }
         val canViewDocs = !wingAccess.isReportOnly &&
             wingAccess.canPerform(WingModuleKey.STUDENT_INFORMATION, WingModuleAction.VIEW)
 
@@ -419,10 +618,42 @@ object WingPermissionEngine {
             canUploadDocuments = canEditStu,
             canDeleteDocuments = false,
             restrictedDocTypes = emptySet(),
-            canManageBusRoutes = false,
+            canManageBusRoutes = !isReadOnlyLevel && (matrix[DynamicPermissionKey.TRANSPORT_MANAGE] == true),
             canMarkTransportAttendance = false,
-            canAssignStudentRoutes = false,
-            isTransportOnlyUser = false
+            canAssignStudentRoutes = !isReadOnlyLevel && (matrix[DynamicPermissionKey.TRANSPORT_MANAGE] == true),
+            isTransportOnlyUser = false,
+            isSuperAdminOwner = false,
+            canApproveAttendance = canApproveAtt,
+            canViewReports = canViewReports,
+            canPrintReports = canPrintReports,
+            canExportPdfReports = canExportPdf,
+            canExportExcelReports = canExportExcel,
+            canManagePrincipalRole = false,
+            canManageDynamicPermissions = false,
+            canEditTimetable = canEditTimetable,
+            canManageExams = !isReadOnlyLevel && (matrix[DynamicPermissionKey.EXAMS_MANAGE] == true),
+            canCreateEditRubrics = !isReadOnlyLevel && (matrix[DynamicPermissionKey.RUBRIC_CREATE_EDIT] == true),
+            canEvaluateRubrics = !isReadOnlyLevel && (matrix[DynamicPermissionKey.RUBRIC_EVALUATE] == true),
+            canApproveRubrics = !isReadOnlyLevel && (matrix[DynamicPermissionKey.RUBRIC_APPROVE] == true),
+            canViewRubricReports = matrix[DynamicPermissionKey.RUBRIC_VIEW_REPORTS] == true ||
+                wingAccess.canPerform(WingModuleKey.DAKSHATA, WingModuleAction.VIEW),
+            canPrintExportRubricReports = matrix[DynamicPermissionKey.RUBRIC_PRINT_EXPORT] == true,
+            canManageStreamsSubjects = !isReadOnlyLevel && (matrix[DynamicPermissionKey.EXAM_MANAGE_STREAMS_SUBJECTS] == true),
+            canEnterMarks9To12 = !isReadOnlyLevel && (matrix[DynamicPermissionKey.EXAM_MARKS_ENTRY_9_12] == true),
+            canManageCcleUmang = !isReadOnlyLevel && (matrix[DynamicPermissionKey.EXAM_CCLE_UMANG_MANAGE] == true),
+            canApproveExamResults = !isReadOnlyLevel && (matrix[DynamicPermissionKey.EXAM_APPROVE_RESULTS] == true),
+            canPrintMarksheet9To12 = matrix[DynamicPermissionKey.EXAM_PRINT_MARKSHEET_9_12] == true,
+            canManageExamTimetable = !isReadOnlyLevel && (matrix[DynamicPermissionKey.EXAM_MANAGE_TIMETABLE] == true),
+            canGenerateAdmitCard = !isReadOnlyLevel && (matrix[DynamicPermissionKey.EXAM_GENERATE_ADMIT_CARD] == true),
+            canPrintAdmitCard = matrix[DynamicPermissionKey.EXAM_PRINT_ADMIT_CARD] == true,
+            canViewOwnAdmitCard = matrix[DynamicPermissionKey.STUDENT_VIEW_OWN_ADMIT_CARD] == true,
+            canConductPsychometricTest = !isReadOnlyLevel && (matrix[DynamicPermissionKey.COUNSELING_CONDUCT_TEST] == true),
+            canViewCounselingReports = matrix[DynamicPermissionKey.COUNSELING_VIEW_REPORTS] == true,
+            canManagePrivateCounselingNotes = !isReadOnlyLevel && (matrix[DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES] == true),
+            canManagePtmTracker = !isReadOnlyLevel && (matrix[DynamicPermissionKey.COUNSELING_PTM_TRACKER] == true),
+            canPrintShareCounselingPdf = matrix[DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF] == true,
+            canStudentTakePsychometricTest = matrix[DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST] == true,
+            canViewClassTeacherReports = matrix[DynamicPermissionKey.REPORTS_CLASS_TEACHER_VIEW] == true
         )
     }
 

@@ -15,11 +15,13 @@ import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceStatus
 import com.example.data.model.AuditLogAction
 import com.example.data.model.BusBoardingStatus
+import com.example.data.model.BusGpsDevice
 import com.example.data.model.BusLiveLocation
 import com.example.data.model.BusRoute
 import com.example.data.model.BusTripType
 import com.example.data.model.ClassSectionAttendanceSummary
 import com.example.data.model.EffectivePermissions
+import com.example.data.model.GpsTrackingMode
 import com.example.data.model.LocationCheckIn
 import com.example.data.model.MissingFieldFilter
 import com.example.data.model.MissingInfoScanReport
@@ -531,6 +533,20 @@ class SchoolViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
     @OptIn(ExperimentalCoroutinesApi::class)
+    val busGpsDevicesState: StateFlow<UiState<List<BusGpsDevice>>> =
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<List<BusGpsDevice>>>(UiState.Success(emptyList()))
+                } else {
+                    repository.observeBusGpsDevices(currentUserId, ownerId)
+                        .map<List<BusGpsDevice>, UiState<List<BusGpsDevice>>> { UiState.Success(it) }
+                        .catch { emit(handleStreamError("bus_gps_devices", it)) }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
     val schoolStaffState: StateFlow<List<StaffProfile>> =
         _centralSchoolOwnerId
             .flatMapLatest { ownerId ->
@@ -541,11 +557,62 @@ class SchoolViewModel(
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
-    val registeredUsersState: StateFlow<List<RegisteredUser>> =
+    val userAuthRoleState: StateFlow<UserAuthRoleProfile?> =
         _centralSchoolOwnerId
             .flatMapLatest { ownerId ->
-                if (ownerId.isNullOrBlank()) flowOf(emptyList())
-                else repository.observeRegisteredUsers(currentUserId, ownerId)
+                if (ownerId.isNullOrBlank()) flowOf(null)
+                else repository.observeCurrentUserAuthRole()
+            }
+            .catch { emit(null) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val registeredUsersState: StateFlow<List<RegisteredUser>> =
+        combine(
+            _centralSchoolOwnerId,
+            workspaceAccessState,
+            staffProfileState,
+            settingsState,
+            userAuthRoleState
+        ) { ownerId, access, profState, setState, authRoleDoc ->
+            if (ownerId.isNullOrBlank() || access !is WorkspaceAccessState.Approved) {
+                return@combine null
+            }
+            val liveProfile = (profState as? UiState.Success)?.data
+            val profile = liveProfile ?: access.profile
+            val settings = (setState as? UiState.Success)?.data
+            val resolvedEmail = (
+                profile.email.takeIf { it.isNotBlank() }
+                    ?: authRoleDoc?.email?.takeIf { it.isNotBlank() }
+                    ?: auth.currentUser?.email.orEmpty()
+                ).trim().lowercase()
+            val isBootstrap = resolvedEmail.equals(BOOTSTRAP_PRINCIPAL_EMAIL, ignoreCase = true)
+            val mappedByUid = settings?.roleByUid?.get(currentUserId)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { StaffRole.safeValueOf(it) }
+            val mappedByEmail = resolvedEmail.takeIf { it.isNotBlank() }?.let { em ->
+                settings?.roleByEmail?.entries
+                    ?.firstOrNull { it.key.trim().equals(em, ignoreCase = true) }
+                    ?.value
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { StaffRole.safeValueOf(it) }
+            }
+            val authDocRole = authRoleDoc?.role?.takeIf { it.isNotBlank() }?.let { StaffRole.safeValueOf(it) }
+            val liveProfileRole = liveProfile?.role?.takeIf { it.isNotBlank() }?.let { StaffRole.safeValueOf(it) }
+            val resolvedRole = when {
+                isBootstrap -> StaffRole.SUPER_ADMIN
+                access.centralOwnerId == currentUserId -> mappedByUid?.takeIf { it.isAdminOrPrincipal } ?: StaffRole.PRINCIPAL
+                mappedByUid != null -> mappedByUid
+                authDocRole != null -> authDocRole
+                liveProfileRole != null -> liveProfileRole
+                mappedByEmail != null -> mappedByEmail
+                else -> StaffRole.safeValueOf(profile.role)
+            }
+            if (resolvedRole.isAdminOrPrincipal || access.centralOwnerId == currentUserId) ownerId else null
+        }
+            .flatMapLatest { adminOwnerId ->
+                if (adminOwnerId.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeRegisteredUsers(currentUserId, adminOwnerId)
             }
             .catch { emit(emptyList()) }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
@@ -569,16 +636,6 @@ class SchoolViewModel(
             } ?: current
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val userAuthRoleState: StateFlow<UserAuthRoleProfile?> =
-        _centralSchoolOwnerId
-            .flatMapLatest { ownerId ->
-                if (ownerId.isNullOrBlank()) flowOf(null)
-                else repository.observeCurrentUserAuthRole()
-            }
-            .catch { emit(null) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
 
     val birthdayCelebrants: StateFlow<List<BirthdayCelebrant>> =
         combine(studentsState, schoolStaffState) { stuState, staffList ->
@@ -983,7 +1040,10 @@ class SchoolViewModel(
     fun scanMissingInfoFromFirestore() {
         viewModelScope.launch {
             _isScanningMissingInfo.value = true
-            val res = repository.scanStudentsMissingInfo(currentUserId)
+            val res = repository.scanStudentsMissingInfo(
+                userId = currentUserId,
+                schoolOwnerId = _centralSchoolOwnerId.value
+            )
             _isScanningMissingInfo.value = false
             res.onSuccess { report ->
                 _lastFirestoreScanReport.value = report
@@ -1580,6 +1640,56 @@ class SchoolViewModel(
      * 3. Auto-registers `(targetClassName, targetSection)` in `school_settings.classSectionsMap`.
      * 4. Logs an immutable audit entry and emits a verification report.
      */
+    /**
+     * Atomically updates ONLY `isMinority` and `minorityCommunity` (plus audit metadata)
+     * for a reviewed batch of existing students without touching Social Category, attendance,
+     * marks, or any other field.
+     */
+    fun bulkUpdateMinorityStatus(
+        updates: List<Triple<String, Boolean, String>>,
+        onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> },
+        onComplete: (success: Boolean, updatedCount: Int) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            if (!perms.actingAsPrincipal && !perms.canEditAnyStudentField) {
+                _statusMessage.value = "अल्पसंख्यक वर्ग बल्क अपडेट केवल प्राचार्य / एडमिन द्वारा किया जा सकता है।"
+                onComplete(false, 0)
+                return@launch
+            }
+            if (updates.isEmpty()) {
+                _statusMessage.value = "कृपया अपडेट करने हेतु कम से कम एक विद्यार्थी चुनें।"
+                onComplete(false, 0)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            _isBusy.value = true
+            val authUser = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+            val actorName = authUser?.displayName?.takeIf { it.isNotBlank() } ?: "Principal/Admin"
+            val actorEmail = authUser?.email.orEmpty()
+            val primaryCommunity = updates.firstOrNull()?.third?.ifBlank { "MUSLIM" } ?: "MUSLIM"
+            val result = repository.bulkUpdateMinorityStatus(
+                ownerId = settings.ownerId,
+                actorRole = effectiveRole.value,
+                actorName = actorName,
+                actorEmail = actorEmail,
+                updates = updates,
+                summaryDetails = "Bulk Minority Update -> ${updates.size} students tagged ($primaryCommunity)",
+                effectiveRoleOverride = _previewRoleOverride.value,
+                onProgress = onProgress
+            )
+            _isBusy.value = false
+            result.onSuccess { count ->
+                _statusMessage.value = "✅ $count विद्यार्थियों का अल्पसंख्यक वर्ग सफलतापूर्वक अपडेट किया गया!"
+                onComplete(true, count)
+            }.onFailure { err ->
+                _statusMessage.value = "अल्पसंख्यक अपडेट विफल: ${err.localizedMessage ?: "अज्ञात त्रुटि"}"
+                onComplete(false, 0)
+            }
+        }
+    }
+
     fun bulkMoveStudentsToClassSection(
         context: android.content.Context,
         studentIds: Set<String>,
@@ -2172,6 +2282,90 @@ class SchoolViewModel(
         }
     }
 
+    fun appointVicePrincipalByOwner(
+        targetUid: String,
+        targetName: String,
+        targetEmail: String,
+        employeeId: String,
+        designation: String,
+        wingScope: com.example.util.VicePrincipalWingScope,
+        effectiveFromDate: String,
+        effectiveToDate: String,
+        remarks: String,
+        notifyUsers: Boolean? = null,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val settings = (settingsState.value as? UiState.Success)?.data ?: return@launch
+            val effectiveNotify = notifyUsers ?: settings.superAdminNotificationsEnabled
+            _isBusy.value = true
+            val res = repository.appointVicePrincipalByOwner(
+                ownerId = settings.ownerId,
+                actorRole = currentStaffRole.value,
+                actorEmail = auth.currentUser?.email.orEmpty(),
+                actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                targetUid = targetUid,
+                targetName = targetName,
+                targetEmail = targetEmail,
+                employeeId = employeeId,
+                designation = designation,
+                wingScope = wingScope,
+                effectiveFromDate = effectiveFromDate,
+                effectiveToDate = effectiveToDate,
+                remarks = remarks,
+                notifyUsers = effectiveNotify
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = if (effectiveNotify) {
+                    "'$targetName' को उप-प्राचार्य (${wingScope.labelHi}) नियुक्त किया गया व सूचित किया गया।"
+                } else {
+                    "'$targetName' को उप-प्राचार्य (${wingScope.labelHi}) नियुक्त किया गया (साइलेंट — ऑडिट लॉग दर्ज)।"
+                }
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "उप-प्राचार्य नियुक्ति विफल।"
+                onComplete(false)
+            }
+        }
+    }
+
+    fun updateVicePrincipalAppointmentStatus(
+        appointmentId: String,
+        targetUid: String,
+        newStatus: com.example.util.PrincipalAppointmentStatus,
+        fallbackRoleOnRevoke: StaffRole = StaffRole.TEACHER,
+        remarks: String,
+        notifyUsers: Boolean? = null,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val settings = (settingsState.value as? UiState.Success)?.data ?: return@launch
+            val effectiveNotify = notifyUsers ?: settings.superAdminNotificationsEnabled
+            _isBusy.value = true
+            val res = repository.updateVicePrincipalAppointmentStatus(
+                ownerId = settings.ownerId,
+                actorRole = currentStaffRole.value,
+                actorEmail = auth.currentUser?.email.orEmpty(),
+                actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                appointmentId = appointmentId,
+                targetUid = targetUid,
+                newStatus = newStatus,
+                fallbackRoleOnRevoke = fallbackRoleOnRevoke,
+                remarks = remarks,
+                notifyUsers = effectiveNotify
+            )
+            _isBusy.value = false
+            res.onSuccess {
+                _statusMessage.value = "उप-प्राचार्य नियुक्ति स्थिति '${newStatus.labelHi}' अपडेट की गई।"
+                onComplete(true)
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "उप-प्राचार्य स्थिति अपडेट विफल।"
+                onComplete(false)
+            }
+        }
+    }
+
     fun saveUserPreferredTheme(themeOption: com.example.util.AppThemeOption) {
         viewModelScope.launch {
             repository.saveUserPreferredTheme(themeOption)
@@ -2461,7 +2655,7 @@ class SchoolViewModel(
             val myStaffId = (staffProfileState.value as? UiState.Success)?.data?.resolvedUniqueId.orEmpty()
             val allowed = perms.actingAsPrincipal ||
                 role.isTransportCrew ||
-                (role == StaffRole.TEACHER && (route.isInchargeTeacher(currentUserId, myStaffId) || perms.canMarkTransportAttendance))
+                ((role == StaffRole.TEACHER || role == StaffRole.CLASS_TEACHER) && (route.isInchargeTeacher(currentUserId, myStaffId) || perms.canMarkTransportAttendance))
             if (!allowed) {
                 _statusMessage.value = "लाइव बस लोकेशन ब्रॉडकास्ट करने की अनुमति नहीं है।"
                 onComplete(false)
@@ -2494,6 +2688,55 @@ class SchoolViewModel(
         }
     }
 
+    fun saveAndVerifyBusGpsDevice(
+        route: BusRoute,
+        deviceIdOrImei: String,
+        simOrProvider: String,
+        trackingMode: GpsTrackingMode,
+        webhookOrApiEndpoint: String,
+        active: Boolean,
+        verifiedLatitude: Double,
+        verifiedLongitude: Double,
+        accuracyMeters: Double,
+        onComplete: (BusGpsDevice?) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val perms = effectivePermissions.value
+            val role = effectiveRole.value
+            val allowed = perms.actingAsPrincipal || perms.canManageBusRoutes || role == StaffRole.BUS_INCHARGE
+            if (!allowed) {
+                _statusMessage.value = "केवल सुपर एडमिन, प्राचार्य या परिवहन प्रभारी ही बस GPS डिवाइस जोड़ सकते हैं।"
+                onComplete(null)
+                return@launch
+            }
+            val settings = (settingsState.value as? UiState.Success)?.data
+                ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
+            _isBusy.value = true
+            val res = repository.saveAndVerifyBusGpsDevice(
+                ownerId = settings.ownerId,
+                authorizedUids = settings.authorizedUids,
+                route = route,
+                deviceIdOrImei = deviceIdOrImei,
+                simOrProvider = simOrProvider,
+                trackingMode = trackingMode,
+                webhookOrApiEndpoint = webhookOrApiEndpoint,
+                active = active,
+                verifiedLatitude = verifiedLatitude,
+                verifiedLongitude = verifiedLongitude,
+                accuracyMeters = accuracyMeters,
+                updatedByRole = role
+            )
+            _isBusy.value = false
+            res.onSuccess { device ->
+                _statusMessage.value = "🎉 बधाई हो! बस ${device.busNumber} का GPS डिवाइस (${device.deviceIdOrImei}) सफलतापूर्वक जुड़ा और लाइव है।"
+                onComplete(device)
+            }.onFailure { err ->
+                _statusMessage.value = "GPS डिवाइस कनेक्शन विफल: ${err.localizedMessage ?: "त्रुटि"}"
+                onComplete(null)
+            }
+        }
+    }
+
     fun saveTransportAttendance(
         dateIso: String,
         route: BusRoute,
@@ -2513,7 +2756,7 @@ class SchoolViewModel(
                 assignedRoutes.any { it.equals(route.id, ignoreCase = true) || it.equals(route.routeNo, ignoreCase = true) }
             val allowed = perms.actingAsPrincipal ||
                 (role.isTransportCrew && (isMappedCrew || isMappedIncharge || isActualPrincipal.value)) ||
-                (role == StaffRole.TEACHER && isMappedIncharge)
+                ((role == StaffRole.TEACHER || role == StaffRole.CLASS_TEACHER) && isMappedIncharge)
             if (!allowed) {
                 _statusMessage.value = "इस बस रूट की उपस्थिति दर्ज करने की अनुमति नहीं है।"
                 onComplete(false)

@@ -7587,4 +7587,938 @@ test("38. Super Admin Role Matrix & 14-role Document RBAC Matrix + Admin Attenda
   );
 });
 
+test("39. Psychometric Assessment, Career Counseling, Strictly Confidential Case Notes & PTM Tracker RBAC enforcement", async () => {
+  const now = new Date(Date.now() - 2000);
+  const SUPER_UID = "super_t39_owner";
+  const COUNSELOR_UID = "counselor_t39";
+  const TEACHER_UID = "teacher_t39";
+  const STUDENT_UID = "student_t39";
+  const PARENT_UID = "parent_t39";
+  const LINKED_STU_ID = "stu_10a_t39";
+  const OTHER_STU_ID = "stu_12a_t39";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(SUPER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      ownerId: SUPER_UID,
+      authorizedUids: [SUPER_UID, COUNSELOR_UID, TEACHER_UID, STUDENT_UID, PARENT_UID],
+      roleByUid: {
+        [SUPER_UID]: "SUPER_ADMIN",
+        [COUNSELOR_UID]: "COUNSELOR",
+        [TEACHER_UID]: "TEACHER",
+        [STUDENT_UID]: "STUDENT",
+        [PARENT_UID]: "PARENT",
+      },
+      rolePermissionsMatrix: {},
+      userPermissionOverrides: {},
+      createdAt: now,
+      updatedAt: now,
+    });
+    const seedUser = async (uid, role, email, extra = {}) => {
+      await db.collection("users").doc(uid).set({
+        ...validUserRolePayload(uid, role, now, { ownerId: SUPER_UID, email, ...extra }),
+        ownerId: SUPER_UID,
+      });
+    };
+    await seedUser(SUPER_UID, "SUPER_ADMIN", "jaiswaldilip8@gmail.com");
+    await seedUser(COUNSELOR_UID, "COUNSELOR", "counselor39@school.edu");
+    await seedUser(TEACHER_UID, "TEACHER", "teacher39@school.edu", {
+      isClassTeacher: true,
+      classTeacherClass: "10",
+      classTeacherSection: "A",
+      assignedClasses: ["10"],
+      assignedSections: ["A"],
+      assignedClassSections: ["10_A"],
+      canMarkClassAttendance: true,
+    });
+    await seedUser(STUDENT_UID, "STUDENT", "student39@school.edu", {
+      linkedStudentIds: [LINKED_STU_ID],
+    });
+    await seedUser(PARENT_UID, "PARENT", "parent39@school.edu", {
+      linkedStudentIds: [LINKED_STU_ID],
+    });
+    await db.collection("students").doc(LINKED_STU_ID).set({
+      ownerId: SUPER_UID,
+      authorizedUids: [SUPER_UID, COUNSELOR_UID, TEACHER_UID],
+      scholarNo: "SCH-1001",
+      rollNo: "12",
+      name: "Aarav Sharma",
+      fatherName: "Rajesh Sharma",
+      motherName: "Sunita Sharma",
+      className: "10",
+      section: "A",
+      mobileNumber: "9826012345",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const superDb = testEnv.authenticatedContext(SUPER_UID, { email: "jaiswaldilip8@gmail.com", email_verified: true }).firestore();
+  const counselorDb = testEnv.authenticatedContext(COUNSELOR_UID, { email: "counselor39@school.edu", email_verified: true }).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID, { email: "teacher39@school.edu", email_verified: true }).firestore();
+  const studentDb = testEnv.authenticatedContext(STUDENT_UID, { email: "student39@school.edu", email_verified: true }).firestore();
+  const parentDb = testEnv.authenticatedContext(PARENT_UID, { email: "parent39@school.edu", email_verified: true }).firestore();
+
+  // 1. Counselor CAN read school students and create/read custom psychometric_tests
+  await assertSucceeds(counselorDb.collection("students").where("ownerId", "==", SUPER_UID).get());
+  const customTestPayload = {
+    ownerId: SUPER_UID,
+    titleHi: "कक्षा 10 करियर जांच",
+    titleEn: "Class 10 Career Check",
+    batteryType: "CUSTOM",
+    wingTarget: "SECONDARY_9_12",
+    descriptionHi: "बायलिन्गुअल कस्टम प्रश्नावली",
+    descriptionEn: "Bilingual custom questionnaire",
+    builtIn: false,
+    active: true,
+    questions: [{ id: "C1", domain: "RIASEC_I", textHi: "विज्ञान प्रयोग पसंद हैं", textEn: "I enjoy science experiments" }],
+    createdByUid: COUNSELOR_UID,
+    createdByName: "Dr. Meera Counselor",
+    updatedByUid: COUNSELOR_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(counselorDb.collection("psychometric_tests").doc("t39_custom_1").set(customTestPayload));
+  await assertFails(unauthDb.collection("psychometric_tests").doc("t39_custom_1").get());
+  await assertFails(studentDb.collection("psychometric_tests").doc("t39_custom_2").set({ ...customTestPayload, createdByUid: STUDENT_UID, updatedByUid: STUDENT_UID }));
+
+  // 2. Psychometric results: Student CAN self-attempt for own linked studentId, DENIED for other students or COUNSELOR_ASSISTED
+  const makeResultPayload = (uid, studentId, attemptMode) => ({
+    ownerId: SUPER_UID,
+    studentId,
+    studentName: "Aarav Sharma",
+    scholarNo: "SCH-1001",
+    className: "10",
+    section: "A",
+    wing: "HIGH_SCHOOL",
+    testId: "builtin_complete_30q",
+    testTitleHi: "संपूर्ण 30-प्रश्न परीक्षण",
+    testTitleEn: "Complete 30Q Assessment",
+    batteryType: "COMPLETE_30Q",
+    attemptMode,
+    languageUsed: "BILINGUAL",
+    attemptStatus: "COMPLETED",
+    attemptDateIso: "2026-12-14",
+    answeredCount: 30,
+    totalQuestions: 30,
+    answersMap: { Q1: 5, Q2: 5 },
+    riasecScores: { R: 80, I: 95, A: 60, S: 70, E: 55, C: 65 },
+    top3RiasecCode: "IRS",
+    recommendedStreams: ["विज्ञान — गणित (Science PCM)"],
+    recommendedSubjects: ["Physics", "Chemistry", "Mathematics"],
+    recommendedActivities: ["Science Club"],
+    multipleIntelligences: { LOGICAL_MATH: 90 },
+    topIntelligences: ["Logical-Mathematical"],
+    oceanScores: { O: 85, C: 82, E: 70, A: 80, N: 30 },
+    eqScore: 84,
+    selfEsteemScore: 80,
+    peerHarmonyScore: 86,
+    homeAdjustmentScore: 85,
+    schoolAdjustmentScore: 84,
+    emotionalAdjustmentScore: 82,
+    varkScores: { V: 80, A: 65, R: 75, K: 85 },
+    dominantVark: "K",
+    academicMotivationScore: 88,
+    examAnxietyRisk: false,
+    peerConflictRisk: false,
+    isolationRisk: false,
+    subjectDisinterestRisk: false,
+    digitalDistractionRisk: false,
+    earlyWarningFlags: [],
+    remedialRecommended: false,
+    executiveSummaryHi: "उत्कृष्ट वैज्ञानिक अभिरुचि",
+    executiveSummaryEn: "Strong scientific aptitude",
+    studyActionPlanHi: "प्रयोगात्मक अभ्यास",
+    studyActionPlanEn: "Hands-on lab practice",
+    careerRoadmapHi: "PCM + JEE/Engineering",
+    careerRoadmapEn: "PCM + Engineering",
+    conductedByUid: uid,
+    conductedByName: "Tester",
+    createdByUid: uid,
+    updatedByUid: uid,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  await assertSucceeds(studentDb.collection("student_psychometric_results").doc("t39_res_self").set(makeResultPayload(STUDENT_UID, LINKED_STU_ID, "STUDENT_SELF")));
+  await assertFails(studentDb.collection("student_psychometric_results").doc("t39_res_other").set(makeResultPayload(STUDENT_UID, OTHER_STU_ID, "STUDENT_SELF")));
+  await assertFails(studentDb.collection("student_psychometric_results").doc("t39_res_spoof_mode").set(makeResultPayload(STUDENT_UID, LINKED_STU_ID, "COUNSELOR_ASSISTED")));
+  await assertSucceeds(counselorDb.collection("student_psychometric_results").doc("t39_res_cns").set(makeResultPayload(COUNSELOR_UID, OTHER_STU_ID, "COUNSELOR_ASSISTED")));
+
+  // Linked Student & Parent CAN read own result, DENIED reading another student's result
+  await assertSucceeds(studentDb.collection("student_psychometric_results").doc("t39_res_self").get());
+  await assertSucceeds(parentDb.collection("student_psychometric_results").doc("t39_res_self").get());
+  await assertFails(studentDb.collection("student_psychometric_results").doc("t39_res_cns").get());
+  await assertFails(parentDb.collection("student_psychometric_results").doc("t39_res_cns").get());
+  await assertSucceeds(teacherDb.collection("student_psychometric_results").doc("t39_res_cns").get());
+  await assertFails(unauthDb.collection("student_psychometric_results").doc("t39_res_self").get());
+
+  // 3. STRICT PRIVACY on counseling_case_notes: ONLY Counselor, Principal, Admin, Super Admin!
+  const privateNotePayload = {
+    ownerId: SUPER_UID,
+    studentId: LINKED_STU_ID,
+    studentName: "Aarav Sharma",
+    scholarNo: "SCH-1001",
+    className: "10",
+    section: "A",
+    sessionDateIso: "2026-12-14",
+    category: "EXAM_ANXIETY",
+    confidentialityLevel: "STRICTLY_CONFIDENTIAL",
+    summaryNotes: "Confidential session regarding pre-board exam anxiety and breathing techniques.",
+    peerInvolvedNames: "",
+    triggerIdentified: "Math mock test stress",
+    interventionPlan: "Weekly 15-min check-in and Pomodoro schedule",
+    remedialLinked: true,
+    followUpDateIso: "2026-12-21",
+    followUpStatus: "OPEN",
+    counselorUid: COUNSELOR_UID,
+    counselorName: "Dr. Meera Counselor",
+    createdByUid: COUNSELOR_UID,
+    updatedByUid: COUNSELOR_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(counselorDb.collection("counseling_case_notes").doc("t39_case_1").set(privateNotePayload));
+  await assertSucceeds(counselorDb.collection("counseling_case_notes").where("ownerId", "==", SUPER_UID).get());
+  await assertSucceeds(superDb.collection("counseling_case_notes").doc("t39_case_1").get());
+  await assertSucceeds(superDb.collection("counseling_case_notes").where("ownerId", "==", SUPER_UID).get());
+
+  // Teacher, Student, Parent, and Unauthenticated are ALL strictly DENIED read, list, create, update, delete!
+  await assertFails(teacherDb.collection("counseling_case_notes").doc("t39_case_1").get());
+  await assertFails(teacherDb.collection("counseling_case_notes").where("ownerId", "==", SUPER_UID).get());
+  await assertFails(teacherDb.collection("counseling_case_notes").doc("t39_case_teacher").set({ ...privateNotePayload, createdByUid: TEACHER_UID, updatedByUid: TEACHER_UID }));
+  await assertFails(studentDb.collection("counseling_case_notes").doc("t39_case_1").get());
+  await assertFails(parentDb.collection("counseling_case_notes").doc("t39_case_1").get());
+  await assertFails(unauthDb.collection("counseling_case_notes").doc("t39_case_1").get());
+  await assertFails(teacherDb.collection("counseling_case_notes").doc("t39_case_1").delete());
+
+  // 4. PTM Counseling Tracker: Counselor & Teacher CAN create/read; Student/Parent/Unauth DENIED
+  const ptmPayload = {
+    ownerId: SUPER_UID,
+    ptmDateIso: "2026-12-14",
+    academicSession: "2026-27",
+    wing: "HIGH_SCHOOL",
+    className: "10",
+    section: "A",
+    studentId: LINKED_STU_ID,
+    studentName: "Aarav Sharma",
+    scholarNo: "SCH-1001",
+    parentMobile: "9826012345",
+    attendedBy: "FATHER",
+    guardianName: "Rajesh Sharma",
+    academicPercentSnapshot: 78.5,
+    attendancePercentSnapshot: 89.0,
+    linkedPsychometricResultId: "t39_res_self",
+    recommendedStreamSnapshot: "Science PCM",
+    dominantVarkSnapshot: "K",
+    peerAdjustmentSummary: "Positive peer harmony",
+    parentFeedback: "Father agreed with PCM stream and daily 2-hour math practice.",
+    streamConsentStatus: "AGREED",
+    preferredStreamByParent: "Science PCM",
+    jointActionPlanItems: ["Daily 2-hr structured study", "Limit screen time"],
+    customActionPlan: "Weekly parent check-in",
+    parentAcknowledged: true,
+    followUpDateIso: "2027-01-10",
+    followUpCompleted: false,
+    conductedByUid: TEACHER_UID,
+    conductedByName: "Class Teacher 10A",
+    createdByUid: TEACHER_UID,
+    updatedByUid: TEACHER_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(teacherDb.collection("ptm_counseling_records").doc("t39_ptm_1").set(ptmPayload));
+  await assertSucceeds(counselorDb.collection("ptm_counseling_records").where("ownerId", "==", SUPER_UID).get());
+  await assertFails(studentDb.collection("ptm_counseling_records").doc("t39_ptm_1").get());
+  await assertFails(parentDb.collection("ptm_counseling_records").doc("t39_ptm_1").get());
+  await assertFails(unauthDb.collection("ptm_counseling_records").doc("t39_ptm_1").get());
+  await assertFails(teacherDb.collection("ptm_counseling_records").doc("t39_ptm_1").delete());
+  await assertSucceeds(counselorDb.collection("ptm_counseling_records").doc("t39_ptm_1").delete());
+});
+
+test("T40: Student isMinority and minorityCommunity fields persist on create and update with strict type validation", async () => {
+  const now = new Date();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(OWNER_UID).set(validSchoolSettingsPayload(now));
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+
+  const validStudentWithMinority = {
+    ownerId: OWNER_UID,
+    authorizedUids: [OWNER_UID, TEACHER1_UID],
+    name: "Ayaan Khan",
+    className: "10",
+    section: "A",
+    rollNo: "14",
+    category: "OBC",
+    isMinority: true,
+    minorityCommunity: "MUSLIM",
+    gender: "MALE",
+    fatherName: "Mohammad Irfan Khan",
+    motherName: "Shabana Khan",
+    transportMode: "SELF",
+    udiseStatus: "COMPLETED",
+    eduPortalStatus: "MAPPED",
+    photoBase64: "",
+    parentsPhotoBase64: "",
+    documentCount: 0,
+    updatedByUid: OWNER_UID,
+    updatedByName: "Principal",
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await assertSucceeds(principalDb.collection("students").doc("t40_stu_1").set(validStudentWithMinority));
+  await assertSucceeds(
+    principalDb.collection("students").doc("t40_stu_1").update({
+      isMinority: true,
+      minorityCommunity: "JAIN",
+      updatedByUid: OWNER_UID,
+      updatedByName: "Principal",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    principalDb.collection("students").doc("t40_stu_invalid_bool").set({
+      ...validStudentWithMinority,
+      isMinority: "Yes",
+    })
+  );
+  await assertFails(
+    principalDb.collection("students").doc("t40_stu_invalid_comm").set({
+      ...validStudentWithMinority,
+      minorityCommunity: "X".repeat(45),
+    })
+  );
+  await assertFails(
+    outsiderDb.collection("students").doc("t40_stu_1").update({
+      isMinority: false,
+      minorityCommunity: "",
+    })
+  );
+});
+
+test("T41: Vice Principal appointment is strictly Super-Admin-only and Student busStopName persists with length validation", async () => {
+  const now = new Date();
+  const SUPER_UID = OWNER_UID;
+  const APPOINTED_PRINCIPAL_UID = "t41_principal_uid";
+  const APPOINTED_VP_UID = "t41_vp_uid";
+  const ORDINARY_ADMIN_UID = ADMIN_UID;
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(SUPER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      authorizedUids: [SUPER_UID, APPOINTED_PRINCIPAL_UID, APPOINTED_VP_UID, ORDINARY_ADMIN_UID],
+      roleByUid: {
+        [SUPER_UID]: "SUPER_ADMIN",
+        [APPOINTED_PRINCIPAL_UID]: "PRINCIPAL",
+        [APPOINTED_VP_UID]: "VICE_PRINCIPAL",
+        [ORDINARY_ADMIN_UID]: "ADMIN",
+      },
+      vicePrincipalAppointments: [],
+    });
+    await db.collection("users").doc(SUPER_UID).set(
+      validUserRolePayload(SUPER_UID, "SUPER_ADMIN", now, {
+        email: "jaiswaldilip8@gmail.com",
+        displayName: "Deelip Jaiswal",
+        updatedByUid: SUPER_UID,
+      })
+    );
+    await db.collection("users").doc(APPOINTED_PRINCIPAL_UID).set(
+      validUserRolePayload(APPOINTED_PRINCIPAL_UID, "PRINCIPAL", now, {
+        email: "principal41@school.edu",
+        displayName: "Principal User",
+        updatedByUid: SUPER_UID,
+      })
+    );
+    await db.collection("users").doc(APPOINTED_VP_UID).set(
+      validUserRolePayload(APPOINTED_VP_UID, "VICE_PRINCIPAL", now, {
+        email: "vp41@school.edu",
+        displayName: "Vice Principal User",
+        updatedByUid: SUPER_UID,
+      })
+    );
+    await db.collection("users").doc(ORDINARY_ADMIN_UID).set(
+      validUserRolePayload(ORDINARY_ADMIN_UID, "ADMIN", now, {
+        email: "admin41@school.edu",
+        displayName: "Admin User",
+        updatedByUid: SUPER_UID,
+      })
+    );
+  });
+
+  const ownerDb = testEnv.authenticatedContext(SUPER_UID, {
+    email: "jaiswaldilip8@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const adminDb = testEnv.authenticatedContext(ORDINARY_ADMIN_UID, {
+    email: "admin41@school.edu",
+    email_verified: true,
+  }).firestore();
+  const principalDb = testEnv.authenticatedContext(APPOINTED_PRINCIPAL_UID, {
+    email: "principal41@school.edu",
+    email_verified: true,
+  }).firestore();
+
+  // 1. Ordinary Admin & Principal CANNOT modify vicePrincipalAppointments in school_settings
+  await assertFails(
+    adminDb.collection("school_settings").doc(SUPER_UID).update({
+      vicePrincipalAppointments: [{ id: "vp_bad", userUid: TEACHER1_UID, status: "ACTIVE" }],
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    principalDb.collection("school_settings").doc(SUPER_UID).update({
+      vicePrincipalAppointments: [{ id: "vp_bad2", userUid: TEACHER1_UID, status: "ACTIVE" }],
+      updatedAt: now,
+    })
+  );
+
+  // 2. Ordinary Admin & Principal CANNOT create or demote a VICE_PRINCIPAL user
+  await assertFails(
+    adminDb.collection("users").doc("t41_vp_attempt_admin").set(
+      validUserRolePayload("t41_vp_attempt_admin", "VICE_PRINCIPAL", now, {
+        updatedByUid: ORDINARY_ADMIN_UID,
+      })
+    )
+  );
+  await assertFails(
+    principalDb.collection("users").doc("t41_vp_attempt_principal").set(
+      validUserRolePayload("t41_vp_attempt_principal", "VICE_PRINCIPAL", now, {
+        updatedByUid: APPOINTED_PRINCIPAL_UID,
+      })
+    )
+  );
+  await assertFails(
+    adminDb.collection("users").doc(APPOINTED_VP_UID).update({
+      role: "TEACHER",
+      updatedByUid: ORDINARY_ADMIN_UID,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    principalDb.collection("users").doc(APPOINTED_VP_UID).update({
+      role: "TEACHER",
+      updatedByUid: APPOINTED_PRINCIPAL_UID,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Verified Owner Super Admin CAN appoint Vice Principal and update vicePrincipalAppointments
+  await assertSucceeds(
+    ownerDb.collection("school_settings").doc(SUPER_UID).update({
+      vicePrincipalAppointments: [
+        {
+          id: "vp_1",
+          userUid: APPOINTED_VP_UID,
+          userName: "Vice Principal User",
+          wingScope: "HIGH_SCHOOL",
+          status: "ACTIVE",
+        },
+      ],
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ownerDb.collection("users").doc("t41_vp_by_owner").set(
+      validUserRolePayload("t41_vp_by_owner", "VICE_PRINCIPAL", now, {
+        updatedByUid: SUPER_UID,
+      })
+    )
+  );
+
+  // 4. Student busStopName persists on create/update and enforces max 120 chars
+  const validBusStudent = {
+    ownerId: SUPER_UID,
+    authorizedUids: [SUPER_UID, APPOINTED_PRINCIPAL_UID],
+    name: "Kabir Verma",
+    className: "8",
+    section: "A",
+    rollNo: "12",
+    category: "OBC",
+    isMinority: false,
+    minorityCommunity: "",
+    gender: "MALE",
+    fatherName: "Suresh Verma",
+    motherName: "Rekha Verma",
+    transportMode: "SCHOOL_BUS",
+    busRouteNo: "Route-01",
+    busStopName: "Tanki Chauraha",
+    udiseStatus: "COMPLETED",
+    eduPortalStatus: "MAPPED",
+    photoBase64: "",
+    parentsPhotoBase64: "",
+    documentCount: 0,
+    updatedByUid: SUPER_UID,
+    updatedByName: "Deelip Jaiswal",
+    createdAt: now,
+    updatedAt: now,
+  };
+  await assertSucceeds(ownerDb.collection("students").doc("t41_stu_bus").set(validBusStudent));
+  await assertSucceeds(
+    ownerDb.collection("students").doc("t41_stu_bus").update({
+      busStopName: "AB Road Bus Stand",
+      updatedByUid: SUPER_UID,
+      updatedByName: "Deelip Jaiswal",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    ownerDb.collection("students").doc("t41_stu_bus_too_long").set({
+      ...validBusStudent,
+      busStopName: "S".repeat(125),
+    })
+  );
+});
+
+test("T42: Super Admin can save/update/delete all psychometric & counseling collections and CLASS_TEACHER respects RBAC boundaries", async () => {
+  const now = new Date(Date.now() - 3000);
+  const SUPER_UID = OWNER_UID;
+  const CT_UID = "t42_class_teacher_uid";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(SUPER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      authorizedUids: [SUPER_UID, CT_UID],
+      roleByUid: {
+        [SUPER_UID]: "SUPER_ADMIN",
+        [CT_UID]: "CLASS_TEACHER",
+      },
+    });
+    await db.collection("users").doc(SUPER_UID).set({
+      ...validUserRolePayload(SUPER_UID, "SUPER_ADMIN", now, {
+        email: "jaiswaldilip8@gmail.com",
+        displayName: "Deelip Jaiswal",
+        updatedByUid: SUPER_UID,
+      }),
+      isOwner: true,
+      isSuperAdmin: true,
+    });
+    await db.collection("users").doc(CT_UID).set(
+      validUserRolePayload(CT_UID, "CLASS_TEACHER", now, {
+        email: "classteacher42@school.edu",
+        displayName: "Suman Verma",
+        isClassTeacher: true,
+        classTeacherClass: "8",
+        classTeacherSection: "A",
+        assignedClasses: ["8"],
+        assignedSections: ["A"],
+        assignedClassSections: ["8_A"],
+        canMarkClassAttendance: true,
+        updatedByUid: SUPER_UID,
+      })
+    );
+  });
+
+  // Mixed-case email verifies case-insensitive bootstrap Super Admin matching
+  const ownerDb = testEnv.authenticatedContext(SUPER_UID, {
+    email: "JaiswalDilip8@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const ctDb = testEnv.authenticatedContext(CT_UID, {
+    email: "classteacher42@school.edu",
+    email_verified: true,
+  }).firestore();
+
+  // 1. Super Admin creates custom psychometric test, updates it preserving createdAt, then deletes it
+  const testDocRef = ownerDb.collection("psychometric_tests").doc("t42_custom_test");
+  await assertSucceeds(
+    testDocRef.set({
+      ownerId: SUPER_UID,
+      titleHi: "करियर अभिरुचि परीक्षण",
+      titleEn: "Career Interest Inventory",
+      batteryType: "CAREER_RIASEC",
+      wingTarget: "SECONDARY_9_12",
+      descriptionHi: "कक्षा 9-12 हेतु",
+      descriptionEn: "For Classes 9-12",
+      builtIn: false,
+      active: true,
+      questions: [{ id: "Q1", questionNo: 1, textHi: "प्रश्न 1", textEn: "Question 1" }],
+      createdByUid: SUPER_UID,
+      updatedByUid: SUPER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    testDocRef.update({
+      titleEn: "Career Interest Inventory v2",
+      updatedByUid: SUPER_UID,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(testDocRef.delete());
+
+  // 2. Super Admin saves DRAFT psychometric result, then promotes DRAFT -> COMPLETED
+  const resDocRef = ownerDb.collection("student_psychometric_results").doc("t42_stu_res");
+  await assertSucceeds(
+    resDocRef.set({
+      ownerId: SUPER_UID,
+      studentId: "stu_t42_1",
+      studentName: "Aarav Sharma",
+      className: "10",
+      section: "A",
+      attemptMode: "COUNSELOR_ASSISTED",
+      attemptStatus: "IN_PROGRESS",
+      answeredCount: 5,
+      totalQuestions: 30,
+      createdByUid: SUPER_UID,
+      updatedByUid: SUPER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    resDocRef.update({
+      attemptStatus: "COMPLETED",
+      answeredCount: 30,
+      top3RiasecCode: "IAS",
+      updatedByUid: SUPER_UID,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 3. Super Admin reads, creates, updates, and deletes confidential counseling_case_notes
+  const noteDocRef = ownerDb.collection("counseling_case_notes").doc("t42_case_1");
+  await assertSucceeds(
+    noteDocRef.set({
+      ownerId: SUPER_UID,
+      studentId: "stu_t42_1",
+      studentName: "Aarav Sharma",
+      summaryNotes: "Initial counseling discussion completed with positive response.",
+      followUpStatus: "OPEN",
+      createdByUid: SUPER_UID,
+      updatedByUid: SUPER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(noteDocRef.get());
+  await assertSucceeds(
+    noteDocRef.update({
+      followUpStatus: "RESOLVED",
+      updatedByUid: SUPER_UID,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 4. Super Admin creates & updates PTM counseling record
+  const ptmDocRef = ownerDb.collection("ptm_counseling_records").doc("t42_ptm_1");
+  await assertSucceeds(
+    ptmDocRef.set({
+      ownerId: SUPER_UID,
+      studentId: "stu_t42_1",
+      studentName: "Aarav Sharma",
+      attendedBy: "FATHER",
+      streamConsentStatus: "AGREED",
+      createdByUid: SUPER_UID,
+      updatedByUid: SUPER_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 5. CLASS_TEACHER can conduct psychometric test & save PTM record, CANNOT read/write private counseling notes
+  await assertSucceeds(
+    ctDb.collection("student_psychometric_results").doc("t42_ct_res").set({
+      ownerId: SUPER_UID,
+      studentId: "stu_8a_1",
+      studentName: "Riya Verma",
+      className: "8",
+      section: "A",
+      attemptMode: "COUNSELOR_ASSISTED",
+      attemptStatus: "COMPLETED",
+      answeredCount: 30,
+      totalQuestions: 30,
+      createdByUid: CT_UID,
+      updatedByUid: CT_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    ctDb.collection("ptm_counseling_records").doc("t42_ct_ptm").set({
+      ownerId: SUPER_UID,
+      studentId: "stu_8a_1",
+      studentName: "Riya Verma",
+      attendedBy: "MOTHER",
+      streamConsentStatus: "NOT_APPLICABLE",
+      createdByUid: CT_UID,
+      updatedByUid: CT_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(ctDb.collection("counseling_case_notes").doc("t42_case_1").get());
+  await assertFails(
+    ctDb.collection("counseling_case_notes").doc("t42_ct_note_bad").set({
+      ownerId: SUPER_UID,
+      studentId: "stu_8a_1",
+      summaryNotes: "Unauthorized note attempt by class teacher",
+      followUpStatus: "OPEN",
+      createdByUid: CT_UID,
+      updatedByUid: CT_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Cleanup delete check for Super Admin
+  await assertSucceeds(noteDocRef.delete());
+});
+
+test("T43: Existing legacy students, teachers/staff, and bus/transport records remain accessible without permission errors", async () => {
+  const now = new Date(Date.now() - 5000);
+  const SCHOOL_OWNER_UID = "legacy_school_owner";
+  const SUPER_UID = "legacy_super_admin_uid";
+  const VP_UID = "legacy_vp_uid";
+  const CT_UID = "legacy_class_teacher_uid";
+  const BUS_UID = "legacy_bus_incharge_uid";
+  const OUTSIDER_UID = "legacy_outsider_uid";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(SCHOOL_OWNER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      ownerId: SCHOOL_OWNER_UID,
+      authorizedUids: [SCHOOL_OWNER_UID, SUPER_UID, VP_UID, CT_UID, BUS_UID],
+      authorizedEmails: [
+        "jaiswaldilip8@gmail.com",
+        "vp@school.in",
+        "ct10a@school.in",
+        "bus@school.in",
+      ],
+      roleByUid: {
+        [SCHOOL_OWNER_UID]: "PRINCIPAL",
+        [SUPER_UID]: "SUPER_ADMIN",
+        [VP_UID]: "VICE_PRINCIPAL",
+        [CT_UID]: "CLASS_TEACHER",
+        [BUS_UID]: "BUS_INCHARGE",
+      },
+      teacherCanAddStudent: true,
+      teacherCanEditBasicInfo: true,
+    });
+    await db.collection("users").doc(CT_UID).set({
+      uid: CT_UID,
+      ownerId: SCHOOL_OWNER_UID,
+      displayName: "Legacy Class Teacher",
+      email: "ct10a@school.in",
+      role: "CLASS_TEACHER",
+      accountStatus: "APPROVED",
+      isClassTeacher: true,
+      classTeacherClass: "10",
+      classTeacherSection: "A",
+      assignedClasses: ["10"],
+      assignedSections: ["A"],
+      assignedClassSections: ["10_A"],
+      assignedBusRouteIds: [],
+      assignedBusRouteNos: [],
+      canMarkClassAttendance: true,
+      canMarkBusAttendance: true,
+      updatedByUid: SCHOOL_OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("staff_profiles").doc(CT_UID).set({
+      userId: CT_UID,
+      ownerId: SCHOOL_OWNER_UID,
+      displayName: "Legacy Class Teacher",
+      email: "ct10a@school.in",
+      role: "CLASS_TEACHER",
+      accountStatus: "APPROVED",
+      assignedClass: "10",
+      assignedSection: "A",
+      classTeacherClass: "10",
+      classTeacherSection: "A",
+      canMarkAttendance: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("staff_profiles").doc(BUS_UID).set({
+      userId: BUS_UID,
+      ownerId: SCHOOL_OWNER_UID,
+      displayName: "Legacy Bus Incharge",
+      email: "bus@school.in",
+      role: "BUS_INCHARGE",
+      accountStatus: "APPROVED",
+      assignedBusRoutes: ["legacy_route_1", "R-01"],
+      canMarkAttendance: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // Legacy student doc missing newer optional fields (transportMode, udiseStatus, eduPortalStatus, photoBase64, parentsPhotoBase64, documentCount)
+    await db.collection("students").doc("legacy_stu_10a").set({
+      ownerId: SCHOOL_OWNER_UID,
+      authorizedUids: [SCHOOL_OWNER_UID],
+      name: "Mohit Parmar",
+      gender: "MALE",
+      category: "OBC",
+      className: "10",
+      section: "A",
+      busRouteNo: "R-01",
+      updatedByUid: SCHOOL_OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // Legacy staff_records (one with lowercase email, one without email field)
+    await db.collection("staff_records").doc("legacy_staff_1").set({
+      ownerId: SCHOOL_OWNER_UID,
+      employeeCode: "EMP-101",
+      fullName: "Legacy Class Teacher",
+      role: "CLASS_TEACHER",
+      status: "ACTIVE",
+      email: "ct10a@school.in",
+      updatedByUid: SCHOOL_OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("staff_records").doc("legacy_staff_2").set({
+      ownerId: SCHOOL_OWNER_UID,
+      employeeCode: "EMP-102",
+      fullName: "Driver Without Email",
+      role: "DRIVER",
+      status: "ACTIVE",
+      updatedByUid: SCHOOL_OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // Legacy bus_routes doc missing optional crew UIDs and authorizedUids
+    await db.collection("bus_routes").doc("legacy_route_1").set({
+      ownerId: SCHOOL_OWNER_UID,
+      routeNo: "R-01",
+      routeName: "Shajapur Main Route",
+      busNumber: "MP-42-P-1001",
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // Legacy transport_attendance doc missing authorizedUids
+    await db.collection("transport_attendance").doc("legacy_ta_1").set({
+      ownerId: SCHOOL_OWNER_UID,
+      dateIso: "2026-12-14",
+      routeId: "legacy_route_1",
+      routeNo: "R-01",
+      busNumber: "MP-42-P-1001",
+      tripType: "MORNING_PICKUP",
+      totalStudents: 20,
+      boardedCount: 18,
+      arrivedDroppedCount: 0,
+      absentCount: 2,
+      entries: {},
+      entryTimestamps: {},
+      markedByUid: SCHOOL_OWNER_UID,
+      markedByName: "Principal",
+      markedByRole: "PRINCIPAL",
+      createdAt: now,
+      updatedAt: now,
+    });
+    // Legacy bus_live_locations doc missing authorizedUids
+    await db.collection("bus_live_locations").doc("legacy_route_1").set({
+      ownerId: SCHOOL_OWNER_UID,
+      routeId: "legacy_route_1",
+      routeNo: "R-01",
+      busNumber: "MP-42-P-1001",
+      driverName: "Ramesh",
+      latitude: 23.427,
+      longitude: 76.273,
+      speedKmh: 35,
+      bearing: 90,
+      accuracyMeters: 10,
+      statusNote: "On route",
+      updatedByUid: SCHOOL_OWNER_UID,
+      updatedByName: "Principal",
+      updatedByRole: "PRINCIPAL",
+      capturedAtMillis: Date.now() - 1000,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // Legacy teacher_registrations doc
+    await db.collection("teacher_registrations").doc("legacy_reg_uid").set({
+      uid: "legacy_reg_uid",
+      ownerId: SCHOOL_OWNER_UID,
+      fullName: "Pending Teacher",
+      email: "pending@school.in",
+      requestedRole: "TEACHER",
+      status: "PENDING",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const superDb = testEnv.authenticatedContext(SUPER_UID, { email: "jaiswaldilip8@gmail.com", email_verified: true }).firestore();
+  const vpDb = testEnv.authenticatedContext(VP_UID, { email: "vp@school.in", email_verified: true }).firestore();
+  const ctDb = testEnv.authenticatedContext(CT_UID, { email: "ct10a@school.in", email_verified: true }).firestore();
+  const busDb = testEnv.authenticatedContext(BUS_UID, { email: "bus@school.in", email_verified: true }).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID, { email: "outsider@example.com", email_verified: true }).firestore();
+
+  // 1. Students: Super Admin, VP, and assigned CLASS_TEACHER can list, get, and update legacy student docs; outsider denied
+  await assertSucceeds(superDb.collection("students").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(vpDb.collection("students").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(
+    ctDb.collection("students")
+      .where("ownerId", "==", SCHOOL_OWNER_UID)
+      .where("className", "==", "10")
+      .where("section", "==", "A")
+      .get()
+  );
+  await assertSucceeds(
+    superDb.collection("students").doc("legacy_stu_10a").update({
+      busStopName: "AB Road Square",
+      updatedByUid: SUPER_UID,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    ctDb.collection("students").doc("legacy_stu_10a").update({
+      mobileNumber: "9876543210",
+      updatedByUid: CT_UID,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertFails(outsiderDb.collection("students").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertFails(outsiderDb.collection("students").doc("legacy_stu_10a").get());
+
+  // 2. Teachers & Staff: staff_records, staff_profiles, users, teacher_registrations accessible cleanly
+  await assertSucceeds(superDb.collection("staff_records").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(vpDb.collection("staff_records").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(ctDb.collection("staff_records").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(ctDb.collection("staff_records").where("email", "==", "ct10a@school.in").limit(1).get());
+  await assertSucceeds(superDb.collection("staff_profiles").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(superDb.collection("users").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(superDb.collection("teacher_registrations").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertFails(outsiderDb.collection("staff_records").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+
+  // 3. Bus & Transport: bus_routes, transport_attendance, bus_live_locations, bus_gps_devices accessible cleanly
+  await assertSucceeds(superDb.collection("bus_routes").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(vpDb.collection("bus_routes").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(ctDb.collection("bus_routes").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(busDb.collection("bus_routes").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(superDb.collection("transport_attendance").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(vpDb.collection("transport_attendance").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(
+    busDb.collection("transport_attendance")
+      .where("ownerId", "==", SCHOOL_OWNER_UID)
+      .where("routeId", "==", "legacy_route_1")
+      .get()
+  );
+  await assertFails(
+    busDb.collection("transport_attendance")
+      .where("ownerId", "==", SCHOOL_OWNER_UID)
+      .where("routeId", "==", "unassigned_route_99")
+      .get()
+  );
+  await assertSucceeds(superDb.collection("bus_live_locations").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertSucceeds(busDb.collection("bus_live_locations").doc("legacy_route_1").get());
+  await assertSucceeds(busDb.collection("bus_gps_devices").doc("nonexistent_route_doc").get());
+  await assertFails(outsiderDb.collection("bus_routes").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertFails(outsiderDb.collection("transport_attendance").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+  await assertFails(outsiderDb.collection("bus_live_locations").where("ownerId", "==", SCHOOL_OWNER_UID).get());
+});
 

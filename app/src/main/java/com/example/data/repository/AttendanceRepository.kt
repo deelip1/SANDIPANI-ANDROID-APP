@@ -1261,6 +1261,7 @@ class FirestoreAttendanceRepository(
             StaffRole.ADMIN,
             StaffRole.PRINCIPAL,
             StaffRole.VICE_PRINCIPAL,
+            StaffRole.CLASS_TEACHER,
             StaffRole.TEACHER,
             StaffRole.COMPUTER_OPERATOR -> role
             else -> StaffRole.TEACHER

@@ -10,10 +10,12 @@ import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceStatus
 import com.example.data.model.AuditLogAction
 import com.example.data.model.BOOTSTRAP_PRINCIPAL_EMAIL
+import com.example.data.model.BusGpsDevice
 import com.example.data.model.BusLiveLocation
 import com.example.data.model.BusRoute
 import com.example.data.model.BusTripType
 import com.example.data.model.DEFAULT_SCHOOL_ID
+import com.example.data.model.GpsTrackingMode
 import com.example.data.model.LocationCheckIn
 import com.example.data.model.MissingInfoScanReport
 import com.example.data.model.RegisteredUser
@@ -40,6 +42,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -141,10 +145,17 @@ class SchoolRepository(
             val userDocRef = db.collection("users").document(uid)
             val snap = userDocRef.get().await()
             if (snap.exists()) {
-                if (snap.getString("role") != StaffRole.SUPER_ADMIN.name) {
+                val needsSync = snap.getString("role") != StaffRole.SUPER_ADMIN.name ||
+                    snap.getBoolean("isOwner") != true ||
+                    snap.getBoolean("isSuperAdmin") != true ||
+                    snap.getString("ownerId") != centralOwnerId
+                if (needsSync) {
                     userDocRef.update(
                         mapOf(
+                            "ownerId" to centralOwnerId,
                             "role" to StaffRole.SUPER_ADMIN.name,
+                            "isOwner" to true,
+                            "isSuperAdmin" to true,
                             "accountStatus" to AccountStatus.APPROVED.name,
                             "canMarkClassAttendance" to true,
                             "canMarkBusAttendance" to true,
@@ -161,6 +172,8 @@ class SchoolRepository(
                         "email" to normalizedEmail.take(150),
                         "displayName" to displayName.trim().ifBlank { "Super Admin" }.take(120),
                         "role" to StaffRole.SUPER_ADMIN.name,
+                        "isOwner" to true,
+                        "isSuperAdmin" to true,
                         "accountStatus" to AccountStatus.APPROVED.name,
                         "isClassTeacher" to false,
                         "classTeacherClass" to "",
@@ -1244,6 +1257,28 @@ class SchoolRepository(
         )
     }
 
+    fun observeBusGpsDevices(userId: String, schoolOwnerId: String = ""): Flow<List<BusGpsDevice>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
+        val path = "bus_gps_devices"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("ownerId", targetOwner)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        BusGpsDevice::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.lastVerifiedAtMillis }
+                }
+                .catch { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
+                    emit(emptyList())
+                }
+        )
+    }
+
     suspend fun saveLocationCheckIn(
         ownerId: String,
         authorizedUids: List<String>,
@@ -1534,9 +1569,10 @@ class SchoolRepository(
     suspend fun scanStudentsMissingInfo(
         userId: String,
         className: String? = null,
-        section: String? = null
+        section: String? = null,
+        schoolOwnerId: String? = null
     ): Result<MissingInfoScanReport> =
-        studentRepository.scanStudentsMissingInfo(userId, className, section)
+        studentRepository.scanStudentsMissingInfo(userId, className, section, schoolOwnerId)
 
     suspend fun getStudentsByClass(
         userId: String,
@@ -1676,6 +1712,44 @@ class SchoolRepository(
         effectiveRoleOverride: StaffRole? = null
     ): Result<Unit> =
         studentRepository.deleteStudent(studentId, effectiveRoleOverride)
+
+    suspend fun bulkUpdateMinorityStatus(
+        ownerId: String,
+        actorRole: StaffRole,
+        actorName: String,
+        actorEmail: String,
+        updates: List<Triple<String, Boolean, String>>,
+        summaryDetails: String,
+        effectiveRoleOverride: StaffRole? = null,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
+    ): Result<Int> {
+        val result = studentRepository.bulkUpdateMinorityStatus(
+            ownerId = ownerId,
+            updates = updates,
+            effectiveRoleOverride = effectiveRoleOverride,
+            onProgress = onProgress
+        )
+        if (result.isSuccess) {
+            val count = result.getOrDefault(0)
+            if (count > 0) {
+                runCatching {
+                    recordSecurityAuditLog(
+                        ownerId = ownerId,
+                        action = com.example.data.model.AuditLogAction.STUDENT_RECONCILIATION,
+                        actorRole = actorRole,
+                        actorName = actorName,
+                        targetUid = ownerId,
+                        targetName = "Minority Category Bulk Update",
+                        targetEmail = actorEmail,
+                        details = summaryDetails.ifBlank {
+                            "Bulk tagged $count student(s) Minority Category in Firestore via atomic writeBatch."
+                        }.take(500)
+                    )
+                }
+            }
+        }
+        return result
+    }
 
     // --- DOCUMENTS CRUD ---
 
@@ -2108,6 +2182,7 @@ class SchoolRepository(
 
                 val effectiveCanMarkClass = when {
                     newRole.isAdminOrPrincipal -> true
+                    newRole == StaffRole.CLASS_TEACHER -> true
                     newRole == StaffRole.TEACHER || newRole == StaffRole.COMPUTER_OPERATOR ->
                         existingIsCt || existingCanMarkClass
                     else -> false
@@ -2135,7 +2210,7 @@ class SchoolRepository(
                     spec = RoleAssignmentSpec(
                         role = newRole,
                         accountStatus = AccountStatus.APPROVED,
-                        isClassTeacher = existingIsCt && (newRole == StaffRole.TEACHER || newRole.isAdminOrPrincipal),
+                        isClassTeacher = newRole == StaffRole.CLASS_TEACHER || (existingIsCt && (newRole == StaffRole.TEACHER || newRole.isAdminOrPrincipal)),
                         classTeacherClass = existingCtClass,
                         classTeacherSection = existingCtSec,
                         assignedClasses = existingClasses,
@@ -3208,6 +3283,330 @@ class SchoolRepository(
     }
 
     /**
+     * Strictly Owner / Super Admin (`Deelip Jaiswal`) exclusive workflow to appoint a verified
+     * staff/teacher user as either an Overall School Vice Principal or Wing-Assigned Vice Principal.
+     * Supports multiple active Wing-Assigned Vice Principals simultaneously.
+     */
+    suspend fun appointVicePrincipalByOwner(
+        ownerId: String,
+        actorRole: StaffRole,
+        actorEmail: String,
+        actorName: String,
+        targetUid: String,
+        targetName: String,
+        targetEmail: String,
+        employeeId: String,
+        designation: String,
+        wingScope: com.example.util.VicePrincipalWingScope,
+        effectiveFromDate: String,
+        effectiveToDate: String,
+        remarks: String,
+        notifyUsers: Boolean = true
+    ): Result<com.example.util.VicePrincipalAppointmentRecord> {
+        val docPath = "$COLLECTION_SCHOOL_SETTINGS/$ownerId"
+        return try {
+            val uid = requireUserId()
+            if (!com.example.util.DynamicRbacEngine.isVerifiedSuperAdmin(actorRole, actorEmail)) {
+                recordSecurityAuditLog(
+                    ownerId = ownerId,
+                    action = com.example.data.model.AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT,
+                    actorRole = actorRole,
+                    actorName = actorName,
+                    targetUid = targetUid,
+                    targetName = targetName,
+                    targetEmail = targetEmail,
+                    details = "Blocked unauthorized Vice Principal appointment attempt by ${actorRole.name}"
+                )
+                return Result.failure(
+                    SecurityException("सुरक्षा प्रतिबंध: केवल Owner / Super Admin (${com.example.util.OWNER_DISPLAY_NAME}) ही उप-प्राचार्य नियुक्त कर सकते हैं।")
+                )
+            }
+            val cleanTargetUid = targetUid.trim()
+            val cleanEmail = targetEmail.trim().lowercase()
+            require(cleanTargetUid.isNotBlank() || cleanEmail.isNotBlank()) {
+                "उप-प्राचार्य नियुक्ति के लिए मान्य यूज़र चुनें।"
+            }
+            if (com.example.util.DynamicRbacEngine.isVerifiedOwnerEmail(cleanEmail)) {
+                return Result.failure(
+                    IllegalArgumentException("Owner / Super Admin खाता पहले से सर्वोच्च अधिकार रखता है।")
+                )
+            }
+
+            val settingsRef = db.collection(COLLECTION_SCHOOL_SETTINGS).document(ownerId)
+            val snap = settingsRef.get().await()
+            val currentSettings = snap.toObject(
+                SchoolSettings::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: return Result.failure(IllegalStateException("विद्यालय सेटिंग्स उपलब्ध नहीं हैं।"))
+
+            val now = System.currentTimeMillis()
+            val existingRecords = currentSettings.parsedVicePrincipalAppointments.map { rec ->
+                if (rec.statusEnum == com.example.util.PrincipalAppointmentStatus.ACTIVE &&
+                    rec.wingScopeEnum == wingScope &&
+                    ((cleanTargetUid.isNotBlank() && rec.userUid == cleanTargetUid) ||
+                        (cleanEmail.isNotBlank() && rec.userEmail.equals(cleanEmail, ignoreCase = true)))
+                ) {
+                    rec.copy(
+                        status = com.example.util.PrincipalAppointmentStatus.INACTIVE.name,
+                        revokedAtMillis = now,
+                        remarks = (rec.remarks + " | Replaced by updated appointment").trim().take(300)
+                    )
+                } else {
+                    rec
+                }
+            }
+
+            val newRecord = com.example.util.VicePrincipalAppointmentRecord(
+                id = "VP_${now}_${cleanTargetUid.take(6).ifBlank { "USR" }}",
+                userUid = cleanTargetUid,
+                userName = targetName.trim().ifBlank { cleanEmail.substringBefore("@") }.take(120),
+                userEmail = cleanEmail,
+                employeeId = employeeId.trim().take(40),
+                designation = designation.trim().ifBlank { "उप-प्राचार्य (Vice Principal)" }.take(80),
+                wingScope = wingScope.name,
+                effectiveFromDate = effectiveFromDate.trim().take(20),
+                effectiveToDate = effectiveToDate.trim().take(20),
+                status = com.example.util.PrincipalAppointmentStatus.ACTIVE.name,
+                appointedByUid = uid,
+                appointedByName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME }.take(120),
+                appointedAtMillis = now,
+                revokedAtMillis = 0L,
+                remarks = remarks.trim().take(300)
+            )
+
+            val updatedRoleByUid = currentSettings.roleByUid.toMutableMap()
+            val updatedRoleByEmail = currentSettings.roleByEmail.toMutableMap()
+            val updatedAuthUids = currentSettings.authorizedUids.toMutableSet()
+            val updatedAuthEmails = currentSettings.authorizedEmails.toMutableSet()
+
+            if (cleanTargetUid.isNotBlank()) {
+                updatedRoleByUid[cleanTargetUid] = StaffRole.VICE_PRINCIPAL.name
+                updatedAuthUids.add(cleanTargetUid)
+            }
+            if (cleanEmail.isNotBlank()) {
+                updatedRoleByEmail[cleanEmail] = StaffRole.VICE_PRINCIPAL.name
+                updatedAuthEmails.add(cleanEmail)
+            }
+
+            val updatedAppointments = (listOf(newRecord) + existingRecords).take(60).map { it.toMap() }
+            settingsRef.update(
+                mapOf(
+                    "roleByUid" to updatedRoleByUid,
+                    "roleByEmail" to updatedRoleByEmail,
+                    "authorizedUids" to updatedAuthUids.toList().take(300),
+                    "authorizedEmails" to updatedAuthEmails.toList().take(300),
+                    "vicePrincipalAppointments" to updatedAppointments,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            if (cleanTargetUid.isNotBlank()) {
+                val userDocRef = db.collection(COLLECTION_USERS).document(cleanTargetUid)
+                if (userDocRef.get().await().exists()) {
+                    userDocRef.update(
+                        mapOf(
+                            "role" to StaffRole.VICE_PRINCIPAL.name,
+                            "accountStatus" to AccountStatus.APPROVED.name,
+                            "updatedByUid" to uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+                val profileDocRef = db.collection(COLLECTION_STAFF_PROFILES).document(cleanTargetUid)
+                if (profileDocRef.get().await().exists()) {
+                    profileDocRef.update(
+                        mapOf(
+                            "role" to StaffRole.VICE_PRINCIPAL.name,
+                            "accountStatus" to AccountStatus.APPROVED.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            recordSecurityAuditLog(
+                ownerId = ownerId,
+                action = com.example.data.model.AuditLogAction.VICE_PRINCIPAL_APPOINTED,
+                actorRole = StaffRole.SUPER_ADMIN,
+                actorName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                targetUid = cleanTargetUid,
+                targetName = newRecord.userName,
+                targetEmail = cleanEmail,
+                details = "Owner appointed ${newRecord.userName} as Vice Principal (${wingScope.labelEn}) effective ${newRecord.effectiveFromDate.ifBlank { "Immediate" }} (NotifyUsers=$notifyUsers). Remarks: ${newRecord.remarks.ifBlank { "-" }}"
+            )
+            if (notifyUsers && cleanTargetUid.isNotBlank()) {
+                runCatching {
+                    dispatchSuperAdminActionNotification(
+                        ownerId = ownerId,
+                        actorName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                        type = com.example.data.model.AppNotificationType.ROLE_CHANGED,
+                        title = "उप-प्राचार्य (Vice Principal) नियुक्ति",
+                        message = "${com.example.util.OWNER_DISPLAY_NAME} द्वारा ${newRecord.userName} को ${wingScope.labelHi} हेतु उप-प्राचार्य नियुक्त किया गया (प्रभावी: ${newRecord.effectiveFromDate.ifBlank { "तत्काल" }})।",
+                        notifyUsers = true,
+                        broadcastToAllUsers = false,
+                        targetUids = listOf(cleanTargetUid)
+                    )
+                }
+            }
+            Result.success(newRecord)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Strictly Owner / Super Admin exclusive workflow to activate, deactivate, or revoke a
+     * Vice Principal appointment while maintaining full appointment history and audit trail.
+     */
+    suspend fun updateVicePrincipalAppointmentStatus(
+        ownerId: String,
+        actorRole: StaffRole,
+        actorEmail: String,
+        actorName: String,
+        appointmentId: String,
+        targetUid: String,
+        newStatus: com.example.util.PrincipalAppointmentStatus,
+        fallbackRoleOnRevoke: StaffRole = StaffRole.TEACHER,
+        remarks: String = "",
+        notifyUsers: Boolean = true
+    ): Result<Unit> {
+        val docPath = "$COLLECTION_SCHOOL_SETTINGS/$ownerId"
+        return try {
+            val uid = requireUserId()
+            if (!com.example.util.DynamicRbacEngine.isVerifiedSuperAdmin(actorRole, actorEmail)) {
+                recordSecurityAuditLog(
+                    ownerId = ownerId,
+                    action = com.example.data.model.AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT,
+                    actorRole = actorRole,
+                    actorName = actorName,
+                    targetUid = targetUid,
+                    targetName = "",
+                    targetEmail = "",
+                    details = "Blocked unauthorized Vice Principal status update (${newStatus.name}) by ${actorRole.name}"
+                )
+                return Result.failure(
+                    SecurityException("केवल Owner / Super Admin ही उप-प्राचार्य नियुक्ति स्थिति बदल सकते हैं।")
+                )
+            }
+
+            val settingsRef = db.collection(COLLECTION_SCHOOL_SETTINGS).document(ownerId)
+            val snap = settingsRef.get().await()
+            val currentSettings = snap.toObject(
+                SchoolSettings::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: return Result.failure(IllegalStateException("विद्यालय सेटिंग्स उपलब्ध नहीं हैं।"))
+
+            val now = System.currentTimeMillis()
+            var resolvedTargetUid = targetUid.trim()
+            var resolvedTargetEmail = ""
+            var resolvedTargetName = ""
+            var resolvedWingLabel = ""
+
+            val updatedRecords = currentSettings.parsedVicePrincipalAppointments.map { rec ->
+                if (rec.id == appointmentId) {
+                    if (resolvedTargetUid.isBlank()) resolvedTargetUid = rec.userUid
+                    resolvedTargetEmail = rec.userEmail
+                    resolvedTargetName = rec.userName
+                    resolvedWingLabel = rec.wingScopeEnum.labelEn
+                    rec.copy(
+                        status = newStatus.name,
+                        revokedAtMillis = if (newStatus == com.example.util.PrincipalAppointmentStatus.ACTIVE) 0L else now,
+                        remarks = remarks.trim().ifBlank { rec.remarks }.take(300)
+                    )
+                } else {
+                    rec
+                }
+            }
+
+            // Keep VICE_PRINCIPAL role if the user still holds another ACTIVE Vice Principal appointment
+            val stillHasActiveVp = updatedRecords.any { rec ->
+                rec.statusEnum == com.example.util.PrincipalAppointmentStatus.ACTIVE &&
+                    ((resolvedTargetUid.isNotBlank() && rec.userUid == resolvedTargetUid) ||
+                        (resolvedTargetEmail.isNotBlank() && rec.userEmail.equals(resolvedTargetEmail, ignoreCase = true)))
+            }
+            val newRole = if (newStatus == com.example.util.PrincipalAppointmentStatus.ACTIVE || stillHasActiveVp) {
+                StaffRole.VICE_PRINCIPAL
+            } else {
+                fallbackRoleOnRevoke
+            }
+
+            val updatedRoleByUid = currentSettings.roleByUid.toMutableMap()
+            val updatedRoleByEmail = currentSettings.roleByEmail.toMutableMap()
+            if (resolvedTargetUid.isNotBlank()) updatedRoleByUid[resolvedTargetUid] = newRole.name
+            if (resolvedTargetEmail.isNotBlank()) updatedRoleByEmail[resolvedTargetEmail.lowercase()] = newRole.name
+
+            settingsRef.update(
+                mapOf(
+                    "roleByUid" to updatedRoleByUid,
+                    "roleByEmail" to updatedRoleByEmail,
+                    "vicePrincipalAppointments" to updatedRecords.take(60).map { it.toMap() },
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            if (resolvedTargetUid.isNotBlank()) {
+                val userDocRef = db.collection(COLLECTION_USERS).document(resolvedTargetUid)
+                if (userDocRef.get().await().exists()) {
+                    userDocRef.update(
+                        mapOf(
+                            "role" to newRole.name,
+                            "updatedByUid" to uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+                val profileDocRef = db.collection(COLLECTION_STAFF_PROFILES).document(resolvedTargetUid)
+                if (profileDocRef.get().await().exists()) {
+                    profileDocRef.update(
+                        mapOf(
+                            "role" to newRole.name,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    ).await()
+                }
+            }
+
+            recordSecurityAuditLog(
+                ownerId = ownerId,
+                action = if (newStatus == com.example.util.PrincipalAppointmentStatus.ACTIVE) {
+                    com.example.data.model.AuditLogAction.VICE_PRINCIPAL_APPOINTED
+                } else {
+                    com.example.data.model.AuditLogAction.VICE_PRINCIPAL_REVOKED
+                },
+                actorRole = StaffRole.SUPER_ADMIN,
+                actorName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                targetUid = resolvedTargetUid,
+                targetName = resolvedTargetName,
+                targetEmail = resolvedTargetEmail,
+                details = "Vice Principal appointment $appointmentId ($resolvedWingLabel) set to ${newStatus.name} (effective role=${newRole.name}, NotifyUsers=$notifyUsers). Remarks: ${remarks.ifBlank { "-" }}"
+            )
+            if (notifyUsers && resolvedTargetUid.isNotBlank()) {
+                runCatching {
+                    dispatchSuperAdminActionNotification(
+                        ownerId = ownerId,
+                        actorName = actorName.ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                        type = com.example.data.model.AppNotificationType.ROLE_CHANGED,
+                        title = "उप-प्राचार्य नियुक्ति स्थिति अपडेट (${newStatus.labelHi})",
+                        message = "$resolvedTargetName की उप-प्राचार्य नियुक्ति स्थिति '${newStatus.labelEn}' (प्रभावी भूमिका: ${newRole.hindiLabel}) कर दी गई है।",
+                        notifyUsers = true,
+                        broadcastToAllUsers = false,
+                        targetUids = listOf(resolvedTargetUid)
+                    )
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Writes an immutable security/governance audit record to `audit_logs`.
      */
     suspend fun recordSecurityAuditLog(
@@ -3328,12 +3727,14 @@ class SchoolRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
-            val existing = docRef.get().await()
-            if (existing.exists()) {
+            val existing = com.example.data.firestore.FirestoreCacheConfigurator.getCacheFirst(docRef)
+            if (existing != null && existing.exists()) {
                 val prevBus = existing.getString("busNumber").orEmpty()
                 val prevDriver = existing.getString("driverName").orEmpty()
                 val prevConductor = existing.getString("conductorName").orEmpty()
-                docRef.update(commonPayload).await()
+                com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                    docRef.update(commonPayload)
+                )
                 if (prevBus != cleanedBusNumber || prevDriver != route.driverName.trim() || prevConductor != route.conductorName.trim()) {
                     appendTransportAuditLog(
                         ownerId = ownerId,
@@ -3348,7 +3749,9 @@ class SchoolRepository(
             } else {
                 commonPayload["ownerId"] = ownerId
                 commonPayload["createdAt"] = FieldValue.serverTimestamp()
-                docRef.set(commonPayload).await()
+                com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                    docRef.set(commonPayload)
+                )
             }
             val savedRouteId = docRef.id
             val cleanRouteNo = route.routeNo.trim().take(40)
@@ -3547,12 +3950,14 @@ class SchoolRepository(
                 .map { it.trim().take(120) }
                 .filter { it.isNotBlank() }
                 .take(30)
-            db.collection("bus_routes").document(routeId).update(
-                mapOf(
-                    "routeWaypoints" to cleaned,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection("bus_routes").document(routeId).update(
+                    mapOf(
+                        "routeWaypoints" to cleaned,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3584,52 +3989,183 @@ class SchoolRepository(
 
             val safeAuthorized = (authorizedUids + route.authorizedUids + ownerId + uid).distinct().take(50)
             val docRef = db.collection("bus_live_locations").document(safeRouteId)
-            val existing = docRef.get().await()
+            val existing = runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
+                ?: runCatching { docRef.get().await() }.getOrNull()
 
-            if (existing.exists()) {
-                docRef.update(
-                    mapOf(
-                        "routeNo" to route.routeNo.trim().take(40),
-                        "busNumber" to route.busNumber.trim().take(40),
-                        "driverName" to route.driverName.trim().take(100),
-                        "latitude" to latitude,
-                        "longitude" to longitude,
-                        "speedKmh" to speedKmh.coerceIn(0.0, 250.0),
-                        "bearing" to bearing.coerceIn(0.0, 360.0),
-                        "accuracyMeters" to accuracyMeters.coerceIn(0.0, 100000.0),
-                        "statusNote" to statusNote.trim().take(200),
-                        "updatedByUid" to uid,
-                        "updatedByName" to currentUserName(),
-                        "updatedByRole" to updatedByRole.name,
-                        "capturedAtMillis" to capturedAtMillis,
-                        "updatedAt" to FieldValue.serverTimestamp()
+            if (existing != null && existing.exists()) {
+                com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                    docRef.update(
+                        mapOf(
+                            "routeNo" to route.routeNo.trim().take(40),
+                            "busNumber" to route.busNumber.trim().take(40),
+                            "driverName" to route.driverName.trim().take(100),
+                            "latitude" to latitude,
+                            "longitude" to longitude,
+                            "speedKmh" to speedKmh.coerceIn(0.0, 250.0),
+                            "bearing" to bearing.coerceIn(0.0, 360.0),
+                            "accuracyMeters" to accuracyMeters.coerceIn(0.0, 100000.0),
+                            "statusNote" to statusNote.trim().take(200),
+                            "updatedByUid" to uid,
+                            "updatedByName" to currentUserName(),
+                            "updatedByRole" to updatedByRole.name,
+                            "capturedAtMillis" to capturedAtMillis,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             } else {
-                docRef.set(
-                    mapOf(
-                        "ownerId" to ownerId,
-                        "authorizedUids" to safeAuthorized,
-                        "routeId" to safeRouteId,
-                        "routeNo" to route.routeNo.trim().take(40),
-                        "busNumber" to route.busNumber.trim().take(40),
-                        "driverName" to route.driverName.trim().take(100),
-                        "latitude" to latitude,
-                        "longitude" to longitude,
-                        "speedKmh" to speedKmh.coerceIn(0.0, 250.0),
-                        "bearing" to bearing.coerceIn(0.0, 360.0),
-                        "accuracyMeters" to accuracyMeters.coerceIn(0.0, 100000.0),
-                        "statusNote" to statusNote.trim().take(200),
-                        "updatedByUid" to uid,
-                        "updatedByName" to currentUserName(),
-                        "updatedByRole" to updatedByRole.name,
-                        "capturedAtMillis" to capturedAtMillis,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                    docRef.set(
+                        mapOf(
+                            "ownerId" to ownerId,
+                            "authorizedUids" to safeAuthorized,
+                            "routeId" to safeRouteId,
+                            "routeNo" to route.routeNo.trim().take(40),
+                            "busNumber" to route.busNumber.trim().take(40),
+                            "driverName" to route.driverName.trim().take(100),
+                            "latitude" to latitude,
+                            "longitude" to longitude,
+                            "speedKmh" to speedKmh.coerceIn(0.0, 250.0),
+                            "bearing" to bearing.coerceIn(0.0, 360.0),
+                            "accuracyMeters" to accuracyMeters.coerceIn(0.0, 100000.0),
+                            "statusNote" to statusNote.trim().take(200),
+                            "updatedByUid" to uid,
+                            "updatedByName" to currentUserName(),
+                            "updatedByRole" to updatedByRole.name,
+                            "capturedAtMillis" to capturedAtMillis,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             }
             Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Links and verifies a Bus GPS device (`bus_gps_devices/{routeId}`), syncs `gpsTrackingId` on `bus_routes`,
+     * and publishes an initial live verified coordinate ping to `bus_live_locations/{routeId}` so the bus
+     * immediately renders as Active & Live on the map.
+     */
+    suspend fun saveAndVerifyBusGpsDevice(
+        ownerId: String,
+        authorizedUids: List<String>,
+        route: BusRoute,
+        deviceIdOrImei: String,
+        simOrProvider: String,
+        trackingMode: GpsTrackingMode,
+        webhookOrApiEndpoint: String,
+        active: Boolean,
+        verifiedLatitude: Double,
+        verifiedLongitude: Double,
+        accuracyMeters: Double,
+        updatedByRole: StaffRole
+    ): Result<BusGpsDevice> {
+        val safeRouteId = route.id.ifBlank { sanitizeId(route.routeNo) }
+        val docPath = "bus_gps_devices/$safeRouteId"
+        return try {
+            val uid = requireUserId()
+            require(safeRouteId.isNotBlank()) { "बस रूट आईडी आवश्यक है।" }
+            val validationErr = com.example.util.BusGpsTelemetryHelper.validateDeviceOnboarding(
+                deviceIdOrImei = deviceIdOrImei,
+                simOrProvider = simOrProvider,
+                trackingMode = trackingMode,
+                webhookOrApiEndpoint = webhookOrApiEndpoint
+            )
+            require(validationErr == null) { validationErr ?: "अमान्य GPS डिवाइस विवरण।" }
+
+            val nowMillis = System.currentTimeMillis()
+            val signalLabel = com.example.util.BusGpsTelemetryHelper.estimateSignalStrengthLabel(accuracyMeters)
+            val safeAuthorized = (authorizedUids + route.authorizedUids + ownerId + uid).distinct().take(50)
+            val cleanDeviceId = deviceIdOrImei.trim().take(64)
+            val cleanSim = simOrProvider.trim().take(80)
+            val cleanWebhook = webhookOrApiEndpoint.trim().take(240)
+            val actorName = currentUserName()
+
+            val payload = hashMapOf<String, Any>(
+                "ownerId" to ownerId,
+                "authorizedUids" to safeAuthorized,
+                "routeId" to safeRouteId,
+                "routeNo" to route.routeNo.trim().take(40),
+                "routeName" to route.routeName.trim().take(120),
+                "busNumber" to route.busNumber.trim().take(40),
+                "deviceIdOrImei" to cleanDeviceId,
+                "simOrProvider" to cleanSim,
+                "trackingMode" to trackingMode.name,
+                "webhookOrApiEndpoint" to cleanWebhook,
+                "active" to active,
+                "verifiedLive" to active,
+                "signalStrength" to signalLabel.take(60),
+                "lastLatitude" to verifiedLatitude,
+                "lastLongitude" to verifiedLongitude,
+                "lastVerifiedAtMillis" to nowMillis,
+                "configuredByUid" to uid,
+                "configuredByName" to actorName.take(100),
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection("bus_gps_devices").document(safeRouteId).set(payload, SetOptions.merge())
+            )
+
+            // Sync gpsTrackingId on the BusRoute record without blocking offline mode
+            runCatching {
+                com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                    db.collection("bus_routes").document(safeRouteId).update(
+                        mapOf(
+                            "gpsTrackingId" to cleanDeviceId.take(60),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                )
+            }
+
+            // Publish initial verified live location ping if active
+            if (active && verifiedLatitude in -90.0..90.0 && verifiedLongitude in -180.0..180.0) {
+                publishBusLiveLocation(
+                    ownerId = ownerId,
+                    authorizedUids = safeAuthorized,
+                    route = route,
+                    latitude = verifiedLatitude,
+                    longitude = verifiedLongitude,
+                    speedKmh = 0.0,
+                    bearing = 0.0,
+                    accuracyMeters = accuracyMeters.coerceAtLeast(10.0),
+                    statusNote = "GPS डिवाइस ($cleanDeviceId) सफलतापूर्वक कनेक्ट व सक्रिय",
+                    updatedByRole = updatedByRole,
+                    capturedAtMillis = nowMillis
+                )
+            }
+
+            Result.success(
+                BusGpsDevice(
+                    id = safeRouteId,
+                    ownerId = ownerId,
+                    authorizedUids = safeAuthorized,
+                    routeId = safeRouteId,
+                    routeNo = route.routeNo,
+                    routeName = route.routeName,
+                    busNumber = route.busNumber,
+                    deviceIdOrImei = cleanDeviceId,
+                    simOrProvider = cleanSim,
+                    trackingMode = trackingMode.name,
+                    webhookOrApiEndpoint = cleanWebhook,
+                    active = active,
+                    verifiedLive = active,
+                    signalStrength = signalLabel,
+                    lastLatitude = verifiedLatitude,
+                    lastLongitude = verifiedLongitude,
+                    lastVerifiedAtMillis = nowMillis,
+                    configuredByUid = uid,
+                    configuredByName = actorName
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -3643,9 +4179,18 @@ class SchoolRepository(
         return try {
             requireUserId()
             require(routeId.isNotBlank()) { "अमान्य बस रूट आईडी।" }
-            db.collection("bus_routes").document(routeId).delete().await()
+            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection("bus_routes").document(routeId).delete()
+            )
             runCatching {
-                db.collection("bus_live_locations").document(routeId).delete().await()
+                com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                    db.collection("bus_live_locations").document(routeId).delete()
+                )
+            }
+            runCatching {
+                com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+                    db.collection("bus_gps_devices").document(routeId).delete()
+                )
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -3938,6 +4483,9 @@ class SchoolRepository(
     }
 
     companion object {
+        const val COLLECTION_SCHOOL_SETTINGS = "school_settings"
+        const val COLLECTION_USERS = "users"
+        const val COLLECTION_STAFF_PROFILES = "staff_profiles"
         const val COLLECTION_APP_RELEASES = "app_releases"
         const val DOC_CURRENT_APP_RELEASE = "current"
 

@@ -562,7 +562,7 @@ internal fun SchoolDialogsHost(
         )
     }
 
-    if (nav.showAppPresentationDialog && session.permissions.actingAsPrincipal) {
+    if (nav.showAppPresentationDialog && session.isVerifiedSuperAdminOwner) {
         val deckContext = remember(
             session.settings,
             session.students.size,
@@ -633,7 +633,7 @@ internal fun SchoolDialogsHost(
                 }
             }
         )
-    } else if (nav.showAppPresentationDialog && !session.permissions.actingAsPrincipal) {
+    } else if (nav.showAppPresentationDialog && !session.isVerifiedSuperAdminOwner) {
         nav.showAppPresentationDialog = false
     }
 }

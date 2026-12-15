@@ -98,21 +98,35 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PersonPinCircle
+import androidx.compose.material.icons.filled.Router
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material3.Switch
+import com.example.data.model.BusGpsDevice
 import com.example.data.model.BusLiveLocation
 import com.example.data.model.BusRoute
+import com.example.data.model.GpsTrackingMode
 import com.example.data.model.RouteWaypoint
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
+import com.example.ui.components.BusGpsConnectedCelebrationDialog
+import com.example.ui.components.BusGpsOnboardingDialog
 import com.example.ui.theme.AmberLeave
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
+import com.example.ui.theme.LocalAppThemeOption
 import com.example.ui.theme.OnEmeraldPresentContainer
 import com.example.ui.theme.RoyalIndigo
 import com.example.ui.theme.RoyalIndigoDark
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
+import com.example.util.BusGpsTelemetryHelper
+import com.example.util.BusMovementStatus
 import com.example.util.CommunicationAndLocationHelper
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapEventsReceiver
@@ -298,7 +312,21 @@ fun BusRouteMapScreen(
     ) -> Unit,
     onSaveRouteWaypoints: (route: BusRoute, waypoints: List<String>, onDone: (Boolean) -> Unit) -> Unit,
     onShowMessage: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    gpsDevices: List<BusGpsDevice> = emptyList(),
+    onConnectBusGpsDevice: (
+        route: BusRoute,
+        deviceIdOrImei: String,
+        simOrProvider: String,
+        trackingMode: GpsTrackingMode,
+        webhookOrApiEndpoint: String,
+        active: Boolean,
+        verifiedLat: Double,
+        verifiedLng: Double,
+        accuracyMeters: Double,
+        onVerified: (BusGpsDevice?) -> Unit
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, done -> done(null) },
+    onNotifyBusUsersGpsActive: (BusGpsDevice) -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -336,6 +364,16 @@ fun BusRouteMapScreen(
     var isFetchingGps by remember { mutableStateOf(false) }
     var gpsActionPurpose by remember { mutableStateOf("BROADCAST") }
 
+    // Bus GPS Device Onboarding & Celebration Confirmation Modal states
+    var showGpsOnboardingDialog by remember { mutableStateOf(false) }
+    var onboardingInitialRouteId by remember { mutableStateOf<String?>(null) }
+    var connectedCelebrationDevice by remember { mutableStateOf<BusGpsDevice?>(null) }
+
+    // Opt-in User Live GPS Tracking (foreground-only while screen is active; 0 background location permission)
+    var userGpsTrackingEnabled by remember { mutableStateOf(false) }
+    var userGeoPoint by remember { mutableStateOf<GeoPoint?>(null) }
+    var userGpsAccuracyMeters by remember { mutableStateOf<Double?>(null) }
+
     var mapViewRef by remember { mutableStateOf<MapView?>(null) }
 
     // Manage osmdroid MapView lifecycle cleanly
@@ -357,6 +395,9 @@ fun BusRouteMapScreen(
     val liveByRouteId = remember(liveLocations) {
         liveLocations.associateBy { it.routeId.ifBlank { it.id } }
     }
+    val gpsDeviceByRouteId = remember(gpsDevices) {
+        gpsDevices.associateBy { it.routeId.ifBlank { it.id } }
+    }
     val selectedRoute = remember(routes, selectedRouteId) {
         routes.firstOrNull { it.id == selectedRouteId }
     }
@@ -371,8 +412,43 @@ fun BusRouteMapScreen(
         routes.count { BusMapRouteHelper.parseWaypoints(it.routeWaypoints).isNotEmpty() }
     }
 
+    // Focus route for User-to-Bus proximity & ETA display
+    val proximityTargetRoute = remember(selectedRoute, visibleRoutes, liveByRouteId) {
+        selectedRoute
+            ?: visibleRoutes.firstOrNull { liveByRouteId[it.id] != null }
+            ?: visibleRoutes.firstOrNull()
+    }
+    val userProximityInfo = remember(userGeoPoint, proximityTargetRoute, liveByRouteId) {
+        val pt = userGeoPoint ?: return@remember null
+        val rt = proximityTargetRoute ?: return@remember null
+        val live = liveByRouteId[rt.id] ?: return@remember null
+        BusGpsTelemetryHelper.computeUserBusProximity(
+            userLat = pt.latitude,
+            userLng = pt.longitude,
+            liveLocation = live,
+            waypoints = BusMapRouteHelper.parseWaypoints(rt.routeWaypoints)
+        )
+    }
+
     fun animateCameraTo(point: GeoPoint, zoom: Double = 15.0) {
         mapViewRef?.controller?.animateTo(point, zoom, 500L)
+    }
+
+    // Periodic foreground-only refresh for Opt-In User Live GPS Tracking
+    LaunchedEffect(userGpsTrackingEnabled) {
+        if (!userGpsTrackingEnabled) {
+            userGeoPoint = null
+            userGpsAccuracyMeters = null
+            return@LaunchedEffect
+        }
+        while (userGpsTrackingEnabled) {
+            val res = CommunicationAndLocationHelper.fetchCurrentDeviceLocation(context)
+            res.onSuccess { reading ->
+                userGeoPoint = GeoPoint(reading.latitude, reading.longitude)
+                userGpsAccuracyMeters = reading.accuracyMeters
+            }
+            delay(15_000L)
+        }
     }
 
     LaunchedEffect(selectedRouteId, isEditingWaypoints) {
@@ -386,6 +462,24 @@ fun BusRouteMapScreen(
     }
 
     fun executeGpsCapture() {
+        if (gpsActionPurpose == "USER_SELF_TRACK") {
+            userGpsTrackingEnabled = true
+            scope.launch {
+                isFetchingGps = true
+                val res = CommunicationAndLocationHelper.fetchCurrentDeviceLocation(context)
+                isFetchingGps = false
+                res.onSuccess { reading ->
+                    val pt = GeoPoint(reading.latitude, reading.longitude)
+                    userGeoPoint = pt
+                    userGpsAccuracyMeters = reading.accuracyMeters
+                    animateCameraTo(pt, 15.2)
+                    onShowMessage("आपकी लाइव GPS लोकेशन मैप पर सक्रिय हो गई है।")
+                }.onFailure { err ->
+                    onShowMessage(err.localizedMessage ?: "आपकी GPS लोकेशन प्राप्त नहीं हो सकी।")
+                }
+            }
+            return
+        }
         val targetRoute = if (gpsActionPurpose == "ADD_WAYPOINT") {
             selectedRoute
         } else {
@@ -438,7 +532,10 @@ fun BusRouteMapScreen(
         if (granted) {
             executeGpsCapture()
         } else {
-            onShowMessage("लाइव बस GPS लोकेशन के लिए Location अनुमति आवश्यक है।")
+            if (gpsActionPurpose == "USER_SELF_TRACK") {
+                userGpsTrackingEnabled = false
+            }
+            onShowMessage("लाइव GPS लोकेशन के लिए Location अनुमति आवश्यक है।")
         }
     }
 
@@ -462,6 +559,86 @@ fun BusRouteMapScreen(
                 )
             )
         }
+    }
+
+    // Bus GPS Device Onboarding Dialog
+    if (showGpsOnboardingDialog && canManageRoutes) {
+        BusGpsOnboardingDialog(
+            routes = routes,
+            existingDevicesByRouteId = gpsDeviceByRouteId,
+            initialRouteId = onboardingInitialRouteId ?: selectedRouteId ?: routes.firstOrNull()?.id,
+            isBusy = isBusy || isFetchingGps,
+            onDismiss = { showGpsOnboardingDialog = false },
+            onConnectAndVerify = { route, deviceId, simProvider, mode, webhook, active ->
+                scope.launch {
+                    isFetchingGps = true
+                    val hasLocPerm = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.ACCESS_FINE_LOCATION
+                    ) == PackageManager.PERMISSION_GRANTED ||
+                        ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                    val liveFix = if (hasLocPerm) {
+                        CommunicationAndLocationHelper.fetchCurrentDeviceLocation(context).getOrNull()
+                    } else null
+                    isFetchingGps = false
+
+                    val existingLive = liveByRouteId[route.id]
+                    val firstStop = BusMapRouteHelper.parseWaypoints(route.routeWaypoints).firstOrNull()
+                    val resolvedLat = liveFix?.latitude
+                        ?: existingLive?.latitude
+                        ?: firstStop?.latitude
+                        ?: CommunicationAndLocationHelper.SCHOOL_LATITUDE
+                    val resolvedLng = liveFix?.longitude
+                        ?: existingLive?.longitude
+                        ?: firstStop?.longitude
+                        ?: CommunicationAndLocationHelper.SCHOOL_LONGITUDE
+                    val resolvedAcc = liveFix?.accuracyMeters ?: existingLive?.accuracyMeters ?: 12.0
+
+                    onConnectBusGpsDevice(
+                        route,
+                        deviceId,
+                        simProvider,
+                        mode,
+                        webhook,
+                        active,
+                        resolvedLat,
+                        resolvedLng,
+                        resolvedAcc
+                    ) { verifiedDevice ->
+                        showGpsOnboardingDialog = false
+                        if (verifiedDevice != null && verifiedDevice.active) {
+                            connectedCelebrationDevice = verifiedDevice
+                            selectedRouteId = verifiedDevice.routeId
+                            animateCameraTo(GeoPoint(verifiedDevice.lastLatitude, verifiedDevice.lastLongitude), 15.2)
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    // Celebratory GPS Device Connected & Actively Working Modal
+    connectedCelebrationDevice?.let { verified ->
+        val busStudentCount = remember(students, verified.routeNo) {
+            students.count { it.busRouteNo.equals(verified.routeNo, ignoreCase = true) }
+        }
+        BusGpsConnectedCelebrationDialog(
+            device = verified,
+            assignedStudentCount = busStudentCount,
+            onNotifyStudentsAndParents = {
+                onNotifyBusUsersGpsActive(verified)
+                connectedCelebrationDevice = null
+            },
+            onViewOnLiveMap = {
+                selectedRouteId = verified.routeId
+                animateCameraTo(GeoPoint(verified.lastLatitude, verified.lastLongitude), 15.5)
+                connectedCelebrationDevice = null
+            },
+            onDismiss = { connectedCelebrationDevice = null }
+        )
     }
 
     // Dialog to name a map-tapped route waypoint
@@ -554,6 +731,20 @@ fun BusRouteMapScreen(
                     }
                 },
                 actions = {
+                    if (canManageRoutes && routes.isNotEmpty()) {
+                        IconButton(
+                            onClick = {
+                                onboardingInitialRouteId = selectedRouteId ?: routes.firstOrNull()?.id
+                                showGpsOnboardingDialog = true
+                            },
+                            modifier = Modifier.testTag("bus_map_add_gps_device_action")
+                        ) {
+                            Icon(
+                                Icons.Default.Router,
+                                contentDescription = "बस GPS डिवाइस जोड़ें / सक्रिय करें"
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = {
                             selectedLayer = if (selectedLayer == OsmMapLayer.STREET) {
@@ -842,6 +1033,29 @@ fun BusRouteMapScreen(
                                         mapView.overlays.add(busMarker)
                                     }
 
+                                    // Opt-in User Live GPS Marker ("YOU")
+                                    userGeoPoint?.let { uPt ->
+                                        val userMarker = Marker(mapView).apply {
+                                            position = uPt
+                                            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                                            title = "📍 आपकी लाइव लोकेशन (YOU)"
+                                            snippet = userProximityInfo?.let { info ->
+                                                String.format(
+                                                    Locale.US,
+                                                    "बस से दूरी: %.2f km • अनुमानित समय: ~%d मिनट",
+                                                    info.distanceToBusKm,
+                                                    info.etaMinutes
+                                                )
+                                            } ?: "लाइव उपयोगकर्ता GPS सक्रिय"
+                                            icon = createBadgeMarkerDrawable(
+                                                mapView.context,
+                                                "YOU",
+                                                Color(0xFF0284C7).toArgb()
+                                            )
+                                        }
+                                        mapView.overlays.add(userMarker)
+                                    }
+
                                     mapView.invalidate()
                                 }
                             )
@@ -909,8 +1123,30 @@ fun BusRouteMapScreen(
                             ) {
                                 MapLegendPill("विद्यालय", CrimsonAbsent)
                                 MapLegendPill("लाइव बस", EmeraldPresent)
-                                MapLegendPill("अंतिम GPS", SaffronGold)
+                                MapLegendPill("आप (YOU)", Color(0xFF0284C7))
                                 MapLegendPill("रूट स्टॉप", RoyalIndigo)
+                            }
+
+                            if (canManageRoutes && routes.isNotEmpty() && !isEditingWaypoints) {
+                                Button(
+                                    onClick = {
+                                        onboardingInitialRouteId = selectedRouteId ?: routes.firstOrNull()?.id
+                                        showGpsOnboardingDialog = true
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("bus_map_open_gps_onboarding_button")
+                                ) {
+                                    Icon(Icons.Default.Router, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "बस GPS डिवाइस जोड़ें / लाइव जाँच करें (${gpsDevices.count { it.isActivelyWorking }}/${routes.size} सक्रिय)",
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
 
                             if (canManageRoutes) {
@@ -1056,6 +1292,177 @@ fun BusRouteMapScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // 3B. Opt-In User Live GPS Tracking & Bus Proximity / ETA Card (Students, Parents, Staff)
+            item {
+                val isDark = LocalAppThemeOption.current.isDark
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("user_opt_in_gps_tracking_card"),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(
+                        1.dp,
+                        if (userGpsTrackingEnabled) Color(0xFF0284C7).copy(alpha = 0.55f)
+                        else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.5.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (userGpsTrackingEnabled) {
+                                        Color(0xFF0284C7).copy(alpha = 0.16f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.PersonPinCircle,
+                                            contentDescription = "मेरी लाइव लोकेशन",
+                                            tint = if (userGpsTrackingEnabled) Color(0xFF0284C7) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                                Column {
+                                    Text(
+                                        text = "मेरी लाइव लोकेशन व बस दूरी (My Live GPS)",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = if (userGpsTrackingEnabled) {
+                                            "सक्रिय • मैप पर आपकी नीली पिन (YOU) और बस से सटीक दूरी दिख रही है"
+                                        } else {
+                                            "वैकल्पिक: चालू करने पर आपकी लोकेशन, बस से दूरी और ETA दिखेगा"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = userGpsTrackingEnabled,
+                                onCheckedChange = { enabled ->
+                                    if (enabled) {
+                                        requestGpsAndRun("USER_SELF_TRACK")
+                                    } else {
+                                        userGpsTrackingEnabled = false
+                                        userGeoPoint = null
+                                        userGpsAccuracyMeters = null
+                                    }
+                                },
+                                modifier = Modifier.testTag("user_gps_tracking_switch")
+                            )
+                        }
+
+                        if (userGpsTrackingEnabled && userProximityInfo != null && proximityTargetRoute != null) {
+                            if (userProximityInfo.isBusApproaching) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (isDark) MaterialTheme.colorScheme.tertiaryContainer else EmeraldPresentContainer,
+                                    border = BorderStroke(1.2.dp, if (isDark) MaterialTheme.colorScheme.tertiary else EmeraldPresent),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("bus_proximity_alert_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.NotificationsActive,
+                                            contentDescription = null,
+                                            tint = if (isDark) MaterialTheme.colorScheme.tertiary else EmeraldPresent,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "🚌 बस %s आपके बहुत नज़दीक है! (%.2f km • ~%d मिनट में पहुँच रही है)",
+                                                proximityTargetRoute.busNumber,
+                                                userProximityInfo.distanceToBusKm,
+                                                userProximityInfo.etaMinutes
+                                            ),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isDark) MaterialTheme.colorScheme.onTertiaryContainer else OnEmeraldPresentContainer
+                                        )
+                                    }
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = String.format(
+                                            Locale.US,
+                                            "आपसे बस %s (%s) की दूरी: %.2f km • अनुमानित ETA: ~%d मिनट",
+                                            proximityTargetRoute.busNumber,
+                                            proximityTargetRoute.routeNo,
+                                            userProximityInfo.distanceToBusKm,
+                                            userProximityInfo.etaMinutes
+                                        ),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (userProximityInfo.nearestStopLabel != null && userProximityInfo.distanceToNearestStopKm != null) {
+                                        Text(
+                                            text = String.format(
+                                                Locale.US,
+                                                "नज़दीकी पिकअप स्टॉप: %s (आपसे %.2f km)",
+                                                userProximityInfo.nearestStopLabel,
+                                                userProximityInfo.distanceToNearestStopKm
+                                            ),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        } else if (userGpsTrackingEnabled && userGeoPoint != null) {
+                            Text(
+                                text = String.format(
+                                    Locale.US,
+                                    "आपकी लोकेशन कैप्चर हुई: %.5f, %.5f (±%.0fm) — बस का लाइव GPS आते ही दूरी व ETA दिखेगा।",
+                                    userGeoPoint!!.latitude,
+                                    userGeoPoint!!.longitude,
+                                    userGpsAccuracyMeters ?: 0.0
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                 }
@@ -1216,6 +1623,7 @@ fun BusRouteMapScreen(
             } else {
                 items(visibleRoutes, key = { "fleet_${it.id}" }) { route ->
                     val live = liveByRouteId[route.id]
+                    val gpsDevice = gpsDeviceByRouteId[route.id]
                     val routeWaypoints = remember(route.routeWaypoints) {
                         BusMapRouteHelper.parseWaypoints(route.routeWaypoints)
                     }
@@ -1225,8 +1633,10 @@ fun BusRouteMapScreen(
                     BusFleetLiveCard(
                         route = route,
                         liveLocation = live,
+                        gpsDevice = gpsDevice,
                         waypoints = routeWaypoints,
                         assignedStudentCount = assignedStudentCount,
+                        canManageGpsDevice = canManageRoutes,
                         routeAccentColor = ROUTE_POLYLINE_COLORS[
                             BusMapRouteHelper.routePaletteIndex(
                                 route.id.ifBlank { route.routeNo },
@@ -1262,6 +1672,10 @@ fun BusRouteMapScreen(
                         onCallDriver = {
                             CommunicationAndLocationHelper.openPhoneDialer(context, route.driverMobile)
                                 .onFailure { onShowMessage(it.localizedMessage ?: "मान्य चालक मोबाइल नंबर उपलब्ध नहीं।") }
+                        },
+                        onConfigureGpsDevice = {
+                            onboardingInitialRouteId = route.id
+                            showGpsOnboardingDialog = true
                         },
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
@@ -1319,15 +1733,26 @@ private fun MapLegendPill(label: String, color: Color) {
 private fun BusFleetLiveCard(
     route: BusRoute,
     liveLocation: BusLiveLocation?,
+    gpsDevice: BusGpsDevice?,
     waypoints: List<RouteWaypoint>,
     assignedStudentCount: Int,
+    canManageGpsDevice: Boolean,
     routeAccentColor: Color,
     onFocusOnMap: () -> Unit,
     onOpenExternalMaps: () -> Unit,
     onCallDriver: () -> Unit,
+    onConfigureGpsDevice: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalAppThemeOption.current.isDark
     val isFresh = liveLocation != null && BusMapRouteHelper.isLocationFresh(liveLocation.capturedAtMillis)
+    val isDeviceActivelyWorking = gpsDevice?.isActivelyWorking == true
+    val movementStatus = remember(liveLocation, waypoints) {
+        BusGpsTelemetryHelper.resolveMovementStatus(liveLocation, waypoints)
+    }
+    val stopEtas = remember(liveLocation, waypoints) {
+        BusGpsTelemetryHelper.computeStopEtas(liveLocation, waypoints)
+    }
     val pathKm = remember(waypoints) { BusMapRouteHelper.calculateRoutePathDistanceKm(waypoints) }
     val distanceFromSchoolKm = remember(liveLocation) {
         liveLocation?.let {
@@ -1402,13 +1827,14 @@ private fun BusFleetLiveCard(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = when {
-                        isFresh -> EmeraldPresentContainer
-                        liveLocation != null -> SaffronContainer
+                        isDeviceActivelyWorking || isFresh -> if (isDark) MaterialTheme.colorScheme.tertiaryContainer else EmeraldPresentContainer
+                        liveLocation != null -> if (isDark) MaterialTheme.colorScheme.secondaryContainer else SaffronContainer
                         else -> MaterialTheme.colorScheme.surfaceVariant
                     }
                 ) {
                     Text(
                         text = when {
+                            isDeviceActivelyWorking -> "● GPS Actively Working • Live"
                             isFresh -> "● LIVE"
                             liveLocation != null -> "अंतिम GPS"
                             else -> "GPS प्रतीक्षित"
@@ -1416,8 +1842,8 @@ private fun BusFleetLiveCard(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = when {
-                            isFresh -> OnEmeraldPresentContainer
-                            liveLocation != null -> SaffronGold
+                            isDeviceActivelyWorking || isFresh -> if (isDark) MaterialTheme.colorScheme.onTertiaryContainer else OnEmeraldPresentContainer
+                            liveLocation != null -> if (isDark) MaterialTheme.colorScheme.onSecondaryContainer else SaffronGold
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1425,7 +1851,30 @@ private fun BusFleetLiveCard(
                 }
             }
 
-            // Live GPS Telemetry Row
+            // Linked GPS Device IMEI / Mode pill
+            if (gpsDevice != null && gpsDevice.deviceIdOrImei.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Router,
+                        contentDescription = null,
+                        tint = if (isDark) MaterialTheme.colorScheme.tertiary else EmeraldPresent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "डिवाइस: ${gpsDevice.deviceIdOrImei} • ${gpsDevice.trackingModeEnum.hindiLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // Live GPS Telemetry Row + Movement State
             if (liveLocation != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -1434,7 +1883,7 @@ private fun BusFleetLiveCard(
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1454,9 +1903,10 @@ private fun BusFleetLiveCard(
                                 Text(
                                     text = String.format(
                                         Locale.US,
-                                        "%.0f km/h • विद्यालय से %.1f km",
+                                        "%.0f km/h • %s (%s)",
                                         liveLocation.speedKmh,
-                                        distanceFromSchoolKm ?: 0.0
+                                        movementStatus.hindiLabel,
+                                        movementStatus.englishLabel
                                     ),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold
@@ -1472,7 +1922,8 @@ private fun BusFleetLiveCard(
                         Text(
                             text = String.format(
                                 Locale.US,
-                                "GPS: %.5f, %.5f (±%.0fm) • %s",
+                                "विद्यालय से %.1f km • GPS: %.5f, %.5f (±%.0fm) • %s",
+                                distanceFromSchoolKm ?: 0.0,
                                 liveLocation.latitude,
                                 liveLocation.longitude,
                                 liveLocation.accuracyMeters,
@@ -1502,10 +1953,61 @@ private fun BusFleetLiveCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "इस बस का अभी लाइव GPS अपडेट प्राप्त नहीं हुआ है। ऊपर से वास्तविक GPS ब्रॉडकास्ट करें।",
+                        text = "इस बस का अभी लाइव GPS अपडेट प्राप्त नहीं हुआ है। ऊपर से GPS डिवाइस जोड़ें या लाइव GPS ब्रॉडकास्ट करें।",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            // Route Stop-by-Stop ETA Chips
+            if (stopEtas.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Schedule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "रूट स्टॉप एवं अनुमानित समय (Stop ETA):",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(stopEtas) { eta ->
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (eta.isNearbyStop) {
+                                    if (isDark) MaterialTheme.colorScheme.tertiaryContainer else EmeraldPresentContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                }
+                            ) {
+                                Text(
+                                    text = if (eta.isNearbyStop) {
+                                        "${eta.stopLabel} • बस यहीं"
+                                    } else {
+                                        "${eta.stopLabel} • ~${eta.etaMinutes} मि."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (eta.isNearbyStop) {
+                                        if (isDark) MaterialTheme.colorScheme.onTertiaryContainer else OnEmeraldPresentContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1576,6 +2078,16 @@ private fun BusFleetLiveCard(
                     Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("Maps ऐप", maxLines = 1)
+                }
+                if (canManageGpsDevice) {
+                    FilledTonalIconButton(
+                        onClick = onConfigureGpsDevice,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("fleet_setup_gps_${route.id}")
+                    ) {
+                        Icon(Icons.Default.Router, contentDescription = "GPS डिवाइस सेटअप")
+                    }
                 }
                 if (route.driverMobile.isNotBlank()) {
                     FilledTonalIconButton(

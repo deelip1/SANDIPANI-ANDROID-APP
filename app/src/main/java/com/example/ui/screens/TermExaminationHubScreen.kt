@@ -76,13 +76,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.PrimaryScrollableTabRow
+import com.example.data.model.AdmitCardEligibilityStatus
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.CcleUmangSessionRecord
 import com.example.data.model.EffectivePermissions
+import com.example.data.model.ExamAdmitCardPolicy
 import com.example.data.model.ExamTermType
 import com.example.data.model.MpbseExamPolicyConfig
 import com.example.data.model.MpbseStreamGroup
@@ -91,11 +96,15 @@ import com.example.data.model.SchoolSettings
 import com.example.data.model.SchoolWing
 import com.example.data.model.Student
 import com.example.data.model.StudentCoScholasticRecord
+import com.example.data.model.StudentExamAdmitCardRecord
 import com.example.data.model.StudentStreamAssignment
 import com.example.data.model.TermExamMarkRecord
 import com.example.data.model.TermExamSchedule
 import com.example.ui.components.TermExamScheduleEditorDialog
+import com.example.ui.screens.mpbse.AdmitCardQrScannerDialog
+import com.example.ui.screens.mpbse.AdmitCardStudioPanel
 import com.example.ui.screens.mpbse.CcleUmangActivitiesPanel
+import com.example.ui.screens.mpbse.ExamTimetableGeneratorPanel
 import com.example.ui.screens.mpbse.MpbseMarksheetStudioPanel
 import com.example.ui.screens.mpbse.MpbseStreamsAndPolicyPanel
 import com.example.ui.theme.CrimsonAbsent
@@ -135,6 +144,9 @@ fun TermExaminationHubScreen(
     studentStreams: List<StudentStreamAssignment> = emptyList(),
     ccleUmangSessions: List<CcleUmangSessionRecord> = emptyList(),
     coScholasticRecords: List<StudentCoScholasticRecord> = emptyList(),
+    admitCardPolicy: ExamAdmitCardPolicy = ExamAdmitCardPolicy(),
+    admitCards: List<StudentExamAdmitCardRecord> = emptyList(),
+    isStudentOrParentSelfView: Boolean = false,
     permissions: EffectivePermissions = EffectivePermissions.from(settings, true),
     canManageSchedules: Boolean,
     canEnterMarks: Boolean,
@@ -143,23 +155,30 @@ fun TermExaminationHubScreen(
     statusMessage: String?,
     snackbarHostState: SnackbarHostState,
     onSaveSchedule: (TermExamSchedule, (Boolean, String) -> Unit) -> Unit,
+    onSaveSchedulesBatch: (List<TermExamSchedule>, (Boolean, String) -> Unit) -> Unit = { list, cb ->
+        list.forEach { sc -> onSaveSchedule(sc) { _, _ -> } }
+        cb(true, "${list.size} समय-सारिणी सहेजी गईं।")
+    },
     onDeleteSchedule: (TermExamSchedule) -> Unit,
     onSaveMarksBatch: (TermExamSchedule, List<TermExamMarkRecord>, (Boolean, String) -> Unit) -> Unit,
     onApproveClassMarks: (List<TermExamMarkRecord>) -> Unit = {},
     onSaveMpbsePolicy: (MpbseExamPolicyConfig) -> Unit = {},
     onSaveStudentStream: (StudentStreamAssignment) -> Unit = {},
-    onBulkAssignStream: (List<Student>, MpbseStreamGroup, List<String>, String, String) -> Unit = { _, _, _, _, _ -> },
+    onBulkAssignStream: (List<Student>, MpbseStreamGroup, List<String>, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
     onSaveCcleUmangSession: (CcleUmangSessionRecord) -> Unit = {},
     onDeleteCcleUmangSession: (CcleUmangSessionRecord) -> Unit = {},
     onSaveCoScholastic: (StudentCoScholasticRecord) -> Unit = {},
+    onSaveAdmitCardPolicy: (ExamAdmitCardPolicy) -> Unit = {},
+    onSaveAdmitCardsBatch: (List<StudentExamAdmitCardRecord>, (Boolean, String) -> Unit) -> Unit = { _, cb -> cb(true, "") },
+    onUpdateAdmitCardEligibility: (StudentExamAdmitCardRecord, AdmitCardEligibilityStatus, String) -> Unit = { _, _, _ -> },
     onExportCsv: (fileName: String, csvContent: String) -> Unit,
     onClearMessage: () -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
 
-    // 0=Scheduler, 1=Marks Entry, 2=Results & Grades, 3=9-12 Streams/Policy, 4=CCLE & UMANG, 5=MPBSE Marksheet
-    var activeTab by remember { mutableIntStateOf(0) }
+    // 0=Scheduler, 1=Marks Entry, 2=Results & Grades, 3=9-12 Streams/Policy, 4=CCLE & UMANG, 5=MPBSE Marksheet, 6=Date Sheet Generator, 7=Admit Card Studio
+    var activeTab by remember(isStudentOrParentSelfView) { mutableIntStateOf(if (isStudentOrParentSelfView) 7 else 0) }
     var selectedWing by remember { mutableStateOf(SchoolWing.MIDDLE) }
     var selectedTerm by remember { mutableStateOf(ExamTermType.QUARTERLY) }
     var selectedClassFilter by remember { mutableStateOf("ALL") }
@@ -169,6 +188,7 @@ fun TermExaminationHubScreen(
     var studentSearch by remember { mutableStateOf("") }
     var draftByStudentId by remember(selectedScheduleId) { mutableStateOf<Map<String, MarkDraftRow>>(emptyMap()) }
     var showFiltersOnMarks by remember { mutableStateOf(false) }
+    var showEntryQrScanner by remember { mutableStateOf(false) }
     var localFeedback by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(localFeedback) {
@@ -276,6 +296,18 @@ fun TermExaminationHubScreen(
                     }
                 },
                 actions = {
+                    if (!isStudentOrParentSelfView) {
+                        IconButton(
+                            onClick = { showEntryQrScanner = true },
+                            modifier = Modifier.testTag("term_exam_qr_verify_btn")
+                        ) {
+                            Icon(
+                                Icons.Default.QrCodeScanner,
+                                contentDescription = "प्रवेश पत्र QR स्कैनर (Verify Admit Card)",
+                                tint = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
                     if (activeTab == 1) {
                         TextButton(onClick = { showFiltersOnMarks = !showFiltersOnMarks }) {
                             Text(
@@ -319,7 +351,7 @@ fun TermExaminationHubScreen(
             if (isBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
             // Collapse Wing/Term strips during mobile Marks Entry and while keyboard is open
-            if ((activeTab != 1 || showFiltersOnMarks) && !isKeyboardOpen) {
+            if (!isStudentOrParentSelfView && (activeTab != 1 || showFiltersOnMarks) && !isKeyboardOpen) {
                 PrimaryScrollableTabRow(selectedTabIndex = activeTab, edgePadding = 8.dp) {
                     Tab(
                         selected = activeTab == 0,
@@ -365,6 +397,20 @@ fun TermExaminationHubScreen(
                         text = { Text("MPBSE अंकसूची", maxLines = 1) },
                         icon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         modifier = Modifier.testTag("term_tab_mpbse_marksheet")
+                    )
+                    Tab(
+                        selected = activeTab == 6,
+                        onClick = { activeTab = 6 },
+                        text = { Text("डेटशीट जनरेटर", maxLines = 1) },
+                        icon = { Icon(Icons.Default.DateRange, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        modifier = Modifier.testTag("term_tab_timetable_generator")
+                    )
+                    Tab(
+                        selected = activeTab == 7,
+                        onClick = { activeTab = 7 },
+                        text = { Text("प्रवेश पत्र", maxLines = 1) },
+                        icon = { Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                        modifier = Modifier.testTag("term_tab_admit_cards")
                     )
                 }
 
@@ -1120,6 +1166,55 @@ fun TermExaminationHubScreen(
                         onFeedback = { localFeedback = it }
                     )
                 }
+
+                6 -> {
+                    // TAB 7: LOCAL & ANNUAL EXAMINATION TIME TABLE GENERATOR (NOTICE-BOARD & CLASH CHECK)
+                    ExamTimetableGeneratorPanel(
+                        settings = settings,
+                        mpbsePolicy = mpbsePolicy,
+                        students = students,
+                        schedules = schedules,
+                        studentStreams = studentStreams,
+                        permissions = permissions,
+                        actorName = actorName,
+                        isBusy = isBusy,
+                        onSaveSchedulesBatch = onSaveSchedulesBatch,
+                        onAddManualSchedule = {
+                            editingSchedule = null
+                            showScheduleDialog = true
+                        },
+                        onOpenPreBoardMarksEntry = {
+                            selectedTerm = ExamTermType.PRE_BOARD
+                            selectedWing = SchoolWing.HIGH_SCHOOL
+                            selectedClassFilter = "10"
+                            activeTab = 1
+                            showFiltersOnMarks = false
+                        },
+                        onFeedback = { localFeedback = it }
+                    )
+                }
+
+                7 -> {
+                    // TAB 8: STUDENT ADMIT CARD (प्रवेश पत्र), ROLL NO., ROOM SEATING & 75% ATTENDANCE STUDIO
+                    AdmitCardStudioPanel(
+                        settings = settings,
+                        mpbsePolicy = mpbsePolicy,
+                        admitPolicy = admitCardPolicy,
+                        students = students,
+                        schedules = schedules,
+                        attendanceRecords = attendanceRecords,
+                        studentStreams = studentStreams,
+                        admitCards = admitCards,
+                        permissions = permissions,
+                        isStudentOrParentSelfView = isStudentOrParentSelfView,
+                        actorName = actorName,
+                        isBusy = isBusy,
+                        onSaveAdmitCardPolicy = onSaveAdmitCardPolicy,
+                        onSaveAdmitCardsBatch = onSaveAdmitCardsBatch,
+                        onUpdateEligibility = onUpdateAdmitCardEligibility,
+                        onFeedback = { localFeedback = it }
+                    )
+                }
             }
         }
     }
@@ -1132,6 +1227,7 @@ fun TermExaminationHubScreen(
             academicSession = settings.academicSession.ifBlank { "2026-27" },
             sectionsByClass = sectionsByClass,
             teachers = teachers,
+            holidayDatesIso = settings.holidayDatesIso.map { it.trim() }.filter { it.isNotBlank() }.toSet(),
             isBusy = isBusy,
             onSave = { updated ->
                 onSaveSchedule(updated) { ok, _ ->
@@ -1145,6 +1241,20 @@ fun TermExaminationHubScreen(
                 showScheduleDialog = false
                 editingSchedule = null
             }
+        )
+    }
+
+    if (showEntryQrScanner && !isStudentOrParentSelfView) {
+        AdmitCardQrScannerDialog(
+            initialTerm = selectedTerm,
+            academicSession = mpbsePolicy.academicSession.ifBlank { settings.academicSession.ifBlank { "2026-27" } },
+            students = students,
+            admitCards = admitCards,
+            studentStreams = studentStreams,
+            schedules = schedules,
+            attendanceRecords = attendanceRecords,
+            admitPolicy = admitCardPolicy,
+            onDismiss = { showEntryQrScanner = false }
         )
     }
 }

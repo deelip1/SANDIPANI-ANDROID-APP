@@ -515,7 +515,7 @@ class NewFeaturesUnitTest {
         )
 
         val slides = com.example.util.AppPresentationPptxGenerator.buildSlides(deckCtx)
-        assertEquals(20, slides.size)
+        assertEquals(27, slides.size)
         assertTrue(slides.first().bulletPoints.any { it.contains("420+") && it.contains("12") && it.contains("6") })
         assertTrue(slides.any { it.audienceTag.contains("ADMIN", ignoreCase = true) || it.audienceTag.contains("SCHOOL", ignoreCase = true) })
         assertTrue(slides.any { it.audienceTag.contains("TEACHER", ignoreCase = true) })
@@ -539,7 +539,7 @@ class NewFeaturesUnitTest {
         assertTrue(entries.containsKey("ppt/presentation.xml"))
         assertTrue(entries.containsKey("ppt/slideMasters/slideMaster1.xml"))
         assertTrue(entries.containsKey("ppt/slideLayouts/slideLayout1.xml"))
-        for (i in 1..20) {
+        for (i in 1..27) {
             val slideXml = entries["ppt/slides/slide$i.xml"]
             assertNotNull("Missing slide$i.xml", slideXml)
             assertTrue("Slide $i XML must contain slide root", slideXml!!.contains("<p:sld"))

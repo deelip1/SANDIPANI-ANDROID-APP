@@ -54,9 +54,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.FlowRow
+import com.example.data.model.BusRoute
+import com.example.data.model.MinorityCommunity
 import com.example.data.model.SCHOOL_CLASSES
 import com.example.data.model.SCHOOL_SECTIONS
 import com.example.data.model.Student
+import com.example.data.model.TransportMode
+import com.example.ui.components.StudentBusRoutePickerSection
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
@@ -78,12 +83,14 @@ fun StudentQuickDatabaseDialog(
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onSave: (student: Student, isEdit: Boolean) -> Unit,
-    onOpenFullProfileForm: (() -> Unit)? = null
+    onOpenFullProfileForm: (() -> Unit)? = null,
+    busRoutes: List<BusRoute> = emptyList()
 ) {
     val isEditing = editingStudent != null
     val base = editingStudent ?: Student(
         className = initialClass.takeIf { it != "ALL" && it.isNotBlank() } ?: "1",
-        section = initialSection.takeIf { it != "ALL" && it.isNotBlank() } ?: "A"
+        section = initialSection.takeIf { it != "ALL" && it.isNotBlank() } ?: "A",
+        transportMode = TransportMode.SELF.name
     )
 
     var name by remember(editingStudent?.id) { mutableStateOf(base.name) }
@@ -101,7 +108,16 @@ fun StudentQuickDatabaseDialog(
     var email by remember(editingStudent?.id) { mutableStateOf(base.email) }
     var villageName by remember(editingStudent?.id) { mutableStateOf(base.villageName) }
     var address by remember(editingStudent?.id) { mutableStateOf(base.address) }
-    var validation by remember { mutableStateOf(StudentEntryValidationResult()) }
+    var busRouteNo by remember(editingStudent?.id) { mutableStateOf(base.busRouteNo) }
+    var busStopName by remember(editingStudent?.id) { mutableStateOf(base.busStopName) }
+    var transportMode by remember(editingStudent?.id) { mutableStateOf(base.transportMode) }
+    var isMinority by remember(editingStudent?.id) { mutableStateOf(base.isMinority) }
+    var minorityCommunity by remember(editingStudent?.id) {
+        mutableStateOf(
+            if (base.isMinority) base.effectiveMinorityCommunity.canonicalValue else ""
+        )
+    }
+    var validation by remember(editingStudent?.id) { mutableStateOf(StudentEntryValidationResult()) }
 
     val suggestedNextRoll = remember(existingStudents, className, section) {
         StudentDatabaseHelper.suggestNextRollNo(existingStudents, className, section)
@@ -265,6 +281,64 @@ fun StudentQuickDatabaseDialog(
                     }
                 }
 
+                // 3b. Minority Category (Separate from Social Category)
+                Text(
+                    text = "अल्पसंख्यक वर्ग (Minority Category)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = !isMinority,
+                        onClick = {
+                            isMinority = false
+                            minorityCommunity = ""
+                        },
+                        label = { Text("नहीं (No)") },
+                        modifier = Modifier.testTag("quick_minority_no_chip")
+                    )
+                    FilterChip(
+                        selected = isMinority,
+                        onClick = {
+                            isMinority = true
+                            if (minorityCommunity.isBlank()) {
+                                minorityCommunity = MinorityCommunity.MUSLIM.canonicalValue
+                            }
+                        },
+                        label = { Text("हाँ (Yes)") },
+                        modifier = Modifier.testTag("quick_minority_yes_chip")
+                    )
+                }
+                if (isMinority) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        MinorityCommunity.SELECTABLE_COMMUNITIES.forEach { comm ->
+                            FilterChip(
+                                selected = MinorityCommunity.safeValueOf(minorityCommunity) == comm,
+                                onClick = { minorityCommunity = comm.canonicalValue },
+                                label = { Text(comm.bilingualLabel) },
+                                modifier = Modifier.testTag("quick_minority_comm_${comm.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+
+                StudentBusRoutePickerSection(
+                    busRoutes = busRoutes,
+                    selectedRouteNo = busRouteNo,
+                    selectedStopName = busStopName,
+                    transportMode = transportMode,
+                    enabled = !isBusy,
+                    testTagPrefix = "quick_student",
+                    onRouteSelected = { nextRoute, nextStop, nextMode ->
+                        busRouteNo = nextRoute
+                        busStopName = nextStop
+                        transportMode = nextMode
+                    }
+                )
+
                 HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
 
                 // 4. Contact Details Section
@@ -395,8 +469,8 @@ fun StudentQuickDatabaseDialog(
                         mobileNumber = mobileNumber,
                         alternateMobile = alternateMobile,
                         email = email,
-                        requireRollNo = true,
-                        requirePrimaryMobile = true
+                        requireRollNo = !isEditing,
+                        requirePrimaryMobile = false
                     )
                     validation = result
                     if (result.isValid) {
@@ -406,11 +480,20 @@ fun StudentQuickDatabaseDialog(
                             rollNo = rollNo.trim(),
                             className = className.trim(),
                             section = section.trim(),
+                            busRouteNo = busRouteNo.trim(),
+                            busStopName = busStopName.trim(),
+                            transportMode = transportMode,
                             mobileNumber = mobileNumber.trim(),
                             alternateMobile = alternateMobile.trim(),
                             email = email.trim(),
                             villageName = villageName.trim(),
-                            address = address.trim()
+                            address = address.trim(),
+                            isMinority = isMinority,
+                            minorityCommunity = if (isMinority) {
+                                minorityCommunity.ifBlank { MinorityCommunity.MUSLIM.canonicalValue }
+                            } else {
+                                ""
+                            }
                         )
                         onSave(prepared, isEditing)
                     }

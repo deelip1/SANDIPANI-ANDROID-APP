@@ -179,16 +179,18 @@ fun RoleAndDocumentAccessScreen(
                         StaffRole.ADMIN -> 2
                         StaffRole.VICE_PRINCIPAL -> 3
                         StaffRole.WING_INCHARGE -> 4
-                        StaffRole.TEACHER -> 5
-                        StaffRole.COMPUTER_OPERATOR -> 6
-                        StaffRole.REPORT_VIEWER -> 7
-                        StaffRole.BUS_STAFF -> 8
-                        StaffRole.BUS_INCHARGE -> 9
-                        StaffRole.DRIVER -> 10
-                        StaffRole.CONDUCTOR -> 11
-                        StaffRole.STAFF -> 12
-                        StaffRole.STUDENT -> 13
-                        StaffRole.PARENT -> 14
+                        StaffRole.COUNSELOR -> 5
+                        StaffRole.CLASS_TEACHER -> 6
+                        StaffRole.TEACHER -> 6
+                        StaffRole.COMPUTER_OPERATOR -> 7
+                        StaffRole.REPORT_VIEWER -> 8
+                        StaffRole.BUS_STAFF -> 9
+                        StaffRole.BUS_INCHARGE -> 10
+                        StaffRole.DRIVER -> 11
+                        StaffRole.CONDUCTOR -> 12
+                        StaffRole.STAFF -> 13
+                        StaffRole.STUDENT -> 14
+                        StaffRole.PARENT -> 15
                     }
                 }
                 .thenBy { it.displayName.lowercase() }
@@ -199,7 +201,7 @@ fun RoleAndDocumentAccessScreen(
         managedUsers.count { it.role.isAdminOrPrincipal }
     }
     val teacherCount = remember(managedUsers) {
-        managedUsers.count { it.role == StaffRole.TEACHER }
+        managedUsers.count { it.role == StaffRole.TEACHER || it.role == StaffRole.CLASS_TEACHER }
     }
     val studentParentCount = remember(managedUsers) {
         managedUsers.count { it.role == StaffRole.STUDENT || it.role == StaffRole.PARENT }
@@ -770,8 +772,10 @@ private fun ManagedUserRoleCard(
     val (badgeBg, badgeFg) = when (user.role) {
         StaffRole.SUPER_ADMIN, StaffRole.PRINCIPAL, StaffRole.ADMIN, StaffRole.VICE_PRINCIPAL ->
             MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
+        StaffRole.CLASS_TEACHER,
         StaffRole.TEACHER -> EmeraldPresentContainer to EmeraldPresent
         StaffRole.WING_INCHARGE -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
+        StaffRole.COUNSELOR -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.tertiary
         StaffRole.COMPUTER_OPERATOR, StaffRole.REPORT_VIEWER ->
             MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.secondary
         StaffRole.BUS_STAFF, StaffRole.BUS_INCHARGE, StaffRole.DRIVER, StaffRole.CONDUCTOR ->
@@ -1030,7 +1034,7 @@ private fun DocumentAccessMatrixTab(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "Principal, Vice Principal, Wing In-charge सहित सभी 14 भूमिकाओं के View / Upload / Edit / Delete / Download अधिकार एक साथ सेट और सेव करें।",
+                            text = "Principal, Vice Principal, Wing In-charge, Counselor सहित सभी ${com.example.util.DocumentRbacEngine.ALL_ROLES.size} भूमिकाओं के View / Upload / Edit / Delete / Download अधिकार एक साथ सेट और सेव करें।",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1102,7 +1106,7 @@ private fun DocumentAccessMatrixTab(
                             onUpdateSettingsWithResult(updatedSettings) { ok, err ->
                                 isSavingBatch = false
                                 saveFeedbackBanner = if (ok) {
-                                    true to "सभी 14 भूमिकाओं की दस्तावेज़ RBAC अनुमतियाँ सफलतापूर्वक सेव की गईं (Saved)।"
+                                    true to "सभी ${com.example.util.DocumentRbacEngine.ALL_ROLES.size} भूमिकाओं की दस्तावेज़ RBAC अनुमतियाँ सफलतापूर्वक सेव की गईं (Saved)।"
                                 } else {
                                     false to "सेव विफल: ${err ?: "त्रुटि"}"
                                 }
@@ -1130,7 +1134,7 @@ private fun DocumentAccessMatrixTab(
                     } else {
                         Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("सभी 14 भूमिकाओं की दस्तावेज़ RBAC सेव करें (Save Document RBAC)")
+                        Text("सभी ${com.example.util.DocumentRbacEngine.ALL_ROLES.size} भूमिकाओं की दस्तावेज़ RBAC सेव करें (Save Document RBAC)")
                     }
                 }
             }
@@ -1442,6 +1446,7 @@ private fun FirestoreRulesPolicyTab(
     onSelectPreviewRole: (StaffRole?) -> Unit
 ) {
     val principalPerms = remember(settings) { EffectivePermissions.from(settings, StaffRole.PRINCIPAL) }
+    val counselorPerms = remember(settings) { EffectivePermissions.from(settings, StaffRole.COUNSELOR) }
     val teacherPerms = remember(settings) { EffectivePermissions.from(settings, StaffRole.TEACHER) }
     val studentPerms = remember(settings) { EffectivePermissions.from(settings, StaffRole.STUDENT) }
     val staffPerms = remember(settings) { EffectivePermissions.from(settings, StaffRole.STAFF) }
@@ -1523,6 +1528,8 @@ private fun FirestoreRulesPolicyTab(
                         fontWeight = FontWeight.Bold
                     )
                     PolicyMatrixRow("Principal / Admin", principalPerms)
+                    HorizontalDivider()
+                    PolicyMatrixRow("Counselor / Mentor (परामर्शदाता)", counselorPerms)
                     HorizontalDivider()
                     PolicyMatrixRow("Teacher", teacherPerms)
                     HorizontalDivider()

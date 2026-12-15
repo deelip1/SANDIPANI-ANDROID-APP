@@ -14,9 +14,10 @@ enum class ExamTermType(
 ) {
     QUARTERLY("त्रैमासिक परीक्षा", "Quarterly Exam", 50.0, 17.0),
     HALF_YEARLY("अर्धवार्षिक परीक्षा", "Half-Yearly Exam", 80.0, 27.0),
-    ANNUAL("वार्षिक परीक्षा", "Annual Exam", 100.0, 33.0),
-    UNIT_TEST("मासिक / यूनिट टेस्ट", "Monthly / Unit Test", 20.0, 7.0),
-    PRE_BOARD("प्री-बोर्ड परीक्षा", "Pre-Board Exam", 80.0, 27.0),
+    LOCAL_ANNUAL("स्थानीय वार्षिक परीक्षा", "Local Annual Exam (1–8, 9 & 11)", 100.0, 33.0),
+    ANNUAL("वार्षिक परीक्षा", "Annual / Board-Pattern Exam", 100.0, 33.0),
+    UNIT_TEST("मासिक / इकाई परीक्षा", "Monthly / Unit Test", 20.0, 7.0),
+    PRE_BOARD("प्री-बोर्ड / अभ्यास परीक्षा", "Pre-Board / Practice Exam", 80.0, 27.0),
     SUPPLEMENTARY("पूरक परीक्षा", "Supplementary Exam", 100.0, 33.0);
 
     val bilingualLabel: String get() = "$hindiLabel ($englishLabel)"
@@ -62,6 +63,7 @@ data class TermExamSchedule(
     val streamCode: String = "",
     val examDateIso: String = "",
     val shift: String = ExamShift.MORNING.name,
+    val reportingTime: String = "08:30 AM",
     val startTime: String = "09:00 AM",
     val endTime: String = "12:00 PM",
     val maxMarks: Double = 50.0,

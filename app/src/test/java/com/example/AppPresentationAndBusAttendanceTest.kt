@@ -35,7 +35,7 @@ class AppPresentationAndBusAttendanceTest {
                 language = lang
             )
             val slides = AppPresentationPptxGenerator.buildSlides(ctx)
-            assertEquals("Expected 20 slides for $lang", 20, slides.size)
+            assertEquals("Expected 27 slides for $lang", 27, slides.size)
 
             // Workflow slide must have 8 visual workflow steps
             val workflowSlide = slides[1]
@@ -43,11 +43,11 @@ class AppPresentationAndBusAttendanceTest {
 
             // Module slides must attach screenshots (template or drawable), sub-modules, and per-module workflow steps
             val slidesWithVisuals = slides.count { it.moduleDrawableRes != null || it.screenshotTemplateKey.isNotBlank() }
-            assertTrue("Expected >= 12 slides with attached module screenshots", slidesWithVisuals >= 12)
-            assertTrue("Expected >= 10 slides with sub-modules", slides.count { it.subModules.isNotEmpty() } >= 10)
-            assertTrue("Expected >= 10 slides with per-module workflows", slides.count { it.moduleWorkflowSteps.isNotEmpty() } >= 10)
+            assertTrue("Expected >= 16 slides with attached module screenshots", slidesWithVisuals >= 16)
+            assertTrue("Expected >= 14 slides with sub-modules", slides.count { it.subModules.isNotEmpty() } >= 14)
+            assertTrue("Expected >= 14 slides with per-module workflows", slides.count { it.moduleWorkflowSteps.isNotEmpty() } >= 14)
 
-            // Creator credit verification (Deelip Jaiswal, Madhyamik Shikshak, English, Sandipani Vidyalaya, Shajapur, 9993697276)
+            // Creator credit & new features verification
             val combinedText = slides.joinToString("\n") {
                 "${it.title} ${it.subtitle} ${it.highlightStrip} ${it.subModules.joinToString(" ")} ${it.moduleWorkflowSteps.joinToString(" ")} ${it.bullets.joinToString(" ")}"
             }
@@ -60,6 +60,10 @@ class AppPresentationAndBusAttendanceTest {
                 "Creator school Sandipani Vidyalaya Shajapur must appear",
                 combinedText.contains("Sandipani Vidyalaya") || combinedText.contains("सांदीपनि विद्यालय")
             )
+            assertTrue("Must cover DPI Pre-Board 2026–27", combinedText.contains("Pre-Board", ignoreCase = true) || combinedText.contains("प्रीबोर्ड"))
+            assertTrue("Must cover QR Admit Card Scanner", combinedText.contains("QR", ignoreCase = true))
+            assertTrue("Must cover Vico charts", combinedText.contains("Vico", ignoreCase = true))
+            assertTrue("Must cover 5 themes", combinedText.contains("Theme", ignoreCase = true) || combinedText.contains("थीम"))
         }
     }
 

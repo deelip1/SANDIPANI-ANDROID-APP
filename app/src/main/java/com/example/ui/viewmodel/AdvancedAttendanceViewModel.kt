@@ -113,14 +113,23 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repo.saveTeacherPermissionGrant(grant, actorName, actorRole)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusBanner.value = "${grant.teacherName} की अनुमतियाँ सफलतापूर्वक सेव की गईं।"
-                onComplete(true)
-            }.onFailure { err ->
-                _errorMessage.value = err.message ?: "अनुमतियाँ सेव करने में त्रुटि हुई।"
-                onComplete(false)
+            try {
+                val res = repo.saveTeacherPermissionGrant(grant, actorName, actorRole)
+                res.onSuccess {
+                    _statusBanner.value = com.example.data.firestore.FirestoreCacheConfigurator.writeFeedback(
+                        "${grant.teacherName} की अनुमतियाँ सफलतापूर्वक सेव की गईं।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    _errorMessage.value = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "अनुमतियाँ सेव करने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    )
+                    onComplete(false)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -148,33 +157,42 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repo.saveWingInchargeAssignment(
-                ownerId = ownerId,
-                targetUid = targetUid,
-                targetUserId = targetUserId,
-                targetName = targetName,
-                targetEmail = targetEmail,
-                accessLevel = accessLevel,
-                accessStatus = accessStatus,
-                assignedWings = assignedWings,
-                allowedClassSections = allowedClassSections,
-                modulePermissions = modulePermissions,
-                reportScopes = reportScopes,
-                crossWingReportWings = crossWingReportWings,
-                crossWingReportModules = crossWingReportModules,
-                startDateIso = startDateIso,
-                expiryDateIso = expiryDateIso,
-                reason = reason,
-                actorName = actorName,
-                actorRole = actorRole
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusBanner.value = "$targetName की विंग प्रभारी अनुमतियाँ (${accessLevel.hindiLabel}) लाइव अपडेट हो गईं।"
-                onComplete(true)
-            }.onFailure { err ->
-                _errorMessage.value = err.message ?: "विंग प्रभारी अनुमतियाँ सेव करने में त्रुटि हुई।"
-                onComplete(false)
+            try {
+                val res = repo.saveWingInchargeAssignment(
+                    ownerId = ownerId,
+                    targetUid = targetUid,
+                    targetUserId = targetUserId,
+                    targetName = targetName,
+                    targetEmail = targetEmail,
+                    accessLevel = accessLevel,
+                    accessStatus = accessStatus,
+                    assignedWings = assignedWings,
+                    allowedClassSections = allowedClassSections,
+                    modulePermissions = modulePermissions,
+                    reportScopes = reportScopes,
+                    crossWingReportWings = crossWingReportWings,
+                    crossWingReportModules = crossWingReportModules,
+                    startDateIso = startDateIso,
+                    expiryDateIso = expiryDateIso,
+                    reason = reason,
+                    actorName = actorName,
+                    actorRole = actorRole
+                )
+                res.onSuccess {
+                    _statusBanner.value = com.example.data.firestore.FirestoreCacheConfigurator.writeFeedback(
+                        "$targetName की विंग प्रभारी अनुमतियाँ (${accessLevel.hindiLabel}) लाइव अपडेट हो गईं।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    _errorMessage.value = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "विंग प्रभारी अनुमतियाँ सेव करने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    )
+                    onComplete(false)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -190,21 +208,30 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repo.updateWingInchargeStatus(
-                existingGrant = existingGrant,
-                newStatus = newStatus,
-                newLevel = newLevel,
-                reason = reason,
-                actorName = actorName,
-                actorRole = actorRole
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusBanner.value = "${existingGrant.teacherName} की स्थिति अपडेट हुई: ${newStatus.hindiLabel} (${newLevel.hindiLabel})"
-                onComplete(true)
-            }.onFailure { err ->
-                _errorMessage.value = err.message ?: "स्थिति अपडेट विफल रही।"
-                onComplete(false)
+            try {
+                val res = repo.updateWingInchargeStatus(
+                    existingGrant = existingGrant,
+                    newStatus = newStatus,
+                    newLevel = newLevel,
+                    reason = reason,
+                    actorName = actorName,
+                    actorRole = actorRole
+                )
+                res.onSuccess {
+                    _statusBanner.value = com.example.data.firestore.FirestoreCacheConfigurator.writeFeedback(
+                        "${existingGrant.teacherName} की स्थिति अपडेट हुई: ${newStatus.hindiLabel} (${newLevel.hindiLabel})"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    _errorMessage.value = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "स्थिति अपडेट विफल रही।",
+                        isWriteOperation = true
+                    )
+                    onComplete(false)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -223,28 +250,36 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repo.submitAndLockClassAttendance(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                dateIso = dateIso,
-                className = className,
-                section = section,
-                entries = entries,
-                markedByRole = markedByRole,
-                markedByName = markedByName,
-                lockImmediately = lockImmediately
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusBanner.value = if (lockImmediately) {
-                    "कक्षा $className-$section की उपस्थिति सफलतापूर्वक सबमिट और लॉक हो गई।"
-                } else {
-                    "कक्षा $className-$section की ड्राफ्ट उपस्थिति सेव हो गई।"
+            try {
+                val res = repo.submitAndLockClassAttendance(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    dateIso = dateIso,
+                    className = className,
+                    section = section,
+                    entries = entries,
+                    markedByRole = markedByRole,
+                    markedByName = markedByName,
+                    lockImmediately = lockImmediately
+                )
+                res.onSuccess {
+                    val onlineMsg = if (lockImmediately) {
+                        "कक्षा $className-$section की उपस्थिति सफलतापूर्वक सबमिट और लॉक हो गई।"
+                    } else {
+                        "कक्षा $className-$section की ड्राफ्ट उपस्थिति सेव हो गई।"
+                    }
+                    _statusBanner.value = com.example.data.firestore.FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    onComplete(true)
+                }.onFailure { err ->
+                    _errorMessage.value = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "उपस्थिति सेव करने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    )
+                    onComplete(false)
                 }
-                onComplete(true)
-            }.onFailure { err ->
-                _errorMessage.value = err.message ?: "उपस्थिति सेव करने में त्रुटि हुई।"
-                onComplete(false)
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -259,20 +294,29 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repo.adminModifyLockedClassAttendance(
-                existingRecord = existingRecord,
-                newEntries = newEntries,
-                reason = reason,
-                adminName = adminName,
-                adminRole = adminRole
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusBanner.value = "लॉक्ड उपस्थिति सफलतापूर्वक संशोधित की गई (ऑडिट लॉग दर्ज)।"
-                onComplete(true)
-            }.onFailure { err ->
-                _errorMessage.value = err.message ?: "संशोधन विफल रहा।"
-                onComplete(false)
+            try {
+                val res = repo.adminModifyLockedClassAttendance(
+                    existingRecord = existingRecord,
+                    newEntries = newEntries,
+                    reason = reason,
+                    adminName = adminName,
+                    adminRole = adminRole
+                )
+                res.onSuccess {
+                    _statusBanner.value = com.example.data.firestore.FirestoreCacheConfigurator.writeFeedback(
+                        "लॉक्ड उपस्थिति सफलतापूर्वक संशोधित की गई (ऑडिट लॉग दर्ज)।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    _errorMessage.value = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "संशोधन विफल रहा।",
+                        isWriteOperation = true
+                    )
+                    onComplete(false)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -296,34 +340,42 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repo.submitAndLockBusAttendance(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                dateIso = dateIso,
-                route = route,
-                tripType = tripType,
-                entries = entries,
-                entryTimestamps = entryTimestamps,
-                entryRemarks = entryRemarks,
-                routeStudents = routeStudents,
-                markedByRole = markedByRole,
-                markedByName = markedByName,
-                lockImmediately = lockImmediately,
-                gpsLat = gpsLat,
-                gpsLng = gpsLng,
-                templateConfig = templateConfig.value
-            )
-            _isBusy.value = false
-            res.onSuccess { summary ->
-                _statusBanner.value = if (summary.locked) {
-                    "${route.busNumber} (${summary.eventCode}) उपस्थिति लॉक हुई। प्राचार्य/शिक्षक सूचना भेजी गई (${summary.queuedParentLogsCount} अभिभावक लॉग)।"
-                } else {
-                    "${route.busNumber} (${summary.eventCode}) ड्राफ्ट सेव हुआ।"
+            try {
+                val res = repo.submitAndLockBusAttendance(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    dateIso = dateIso,
+                    route = route,
+                    tripType = tripType,
+                    entries = entries,
+                    entryTimestamps = entryTimestamps,
+                    entryRemarks = entryRemarks,
+                    routeStudents = routeStudents,
+                    markedByRole = markedByRole,
+                    markedByName = markedByName,
+                    lockImmediately = lockImmediately,
+                    gpsLat = gpsLat,
+                    gpsLng = gpsLng,
+                    templateConfig = templateConfig.value
+                )
+                res.onSuccess { summary ->
+                    val onlineMsg = if (summary.locked) {
+                        "${route.busNumber} (${summary.eventCode}) उपस्थिति लॉक हुई। प्राचार्य/शिक्षक सूचना भेजी गई (${summary.queuedParentLogsCount} अभिभावक लॉग)।"
+                    } else {
+                        "${route.busNumber} (${summary.eventCode}) ड्राफ्ट सेव हुआ।"
+                    }
+                    _statusBanner.value = com.example.data.firestore.FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    onComplete(summary)
+                }.onFailure { err ->
+                    _errorMessage.value = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "बस उपस्थिति सेव करने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    )
+                    onComplete(null)
                 }
-                onComplete(summary)
-            }.onFailure { err ->
-                _errorMessage.value = err.message ?: "बस उपस्थिति सेव करने में त्रुटि हुई।"
-                onComplete(null)
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -339,21 +391,30 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repo.adminModifyLockedBusAttendance(
-                existingRecord = existingRecord,
-                newEntries = newEntries,
-                newRemarks = newRemarks,
-                reason = reason,
-                adminName = adminName,
-                adminRole = adminRole
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusBanner.value = "लॉक्ड बस उपस्थिति एडमिन द्वारा संशोधित की गई (ऑडिट सुरक्षित)।"
-                onComplete(true)
-            }.onFailure { err ->
-                _errorMessage.value = err.message ?: "बस उपस्थिति संशोधन विफल।"
-                onComplete(false)
+            try {
+                val res = repo.adminModifyLockedBusAttendance(
+                    existingRecord = existingRecord,
+                    newEntries = newEntries,
+                    newRemarks = newRemarks,
+                    reason = reason,
+                    adminName = adminName,
+                    adminRole = adminRole
+                )
+                res.onSuccess {
+                    _statusBanner.value = com.example.data.firestore.FirestoreCacheConfigurator.writeFeedback(
+                        "लॉक्ड बस उपस्थिति एडमिन द्वारा संशोधित की गई (ऑडिट सुरक्षित)।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    _errorMessage.value = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "बस उपस्थिति संशोधन विफल।",
+                        isWriteOperation = true
+                    )
+                    onComplete(false)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -372,24 +433,33 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repo.confirmBusAttendanceReviewedByClassTeacher(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                teacherName = teacherName,
-                className = className,
-                section = section,
-                dateIso = dateIso,
-                attendanceEvent = attendanceEvent,
-                discrepancyCount = discrepancyCount,
-                remarks = remarks
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusBanner.value = "कक्षा $className-$section की बस उपस्थिति समीक्षा सफलतापूर्वक दर्ज हुई।"
-                onComplete(true)
-            }.onFailure { err ->
-                _errorMessage.value = err.message ?: "पुष्टि दर्ज करने में त्रुटि हुई।"
-                onComplete(false)
+            try {
+                val res = repo.confirmBusAttendanceReviewedByClassTeacher(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    teacherName = teacherName,
+                    className = className,
+                    section = section,
+                    dateIso = dateIso,
+                    attendanceEvent = attendanceEvent,
+                    discrepancyCount = discrepancyCount,
+                    remarks = remarks
+                )
+                res.onSuccess {
+                    _statusBanner.value = com.example.data.firestore.FirestoreCacheConfigurator.writeFeedback(
+                        "कक्षा $className-$section की बस उपस्थिति समीक्षा सफलतापूर्वक दर्ज हुई।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    _errorMessage.value = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "पुष्टि दर्ज करने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    )
+                    onComplete(false)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -401,12 +471,21 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repo.retryOrUpdateNotificationDeliveryLog(log, newStatus, note)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusBanner.value = "${log.studentName} (${log.channel}) लॉग अपडेट: ${newStatus.englishLabel}"
-            }.onFailure { err ->
-                _errorMessage.value = err.message ?: "रीट्राई विफल।"
+            try {
+                val res = repo.retryOrUpdateNotificationDeliveryLog(log, newStatus, note)
+                res.onSuccess {
+                    _statusBanner.value = com.example.data.firestore.FirestoreCacheConfigurator.writeFeedback(
+                        "${log.studentName} (${log.channel}) लॉग अपडेट: ${newStatus.englishLabel}"
+                    )
+                }.onFailure { err ->
+                    _errorMessage.value = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "रीट्राई विफल।",
+                        isWriteOperation = true
+                    )
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -419,14 +498,23 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repo.saveNotificationTemplateConfig(config, adminName, adminRole)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusBanner.value = "SMS / WhatsApp संदेश टेम्पलेट एवं गेटवे सेटिंग्स सेव हो गईं।"
-                onComplete(true)
-            }.onFailure { err ->
-                _errorMessage.value = err.message ?: "टेम्पलेट सेव करने में त्रुटि हुई।"
-                onComplete(false)
+            try {
+                val res = repo.saveNotificationTemplateConfig(config, adminName, adminRole)
+                res.onSuccess {
+                    _statusBanner.value = com.example.data.firestore.FirestoreCacheConfigurator.writeFeedback(
+                        "SMS / WhatsApp संदेश टेम्पलेट एवं गेटवे सेटिंग्स सेव हो गईं।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    _errorMessage.value = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "टेम्पलेट सेव करने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    )
+                    onComplete(false)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }

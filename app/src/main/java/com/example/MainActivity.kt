@@ -1943,41 +1943,51 @@ private fun ObserveWorkspaceSnackbars(session: SchoolWorkspaceSession) {
     val staffDirStatusMessage by session.staffManagementViewModel.statusMessage.collectAsStateWithLifecycle()
     val staffDirErrorMessage by session.staffManagementViewModel.errorMessage.collectAsStateWithLifecycle()
 
+    suspend fun showSafeSnackbar(raw: String?) {
+        val msg = raw?.trim().orEmpty()
+        if (msg.isBlank()) return
+        val lower = msg.lowercase(java.util.Locale.ROOT)
+        if (lower.contains("failed to get document") || lower.contains("client is offline")) {
+            return
+        }
+        session.snackbarHostState.showSnackbar(msg)
+    }
+
     LaunchedEffect(statusMessage) {
-        statusMessage?.let { session.snackbarHostState.showSnackbar(it); session.viewModel.clearStatusMessage() }
+        statusMessage?.let { showSafeSnackbar(it); session.viewModel.clearStatusMessage() }
     }
     LaunchedEffect(attendanceStatusMessage) {
-        attendanceStatusMessage?.let { session.snackbarHostState.showSnackbar(it); session.attendanceViewModel.clearStatusMessage() }
+        attendanceStatusMessage?.let { showSafeSnackbar(it); session.attendanceViewModel.clearStatusMessage() }
     }
     LaunchedEffect(academicStatusMessage) {
-        academicStatusMessage?.let { session.snackbarHostState.showSnackbar(it); session.academicViewModel.clearStatusMessage() }
+        academicStatusMessage?.let { showSafeSnackbar(it); session.academicViewModel.clearStatusMessage() }
     }
     LaunchedEffect(commStatusMessage) {
-        commStatusMessage?.let { session.snackbarHostState.showSnackbar(it); session.communicationViewModel.clearStatusMessage() }
+        commStatusMessage?.let { showSafeSnackbar(it); session.communicationViewModel.clearStatusMessage() }
     }
     LaunchedEffect(session.approvalStatusMessage) {
-        session.approvalStatusMessage?.let { session.snackbarHostState.showSnackbar(it); session.teacherApprovalViewModel.clearMessages() }
+        session.approvalStatusMessage?.let { showSafeSnackbar(it); session.teacherApprovalViewModel.clearMessages() }
     }
     LaunchedEffect(session.approvalErrorMessage) {
-        session.approvalErrorMessage?.let { session.snackbarHostState.showSnackbar(it); session.teacherApprovalViewModel.clearMessages() }
+        session.approvalErrorMessage?.let { showSafeSnackbar(it); session.teacherApprovalViewModel.clearMessages() }
     }
     LaunchedEffect(session.advStatusBanner) {
-        session.advStatusBanner?.let { session.snackbarHostState.showSnackbar(it); session.advancedAttendanceViewModel.clearMessages() }
+        session.advStatusBanner?.let { showSafeSnackbar(it); session.advancedAttendanceViewModel.clearMessages() }
     }
     LaunchedEffect(session.advErrorMessage) {
-        session.advErrorMessage?.let { session.snackbarHostState.showSnackbar(it); session.advancedAttendanceViewModel.clearMessages() }
+        session.advErrorMessage?.let { showSafeSnackbar(it); session.advancedAttendanceViewModel.clearMessages() }
     }
     LaunchedEffect(staffDirStatusMessage) {
-        staffDirStatusMessage?.let { session.snackbarHostState.showSnackbar(it); session.staffManagementViewModel.clearFeedback() }
+        staffDirStatusMessage?.let { showSafeSnackbar(it); session.staffManagementViewModel.clearFeedback() }
     }
     LaunchedEffect(staffDirErrorMessage) {
-        staffDirErrorMessage?.let { session.snackbarHostState.showSnackbar(it); session.staffManagementViewModel.clearFeedback() }
+        staffDirErrorMessage?.let { showSafeSnackbar(it); session.staffManagementViewModel.clearFeedback() }
     }
     LaunchedEffect(session.familyStatusMessage) {
-        session.familyStatusMessage?.let { session.snackbarHostState.showSnackbar(it); session.familyWorkflowViewModel.clearFeedback() }
+        session.familyStatusMessage?.let { showSafeSnackbar(it); session.familyWorkflowViewModel.clearFeedback() }
     }
     LaunchedEffect(session.familyErrorMessage) {
-        session.familyErrorMessage?.let { session.snackbarHostState.showSnackbar(it); session.familyWorkflowViewModel.clearFeedback() }
+        session.familyErrorMessage?.let { showSafeSnackbar(it); session.familyWorkflowViewModel.clearFeedback() }
     }
 }
 

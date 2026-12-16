@@ -1,9 +1,9 @@
 package com.example.data.repository
 
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.util.AttendanceAlertContent
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.tasks.await
 
 /**
  * Shared Firestore notification dispatcher that delivers timestamped Arrival, Departure,
@@ -46,19 +46,21 @@ object AttendanceNotificationDispatcher {
             // and all Approved Class Teachers (observeStaffBroadcastNotifications) — zero duplication!
             val staffDocId = sanitizeDocId("${safePrefix}_staff_$nowMillis").take(110)
             runCatching {
-                col.document(staffDocId).set(
-                    buildPayload(
-                        ownerId = cleanOwner,
-                        targetAudience = "APPROVED_STAFF",
-                        targetUid = "",
-                        actorUid = cleanActorUid,
-                        actorName = actorName,
-                        alert = alert,
-                        statusTag = statusTag,
-                        nowMillis = nowMillis,
-                        expiresAtMillis = expiresAt
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    col.document(staffDocId).set(
+                        buildPayload(
+                            ownerId = cleanOwner,
+                            targetAudience = "APPROVED_STAFF",
+                            targetUid = "",
+                            actorUid = cleanActorUid,
+                            actorName = actorName,
+                            alert = alert,
+                            statusTag = statusTag,
+                            nowMillis = nowMillis,
+                            expiresAtMillis = expiresAt
+                        )
                     )
-                ).await()
+                )
             }
             return
         }
@@ -66,30 +68,12 @@ object AttendanceNotificationDispatcher {
         // 2) Notify Principal / Admin with exact Date & Time
         val adminDocId = sanitizeDocId("${safePrefix}_admin_$nowMillis").take(110)
         runCatching {
-            col.document(adminDocId).set(
-                buildPayload(
-                    ownerId = cleanOwner,
-                    targetAudience = "ADMIN_PRINCIPAL",
-                    targetUid = cleanOwner,
-                    actorUid = cleanActorUid,
-                    actorName = actorName,
-                    alert = alert,
-                    statusTag = statusTag,
-                    nowMillis = nowMillis,
-                    expiresAtMillis = expiresAt
-                )
-            ).await()
-        }
-
-        // 3) Directly notify each affected Class Teacher (USER audience, excluding Admin to avoid duplicates)
-        distinctNonAdminTeachers.forEachIndexed { idx, teacherUid ->
-            val ctDocId = sanitizeDocId("${safePrefix}_ct_${idx}_${teacherUid.take(12)}_$nowMillis").take(110)
-            runCatching {
-                col.document(ctDocId).set(
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                col.document(adminDocId).set(
                     buildPayload(
                         ownerId = cleanOwner,
-                        targetAudience = "USER",
-                        targetUid = teacherUid,
+                        targetAudience = "ADMIN_PRINCIPAL",
+                        targetUid = cleanOwner,
                         actorUid = cleanActorUid,
                         actorName = actorName,
                         alert = alert,
@@ -97,7 +81,29 @@ object AttendanceNotificationDispatcher {
                         nowMillis = nowMillis,
                         expiresAtMillis = expiresAt
                     )
-                ).await()
+                )
+            )
+        }
+
+        // 3) Directly notify each affected Class Teacher (USER audience, excluding Admin to avoid duplicates)
+        distinctNonAdminTeachers.forEachIndexed { idx, teacherUid ->
+            val ctDocId = sanitizeDocId("${safePrefix}_ct_${idx}_${teacherUid.take(12)}_$nowMillis").take(110)
+            runCatching {
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    col.document(ctDocId).set(
+                        buildPayload(
+                            ownerId = cleanOwner,
+                            targetAudience = "USER",
+                            targetUid = teacherUid,
+                            actorUid = cleanActorUid,
+                            actorName = actorName,
+                            alert = alert,
+                            statusTag = statusTag,
+                            nowMillis = nowMillis,
+                            expiresAtMillis = expiresAt
+                        )
+                    )
+                )
             }
         }
     }
@@ -115,10 +121,10 @@ object AttendanceNotificationDispatcher {
         if (normalizedTargets.isEmpty()) return emptyList()
 
         return runCatching {
-            val snap = db.collection(COLLECTION_CLASS_TEACHER_ASSIGNMENTS)
-                .whereEqualTo("ownerId", ownerId)
-                .get()
-                .await()
+            val snap = FirestoreCacheConfigurator.safeGetQuery(
+                db.collection(COLLECTION_CLASS_TEACHER_ASSIGNMENTS)
+                    .whereEqualTo("ownerId", ownerId)
+            ) ?: return@runCatching emptyList()
 
             snap.documents.mapNotNull { doc ->
                 val active = doc.getBoolean("active") ?: true

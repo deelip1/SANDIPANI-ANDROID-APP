@@ -13,13 +13,13 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
+import com.example.data.firestore.FirestoreCacheConfigurator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
 
 /**
  * Firestore repository for the Student Psychological Assessment, Career Counseling,
@@ -180,27 +180,30 @@ class PsychometricCounselingRepository(context: Context) {
         uid: String,
         basePayload: HashMap<String, Any>
     ) {
-        val updatePayload = HashMap<String, Any>(basePayload).apply {
-            put("updatedByUid", uid)
-            put("updatedAt", FieldValue.serverTimestamp())
-            remove("createdAt")
-            remove("createdByUid")
-        }
-        try {
-            docRef.update(updatePayload).await()
-        } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
-            if (e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND) {
-                val createPayload = HashMap<String, Any>(basePayload).apply {
-                    put("createdByUid", uid)
-                    put("createdAt", FieldValue.serverTimestamp())
-                    put("updatedByUid", uid)
-                    put("updatedAt", FieldValue.serverTimestamp())
+        val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
+        if (existing?.exists() == true) {
+            val updatePayload = HashMap<String, Any>(basePayload).apply {
+                put("updatedByUid", uid)
+                put("updatedAt", FieldValue.serverTimestamp())
+                remove("createdAt")
+                remove("createdByUid")
+            }
+            try {
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(updatePayload))
+                return
+            } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+                if (e.code != com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND) {
+                    throw e
                 }
-                docRef.set(createPayload).await()
-            } else {
-                throw e
             }
         }
+        val createPayload = HashMap<String, Any>(basePayload).apply {
+            put("createdByUid", uid)
+            put("createdAt", FieldValue.serverTimestamp())
+            put("updatedByUid", uid)
+            put("updatedAt", FieldValue.serverTimestamp())
+        }
+        FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(createPayload))
     }
 
     private fun mapFirestoreFailure(operationHi: String, e: Exception): Exception {
@@ -263,7 +266,7 @@ class PsychometricCounselingRepository(context: Context) {
         return try {
             requireUid()
             val docId = sanitizeDocId(testId, "invalid")
-            testsCol.document(docId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(testsCol.document(docId).delete())
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -392,7 +395,9 @@ class PsychometricCounselingRepository(context: Context) {
     suspend fun deletePrivateCaseNote(noteId: String): Result<Unit> {
         return try {
             requireUid()
-            caseNotesCol.document(sanitizeDocId(noteId, "invalid")).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                caseNotesCol.document(sanitizeDocId(noteId, "invalid")).delete()
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

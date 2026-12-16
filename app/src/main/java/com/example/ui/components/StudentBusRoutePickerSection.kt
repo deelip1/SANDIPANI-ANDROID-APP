@@ -57,8 +57,11 @@ object StudentBusRoutePickerHelper {
     fun findMatchingRoute(busRoutes: List<BusRoute>, busRouteNo: String): BusRoute? {
         val target = busRouteNo.trim()
         if (target.isBlank()) return null
-        return busRoutes.firstOrNull { r ->
+        val canonicalKey = com.example.util.BusRouteDeduplicator.normalizeRouteKey(target)
+        val unique = com.example.util.BusRouteDeduplicator.deduplicate(busRoutes)
+        return unique.firstOrNull { r ->
             r.routeNo.trim().equals(target, ignoreCase = true) ||
+                (canonicalKey.isNotBlank() && com.example.util.BusRouteDeduplicator.normalizeRouteKey(r.routeNo) == canonicalKey) ||
                 r.routeName.trim().equals(target, ignoreCase = true) ||
                 r.busNumber.trim().equals(target, ignoreCase = true)
         }
@@ -98,10 +101,9 @@ object StudentBusRoutePickerHelper {
     }
 
     fun filterRoutes(routes: List<BusRoute>, query: String): List<BusRoute> {
-        val activeFirst = routes.sortedWith(
+        val activeFirst = com.example.util.BusRouteDeduplicator.deduplicate(routes).sortedWith(
             compareByDescending<BusRoute> { it.active }
-                .thenBy { it.routeNo.trim().filter { ch -> ch.isDigit() }.toIntOrNull() ?: 999 }
-                .thenBy { it.routeName.lowercase(Locale.ROOT) }
+                .then(com.example.util.BusRouteDeduplicator.naturalRouteComparator())
         )
         val q = query.trim().lowercase(Locale.ROOT)
         if (q.isBlank()) return activeFirst

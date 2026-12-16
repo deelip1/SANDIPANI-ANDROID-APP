@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.StaffRecord
 import com.example.data.repository.BulkStaffRecordImportResult
 import com.example.data.repository.OfflineSchoolCacheRepository
@@ -200,30 +201,48 @@ class StaffManagementViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            val res = repository.updateStaffPhoto(
-                ownerId = ownerId,
-                staffRecordId = staff.id,
-                staffEmail = staff.email,
-                photoBase64 = photoBase64,
-                thumbnailBase64 = thumbnailBase64,
-                actorName = actorName
-            )
-            res.onSuccess {
-                offlineCacheRepository.upsertTeacherLocally(
-                    staff.copy(photoBase64 = photoBase64, updatedByName = actorName),
-                    syncPending = false
+            try {
+                val res = repository.updateStaffPhoto(
+                    ownerId = ownerId,
+                    staffRecordId = staff.id,
+                    staffEmail = staff.email,
+                    photoBase64 = photoBase64,
+                    thumbnailBase64 = thumbnailBase64,
+                    actorName = actorName
                 )
-                _statusMessage.value = if (photoBase64.isBlank()) {
-                    "${staff.fullName} की फोटो हटाई गई।"
-                } else {
-                    "${staff.fullName} की प्रोफ़ाइल फोटो सफलतापूर्वक अपडेट की गई।"
+                res.onSuccess {
+                    offlineCacheRepository.upsertTeacherLocally(
+                        staff.copy(photoBase64 = photoBase64, updatedByName = actorName),
+                        syncPending = !FirestoreCacheConfigurator.isOnlineNow()
+                    )
+                    val onlineMsg = if (photoBase64.isBlank()) {
+                        "${staff.fullName} की फोटो हटाई गई।"
+                    } else {
+                        "${staff.fullName} की प्रोफ़ाइल फोटो सफलतापूर्वक अपडेट की गई।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "स्टाफ फोटो अपडेट विफल।",
+                        isWriteOperation = true
+                    ) ?: "स्टाफ फोटो अपडेट विफल।"
+                    if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        offlineCacheRepository.upsertTeacherLocally(
+                            staff.copy(photoBase64 = photoBase64, updatedByName = actorName),
+                            syncPending = true
+                        )
+                        _statusMessage.value = msg
+                        onComplete(true)
+                    } else {
+                        _errorMessage.value = msg
+                        onComplete(false)
+                    }
                 }
-                onComplete(true)
-            }.onFailure { err ->
-                _errorMessage.value = err.localizedMessage ?: "स्टाफ फोटो अपडेट विफल।"
-                onComplete(false)
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 
@@ -234,16 +253,29 @@ class StaffManagementViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.deleteStaffRecord(record.id)
-                .onSuccess {
-                    _statusMessage.value = "${record.fullName} का रिकॉर्ड हटाया गया।"
-                    onComplete(true)
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.message ?: "स्टाफ रिकॉर्ड हटाने में त्रुटि हुई।"
-                    onComplete(false)
-                }
-            _isBusy.value = false
+            try {
+                repository.deleteStaffRecord(record.id)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("${record.fullName} का रिकॉर्ड हटाया गया।")
+                        onComplete(true)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err,
+                            "स्टाफ रिकॉर्ड हटाने में त्रुटि हुई।",
+                            isWriteOperation = true
+                        ) ?: "स्टाफ रिकॉर्ड हटाने में त्रुटि हुई।"
+                        if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = msg
+                            onComplete(true)
+                        } else {
+                            _errorMessage.value = msg
+                            onComplete(false)
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -261,23 +293,35 @@ class StaffManagementViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.bulkImportStaffRecords(
-                ownerId = ownerId,
-                candidates = candidates,
-                existingRecords = staffRecords.value,
-                actorName = actorName
-            )
-                .onSuccess { outcome ->
-                    _statusMessage.value =
-                        "${outcome.importedCount} स्टाफ/शिक्षक रिकॉर्ड सफलतापूर्वक इम्पोर्ट हुए" +
+            try {
+                repository.bulkImportStaffRecords(
+                    ownerId = ownerId,
+                    candidates = candidates,
+                    existingRecords = staffRecords.value,
+                    actorName = actorName
+                )
+                    .onSuccess { outcome ->
+                        val onlineMsg = "${outcome.importedCount} स्टाफ/शिक्षक रिकॉर्ड सफलतापूर्वक इम्पोर्ट हुए" +
                             if (outcome.skippedDuplicatesCount > 0) " (${outcome.skippedDuplicatesCount} डुप्लिकेट छोड़े गए)।" else "।"
-                    onComplete(outcome)
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.message ?: "बल्क इम्पोर्ट में त्रुटि हुई।"
-                    onComplete(null)
-                }
-            _isBusy.value = false
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                        onComplete(outcome)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err,
+                            "बल्क इम्पोर्ट में त्रुटि हुई।",
+                            isWriteOperation = true
+                        ) ?: "बल्क इम्पोर्ट में त्रुटि हुई।"
+                        if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = msg
+                        } else {
+                            _errorMessage.value = msg
+                        }
+                        onComplete(null)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -312,22 +356,33 @@ class StaffManagementViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.deduplicateStaffRecordsInFirestore(ownerId)
-                .onSuccess { res ->
-                    if (res.removedDuplicatesCount > 0) {
-                        _statusMessage.value =
+            try {
+                repository.deduplicateStaffRecordsInFirestore(ownerId)
+                    .onSuccess { res ->
+                        val onlineMsg = if (res.removedDuplicatesCount > 0) {
                             "${res.removedDuplicatesCount} डुप्लिकेट शिक्षक/स्टाफ एंट्री हटाई गईं — अब ${res.uniqueRemaining} यूनिक रिकॉर्ड शेष हैं।"
-                    } else {
-                        _statusMessage.value =
+                        } else {
                             "सभी ${res.uniqueRemaining} शिक्षक/स्टाफ रिकॉर्ड पहले से यूनिक हैं।"
+                        }
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                        onComplete(res.removedDuplicatesCount)
                     }
-                    onComplete(res.removedDuplicatesCount)
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.message ?: "डुप्लिकेट सफाई में त्रुटि हुई।"
-                    onComplete(0)
-                }
-            _isBusy.value = false
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err,
+                            "डुप्लिकेट सफाई में त्रुटि हुई।",
+                            isWriteOperation = true
+                        ) ?: "डुप्लिकेट सफाई में त्रुटि हुई।"
+                        if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = msg
+                        } else {
+                            _errorMessage.value = msg
+                        }
+                        onComplete(0)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -346,28 +401,41 @@ class StaffManagementViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.mergeDuplicateStaffProfiles(
-                ownerId = ownerId,
-                primary = primary,
-                duplicates = duplicates,
-                actorName = actorName
-            )
-                .onSuccess { report ->
-                    val totalRelinked = report.relinkedMappings +
-                        report.relinkedClassTeachers +
-                        report.relinkedTimetablePeriods +
-                        report.relinkedAttendance +
-                        report.relinkedRubrics +
-                        report.relinkedExamSchedules
-                    _statusMessage.value =
-                        "'${report.primaryName}' (${report.primaryId}) में ${report.mergedDuplicateIds.size} डुप्लिकेट आईडी सुरक्षित रूप से मर्ज हुईं — $totalRelinked रिकॉर्ड री-लिंक किए गए।"
-                    onComplete(report)
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.message ?: "डुप्लिकेट प्रोफ़ाइल मर्ज करने में त्रुटि हुई।"
-                    onComplete(null)
-                }
-            _isBusy.value = false
+            try {
+                repository.mergeDuplicateStaffProfiles(
+                    ownerId = ownerId,
+                    primary = primary,
+                    duplicates = duplicates,
+                    actorName = actorName
+                )
+                    .onSuccess { report ->
+                        val totalRelinked = report.relinkedMappings +
+                            report.relinkedClassTeachers +
+                            report.relinkedTimetablePeriods +
+                            report.relinkedAttendance +
+                            report.relinkedRubrics +
+                            report.relinkedExamSchedules
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "'${report.primaryName}' (${report.primaryId}) में ${report.mergedDuplicateIds.size} डुप्लिकेट आईडी सुरक्षित रूप से मर्ज हुईं — $totalRelinked रिकॉर्ड री-लिंक किए गए।"
+                        )
+                        onComplete(report)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err,
+                            "डुप्लिकेट प्रोफ़ाइल मर्ज करने में त्रुटि हुई।",
+                            isWriteOperation = true
+                        ) ?: "डुप्लिकेट प्रोफ़ाइल मर्ज करने में त्रुटि हुई।"
+                        if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = msg
+                        } else {
+                            _errorMessage.value = msg
+                        }
+                        onComplete(null)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 }

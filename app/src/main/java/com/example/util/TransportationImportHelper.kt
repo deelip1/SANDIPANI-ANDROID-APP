@@ -919,6 +919,7 @@ object TransportationImportHelper {
     ): TransportImportPlan {
         val byRoute = existingRoutes.associateBy { normalizeRouteKey(it.routeNo) }
         val grouped = linkedMapOf<String, MutableList<ParsedStopEntry>>()
+        val displayRouteNoByKey = linkedMapOf<String, String>()
         val warnings = mutableListOf<String>()
         val preview = mutableListOf<TransportPreviewRow>()
         var skipped = 0
@@ -942,15 +943,17 @@ object TransportationImportHelper {
                 drop = cell(row, TransportImportField.DROP_TIME),
                 remarks = cell(row, TransportImportField.REMARKS)
             )
-            grouped.getOrPut(routeNo.trim()) { mutableListOf() }.add(entry)
+            val routeKey = normalizeRouteKey(routeNo).ifBlank { routeNo.trim().lowercase(Locale.ROOT) }
+            grouped.getOrPut(routeKey) { mutableListOf() }.add(entry)
+            displayRouteNoByKey.putIfAbsent(routeKey, routeNo.trim())
         }
 
         val toCreate = mutableListOf<BusRoute>()
         val toUpdate = mutableListOf<BusRoute>()
 
-        grouped.forEach { (routeNo, stopEntries) ->
+        grouped.forEach { (key, stopEntries) ->
+            val routeNo = displayRouteNoByKey[key] ?: key
             val sorted = stopEntries.sortedBy { it.sequence }
-            val key = normalizeRouteKey(routeNo)
             val existing = byRoute[key]
             val waypoints = sorted.map { it.stopName }.distinct().take(40)
             val timings = sorted.mapIndexed { i, s ->
@@ -1247,10 +1250,10 @@ object TransportationImportHelper {
     }
 
     private fun normalizeRouteKey(raw: String): String =
-        raw.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "")
+        BusRouteDeduplicator.normalizeRouteKey(raw)
 
     private fun normalizeBusKey(raw: String): String =
-        raw.trim().lowercase(Locale.ROOT).replace(Regex("[^a-z0-9]+"), "")
+        BusRouteDeduplicator.normalizeBusKey(raw)
 
     private fun normalizeScholarKey(raw: String): String =
         raw.trim().lowercase(Locale.ROOT).replace(Regex("\\s+"), "")

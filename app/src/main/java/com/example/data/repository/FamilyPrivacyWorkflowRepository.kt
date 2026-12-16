@@ -30,6 +30,7 @@ import com.example.util.LeaveAttendanceIntegrationEngine
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -41,7 +42,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 /**
@@ -244,12 +244,14 @@ class FamilyPrivacyWorkflowRepository(
     suspend fun markFamilyNotificationRead(notificationId: String): Result<Unit> = runCatching {
         val uid = requireUserId()
         require(notificationId.isNotBlank())
-        familyNotifsCol.document(notificationId).update(
-            mapOf(
-                "readByUids" to FieldValue.arrayUnion(uid),
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            familyNotifsCol.document(notificationId).update(
+                mapOf(
+                    "readByUids" to FieldValue.arrayUnion(uid),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
     }
 
     // =========================================================================
@@ -433,7 +435,7 @@ class FamilyPrivacyWorkflowRepository(
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        leaveAppsCol.document(leaveId).set(payload).await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(leaveAppsCol.document(leaveId).set(payload))
 
         // Notify Principal & Assigned Class Teacher using validated AppNotification schema
         val recipients = listOf(cleanOwner, assignedClassTeacherUid)
@@ -442,30 +444,32 @@ class FamilyPrivacyWorkflowRepository(
             .distinct()
         recipients.forEach { targetUid ->
             runCatching {
-                appNotifsCol.document("lvreq_${leaveId}_${targetUid.take(10)}").set(
-                    mapOf(
-                        "ownerId" to cleanOwner,
-                        "type" to AppNotificationType.STUDENT_LEAVE_APPLICATION.name,
-                        "targetAudience" to if (targetUid == cleanOwner) "ADMIN_PRINCIPAL" else "USER",
-                        "targetUid" to targetUid,
-                        "title" to "नया अवकाश आवेदन • ${student.name} (${student.className}-${student.section})".take(160),
-                        "message" to "${student.name} के लिए ${IstDateTimeHelper.formatDateDdMmYyyyIst(startDateIso)} से ${IstDateTimeHelper.formatDateDdMmYyyyIst(endDateIso)} (${breakdown.totalWorkingDays} कार्यदिवस) का अवकाश आवेदन प्राप्त हुआ। कारण: ${cleanReason.take(140)}".take(1200),
-                        "applicantUid" to uid,
-                        "applicantName" to student.name.take(120),
-                        "applicantEmail" to "",
-                        "applicantMobile" to student.mobileNumber.take(20),
-                        "applicantDesignation" to "${student.className}-${student.section}".take(80),
-                        "applicantSubject" to "",
-                        "registrationStatus" to LeaveApplicationStatus.PENDING.name,
-                        "actorUid" to uid,
-                        "actorName" to applicantName.ifBlank { currentUserName() }.take(120),
-                        "readByUids" to emptyList<String>(),
-                        "isRead" to false,
-                        "createdAtMillis" to nowMillis,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    appNotifsCol.document("lvreq_${leaveId}_${targetUid.take(10)}").set(
+                        mapOf(
+                            "ownerId" to cleanOwner,
+                            "type" to AppNotificationType.STUDENT_LEAVE_APPLICATION.name,
+                            "targetAudience" to if (targetUid == cleanOwner) "ADMIN_PRINCIPAL" else "USER",
+                            "targetUid" to targetUid,
+                            "title" to "नया अवकाश आवेदन • ${student.name} (${student.className}-${student.section})".take(160),
+                            "message" to "${student.name} के लिए ${IstDateTimeHelper.formatDateDdMmYyyyIst(startDateIso)} से ${IstDateTimeHelper.formatDateDdMmYyyyIst(endDateIso)} (${breakdown.totalWorkingDays} कार्यदिवस) का अवकाश आवेदन प्राप्त हुआ। कारण: ${cleanReason.take(140)}".take(1200),
+                            "applicantUid" to uid,
+                            "applicantName" to student.name.take(120),
+                            "applicantEmail" to "",
+                            "applicantMobile" to student.mobileNumber.take(20),
+                            "applicantDesignation" to "${student.className}-${student.section}".take(80),
+                            "applicantSubject" to "",
+                            "registrationStatus" to LeaveApplicationStatus.PENDING.name,
+                            "actorUid" to uid,
+                            "actorName" to applicantName.ifBlank { currentUserName() }.take(120),
+                            "readByUids" to emptyList<String>(),
+                            "isRead" to false,
+                            "createdAtMillis" to nowMillis,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             }
         }
         leaveId
@@ -508,8 +512,8 @@ class FamilyPrivacyWorkflowRepository(
                 leave.ownerId, dateIso, leave.className, leave.section
             )
             runCatching {
-                val snap = classAttendanceCol.document(recId).get().await()
-                if (snap.exists()) {
+                val snap = FirestoreCacheConfigurator.safeGetDocument(classAttendanceCol.document(recId))
+                if (snap != null && snap.exists()) {
                     snap.toObject(AttendanceRecord::class.java)?.let { existingClassByDate[dateIso] = it }
                 }
             }
@@ -517,8 +521,8 @@ class FamilyPrivacyWorkflowRepository(
                 leave.ownerId, leave.studentId, dateIso
             )
             runCatching {
-                val snap = studentDailyCol.document(dailyId).get().await()
-                if (snap.exists()) {
+                val snap = FirestoreCacheConfigurator.safeGetDocument(studentDailyCol.document(dailyId))
+                if (snap != null && snap.exists()) {
                     snap.toObject(StudentDailyAttendanceRecord::class.java)?.let { existingDailyByDate[dateIso] = it }
                 }
             }
@@ -549,58 +553,64 @@ class FamilyPrivacyWorkflowRepository(
             val counts = FirestoreAttendanceRepository.summarizeCounts(mergedEntries)
             val docRef = classAttendanceCol.document(recId)
             if (existingRec != null) {
-                docRef.update(
-                    mapOf(
-                        "totalStudents" to counts.totalStudents,
-                        "presentCount" to counts.presentCount,
-                        "absentCount" to counts.absentCount,
-                        "leaveCount" to counts.leaveCount,
-                        "entries" to mergedEntries,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    docRef.update(
+                        mapOf(
+                            "totalStudents" to counts.totalStudents,
+                            "presentCount" to counts.presentCount,
+                            "absentCount" to counts.absentCount,
+                            "leaveCount" to counts.leaveCount,
+                            "entries" to mergedEntries,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             } else {
-                docRef.set(
-                    FirestoreAttendanceRepository.buildCreatePayload(
-                        ownerId = leave.ownerId,
-                        authorizedUids = listOf(leave.ownerId, uid).distinct(),
-                        dateIso = dateIso,
-                        className = leave.className,
-                        section = leave.section,
-                        counts = counts,
-                        entries = mergedEntries,
-                        markedByUid = uid,
-                        markedByName = cleanReviewer,
-                        markedByRole = FirestoreAttendanceRepository.normalizeMarkerRole(reviewerRole)
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    docRef.set(
+                        FirestoreAttendanceRepository.buildCreatePayload(
+                            ownerId = leave.ownerId,
+                            authorizedUids = listOf(leave.ownerId, uid).distinct(),
+                            dateIso = dateIso,
+                            className = leave.className,
+                            section = leave.section,
+                            counts = counts,
+                            entries = mergedEntries,
+                            markedByUid = uid,
+                            markedByName = cleanReviewer,
+                            markedByRole = FirestoreAttendanceRepository.normalizeMarkerRole(reviewerRole)
+                        )
                     )
-                ).await()
+                )
             }
 
             // Mirror per-student record linked explicitly to leaveApplicationId (NEVER emits absence alert!)
             val dailyId = LeaveAttendanceIntegrationEngine.buildStudentDailyDocId(
                 leave.ownerId, leave.studentId, dateIso
             )
-            studentDailyCol.document(dailyId).set(
-                mapOf(
-                    "ownerId" to leave.ownerId,
-                    "studentId" to leave.studentId,
-                    "studentName" to leave.studentName,
-                    "className" to leave.className,
-                    "section" to leave.section,
-                    "dateIso" to dateIso,
-                    "status" to AttendanceStatus.APPROVED_LEAVE.name,
-                    "leaveApplicationId" to leave.id,
-                    "markedByUid" to uid,
-                    "markedByName" to cleanReviewer,
-                    "markedByRole" to reviewerRole.name,
-                    "markedAtMillis" to nowMillis,
-                    "remark" to "Approved Leave (${leave.reason.take(120)})",
-                    "timezone" to SCHOOL_TIMEZONE_ID,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ),
-                SetOptions.merge()
-            ).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                studentDailyCol.document(dailyId).set(
+                    mapOf(
+                        "ownerId" to leave.ownerId,
+                        "studentId" to leave.studentId,
+                        "studentName" to leave.studentName,
+                        "className" to leave.className,
+                        "section" to leave.section,
+                        "dateIso" to dateIso,
+                        "status" to AttendanceStatus.APPROVED_LEAVE.name,
+                        "leaveApplicationId" to leave.id,
+                        "markedByUid" to uid,
+                        "markedByName" to cleanReviewer,
+                        "markedByRole" to reviewerRole.name,
+                        "markedAtMillis" to nowMillis,
+                        "remark" to "Approved Leave (${leave.reason.take(120)})",
+                        "timezone" to SCHOOL_TIMEZONE_ID,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+            )
             generatedIds.add(dailyId)
         }
 
@@ -618,21 +628,23 @@ class FamilyPrivacyWorkflowRepository(
         )
         val updatedAudit = (leave.auditHistory + auditEntry).takeLast(50)
 
-        leaveAppsCol.document(leave.id).update(
-            mapOf(
-                "status" to LeaveApplicationStatus.APPROVED.name,
-                "reviewedByUid" to uid,
-                "reviewedByName" to cleanReviewer,
-                "reviewedByRole" to reviewerRole.name,
-                "reviewedAtMillis" to nowMillis,
-                "reviewerRemarks" to remarks.trim().take(400),
-                "generatedAttendanceIds" to allGeneratedIds,
-                "conflictDates" to plan.conflictDates,
-                "conflictDetails" to plan.conflictDetailsByDate,
-                "auditHistory" to updatedAudit,
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            leaveAppsCol.document(leave.id).update(
+                mapOf(
+                    "status" to LeaveApplicationStatus.APPROVED.name,
+                    "reviewedByUid" to uid,
+                    "reviewedByName" to cleanReviewer,
+                    "reviewedByRole" to reviewerRole.name,
+                    "reviewedAtMillis" to nowMillis,
+                    "reviewerRemarks" to remarks.trim().take(400),
+                    "generatedAttendanceIds" to allGeneratedIds,
+                    "conflictDates" to plan.conflictDates,
+                    "conflictDetails" to plan.conflictDetailsByDate,
+                    "auditHistory" to updatedAudit,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
 
         // Notify student & linked parents
         emitFamilyLeaveNotification(
@@ -686,18 +698,20 @@ class FamilyPrivacyWorkflowRepository(
             "timestampIst" to IstDateTimeHelper.formatTimestampIst(nowMillis)
         )
 
-        leaveAppsCol.document(leave.id).update(
-            mapOf(
-                "status" to LeaveApplicationStatus.REJECTED.name,
-                "reviewedByUid" to uid,
-                "reviewedByName" to cleanReviewer,
-                "reviewedByRole" to reviewerRole.name,
-                "reviewedAtMillis" to nowMillis,
-                "reviewerRemarks" to cleanRemarks.take(400),
-                "auditHistory" to (leave.auditHistory + auditEntry).takeLast(50),
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            leaveAppsCol.document(leave.id).update(
+                mapOf(
+                    "status" to LeaveApplicationStatus.REJECTED.name,
+                    "reviewedByUid" to uid,
+                    "reviewedByName" to cleanReviewer,
+                    "reviewedByRole" to reviewerRole.name,
+                    "reviewedAtMillis" to nowMillis,
+                    "reviewerRemarks" to cleanRemarks.take(400),
+                    "auditHistory" to (leave.auditHistory + auditEntry).takeLast(50),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
 
         emitFamilyLeaveNotification(
             leave = leave,
@@ -747,22 +761,24 @@ class FamilyPrivacyWorkflowRepository(
             val recId = FirestoreAttendanceRepository.buildRecordId(
                 leave.ownerId, dateIso, leave.className, leave.section
             )
-            val snap = classAttendanceCol.document(recId).get().await()
-            val existingRec = if (snap.exists()) snap.toObject(AttendanceRecord::class.java) else null
+            val snap = FirestoreCacheConfigurator.safeGetDocument(classAttendanceCol.document(recId))
+            val existingRec = if (snap != null && snap.exists()) snap.toObject(AttendanceRecord::class.java) else null
             val previousEntries = existingRec?.entries.orEmpty()
             val merged = LeaveAttendanceIntegrationEngine.applyApprovedLeaveToEntries(previousEntries, leave.studentId)
             val counts = FirestoreAttendanceRepository.summarizeCounts(merged)
             if (existingRec != null) {
-                classAttendanceCol.document(recId).update(
-                    mapOf(
-                        "totalStudents" to counts.totalStudents,
-                        "presentCount" to counts.presentCount,
-                        "absentCount" to counts.absentCount,
-                        "leaveCount" to counts.leaveCount,
-                        "entries" to merged,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    classAttendanceCol.document(recId).update(
+                        mapOf(
+                            "totalStudents" to counts.totalStudents,
+                            "presentCount" to counts.presentCount,
+                            "absentCount" to counts.absentCount,
+                            "leaveCount" to counts.leaveCount,
+                            "entries" to merged,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             }
             // Mirror + supersede any prior ABSENT notification automatically
             FirestoreAttendanceRepository.syncStudentAttendanceMirrorsAndAbsenceAlerts(
@@ -797,15 +813,17 @@ class FamilyPrivacyWorkflowRepository(
             "timestampIst" to IstDateTimeHelper.formatTimestampIst(nowMillis)
         )
 
-        leaveAppsCol.document(leave.id).update(
-            mapOf(
-                "generatedAttendanceIds" to updatedGeneratedIds,
-                "conflictDates" to remainingConflicts,
-                "conflictDetails" to remainingDetails,
-                "auditHistory" to (leave.auditHistory + auditEntry).takeLast(50),
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            leaveAppsCol.document(leave.id).update(
+                mapOf(
+                    "generatedAttendanceIds" to updatedGeneratedIds,
+                    "conflictDates" to remainingConflicts,
+                    "conflictDetails" to remainingDetails,
+                    "auditHistory" to (leave.auditHistory + auditEntry).takeLast(50),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
 
         appendAuditLog(
             ownerId = leave.ownerId,
@@ -844,35 +862,37 @@ class FamilyPrivacyWorkflowRepository(
             val dailyId = LeaveAttendanceIntegrationEngine.buildStudentDailyDocId(
                 leave.ownerId, leave.studentId, dateIso
             )
-            val dailySnap = runCatching { studentDailyCol.document(dailyId).get().await() }.getOrNull()
+            val dailySnap = FirestoreCacheConfigurator.safeGetDocument(studentDailyCol.document(dailyId))
             val linkedLeaveId = dailySnap?.getString("leaveApplicationId").orEmpty()
             val dailyStatus = dailySnap?.getString("status").orEmpty()
             if (dailySnap != null && dailySnap.exists() &&
                 linkedLeaveId == leave.id &&
                 dailyStatus == AttendanceStatus.APPROVED_LEAVE.name
             ) {
-                runCatching { studentDailyCol.document(dailyId).delete().await() }
+                runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(studentDailyCol.document(dailyId).delete()) }
                 val recId = FirestoreAttendanceRepository.buildRecordId(
                     leave.ownerId, dateIso, leave.className, leave.section
                 )
                 runCatching {
-                    val recSnap = classAttendanceCol.document(recId).get().await()
-                    val rec = if (recSnap.exists()) recSnap.toObject(AttendanceRecord::class.java) else null
+                    val recSnap = FirestoreCacheConfigurator.safeGetDocument(classAttendanceCol.document(recId))
+                    val rec = if (recSnap != null && recSnap.exists()) recSnap.toObject(AttendanceRecord::class.java) else null
                     if (rec != null) {
                         val reverted = LeaveAttendanceIntegrationEngine.revertApprovedLeaveFromEntries(
                             rec.entries, leave.studentId
                         )
                         val counts = FirestoreAttendanceRepository.summarizeCounts(reverted)
-                        classAttendanceCol.document(recId).update(
-                            mapOf(
-                                "totalStudents" to counts.totalStudents,
-                                "presentCount" to counts.presentCount,
-                                "absentCount" to counts.absentCount,
-                                "leaveCount" to counts.leaveCount,
-                                "entries" to reverted,
-                                "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreCacheConfigurator.awaitOfflineSafe(
+                            classAttendanceCol.document(recId).update(
+                                mapOf(
+                                    "totalStudents" to counts.totalStudents,
+                                    "presentCount" to counts.presentCount,
+                                    "absentCount" to counts.absentCount,
+                                    "leaveCount" to counts.leaveCount,
+                                    "entries" to reverted,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        ).await()
+                        )
                     }
                 }
             }
@@ -887,16 +907,18 @@ class FamilyPrivacyWorkflowRepository(
             "timestampMillis" to nowMillis,
             "timestampIst" to IstDateTimeHelper.formatTimestampIst(nowMillis)
         )
-        leaveAppsCol.document(leave.id).update(
-            mapOf(
-                "status" to LeaveApplicationStatus.CANCELLED.name,
-                "reviewerRemarks" to cleanReason.take(400),
-                "conflictDates" to emptyList<String>(),
-                "conflictDetails" to emptyMap<String, String>(),
-                "auditHistory" to (leave.auditHistory + auditEntry).takeLast(50),
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            leaveAppsCol.document(leave.id).update(
+                mapOf(
+                    "status" to LeaveApplicationStatus.CANCELLED.name,
+                    "reviewerRemarks" to cleanReason.take(400),
+                    "conflictDates" to emptyList<String>(),
+                    "conflictDetails" to emptyMap<String, String>(),
+                    "auditHistory" to (leave.auditHistory + auditEntry).takeLast(50),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
 
         emitFamilyLeaveNotification(
             leave = leave,
@@ -925,7 +947,7 @@ class FamilyPrivacyWorkflowRepository(
         message: String,
         nowMillis: Long
     ) {
-        val studentSnap = runCatching { db.collection("students").document(leave.studentId).get().await() }.getOrNull()
+        val studentSnap = FirestoreCacheConfigurator.safeGetDocument(db.collection("students").document(leave.studentId))
         val stu = studentSnap?.toObject(Student::class.java)
         val recipients = buildList {
             if (leave.applicantUid.isNotBlank()) add(leave.applicantUid)
@@ -934,30 +956,32 @@ class FamilyPrivacyWorkflowRepository(
         }.distinct().take(20)
         val docId = "lvnotif_${leave.id}_${type.name.lowercase()}".take(120)
         runCatching {
-            familyNotifsCol.document(docId).set(
-                mapOf(
-                    "ownerId" to leave.ownerId,
-                    "studentId" to leave.studentId,
-                    "studentName" to leave.studentName,
-                    "className" to leave.className,
-                    "section" to leave.section,
-                    "dateIso" to leave.startDateIso,
-                    "eventType" to type.name,
-                    "title" to title.take(180),
-                    "message" to message.take(800),
-                    "attendanceStatus" to if (type == FamilyNotificationType.LEAVE_APPROVED) AttendanceStatus.APPROVED_LEAVE.name else "",
-                    "supersededStatus" to "",
-                    "recipientUids" to recipients,
-                    "readByUids" to emptyList<String>(),
-                    "timezone" to SCHOOL_TIMEZONE_ID,
-                    "dateTimeIst" to IstDateTimeHelper.formatTimestampIst(nowMillis),
-                    "createdAtMillis" to nowMillis,
-                    "updatedAtMillis" to nowMillis,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ),
-                SetOptions.merge()
-            ).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                familyNotifsCol.document(docId).set(
+                    mapOf(
+                        "ownerId" to leave.ownerId,
+                        "studentId" to leave.studentId,
+                        "studentName" to leave.studentName,
+                        "className" to leave.className,
+                        "section" to leave.section,
+                        "dateIso" to leave.startDateIso,
+                        "eventType" to type.name,
+                        "title" to title.take(180),
+                        "message" to message.take(800),
+                        "attendanceStatus" to if (type == FamilyNotificationType.LEAVE_APPROVED) AttendanceStatus.APPROVED_LEAVE.name else "",
+                        "supersededStatus" to "",
+                        "recipientUids" to recipients,
+                        "readByUids" to emptyList<String>(),
+                        "timezone" to SCHOOL_TIMEZONE_ID,
+                        "dateTimeIst" to IstDateTimeHelper.formatTimestampIst(nowMillis),
+                        "createdAtMillis" to nowMillis,
+                        "updatedAtMillis" to nowMillis,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+            )
         }
     }
 
@@ -1078,65 +1102,69 @@ class FamilyPrivacyWorkflowRepository(
         val safeAuth = listOf(cleanOwner, uid).distinct()
         val cleanRequester = requesterName.trim().ifBlank { currentUserName() }.take(100)
 
-        crossRouteCol.document(reqId).set(
-            mapOf(
-                "ownerId" to cleanOwner,
-                "authorizedUids" to safeAuth,
-                "studentId" to student.id,
-                "studentName" to student.name.trim().take(120),
-                "admissionNo" to student.scholarNo.trim().take(40),
-                "className" to student.className.trim().take(20),
-                "section" to student.section.trim().ifBlank { "A" }.take(10),
-                "assignedBusRouteNo" to student.busRouteNo.trim().take(40),
-                "requestedBusRouteId" to requestedRoute.id.trim().take(120),
-                "requestedBusRouteNo" to requestedRoute.routeNo.trim().take(40),
-                "requestedBusNumber" to requestedRoute.busNumber.trim().take(40),
-                "tripType" to tripType.name,
-                "dateIso" to dateIso.trim(),
-                "reason" to reason.trim().take(400),
-                "requestedByUid" to uid,
-                "requestedByName" to cleanRequester,
-                "requestedByRole" to requesterRole.name,
-                "requestedAtMillis" to nowMillis,
-                "status" to CrossRouteRequestStatus.PENDING.name,
-                "reviewedByUid" to "",
-                "reviewedByName" to "",
-                "reviewedAtMillis" to 0L,
-                "reviewerRemarks" to "",
-                "usedAtMillis" to 0L,
-                "usedAttendanceDocId" to "",
-                "timezone" to SCHOOL_TIMEZONE_ID,
-                "createdAt" to FieldValue.serverTimestamp(),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-        ).await()
-
-        // Alert Principal/Admin immediately for approval using validated AppNotification schema
-        runCatching {
-            appNotifsCol.document("crreq_${reqId}_${cleanOwner.take(10)}").set(
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            crossRouteCol.document(reqId).set(
                 mapOf(
                     "ownerId" to cleanOwner,
-                    "type" to AppNotificationType.BUS_CROSS_ROUTE_REQUEST.name,
-                    "targetAudience" to "ADMIN_PRINCIPAL",
-                    "targetUid" to cleanOwner,
-                    "title" to "विशेष अन्य-रूट बस अनुरोध • ${student.name}".take(160),
-                    "message" to "$cleanRequester (${requesterRole.hindiLabel}) ने ${student.name} (${student.className}-${student.section}) हेतु बस ${requestedRoute.busNumber} (${requestedRoute.routeNo}) पर ${tripType.hindiLabel} के लिए अनुमति मांगी है। कारण: ${reason.trim().take(160)}".take(1200),
-                    "applicantUid" to uid,
-                    "applicantName" to student.name.take(120),
-                    "applicantEmail" to "",
-                    "applicantMobile" to student.mobileNumber.take(20),
-                    "applicantDesignation" to requestedRoute.routeNo.take(80),
-                    "applicantSubject" to tripType.name.take(80),
-                    "registrationStatus" to CrossRouteRequestStatus.PENDING.name,
-                    "actorUid" to uid,
-                    "actorName" to cleanRequester.take(120),
-                    "readByUids" to emptyList<String>(),
-                    "isRead" to false,
-                    "createdAtMillis" to nowMillis,
+                    "authorizedUids" to safeAuth,
+                    "studentId" to student.id,
+                    "studentName" to student.name.trim().take(120),
+                    "admissionNo" to student.scholarNo.trim().take(40),
+                    "className" to student.className.trim().take(20),
+                    "section" to student.section.trim().ifBlank { "A" }.take(10),
+                    "assignedBusRouteNo" to student.busRouteNo.trim().take(40),
+                    "requestedBusRouteId" to requestedRoute.id.trim().take(120),
+                    "requestedBusRouteNo" to requestedRoute.routeNo.trim().take(40),
+                    "requestedBusNumber" to requestedRoute.busNumber.trim().take(40),
+                    "tripType" to tripType.name,
+                    "dateIso" to dateIso.trim(),
+                    "reason" to reason.trim().take(400),
+                    "requestedByUid" to uid,
+                    "requestedByName" to cleanRequester,
+                    "requestedByRole" to requesterRole.name,
+                    "requestedAtMillis" to nowMillis,
+                    "status" to CrossRouteRequestStatus.PENDING.name,
+                    "reviewedByUid" to "",
+                    "reviewedByName" to "",
+                    "reviewedAtMillis" to 0L,
+                    "reviewerRemarks" to "",
+                    "usedAtMillis" to 0L,
+                    "usedAttendanceDocId" to "",
+                    "timezone" to SCHOOL_TIMEZONE_ID,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
+        )
+
+        // Alert Principal/Admin immediately for approval using validated AppNotification schema
+        runCatching {
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                appNotifsCol.document("crreq_${reqId}_${cleanOwner.take(10)}").set(
+                    mapOf(
+                        "ownerId" to cleanOwner,
+                        "type" to AppNotificationType.BUS_CROSS_ROUTE_REQUEST.name,
+                        "targetAudience" to "ADMIN_PRINCIPAL",
+                        "targetUid" to cleanOwner,
+                        "title" to "विशेष अन्य-रूट बस अनुरोध • ${student.name}".take(160),
+                        "message" to "$cleanRequester (${requesterRole.hindiLabel}) ने ${student.name} (${student.className}-${student.section}) हेतु बस ${requestedRoute.busNumber} (${requestedRoute.routeNo}) पर ${tripType.hindiLabel} के लिए अनुमति मांगी है। कारण: ${reason.trim().take(160)}".take(1200),
+                        "applicantUid" to uid,
+                        "applicantName" to student.name.take(120),
+                        "applicantEmail" to "",
+                        "applicantMobile" to student.mobileNumber.take(20),
+                        "applicantDesignation" to requestedRoute.routeNo.take(80),
+                        "applicantSubject" to tripType.name.take(80),
+                        "registrationStatus" to CrossRouteRequestStatus.PENDING.name,
+                        "actorUid" to uid,
+                        "actorName" to cleanRequester.take(120),
+                        "readByUids" to emptyList<String>(),
+                        "isRead" to false,
+                        "createdAtMillis" to nowMillis,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            )
         }
 
         reqId
@@ -1161,44 +1189,48 @@ class FamilyPrivacyWorkflowRepository(
         val cleanReviewer = reviewerName.trim().ifBlank { currentUserName() }.take(100)
         val newStatus = if (approve) CrossRouteRequestStatus.APPROVED else CrossRouteRequestStatus.REJECTED
 
-        crossRouteCol.document(request.id).update(
-            mapOf(
-                "status" to newStatus.name,
-                "reviewedByUid" to uid,
-                "reviewedByName" to cleanReviewer,
-                "reviewedAtMillis" to nowMillis,
-                "reviewerRemarks" to cleanRemarks.take(300),
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            crossRouteCol.document(request.id).update(
+                mapOf(
+                    "status" to newStatus.name,
+                    "reviewedByUid" to uid,
+                    "reviewedByName" to cleanReviewer,
+                    "reviewedAtMillis" to nowMillis,
+                    "reviewerRemarks" to cleanRemarks.take(300),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
 
         // Notify requesting driver/conductor using validated AppNotification schema
         if (request.requestedByUid.isNotBlank()) {
             runCatching {
-                appNotifsCol.document("crdec_${request.id}_${newStatus.name.lowercase()}").set(
-                    mapOf(
-                        "ownerId" to request.ownerId,
-                        "type" to AppNotificationType.BUS_CROSS_ROUTE_REQUEST.name,
-                        "targetAudience" to "USER",
-                        "targetUid" to request.requestedByUid,
-                        "title" to (if (approve) "विशेष बस अनुमति स्वीकृत (एकल यात्रा)" else "विशेष बस अनुरोध अस्वीकृत").take(160),
-                        "message" to "${request.studentName} (${request.requestedBusRouteNo} • ${request.tripTypeEnum.hindiLabel}) हेतु आपका अनुरोध $cleanReviewer द्वारा ${newStatus.hindiLabel} किया गया। ${if (cleanRemarks.isNotBlank()) "टिप्पणी: $cleanRemarks" else ""}".take(1200),
-                        "applicantUid" to request.requestedByUid,
-                        "applicantName" to request.studentName.take(120),
-                        "applicantEmail" to "",
-                        "applicantMobile" to "",
-                        "applicantDesignation" to request.requestedBusRouteNo.take(80),
-                        "applicantSubject" to request.tripType.take(80),
-                        "registrationStatus" to newStatus.name,
-                        "actorUid" to uid,
-                        "actorName" to cleanReviewer.take(120),
-                        "readByUids" to emptyList<String>(),
-                        "isRead" to false,
-                        "createdAtMillis" to nowMillis,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    appNotifsCol.document("crdec_${request.id}_${newStatus.name.lowercase()}").set(
+                        mapOf(
+                            "ownerId" to request.ownerId,
+                            "type" to AppNotificationType.BUS_CROSS_ROUTE_REQUEST.name,
+                            "targetAudience" to "USER",
+                            "targetUid" to request.requestedByUid,
+                            "title" to (if (approve) "विशेष बस अनुमति स्वीकृत (एकल यात्रा)" else "विशेष बस अनुरोध अस्वीकृत").take(160),
+                            "message" to "${request.studentName} (${request.requestedBusRouteNo} • ${request.tripTypeEnum.hindiLabel}) हेतु आपका अनुरोध $cleanReviewer द्वारा ${newStatus.hindiLabel} किया गया। ${if (cleanRemarks.isNotBlank()) "टिप्पणी: $cleanRemarks" else ""}".take(1200),
+                            "applicantUid" to request.requestedByUid,
+                            "applicantName" to request.studentName.take(120),
+                            "applicantEmail" to "",
+                            "applicantMobile" to "",
+                            "applicantDesignation" to request.requestedBusRouteNo.take(80),
+                            "applicantSubject" to request.tripType.take(80),
+                            "registrationStatus" to newStatus.name,
+                            "actorUid" to uid,
+                            "actorName" to cleanReviewer.take(120),
+                            "readByUids" to emptyList<String>(),
+                            "isRead" to false,
+                            "createdAtMillis" to nowMillis,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             }
         }
 
@@ -1243,8 +1275,8 @@ class FamilyPrivacyWorkflowRepository(
             dateIso = request.dateIso,
             eventCode = eventCode
         )
-        val existingSnap = studentBusCol.document(stuBusDocId).get().await()
-        if (existingSnap.exists()) {
+        val existingSnap = FirestoreCacheConfigurator.safeGetDocument(studentBusCol.document(stuBusDocId))
+        if (existingSnap != null && existingSnap.exists()) {
             val existingRec = existingSnap.toObject(StudentBusAttendanceRecord::class.java)
             val dupCheck = BusCrossRouteAndDuplicateEngine.checkExistingBusAttendanceConflict(
                 existingRecord = existingRec,
@@ -1303,7 +1335,7 @@ class FamilyPrivacyWorkflowRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         )
-        batch.commit().await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
 
         appendAuditLog(
             ownerId = request.ownerId,
@@ -1378,21 +1410,23 @@ class FamilyPrivacyWorkflowRepository(
     ) {
         val logId = "aud_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
         runCatching {
-            auditLogsCol.document(logId).set(
-                mapOf(
-                    "ownerId" to ownerId.trim(),
-                    "action" to action.name,
-                    "actorUid" to actorUid.trim(),
-                    "actorName" to actorName.trim().take(120),
-                    "actorRole" to actorRole.name,
-                    "targetUid" to targetUid.trim().take(128),
-                    "targetName" to targetName.trim().take(120),
-                    "targetEmail" to "",
-                    "details" to details.trim().take(500),
-                    "timestampMillis" to System.currentTimeMillis(),
-                    "createdAt" to FieldValue.serverTimestamp()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                auditLogsCol.document(logId).set(
+                    mapOf(
+                        "ownerId" to ownerId.trim(),
+                        "action" to action.name,
+                        "actorUid" to actorUid.trim(),
+                        "actorName" to actorName.trim().take(120),
+                        "actorRole" to actorRole.name,
+                        "targetUid" to targetUid.trim().take(128),
+                        "targetName" to targetName.trim().take(120),
+                        "targetEmail" to "",
+                        "details" to details.trim().take(500),
+                        "timestampMillis" to System.currentTimeMillis(),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+            )
         }
     }
 

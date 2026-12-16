@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.AccountStatus
 import com.example.data.model.AppNotification
 import com.example.data.model.AppNotificationType
@@ -131,11 +132,16 @@ class TeacherApprovalViewModel(
                         if (e is CancellationException && realCause == null) {
                             throw e
                         }
-                        val firestoreError = realCause as? FirebaseFirestoreException
-                        val msg = firestoreError?.localizedMessage
-                            ?: realCause?.localizedMessage
-                            ?: "लंबित शिक्षक पंजीयन लोड करने में त्रुटि हुई। (Failed to query PENDING_APPROVAL users.)"
-                        emit(UiState.Error(msg))
+                        val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            realCause,
+                            "लंबित शिक्षक पंजीयन लोड करने में त्रुटि हुई।",
+                            isWriteOperation = false
+                        )
+                        if (safeMsg == null) {
+                            emit(UiState.Success(emptyList()))
+                        } else {
+                            emit(UiState.Error(safeMsg))
+                        }
                     }
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
@@ -328,36 +334,51 @@ class TeacherApprovalViewModel(
             _isBusy.value = true
             _errorMessage.value = null
             _statusMessage.value = null
-            repository.submitTeacherSelfRegistration(
-                centralOwnerId = centralOwnerId,
-                schoolId = schoolId,
-                fullName = fullName,
-                email = email,
-                mobileNumber = mobileNumber,
-                password = password,
-                designation = designation,
-                employeeId = employeeId,
-                requestedRole = requestedRole,
-                requestedSubject = requestedSubject,
-                requestedClass = requestedClass,
-                requestedSection = requestedSection,
-                requestedClasses = requestedClasses,
-                requestedSections = requestedSections,
-                requestedSubjects = requestedSubjects,
-                requestedAcademicSession = requestedAcademicSession,
-                requestedIsClassTeacher = requestedIsClassTeacher,
-                requestedClassTeacherClass = requestedClassTeacherClass,
-                requestedClassTeacherSection = requestedClassTeacherSection
-            ).onSuccess {
-                _statusMessage.value = "पंजीयन सफलतापूर्वक सबमिट हो गया। प्राचार्य/एडमिन अनुमोदन की प्रतीक्षा है।"
-                onResult(true, null)
-                onSubmitted()
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "पंजीयन सबमिट करने में त्रुटि हुई।"
-                _errorMessage.value = msg
-                onResult(false, msg)
+            try {
+                repository.submitTeacherSelfRegistration(
+                    centralOwnerId = centralOwnerId,
+                    schoolId = schoolId,
+                    fullName = fullName,
+                    email = email,
+                    mobileNumber = mobileNumber,
+                    password = password,
+                    designation = designation,
+                    employeeId = employeeId,
+                    requestedRole = requestedRole,
+                    requestedSubject = requestedSubject,
+                    requestedClass = requestedClass,
+                    requestedSection = requestedSection,
+                    requestedClasses = requestedClasses,
+                    requestedSections = requestedSections,
+                    requestedSubjects = requestedSubjects,
+                    requestedAcademicSession = requestedAcademicSession,
+                    requestedIsClassTeacher = requestedIsClassTeacher,
+                    requestedClassTeacherClass = requestedClassTeacherClass,
+                    requestedClassTeacherSection = requestedClassTeacherSection
+                ).onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "पंजीयन सफलतापूर्वक सबमिट हो गया। प्राचार्य/एडमिन अनुमोदन की प्रतीक्षा है।"
+                    )
+                    onResult(true, null)
+                    onSubmitted()
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "पंजीयन सबमिट करने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "पंजीयन सबमिट करने में त्रुटि हुई।"
+                    if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = msg
+                        onResult(true, null)
+                        onSubmitted()
+                    } else {
+                        _errorMessage.value = msg
+                        onResult(false, msg)
+                    }
+                }
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 
@@ -371,25 +392,38 @@ class TeacherApprovalViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.approveTeacherRegistration(
-                registration = registration,
-                assignment = assignment,
-                approverName = approverName,
-                approverRole = approverRole
-            ).onSuccess { dispatch ->
-                _statusMessage.value = if (dispatch.isNewlyIssuedCredentials) {
-                    "शिक्षक '${registration.fullName}' स्वीकृत (User ID: ${dispatch.userId}) — ईमेल विवरण तैयार है।"
-                } else {
-                    "शिक्षक '${registration.fullName}' की मैपिंग सहेजी गई (${assignment.role.englishLabel})।"
+            try {
+                repository.approveTeacherRegistration(
+                    registration = registration,
+                    assignment = assignment,
+                    approverName = approverName,
+                    approverRole = approverRole
+                ).onSuccess { dispatch ->
+                    val onlineMsg = if (dispatch.isNewlyIssuedCredentials) {
+                        "शिक्षक '${registration.fullName}' स्वीकृत (User ID: ${dispatch.userId}) — ईमेल विवरण तैयार है।"
+                    } else {
+                        "शिक्षक '${registration.fullName}' की मैपिंग सहेजी गई (${assignment.role.englishLabel})।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    if (dispatch.isNewlyIssuedCredentials) {
+                        _pendingCredentialsDispatch.value = dispatch
+                    }
+                    onDone(dispatch)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "स्वीकृति में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "स्वीकृति में त्रुटि हुई।"
+                    if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = msg
+                    } else {
+                        _errorMessage.value = msg
+                    }
                 }
-                if (dispatch.isNewlyIssuedCredentials) {
-                    _pendingCredentialsDispatch.value = dispatch
-                }
-                onDone(dispatch)
-            }.onFailure { err ->
-                _errorMessage.value = err.localizedMessage ?: "स्वीकृति में त्रुटि हुई।"
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 
@@ -403,18 +437,33 @@ class TeacherApprovalViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.rejectTeacherRegistration(
-                registration = registration,
-                reason = reason,
-                reviewerName = reviewerName,
-                reviewerRole = reviewerRole
-            ).onSuccess {
-                _statusMessage.value = "पंजीयन '${registration.fullName}' अस्वीकृत किया गया।"
-                onDone()
-            }.onFailure { err ->
-                _errorMessage.value = err.localizedMessage ?: "अस्वीकृति में त्रुटि हुई।"
+            try {
+                repository.rejectTeacherRegistration(
+                    registration = registration,
+                    reason = reason,
+                    reviewerName = reviewerName,
+                    reviewerRole = reviewerRole
+                ).onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "पंजीयन '${registration.fullName}' अस्वीकृत किया गया।"
+                    )
+                    onDone()
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "अस्वीकृति में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "अस्वीकृति में त्रुटि हुई।"
+                    if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = msg
+                        onDone()
+                    } else {
+                        _errorMessage.value = msg
+                    }
+                }
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 
@@ -427,21 +476,34 @@ class TeacherApprovalViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.setTeacherActiveState(
-                registration = registration,
-                active = active,
-                actorName = actorName,
-                actorRole = actorRole
-            ).onSuccess {
-                _statusMessage.value = if (active) {
-                    "खाता '${registration.fullName}' स्वीकृत व सक्रिय (Approved) कर दिया गया।"
-                } else {
-                    "खाता '${registration.fullName}' निष्क्रिय (Deactivated) कर दिया गया।"
+            try {
+                repository.setTeacherActiveState(
+                    registration = registration,
+                    active = active,
+                    actorName = actorName,
+                    actorRole = actorRole
+                ).onSuccess {
+                    val onlineMsg = if (active) {
+                        "खाता '${registration.fullName}' स्वीकृत व सक्रिय (Approved) कर दिया गया।"
+                    } else {
+                        "खाता '${registration.fullName}' निष्क्रिय (Deactivated) कर दिया गया।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "खाता स्थिति अपडेट करने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "खाता स्थिति अपडेट करने में त्रुटि हुई।"
+                    if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = msg
+                    } else {
+                        _errorMessage.value = msg
+                    }
                 }
-            }.onFailure { err ->
-                _errorMessage.value = err.localizedMessage ?: "खाता स्थिति अपडेट करने में त्रुटि हुई।"
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 
@@ -454,21 +516,34 @@ class TeacherApprovalViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.toggleTeacherAttendancePermission(
-                registration = registration,
-                canMarkAttendance = canMarkAttendance,
-                actorName = actorName,
-                actorRole = actorRole
-            ).onSuccess {
-                _statusMessage.value = if (canMarkAttendance) {
-                    "'${registration.fullName}' को उपस्थिति दर्ज करने की अनुमति दे दी गई।"
-                } else {
-                    "'${registration.fullName}' की उपस्थिति अनुमति हटा दी गई।"
+            try {
+                repository.toggleTeacherAttendancePermission(
+                    registration = registration,
+                    canMarkAttendance = canMarkAttendance,
+                    actorName = actorName,
+                    actorRole = actorRole
+                ).onSuccess {
+                    val onlineMsg = if (canMarkAttendance) {
+                        "'${registration.fullName}' को उपस्थिति दर्ज करने की अनुमति दे दी गई।"
+                    } else {
+                        "'${registration.fullName}' की उपस्थिति अनुमति हटा दी गई।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "उपस्थिति अनुमति अपडेट करने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "उपस्थिति अनुमति अपडेट करने में त्रुटि हुई।"
+                    if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = msg
+                    } else {
+                        _errorMessage.value = msg
+                    }
                 }
-            }.onFailure { err ->
-                _errorMessage.value = err.localizedMessage ?: "उपस्थिति अनुमति अपडेट करने में त्रुटि हुई।"
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 
@@ -481,17 +556,32 @@ class TeacherApprovalViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.deleteTeacherRegistration(
-                registration = registration,
-                actorName = actorName,
-                actorRole = actorRole
-            ).onSuccess {
-                _statusMessage.value = "पंजीयन '${registration.fullName}' हटाया गया।"
-                onDone()
-            }.onFailure { err ->
-                _errorMessage.value = err.localizedMessage ?: "पंजीयन हटाने में त्रुटि हुई।"
+            try {
+                repository.deleteTeacherRegistration(
+                    registration = registration,
+                    actorName = actorName,
+                    actorRole = actorRole
+                ).onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "पंजीयन '${registration.fullName}' हटाया गया।"
+                    )
+                    onDone()
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "पंजीयन हटाने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "पंजीयन हटाने में त्रुटि हुई।"
+                    if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = msg
+                        onDone()
+                    } else {
+                        _errorMessage.value = msg
+                    }
+                }
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 
@@ -563,25 +653,40 @@ class TeacherApprovalViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.sendCustomAdminNotification(
-                ownerId = ownerId,
-                targetAudience = targetAudience,
-                targetUid = targetUid,
-                type = type,
-                title = title,
-                message = message,
-                actorName = actorName,
-                isInfinite = isInfinite,
-                expiresAtMillis = expiresAtMillis,
-                expiryLabel = expiryLabel
-            ).onSuccess {
-                _statusMessage.value = "सूचना सफलतापूर्वक भेजी गई ($expiryLabel)।"
-                onDone(true)
-            }.onFailure { err ->
-                _errorMessage.value = err.localizedMessage ?: "सूचना भेजने में त्रुटि हुई।"
-                onDone(false)
+            try {
+                repository.sendCustomAdminNotification(
+                    ownerId = ownerId,
+                    targetAudience = targetAudience,
+                    targetUid = targetUid,
+                    type = type,
+                    title = title,
+                    message = message,
+                    actorName = actorName,
+                    isInfinite = isInfinite,
+                    expiresAtMillis = expiresAtMillis,
+                    expiryLabel = expiryLabel
+                ).onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "सूचना सफलतापूर्वक भेजी गई ($expiryLabel)।"
+                    )
+                    onDone(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "सूचना भेजने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "सूचना भेजने में त्रुटि हुई।"
+                    if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = msg
+                        onDone(true)
+                    } else {
+                        _errorMessage.value = msg
+                        onDone(false)
+                    }
+                }
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 
@@ -594,21 +699,35 @@ class TeacherApprovalViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            val emails = rawEmailsText
-                .split(",", ";", "\n", " ")
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-            repository.updateAdminNotificationEmails(
-                ownerId = ownerId,
-                emails = emails,
-                actorName = actorName,
-                actorRole = actorRole
-            ).onSuccess {
-                _statusMessage.value = "सूचना प्राप्तकर्ता ईमेल सूची सहेजी गई (${emails.size} ईमेल)।"
-            }.onFailure { err ->
-                _errorMessage.value = err.localizedMessage ?: "ईमेल सेटिंग सहेजने में त्रुटि।"
+            try {
+                val emails = rawEmailsText
+                    .split(",", ";", "\n", " ")
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                repository.updateAdminNotificationEmails(
+                    ownerId = ownerId,
+                    emails = emails,
+                    actorName = actorName,
+                    actorRole = actorRole
+                ).onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "सूचना प्राप्तकर्ता ईमेल सूची सहेजी गई (${emails.size} ईमेल)।"
+                    )
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "ईमेल सेटिंग सहेजने में त्रुटि।",
+                        isWriteOperation = true
+                    ) ?: "ईमेल सेटिंग सहेजने में त्रुटि।"
+                    if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = msg
+                    } else {
+                        _errorMessage.value = msg
+                    }
+                }
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 
@@ -620,16 +739,23 @@ class TeacherApprovalViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.changeOwnTeacherPassword(
-                currentPassword = currentPassword,
-                newPassword = newPassword
-            ).onSuccess {
-                _statusMessage.value = "पासवर्ड सफलतापूर्वक बदल दिया गया! (Password updated successfully.)"
-                onDone()
-            }.onFailure { err ->
-                _errorMessage.value = err.localizedMessage ?: "पासवर्ड बदलने में त्रुटि हुई।"
+            try {
+                repository.changeOwnTeacherPassword(
+                    currentPassword = currentPassword,
+                    newPassword = newPassword
+                ).onSuccess {
+                    _statusMessage.value = "पासवर्ड सफलतापूर्वक बदल दिया गया! (Password updated successfully.)"
+                    onDone()
+                }.onFailure { err ->
+                    _errorMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "पासवर्ड बदलने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "पासवर्ड बदलने में त्रुटि हुई।"
+                }
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 

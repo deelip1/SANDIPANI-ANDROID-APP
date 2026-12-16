@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.BOOTSTRAP_PRINCIPAL_EMAIL
@@ -239,12 +240,16 @@ class FirestoreStudentRepository(
      */
     private suspend fun resolveAuthoritativeUserRole(uid: String): StaffRole {
         if (isBootstrapPrincipal()) return StaffRole.SUPER_ADMIN
-        val profileSnap = db.collection(COLLECTION_STAFF_PROFILES).document(uid).get().await()
-        if (profileSnap.exists()) {
+        val profileSnap = FirestoreCacheConfigurator.safeGetDocument(
+            db.collection(COLLECTION_STAFF_PROFILES).document(uid)
+        )
+        if (profileSnap != null && profileSnap.exists()) {
             return StaffRole.safeValueOf(profileSnap.getString("role"))
         }
-        val settingsSnap = db.collection(COLLECTION_SCHOOL_SETTINGS).document(uid).get().await()
-        return if (settingsSnap.exists()) StaffRole.PRINCIPAL else StaffRole.TEACHER
+        val settingsSnap = FirestoreCacheConfigurator.safeGetDocument(
+            db.collection(COLLECTION_SCHOOL_SETTINGS).document(uid)
+        )
+        return if (settingsSnap != null && settingsSnap.exists()) StaffRole.PRINCIPAL else StaffRole.TEACHER
     }
 
     /**
@@ -265,7 +270,9 @@ class FirestoreStudentRepository(
         if (effectiveRole.isAdminOrPrincipal) return effectiveRole
 
         val settingsSnap = if (ownerId.isNotBlank()) {
-            db.collection(COLLECTION_SCHOOL_SETTINGS).document(ownerId).get().await()
+            FirestoreCacheConfigurator.safeGetDocument(
+                db.collection(COLLECTION_SCHOOL_SETTINGS).document(ownerId)
+            )
         } else {
             null
         }
@@ -479,14 +486,13 @@ class FirestoreStudentRepository(
         return try {
             val uid = requireUserId()
             require(uid == userId) { "Session mismatch" }
-            val snapshot = db.collection(COLLECTION_STUDENTS)
+            val query = db.collection(COLLECTION_STUDENTS)
                 .whereArrayContains("authorizedUids", uid)
-                .get()
-                .await()
-            val students = snapshot.toObjects(
+            val snapshot = FirestoreCacheConfigurator.safeGetQuery(query)
+            val students = snapshot?.toObjects(
                 Student::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ).sortedWith(STUDENT_COMPARATOR)
+            ).orEmpty().sortedWith(STUDENT_COMPARATOR)
             Result.success(students)
         } catch (e: CancellationException) {
             throw e
@@ -501,14 +507,13 @@ class FirestoreStudentRepository(
             val uid = requireUserId()
             require(uid == userId) { "Session mismatch" }
             val targetOwner = schoolOwnerId.trim().ifBlank { uid }
-            val snapshot = db.collection(COLLECTION_STUDENTS)
+            val query = db.collection(COLLECTION_STUDENTS)
                 .whereEqualTo("ownerId", targetOwner)
-                .get()
-                .await()
-            val students = snapshot.toObjects(
+            val snapshot = FirestoreCacheConfigurator.safeGetQuery(query)
+            val students = snapshot?.toObjects(
                 Student::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ).sortedWith(STUDENT_COMPARATOR)
+            ).orEmpty().sortedWith(STUDENT_COMPARATOR)
             Result.success(students)
         } catch (e: CancellationException) {
             throw e
@@ -568,8 +573,10 @@ class FirestoreStudentRepository(
         return try {
             requireUserId()
             require(studentId.isNotBlank()) { "अमान्य विद्यार्थी आईडी।" }
-            val snap = db.collection(COLLECTION_STUDENTS).document(studentId).get().await()
-            val student = if (snap.exists()) {
+            val snap = FirestoreCacheConfigurator.safeGetDocument(
+                db.collection(COLLECTION_STUDENTS).document(studentId)
+            )
+            val student = if (snap != null && snap.exists()) {
                 snap.toObject(
                     Student::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -611,7 +618,7 @@ class FirestoreStudentRepository(
             docPath = docRef.path
             val safeAuthorized = (authorizedUids + ownerId + uid).distinct().take(50)
             val payload = buildCreatePayload(student, ownerId, safeAuthorized, uid, currentUserName())
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -644,7 +651,7 @@ class FirestoreStudentRepository(
                         importedCount++
                     }
                 }
-                batch.commit().await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
             }
             Result.success(importedCount)
         } catch (e: CancellationException) {
@@ -693,7 +700,7 @@ class FirestoreStudentRepository(
                     }
                 }
                 if (opsInBatch > 0) {
-                    batch.commit().await()
+                    FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
                 }
             }
 
@@ -712,7 +719,7 @@ class FirestoreStudentRepository(
                     }
                 }
                 if (opsInBatch > 0) {
-                    batch.commit().await()
+                    FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
                 }
             }
 
@@ -752,7 +759,9 @@ class FirestoreStudentRepository(
             diff["updatedByName"] = currentUserName()
             diff["updatedAt"] = FieldValue.serverTimestamp()
 
-            db.collection(COLLECTION_STUDENTS).document(existing.id).update(diff).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection(COLLECTION_STUDENTS).document(existing.id).update(diff)
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -770,8 +779,10 @@ class FirestoreStudentRepository(
         return try {
             val uid = requireUserId()
             require(studentId.isNotBlank()) { "अमान्य विद्यार्थी आईडी।" }
-            val existingSnap = db.collection(COLLECTION_STUDENTS).document(studentId).get().await()
-            val ownerId = existingSnap.getString("ownerId").orEmpty()
+            val existingSnap = FirestoreCacheConfigurator.safeGetDocument(
+                db.collection(COLLECTION_STUDENTS).document(studentId)
+            )
+            val ownerId = existingSnap?.getString("ownerId").orEmpty()
             requireAuthorizedForStudentMutation(
                 uid = uid,
                 ownerId = ownerId,
@@ -779,7 +790,9 @@ class FirestoreStudentRepository(
                 actionLabel = "डिलीट (Delete)",
                 effectiveRoleOverride = effectiveRoleOverride
             )
-            db.collection(COLLECTION_STUDENTS).document(studentId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection(COLLECTION_STUDENTS).document(studentId).delete()
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -837,7 +850,7 @@ class FirestoreStudentRepository(
                     )
                     updatedCount++
                 }
-                batch.commit().await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
                 onProgress?.invoke(updatedCount, total)
             }
             Result.success(updatedCount)

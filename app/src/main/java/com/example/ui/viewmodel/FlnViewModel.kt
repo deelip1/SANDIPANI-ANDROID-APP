@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.FLN_CLASSES
 import com.example.data.model.FlnAiAssessmentMaterial
 import com.example.data.model.FlnAssessmentRecord
@@ -266,16 +267,22 @@ class FlnViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             _savingStudentId.value = student.id
-            val result = repository.saveAssessment(
-                ownerId = ownerId,
-                record = record,
-                auditActionSummary = "$prevLabel → $levelLabel ($assessmentPeriod)"
-            )
-            _savingStudentId.value = null
-            result.onSuccess {
-                _statusMessage.value = "${student.name}: $levelLabel सहेजा गया ✓"
-            }.onFailure { err ->
-                _statusMessage.value = "सहेजने में त्रुटि: ${err.localizedMessage ?: "अनुमति अस्वीकृत"}"
+            try {
+                val result = repository.saveAssessment(
+                    ownerId = ownerId,
+                    record = record,
+                    auditActionSummary = "$prevLabel → $levelLabel ($assessmentPeriod)"
+                )
+                result.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("${student.name}: $levelLabel सहेजा गया ✓")
+                }.onFailure { err ->
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err, "सहेजने में त्रुटि।", isWriteOperation = true
+                    )
+                    _statusMessage.value = if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safe else "सहेजने में त्रुटि: $safe"
+                }
+            } finally {
+                _savingStudentId.value = null
             }
         }
     }
@@ -323,8 +330,11 @@ class FlnViewModel(application: Application) : AndroidViewModel(application) {
                 teacherName = teacherName
             )
             repository.saveSupportRecord(ownerId, rec)
-                .onSuccess { _statusMessage.value = "आकलन सामग्री पुनः उपयोग के लिए सहेजी गई ✓" }
-                .onFailure { _statusMessage.value = "सामग्री सहेजने में त्रुटि: ${it.localizedMessage}" }
+                .onSuccess { _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("आकलन सामग्री पुनः उपयोग के लिए सहेजी गई ✓") }
+                .onFailure {
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "सामग्री सहेजने में त्रुटि।", isWriteOperation = true)
+                    _statusMessage.value = if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safe else "सामग्री सहेजने में त्रुटि: $safe"
+                }
         }
     }
 
@@ -378,8 +388,11 @@ class FlnViewModel(application: Application) : AndroidViewModel(application) {
                 teacherName = teacherName
             )
             repository.saveSupportRecord(ownerId, rec)
-                .onSuccess { _statusMessage.value = "उपचारात्मक शिक्षण योजना सहेजी गई ✓" }
-                .onFailure { _statusMessage.value = "योजना सहेजने में त्रुटि: ${it.localizedMessage}" }
+                .onSuccess { _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("उपचारात्मक शिक्षण योजना सहेजी गई ✓") }
+                .onFailure {
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "योजना सहेजने में त्रुटि।", isWriteOperation = true)
+                    _statusMessage.value = if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safe else "योजना सहेजने में त्रुटि: $safe"
+                }
         }
     }
 
@@ -419,8 +432,11 @@ class FlnViewModel(application: Application) : AndroidViewModel(application) {
                 teacherName = teacherName
             )
             repository.saveSupportRecord(ownerId, rec)
-                .onSuccess { _statusMessage.value = "${student.name} को '$groupNameHi' में समायोजित किया गया ✓" }
-                .onFailure { _statusMessage.value = "समूह बदलने में त्रुटि: ${it.localizedMessage}" }
+                .onSuccess { _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("${student.name} को '$groupNameHi' में समायोजित किया गया ✓") }
+                .onFailure {
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "समूह बदलने में त्रुटि।", isWriteOperation = true)
+                    _statusMessage.value = if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safe else "समूह बदलने में त्रुटि: $safe"
+                }
         }
     }
 
@@ -455,24 +471,33 @@ class FlnViewModel(application: Application) : AndroidViewModel(application) {
                 teacherName = teacherName
             )
             repository.saveSupportRecord(ownerId, rec)
-                .onSuccess { _statusMessage.value = "FLN रिमाइंडर सहेजा गया ✓" }
-                .onFailure { _statusMessage.value = "रिमाइंडर सहेजने में त्रुटि: ${it.localizedMessage}" }
+                .onSuccess { _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("FLN रिमाइंडर सहेजा गया ✓") }
+                .onFailure {
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "रिमाइंडर सहेजने में त्रुटि।", isWriteOperation = true)
+                    _statusMessage.value = if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safe else "रिमाइंडर सहेजने में त्रुटि: $safe"
+                }
         }
     }
 
     fun updateSupportRecordStatus(ownerId: String, record: FlnSupportRecord, newStatus: FlnSupportStatus) {
         viewModelScope.launch {
             repository.saveSupportRecord(ownerId, record.copy(status = newStatus.name))
-                .onSuccess { _statusMessage.value = "स्थिति '${newStatus.labelHi}' अपडेट की गई ✓" }
-                .onFailure { _statusMessage.value = "अपडेट त्रुटि: ${it.localizedMessage}" }
+                .onSuccess { _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("स्थिति '${newStatus.labelHi}' अपडेट की गई ✓") }
+                .onFailure {
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "अपडेट त्रुटि।", isWriteOperation = true)
+                    _statusMessage.value = if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safe else "अपडेट त्रुटि: $safe"
+                }
         }
     }
 
     fun deleteSupportRecord(recordId: String) {
         viewModelScope.launch {
             repository.deleteSupportRecord(recordId)
-                .onSuccess { _statusMessage.value = "रिकॉर्ड हटाया गया" }
-                .onFailure { _statusMessage.value = "हटाने में त्रुटि: ${it.localizedMessage}" }
+                .onSuccess { _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("रिकॉर्ड हटाया गया") }
+                .onFailure {
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "हटाने में त्रुटि।", isWriteOperation = true)
+                    _statusMessage.value = if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safe else "हटाने में त्रुटि: $safe"
+                }
         }
     }
 
@@ -501,8 +526,11 @@ class FlnViewModel(application: Application) : AndroidViewModel(application) {
                 defaultDay = defaultDay.trim()
             )
             repository.saveFramework(ownerId, cfg)
-                .onSuccess { _statusMessage.value = "जनशिक्षा केन्द्र एवं FLN सेटिंग्स सहेजी गईं ✓" }
-                .onFailure { _statusMessage.value = "सेटिंग्स सहेजने में त्रुटि: ${it.localizedMessage}" }
+                .onSuccess { _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("जनशिक्षा केन्द्र एवं FLN सेटिंग्स सहेजी गईं ✓") }
+                .onFailure {
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "सेटिंग्स सहेजने में त्रुटि।", isWriteOperation = true)
+                    _statusMessage.value = if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safe else "सेटिंग्स सहेजने में त्रुटि: $safe"
+                }
         }
     }
 
@@ -534,8 +562,11 @@ class FlnViewModel(application: Application) : AndroidViewModel(application) {
                 competencies = columns.sortedBy { it.level }.map { it.toMap() }
             )
             repository.saveFramework(ownerId, cfg)
-                .onSuccess { _statusMessage.value = "कक्षा $className ${subject.labelHi} FLN ढाँचा सहेजा गया ✓" }
-                .onFailure { _statusMessage.value = "ढाँचा सहेजने में त्रुटि: ${it.localizedMessage}" }
+                .onSuccess { _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("कक्षा $className ${subject.labelHi} FLN ढाँचा सहेजा गया ✓") }
+                .onFailure {
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "ढाँचा सहेजने में त्रुटि।", isWriteOperation = true)
+                    _statusMessage.value = if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safe else "ढाँचा सहेजने में त्रुटि: $safe"
+                }
         }
     }
 

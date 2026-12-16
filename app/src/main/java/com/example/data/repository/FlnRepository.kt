@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.util.Log
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.FlnAssessmentRecord
@@ -16,7 +17,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
 
 /**
  * Firestore repository for the complete AI-Powered FLN Module (Classes 1–5):
@@ -95,14 +95,14 @@ class FlnRepository(
         val path = "$COL_FRAMEWORKS/$docId"
         return try {
             val uid = requireUid()
-            val existing = runCatching { docRef.get().await() }.getOrNull()
+            val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
             val payload = config.toFirestoreMap(
                 ownerId = ownerId,
                 actorUid = uid,
                 existingCreatedAt = if (existing?.exists() == true) existing.getTimestamp("createdAt") else null,
                 existingCreatedByUid = if (existing?.exists() == true) existing.getString("createdByUid") else null
             )
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
@@ -136,7 +136,7 @@ class FlnRepository(
         val path = "$COL_ASSESSMENTS/$docId"
         return try {
             val uid = requireUid()
-            val existing = runCatching { docRef.get().await() }.getOrNull()
+            val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
             val existingLogs: List<Map<String, Any>> = if (existing?.exists() == true) {
                 @Suppress("UNCHECKED_CAST")
                 (existing.get("auditLogs") as? List<Map<String, Any>>).orEmpty()
@@ -156,7 +156,7 @@ class FlnRepository(
                 existingCreatedAt = if (existing?.exists() == true) existing.getTimestamp("createdAt") else null,
                 existingCreatedByUid = if (existing?.exists() == true) existing.getString("createdByUid") else null
             )
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
@@ -171,14 +171,14 @@ class FlnRepository(
         val path = "$COL_SUPPORT/${docRef.id}"
         return try {
             val uid = requireUid()
-            val existing = if (record.id.isNotBlank()) runCatching { docRef.get().await() }.getOrNull() else null
+            val existing = if (record.id.isNotBlank()) FirestoreCacheConfigurator.safeGetDocument(docRef) else null
             val payload = record.copy(id = docRef.id).toFirestoreMap(
                 ownerId = ownerId,
                 actorUid = uid,
                 existingCreatedAt = if (existing?.exists() == true) existing.getTimestamp("createdAt") else null,
                 existingCreatedByUid = if (existing?.exists() == true) existing.getString("createdByUid") else null
             )
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(docRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -192,7 +192,7 @@ class FlnRepository(
         val path = "$COL_SUPPORT/$recordId"
         return try {
             requireUid()
-            supportCol.document(recordId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(supportCol.document(recordId).delete())
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce

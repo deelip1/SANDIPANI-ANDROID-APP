@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.CounselingCaseNote
 import com.example.data.model.CounselingLanguageMode
 import com.example.data.model.PsychometricTestTemplate
@@ -107,26 +108,41 @@ class PsychometricCounselingViewModel(application: Application) : AndroidViewMod
         if (ownerId.isBlank()) return
         viewModelScope.launch {
             _isBusy.value = true
-            repo.saveCustomTest(ownerId, template)
-                .onSuccess {
-                    _statusMessage.value = "कस्टम प्रश्नावली सफलतापूर्वक सहेजी गई! (Custom questionnaire saved.)"
-                    onComplete(true)
-                }
-                .onFailure { err ->
-                    _statusMessage.value = err.localizedMessage ?: "कस्टम प्रश्नावली सहेजने में त्रुटि।"
-                    onComplete(false)
-                }
-            _isBusy.value = false
+            try {
+                repo.saveCustomTest(ownerId, template)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "कस्टम प्रश्नावली सफलतापूर्वक सहेजी गई! (Custom questionnaire saved.)"
+                        )
+                        onComplete(true)
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "कस्टम प्रश्नावली सहेजने में त्रुटि।", isWriteOperation = true
+                        )
+                        _statusMessage.value = safe
+                        onComplete(safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
     fun deleteCustomTest(testId: String) {
         viewModelScope.launch {
             _isBusy.value = true
-            repo.deleteCustomTest(testId)
-                .onSuccess { _statusMessage.value = "कस्टम प्रश्नावली हटाई गई।" }
-                .onFailure { _statusMessage.value = it.localizedMessage ?: "हटाने में त्रुटि।" }
-            _isBusy.value = false
+            try {
+                repo.deleteCustomTest(testId)
+                    .onSuccess { _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("कस्टम प्रश्नावली हटाई गई।") }
+                    .onFailure {
+                        _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            it, "हटाने में त्रुटि।", isWriteOperation = true
+                        )
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -161,21 +177,29 @@ class PsychometricCounselingViewModel(application: Application) : AndroidViewMod
         )
         viewModelScope.launch {
             if (isFinalSubmit) _isBusy.value = true
-            repo.savePsychometricResult(evaluated)
-                .onSuccess { docId ->
-                    val saved = evaluated.copy(id = docId)
-                    if (isFinalSubmit) {
-                        _statusMessage.value = "${student.name} का मनोवैज्ञानिक एवं करियर मूल्यांकन सफलतापूर्वक पूर्ण हुआ! (Holland: ${saved.top3RiasecCode})"
+            try {
+                repo.savePsychometricResult(evaluated)
+                    .onSuccess { docId ->
+                        val saved = evaluated.copy(id = docId)
+                        if (isFinalSubmit) {
+                            _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                                "${student.name} का मनोवैज्ञानिक एवं करियर मूल्यांकन सफलतापूर्वक पूर्ण हुआ! (Holland: ${saved.top3RiasecCode})"
+                            )
+                        }
+                        onSaved(saved)
                     }
-                    onSaved(saved)
-                }
-                .onFailure { err ->
-                    if (isFinalSubmit) {
-                        _statusMessage.value = err.localizedMessage ?: "मूल्यांकन सहेजने में त्रुटि।"
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "मूल्यांकन सहेजने में त्रुटि।", isWriteOperation = true
+                        )
+                        if (isFinalSubmit) {
+                            _statusMessage.value = safe
+                        }
+                        onSaved(if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) evaluated else null)
                     }
-                    onSaved(null)
-                }
-            if (isFinalSubmit) _isBusy.value = false
+            } finally {
+                if (isFinalSubmit) _isBusy.value = false
+            }
         }
     }
 
@@ -187,26 +211,41 @@ class PsychometricCounselingViewModel(application: Application) : AndroidViewMod
         if (ownerId.isBlank()) return
         viewModelScope.launch {
             _isBusy.value = true
-            repo.savePrivateCaseNote(note.copy(ownerId = ownerId))
-                .onSuccess {
-                    _statusMessage.value = "गोपनीय काउंसलिंग केस सुरक्षित रूप से सहेजा गया। (Confidential case saved.)"
-                    onComplete(true)
-                }
-                .onFailure { err ->
-                    _statusMessage.value = err.localizedMessage ?: "गोपनीय केस सहेजने में त्रुटि।"
-                    onComplete(false)
-                }
-            _isBusy.value = false
+            try {
+                repo.savePrivateCaseNote(note.copy(ownerId = ownerId))
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "गोपनीय काउंसलिंग केस सुरक्षित रूप से सहेजा गया। (Confidential case saved.)"
+                        )
+                        onComplete(true)
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "गोपनीय केस सहेजने में त्रुटि।", isWriteOperation = true
+                        )
+                        _statusMessage.value = safe
+                        onComplete(safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
     fun deletePrivateCaseNote(noteId: String) {
         viewModelScope.launch {
             _isBusy.value = true
-            repo.deletePrivateCaseNote(noteId)
-                .onSuccess { _statusMessage.value = "काउंसलिंग केस नोट हटाया गया।" }
-                .onFailure { _statusMessage.value = it.localizedMessage ?: "केस हटाने में त्रुटि।" }
-            _isBusy.value = false
+            try {
+                repo.deletePrivateCaseNote(noteId)
+                    .onSuccess { _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("काउंसलिंग केस नोट हटाया गया।") }
+                    .onFailure {
+                        _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            it, "केस हटाने में त्रुटि।", isWriteOperation = true
+                        )
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -218,16 +257,24 @@ class PsychometricCounselingViewModel(application: Application) : AndroidViewMod
         if (ownerId.isBlank()) return
         viewModelScope.launch {
             _isBusy.value = true
-            repo.savePtmRecord(record.copy(ownerId = ownerId))
-                .onSuccess {
-                    _statusMessage.value = "${record.studentName} का PTM काउंसलिंग व अभिभावक फीडबैक सहेजा गया!"
-                    onComplete(true)
-                }
-                .onFailure { err ->
-                    _statusMessage.value = err.localizedMessage ?: "PTM रिकॉर्ड सहेजने में त्रुटि।"
-                    onComplete(false)
-                }
-            _isBusy.value = false
+            try {
+                repo.savePtmRecord(record.copy(ownerId = ownerId))
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "${record.studentName} का PTM काउंसलिंग व अभिभावक फीडबैक सहेजा गया!"
+                        )
+                        onComplete(true)
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "PTM रिकॉर्ड सहेजने में त्रुटि।", isWriteOperation = true
+                        )
+                        _statusMessage.value = safe
+                        onComplete(safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 }

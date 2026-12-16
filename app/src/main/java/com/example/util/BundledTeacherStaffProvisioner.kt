@@ -29,7 +29,6 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
@@ -412,13 +411,10 @@ object BundledTeacherStaffProvisioner {
 
                     // 3. Always fetch live Firestore /registered_users before creating login accounts
                     val db = FirebaseFirestore.getInstance(context.getString(R.string.firestore_database_id))
-                    val liveRegisteredUsers = runCatching {
+                    val liveRegisteredUsers = com.example.data.firestore.FirestoreCacheConfigurator.safeGetQuery(
                         db.collection(UserRegistrationRepository.COLLECTION)
                             .whereEqualTo("ownerId", ownerId)
-                            .get()
-                            .await()
-                            .toObjects(RegisteredUser::class.java)
-                    }.getOrDefault(existingRegisteredUsers)
+                    )?.toObjects(RegisteredUser::class.java) ?: existingRegisteredUsers
 
                     val combinedRegistered = liveRegisteredUsers + existingRegisteredUsers
                     val existingUserIds = combinedRegistered

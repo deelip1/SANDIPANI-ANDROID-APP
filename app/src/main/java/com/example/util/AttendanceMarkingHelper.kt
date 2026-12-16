@@ -161,7 +161,8 @@ object AttendanceMarkingHelper {
                 AttendanceFilterMode.ALL -> true
                 AttendanceFilterMode.PRESENT -> status == AttendanceStatus.PRESENT
                 AttendanceFilterMode.ABSENT -> status == AttendanceStatus.ABSENT
-                AttendanceFilterMode.LEAVE -> status == AttendanceStatus.LEAVE
+                AttendanceFilterMode.LEAVE ->
+                    status == AttendanceStatus.LEAVE || status == AttendanceStatus.APPROVED_LEAVE
             }
             val textMatches = q.isEmpty() ||
                 student.name.lowercase().contains(q) ||

@@ -35,6 +35,7 @@ import com.example.data.model.Student
 import com.example.data.model.StudentDocument
 import com.example.data.model.TransportAttendanceRecord
 import com.example.data.model.WorkspaceAccessState
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.repository.FirestoreStudentRepository
 import com.example.data.repository.OfflineSchoolCacheRepository
 import com.example.data.repository.PrincipalAttendanceAggregator
@@ -410,6 +411,28 @@ class SchoolViewModel(
         }
     }
 
+    private val _optimisticDeletedStudentIds = MutableStateFlow<Set<String>>(emptySet())
+    private val _optimisticStudentUpserts = MutableStateFlow<Map<String, Student>>(emptyMap())
+    private val _optimisticAttendanceOverrides = MutableStateFlow<Map<String, AttendanceRecord>>(emptyMap())
+
+    private fun applyOptimisticStudentOverrides(
+        base: List<Student>,
+        upserts: Map<String, Student>,
+        deletedIds: Set<String>,
+        scope: List<com.example.util.ClassSectionKey>?
+    ): List<Student> {
+        val allowed = scope?.toSet()
+        val scopedUpserts = if (allowed == null) upserts.values else {
+            upserts.values.filter { com.example.util.ClassSectionKey(it.className, it.section) in allowed }
+        }
+        val baseFiltered = base.filterNot { it.id in deletedIds }
+        if (scopedUpserts.isEmpty()) return baseFiltered
+        val byId = linkedMapOf<String, Student>()
+        baseFiltered.forEach { byId[it.id] = it }
+        scopedUpserts.forEach { if (it.id !in deletedIds) byId[it.id] = it }
+        return byId.values.toList()
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val studentsState: StateFlow<UiState<List<Student>>> =
         combine(_centralSchoolOwnerId, _studentQueryScope, _linkedStudentIdsScope) { ownerId, scope, linkedIds ->
@@ -420,9 +443,17 @@ class SchoolViewModel(
                     flowOf<UiState<List<Student>>>(UiState.Success(emptyList()))
                 } else if (linkedIds != null) {
                     // STRICT Parent / Student privacy isolation: ONLY verified linked student IDs, ZERO Room cache leakage
-                    repository.observeStudentsByIds(currentUserId, ownerId, linkedIds)
-                        .map<List<Student>, UiState<List<Student>>> { UiState.Success(it) }
-                        .catch { emit(handleStreamError("students_linked", it)) }
+                    combine(
+                        repository.observeStudentsByIds(currentUserId, ownerId, linkedIds)
+                            .map<List<Student>, UiState<List<Student>>> { UiState.Success(it) }
+                            .catch { emit(handleStreamError("students_linked", it)) },
+                        _optimisticStudentUpserts,
+                        _optimisticDeletedStudentIds
+                    ) { baseState, upserts, deletedIds ->
+                        if (baseState is UiState.Success) {
+                            UiState.Success(applyOptimisticStudentOverrides(baseState.data, upserts, deletedIds, null))
+                        } else baseState
+                    }
                 } else {
                     val cloudFlow = if (scope == null) {
                         repository.observeStudentsForSchool(currentUserId, ownerId)
@@ -431,15 +462,25 @@ class SchoolViewModel(
                     }
                     val cacheRepo = offlineCacheRepository
                     if (cacheRepo == null) {
-                        cloudFlow
-                            .map<List<Student>, UiState<List<Student>>> { UiState.Success(it) }
-                            .catch { emit(handleStreamError("students", it)) }
+                        combine(
+                            cloudFlow
+                                .map<List<Student>, UiState<List<Student>>> { UiState.Success(it) }
+                                .catch { emit(handleStreamError("students", it)) },
+                            _optimisticStudentUpserts,
+                            _optimisticDeletedStudentIds
+                        ) { baseState, upserts, deletedIds ->
+                            if (baseState is UiState.Success) {
+                                UiState.Success(applyOptimisticStudentOverrides(baseState.data, upserts, deletedIds, scope))
+                            } else baseState
+                        }
                     } else {
                         combine(
                             cloudFlow.onStart { emit(emptyList()) }.catch { emit(emptyList()) },
                             cacheRepo.allStudents.catch { emit(emptyList()) },
-                            cacheRepo.pendingSyncStudents.catch { emit(emptyList()) }
-                        ) { cloudList, cachedAll, pendingLocal ->
+                            cacheRepo.pendingSyncStudents.catch { emit(emptyList()) },
+                            _optimisticStudentUpserts,
+                            _optimisticDeletedStudentIds
+                        ) { cloudList, cachedAll, pendingLocal, upserts, deletedIds ->
                             val scopedCache = if (scope == null) cachedAll else {
                                 val allowed = scope.toSet()
                                 cachedAll.filter { com.example.util.ClassSectionKey(it.className, it.section) in allowed }
@@ -449,7 +490,8 @@ class SchoolViewModel(
                                 pendingLocal.filter { com.example.util.ClassSectionKey(it.className, it.section) in allowed }
                             }
                             val base = if (cloudList.isNotEmpty() || (isOnlineProvider() && scopedCache.isEmpty())) cloudList else scopedCache
-                            UiState.Success(mergeCloudAndPendingOfflineStudents(base, scopedPending)) as UiState<List<Student>>
+                            val merged = mergeCloudAndPendingOfflineStudents(base, scopedPending)
+                            UiState.Success(applyOptimisticStudentOverrides(merged, upserts, deletedIds, scope)) as UiState<List<Student>>
                         }.catch { emit(handleStreamError("students", it)) }
                     }
                 }
@@ -465,9 +507,29 @@ class SchoolViewModel(
                 if (ownerId.isNullOrBlank() || isRestrictedFamily) {
                     flowOf<UiState<List<AttendanceRecord>>>(UiState.Success(emptyList()))
                 } else {
-                    repository.observeAttendanceForSchool(currentUserId, ownerId)
-                        .map<List<AttendanceRecord>, UiState<List<AttendanceRecord>>> { UiState.Success(it) }
-                        .catch { emit(handleStreamError("attendance", it)) }
+                    combine(
+                        repository.observeAttendanceForSchool(currentUserId, ownerId)
+                            .map<List<AttendanceRecord>, UiState<List<AttendanceRecord>>> { UiState.Success(it) }
+                            .catch { emit(handleStreamError("attendance", it)) },
+                        _optimisticAttendanceOverrides
+                    ) { baseState, overrides ->
+                        if (baseState !is UiState.Success || overrides.isEmpty()) {
+                            baseState
+                        } else {
+                            val byKey = linkedMapOf<String, AttendanceRecord>()
+                            baseState.data.forEach { rec ->
+                                val key = "${rec.dateIso.trim()}|${rec.className.trim().lowercase(Locale.ROOT)}|${rec.section.trim().ifBlank { "A" }.lowercase(Locale.ROOT)}"
+                                byKey[key] = rec
+                            }
+                            overrides.forEach { (key, localRec) ->
+                                val cloudRec = byKey[key]
+                                if (cloudRec == null || localRec.submittedAtMillis >= cloudRec.submittedAtMillis) {
+                                    byKey[key] = localRec
+                                }
+                            }
+                            UiState.Success(byKey.values.toList())
+                        }
+                    }
                 }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
@@ -502,15 +564,22 @@ class SchoolViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
+    private val autoCleanedBusRouteOwners = mutableSetOf<String>()
+    private val _rawBusRouteDuplicateCount = MutableStateFlow(0)
+
     @OptIn(ExperimentalCoroutinesApi::class)
     val busRoutesState: StateFlow<UiState<List<BusRoute>>> =
         _centralSchoolOwnerId
             .flatMapLatest { ownerId ->
                 if (ownerId.isNullOrBlank()) {
+                    _rawBusRouteDuplicateCount.value = 0
                     flowOf<UiState<List<BusRoute>>>(UiState.Success(emptyList()))
                 } else {
-                    repository.observeBusRoutes(currentUserId, ownerId)
-                        .map<List<BusRoute>, UiState<List<BusRoute>>> { UiState.Success(it) }
+                    repository.observeBusRoutesWithDuplicateCount(currentUserId, ownerId)
+                        .map<Pair<List<BusRoute>, Int>, UiState<List<BusRoute>>> { (uniqueRoutes, dupCount) ->
+                            _rawBusRouteDuplicateCount.value = dupCount
+                            UiState.Success(uniqueRoutes)
+                        }
                         .catch { emit(handleStreamError("bus_routes", it)) }
                 }
             }
@@ -977,6 +1046,29 @@ class SchoolViewModel(
     init {
         initializeWorkspace()
         observeRealtimeRoleAndAccessChanges()
+        observeAndCleanDuplicateBusRoutes()
+    }
+
+    private fun observeAndCleanDuplicateBusRoutes() {
+        viewModelScope.launch {
+            combine(
+                _centralSchoolOwnerId,
+                isActualPrincipal,
+                _rawBusRouteDuplicateCount
+            ) { ownerId, actualAdmin, dupCount ->
+                Triple(ownerId, actualAdmin, dupCount)
+            }.collect { (ownerId, actualAdmin, dupCount) ->
+                if (!ownerId.isNullOrBlank() && actualAdmin && dupCount > 0 && autoCleanedBusRouteOwners.add(ownerId)) {
+                    val settings = (settingsState.value as? UiState.Success)?.data
+                    val authUids = settings?.authorizedUids?.ifEmpty { listOf(ownerId) } ?: listOf(ownerId)
+                    repository.deduplicateBusRoutesInFirestore(ownerId, authUids)
+                        .onFailure { err ->
+                            autoCleanedBusRouteOwners.remove(ownerId)
+                            Log.w(TAG, "Background bus_routes deduplication skipped", err)
+                        }
+                }
+            }
+        }
     }
 
     fun updateStudentSearchQuery(query: String) {
@@ -1077,95 +1169,93 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data
                 ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
             _isBusy.value = true
-
-            val cacheRepo = offlineCacheRepository
-            if (cacheRepo != null && !isOnlineProvider()) {
-                val offlineStudent = student.copy(
-                    id = newOfflineStudentId(),
-                    ownerId = settings.ownerId,
-                    authorizedUids = (settings.authorizedUids + settings.ownerId + currentUserId).distinct()
-                )
-                cacheRepo.upsertStudentLocally(offlineStudent, syncPending = true)
-                _isBusy.value = false
-                _statusMessage.value =
-                    "आप ऑफ़लाइन हैं — विद्यार्थी '${student.name}' लोकल सेव हुआ। ऑनलाइन आते ही ऑटो-सिंक और नोटिफिकेशन मिलेगा।"
-                onOfflineSavedNotify("विद्यार्थी '${student.name}'")
-                onComplete(true)
-                return@launch
-            }
-
-            val res = withTimeoutOrNull(12_000L) {
-                repository.createStudent(student, settings.ownerId, settings.authorizedUids)
-            }
-            if (res == null && cacheRepo != null) {
-                val offlineStudent = student.copy(
-                    id = newOfflineStudentId(),
-                    ownerId = settings.ownerId,
-                    authorizedUids = (settings.authorizedUids + settings.ownerId + currentUserId).distinct()
-                )
-                cacheRepo.upsertStudentLocally(offlineStudent, syncPending = true)
-                _isBusy.value = false
-                _statusMessage.value =
-                    "नेटवर्क अनुपलब्ध — विद्यार्थी '${student.name}' लोकल सेव किया गया। ऑनलाइन आते ही ऑटो-सिंक होगा।"
-                onOfflineSavedNotify("विद्यार्थी '${student.name}'")
-                onComplete(true)
-                return@launch
-            }
-            val effectiveRes = res ?: Result.failure(IllegalStateException("नेटवर्क टाइमआउट"))
-            effectiveRes.onSuccess { newId ->
-                val createdStudent = student.copy(
-                    id = newId,
-                    ownerId = settings.ownerId,
-                    authorizedUids = (settings.authorizedUids + settings.ownerId + currentUserId).distinct()
-                )
-                cacheRepo?.upsertStudentLocally(createdStudent, syncPending = false)
-                var docFailures = 0
-                if (perms.canUploadDocuments) {
-                    pendingDocuments.forEach { doc ->
-                        if (perms.canAccessDocType(doc.docType)) {
-                            val docRes = repository.uploadStudentDocument(
-                                student = createdStudent,
-                                docType = doc.docType,
-                                title = doc.title,
-                                fileName = doc.fileName,
-                                mimeType = doc.mimeType,
-                                fileSizeBytes = doc.fileSizeBytes,
-                                contentBase64 = doc.base64Content
-                            )
-                            if (docRes.isFailure) docFailures++
-                        } else {
-                            docFailures++
-                        }
-                    }
+            try {
+                val cacheRepo = offlineCacheRepository
+                val res = withTimeoutOrNull(12_000L) {
+                    repository.createStudent(student, settings.ownerId, settings.authorizedUids)
                 }
-                _isBusy.value = false
-                _statusMessage.value = if (docFailures == 0) {
-                    if (pendingDocuments.isNotEmpty())
-                        "विद्यार्थी '${student.name}' एवं ${pendingDocuments.size} दस्तावेज़ सुरक्षित सेव किए गए।"
-                    else
-                        "विद्यार्थी '${student.name}' सफलतापूर्वक जोड़ा गया।"
-                } else {
-                    "विद्यार्थी सेव हुआ, परंतु $docFailures दस्तावेज़ अपलोड नहीं हो सके।"
-                }
-                onComplete(true)
-            }.onFailure { err ->
-                if (cacheRepo != null && isLikelyOfflineError(err)) {
+                if (res == null && cacheRepo != null) {
                     val offlineStudent = student.copy(
                         id = newOfflineStudentId(),
                         ownerId = settings.ownerId,
                         authorizedUids = (settings.authorizedUids + settings.ownerId + currentUserId).distinct()
                     )
+                    _optimisticDeletedStudentIds.value = _optimisticDeletedStudentIds.value - offlineStudent.id
+                    _optimisticStudentUpserts.value = _optimisticStudentUpserts.value + (offlineStudent.id to offlineStudent)
                     cacheRepo.upsertStudentLocally(offlineStudent, syncPending = true)
-                    _isBusy.value = false
-                    _statusMessage.value =
-                        "ऑफ़लाइन लोकल सेव: विद्यार्थी '${student.name}' सुरक्षित सेव है। इंटरनेट आते ही ऑटो-सिंक होगा।"
+                    _statusMessage.value = FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
                     onOfflineSavedNotify("विद्यार्थी '${student.name}'")
                     onComplete(true)
-                } else {
-                    _isBusy.value = false
-                    _statusMessage.value = "त्रुटि: ${err.localizedMessage ?: "विद्यार्थी सेव नहीं हो सका"}"
-                    onComplete(false)
+                    return@launch
                 }
+                val effectiveRes = res ?: Result.failure(IllegalStateException("नेटवर्क टाइमआउट"))
+                effectiveRes.onSuccess { newId ->
+                    val createdStudent = student.copy(
+                        id = newId,
+                        ownerId = settings.ownerId,
+                        authorizedUids = (settings.authorizedUids + settings.ownerId + currentUserId).distinct()
+                    )
+                    _optimisticDeletedStudentIds.value = _optimisticDeletedStudentIds.value - newId
+                    _optimisticStudentUpserts.value = _optimisticStudentUpserts.value + (newId to createdStudent)
+                    cacheRepo?.upsertStudentLocally(createdStudent, syncPending = false)
+                    var docFailures = 0
+                    if (perms.canUploadDocuments && isOnlineProvider()) {
+                        pendingDocuments.forEach { doc ->
+                            if (perms.canAccessDocType(doc.docType)) {
+                                val docRes = repository.uploadStudentDocument(
+                                    student = createdStudent,
+                                    docType = doc.docType,
+                                    title = doc.title,
+                                    fileName = doc.fileName,
+                                    mimeType = doc.mimeType,
+                                    fileSizeBytes = doc.fileSizeBytes,
+                                    contentBase64 = doc.base64Content
+                                )
+                                if (docRes.isFailure) docFailures++
+                            } else {
+                                docFailures++
+                            }
+                        }
+                    }
+                    if (!isOnlineProvider() || !FirestoreCacheConfigurator.isOnlineNow()) {
+                        _statusMessage.value = FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        onOfflineSavedNotify("विद्यार्थी '${student.name}'")
+                    } else {
+                        _statusMessage.value = if (docFailures == 0) {
+                            if (pendingDocuments.isNotEmpty())
+                                "विद्यार्थी '${student.name}' एवं ${pendingDocuments.size} दस्तावेज़ सुरक्षित सेव किए गए।"
+                            else
+                                "विद्यार्थी '${student.name}' सफलतापूर्वक जोड़ा गया।"
+                        } else {
+                            "विद्यार्थी सेव हुआ, परंतु $docFailures दस्तावेज़ अपलोड नहीं हो सके।"
+                        }
+                    }
+                    onComplete(true)
+                }.onFailure { err ->
+                    if (cacheRepo != null && (FirestoreCacheConfigurator.isOfflineThrowable(err) || !isOnlineProvider())) {
+                        val offlineStudent = student.copy(
+                            id = newOfflineStudentId(),
+                            ownerId = settings.ownerId,
+                            authorizedUids = (settings.authorizedUids + settings.ownerId + currentUserId).distinct()
+                        )
+                        _optimisticDeletedStudentIds.value = _optimisticDeletedStudentIds.value - offlineStudent.id
+                        _optimisticStudentUpserts.value = _optimisticStudentUpserts.value + (offlineStudent.id to offlineStudent)
+                        cacheRepo.upsertStudentLocally(offlineStudent, syncPending = true)
+                        _statusMessage.value = FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        onOfflineSavedNotify("विद्यार्थी '${student.name}'")
+                        onComplete(true)
+                    } else {
+                        val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            error = err,
+                            fallback = "विद्यार्थी सेव नहीं हो सका",
+                            isWriteOperation = true
+                        )
+                        _statusMessage.value = if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safeMsg else "त्रुटि: $safeMsg"
+                        onComplete(safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                    }
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1189,14 +1279,24 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data
                 ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
             _isBusy.value = true
-            val res = repository.importStudentsBatch(students, settings.ownerId, settings.authorizedUids)
-            _isBusy.value = false
-            res.onSuccess { count ->
-                _statusMessage.value = "सफलतापूर्वक $count विद्यार्थी Firestore में इम्पोर्ट किए गए।"
-                onComplete(true, count)
-            }.onFailure { err ->
-                _statusMessage.value = "बल्क इम्पोर्ट विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                onComplete(false, 0)
+            try {
+                val res = repository.importStudentsBatch(students, settings.ownerId, settings.authorizedUids)
+                res.onSuccess { count ->
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "सफलतापूर्वक $count विद्यार्थी Firestore में इम्पोर्ट किए गए।"
+                    )
+                    onComplete(true, count)
+                }.onFailure { err ->
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "बल्क इम्पोर्ट विफल",
+                        isWriteOperation = true
+                    )
+                    _statusMessage.value = if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safeMsg else "बल्क इम्पोर्ट विफल: $safeMsg"
+                    onComplete(false, 0)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1215,77 +1315,80 @@ class SchoolViewModel(
             }
             val roleOverride = _previewRoleOverride.value
             _isBusy.value = true
+            try {
+                val cacheRepo = offlineCacheRepository
+                val mergedUpdated = updated.copy(id = existing.id, ownerId = existing.ownerId)
+                val isTempOfflineId = existing.id.startsWith("offline_stu_")
+                _optimisticDeletedStudentIds.value = _optimisticDeletedStudentIds.value - existing.id
+                _optimisticStudentUpserts.value = _optimisticStudentUpserts.value + (existing.id to mergedUpdated)
+                cacheRepo?.upsertStudentLocally(mergedUpdated, syncPending = isTempOfflineId)
 
-            val cacheRepo = offlineCacheRepository
-            val mergedUpdated = updated.copy(id = existing.id, ownerId = existing.ownerId)
-            if (cacheRepo != null && !isOnlineProvider()) {
-                cacheRepo.upsertStudentLocally(mergedUpdated, syncPending = true)
-                _isBusy.value = false
-                _statusMessage.value =
-                    "आप ऑफ़लाइन हैं — '${mergedUpdated.name}' का अपडेट लोकल सेव किया गया। ऑनलाइन आते ही ऑटो-सिंक होगा।"
-                onOfflineSavedNotify("विद्यार्थी '${mergedUpdated.name}' अपडेट")
-                onComplete(true)
-                return@launch
-            }
-
-            val res = withTimeoutOrNull(12_000L) {
-                repository.updateStudent(existing, updated, roleOverride)
-            }
-            if (res == null && cacheRepo != null) {
-                cacheRepo.upsertStudentLocally(mergedUpdated, syncPending = true)
-                _isBusy.value = false
-                _statusMessage.value =
-                    "नेटवर्क अनुपलब्ध — '${mergedUpdated.name}' का अपडेट लोकल सेव हुआ। इंटरनेट आते ही ऑटो-सिंक होगा।"
-                onOfflineSavedNotify("विद्यार्थी '${mergedUpdated.name}' अपडेट")
-                onComplete(true)
-                return@launch
-            }
-            val effectiveRes = res ?: Result.failure(IllegalStateException("नेटवर्क टाइमआउट"))
-            effectiveRes.onSuccess {
-                cacheRepo?.upsertStudentLocally(mergedUpdated, syncPending = false)
-                var docFailures = 0
-                val currentPerms = effectivePermissions.value
-                if (currentPerms.canUploadDocuments) {
-                    pendingDocuments.forEach { doc ->
-                        if (currentPerms.canAccessDocType(doc.docType)) {
-                            val docRes = repository.uploadStudentDocument(
-                                student = existing,
-                                docType = doc.docType,
-                                title = doc.title,
-                                fileName = doc.fileName,
-                                mimeType = doc.mimeType,
-                                fileSizeBytes = doc.fileSizeBytes,
-                                contentBase64 = doc.base64Content
-                            )
-                            if (docRes.isFailure) docFailures++
-                        } else {
-                            docFailures++
-                        }
-                    }
-                }
-                _isBusy.value = false
-                _statusMessage.value = if (docFailures == 0) {
-                    if (pendingDocuments.isNotEmpty())
-                        "विद्यार्थी जानकारी एवं ${pendingDocuments.size} नए दस्तावेज़ अपडेट किए गए।"
-                    else
-                        "विद्यार्थी जानकारी अपडेट की गई।"
-                } else {
-                    "प्रोफ़ाइल अपडेट हुई, परंतु $docFailures दस्तावेज़ अपलोड विफल रहे।"
-                }
-                onComplete(true)
-            }.onFailure { err ->
-                if (cacheRepo != null && isLikelyOfflineError(err)) {
-                    cacheRepo.upsertStudentLocally(mergedUpdated, syncPending = true)
-                    _isBusy.value = false
-                    _statusMessage.value =
-                        "ऑफ़लाइन लोकल सेव: '${mergedUpdated.name}' का अपडेट सेव है। ऑनलाइन आते ही ऑटो-सिंक होगा।"
+                if (isTempOfflineId) {
+                    _statusMessage.value = FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
                     onOfflineSavedNotify("विद्यार्थी '${mergedUpdated.name}' अपडेट")
                     onComplete(true)
-                } else {
-                    _isBusy.value = false
-                    _statusMessage.value = "अपडेट विफल: ${err.localizedMessage ?: "विद्यार्थी एडिट करने की अनुमति नहीं है"}"
-                    onComplete(false)
+                    return@launch
                 }
+
+                val res = withTimeoutOrNull(12_000L) {
+                    repository.updateStudent(existing, updated, roleOverride)
+                }
+                if (res == null) {
+                    cacheRepo?.upsertStudentLocally(mergedUpdated, syncPending = true)
+                    _statusMessage.value = FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                    onOfflineSavedNotify("विद्यार्थी '${mergedUpdated.name}' अपडेट")
+                    onComplete(true)
+                    return@launch
+                }
+                res.onSuccess {
+                    var docFailures = 0
+                    val currentPerms = effectivePermissions.value
+                    if (currentPerms.canUploadDocuments && isOnlineProvider()) {
+                        pendingDocuments.forEach { doc ->
+                            if (currentPerms.canAccessDocType(doc.docType)) {
+                                val docRes = repository.uploadStudentDocument(
+                                    student = existing,
+                                    docType = doc.docType,
+                                    title = doc.title,
+                                    fileName = doc.fileName,
+                                    mimeType = doc.mimeType,
+                                    fileSizeBytes = doc.fileSizeBytes,
+                                    contentBase64 = doc.base64Content
+                                )
+                                if (docRes.isFailure) docFailures++
+                            } else {
+                                docFailures++
+                            }
+                        }
+                    }
+                    if (!isOnlineProvider() || !FirestoreCacheConfigurator.isOnlineNow()) {
+                        _statusMessage.value = FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        onOfflineSavedNotify("विद्यार्थी '${mergedUpdated.name}' अपडेट")
+                    } else {
+                        _statusMessage.value = if (docFailures == 0) {
+                            if (pendingDocuments.isNotEmpty())
+                                "विद्यार्थी जानकारी एवं ${pendingDocuments.size} नए दस्तावेज़ अपडेट किए गए।"
+                            else
+                                "विद्यार्थी जानकारी अपडेट की गई।"
+                        } else {
+                            "प्रोफ़ाइल अपडेट हुई, परंतु $docFailures दस्तावेज़ अपलोड विफल रहे।"
+                        }
+                    }
+                    onComplete(true)
+                }.onFailure { err ->
+                    if (FirestoreCacheConfigurator.isOfflineThrowable(err) || !isOnlineProvider()) {
+                        cacheRepo?.upsertStudentLocally(mergedUpdated, syncPending = true)
+                        _statusMessage.value = FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        onOfflineSavedNotify("विद्यार्थी '${mergedUpdated.name}' अपडेट")
+                        onComplete(true)
+                    } else {
+                        _optimisticStudentUpserts.value = _optimisticStudentUpserts.value - existing.id
+                        _statusMessage.value = "अपडेट विफल: ${FirestoreCacheConfigurator.formatOfflineSafeError(err, "विद्यार्थी एडिट करने की अनुमति नहीं है", isWriteOperation = true)}"
+                        onComplete(false)
+                    }
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1920,14 +2023,38 @@ class SchoolViewModel(
             }
             val roleOverride = _previewRoleOverride.value
             _isBusy.value = true
-            val res = repository.deleteStudent(student.id, roleOverride)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "'${student.name}' का रिकॉर्ड हटाया गया।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = "हटाने में त्रुटि: ${err.localizedMessage ?: "रिकॉर्ड हटाने की अनुमति नहीं है"}"
-                onComplete(false)
+            try {
+                _optimisticDeletedStudentIds.value = _optimisticDeletedStudentIds.value + student.id
+                _optimisticStudentUpserts.value = _optimisticStudentUpserts.value - student.id
+                runCatching { offlineCacheRepository?.deleteStudentLocally(student.id) }
+
+                if (student.id.startsWith("offline_stu_")) {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("'${student.name}' का रिकॉर्ड हटाया गया।")
+                    onComplete(true)
+                    return@launch
+                }
+
+                val res = repository.deleteStudent(student.id, roleOverride)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("'${student.name}' का रिकॉर्ड हटाया गया।")
+                    onComplete(true)
+                }.onFailure { err ->
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "रिकॉर्ड हटाने की अनुमति नहीं है",
+                        isWriteOperation = true
+                    )
+                    if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = safeMsg
+                        onComplete(true)
+                    } else {
+                        _optimisticDeletedStudentIds.value = _optimisticDeletedStudentIds.value - student.id
+                        _statusMessage.value = "हटाने में त्रुटि: ${safeMsg ?: "रिकॉर्ड हटाने की अनुमति नहीं है"}"
+                        onComplete(false)
+                    }
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1955,22 +2082,26 @@ class SchoolViewModel(
                 return@launch
             }
             _isBusy.value = true
-            val res = repository.uploadStudentDocument(
-                student = student,
-                docType = docType,
-                title = title,
-                fileName = fileName,
-                mimeType = mimeType,
-                fileSizeBytes = fileSizeBytes,
-                contentBase64 = base64Content
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "दस्तावेज़ '$title' सुरक्षित रूप से स्टोर किया गया।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = "अपलोड विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                onComplete(false)
+            try {
+                val res = repository.uploadStudentDocument(
+                    student = student,
+                    docType = docType,
+                    title = title,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    fileSizeBytes = fileSizeBytes,
+                    contentBase64 = base64Content
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("दस्तावेज़ '$title' सुरक्षित रूप से स्टोर किया गया।")
+                    onComplete(true)
+                }.onFailure { err ->
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(err, "त्रुटि", isWriteOperation = true)
+                    _statusMessage.value = if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safeMsg else "अपलोड विफल: $safeMsg"
+                    onComplete(safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1983,12 +2114,16 @@ class SchoolViewModel(
                 return@launch
             }
             _isBusy.value = true
-            val res = repository.deleteStudentDocument(doc)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "दस्तावेज़ हटाया गया।"
-            }.onFailure { err ->
-                _statusMessage.value = "त्रुटि: ${err.localizedMessage ?: "दस्तावेज़ नहीं हटाया जा सका"}"
+            try {
+                val res = repository.deleteStudentDocument(doc)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("दस्तावेज़ हटाया गया।")
+                }.onFailure { err ->
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(err, "दस्तावेज़ नहीं हटाया जा सका", isWriteOperation = true)
+                    _statusMessage.value = if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safeMsg else "त्रुटि: $safeMsg"
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2011,23 +2146,47 @@ class SchoolViewModel(
                 ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
             val role = currentStaffRole.value
             _isBusy.value = true
-            val res = repository.saveAttendance(
-                ownerId = settings.ownerId,
-                authorizedUids = settings.authorizedUids,
-                dateIso = dateIso,
-                className = className,
-                section = section,
-                entries = entries.mapValues { it.value.name },
-                markedByRole = role,
-                canApproveAttendance = perms.canApproveAttendance
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "कक्षा $className-$section की उपस्थिति ($dateIso) सेव की गई।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = "उपस्थिति सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                onComplete(false)
+            try {
+                val stringEntries = entries.mapValues { it.value.name }
+                val res = repository.saveAttendance(
+                    ownerId = settings.ownerId,
+                    authorizedUids = settings.authorizedUids,
+                    dateIso = dateIso,
+                    className = className,
+                    section = section,
+                    entries = stringEntries,
+                    markedByRole = role,
+                    canApproveAttendance = perms.canApproveAttendance
+                )
+                res.onSuccess {
+                    val key = "${dateIso.trim()}|${className.trim().lowercase(Locale.ROOT)}|${section.trim().ifBlank { "A" }.lowercase(Locale.ROOT)}"
+                    val counts = com.example.data.repository.FirestoreAttendanceRepository.summarizeCounts(stringEntries)
+                    _optimisticAttendanceOverrides.value = _optimisticAttendanceOverrides.value + (
+                        key to AttendanceRecord(
+                            id = com.example.data.repository.FirestoreAttendanceRepository.buildRecordId(settings.ownerId, dateIso, className, section),
+                            ownerId = settings.ownerId,
+                            dateIso = dateIso.trim(),
+                            className = className.trim(),
+                            section = section.trim().ifBlank { "A" },
+                            totalStudents = counts.totalStudents,
+                            presentCount = counts.presentCount,
+                            absentCount = counts.absentCount,
+                            leaveCount = counts.leaveCount,
+                            entries = stringEntries,
+                            markedByUid = currentUserId,
+                            markedByRole = role.name,
+                            submittedAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("कक्षा $className-$section की उपस्थिति ($dateIso) सेव की गई।")
+                    onComplete(true)
+                }.onFailure { err ->
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(err, "त्रुटि", isWriteOperation = true)
+                    _statusMessage.value = if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safeMsg else "उपस्थिति सेव विफल: $safeMsg"
+                    onComplete(safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2049,23 +2208,29 @@ class SchoolViewModel(
                 ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
             val role = currentStaffRole.value
             _isBusy.value = true
-            val res = repository.saveSingleStudentAttendance(
-                ownerId = settings.ownerId,
-                authorizedUids = settings.authorizedUids,
-                student = student,
-                dateIso = dateIso,
-                status = status,
-                markedByRole = role,
-                canApproveAttendance = perms.canApproveAttendance
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _selectedDateIso.value = dateIso
-                _statusMessage.value = "${student.name} (${student.className}-${student.section}) की उपस्थिति ($dateIso: ${status.hindiLabel}) Firestore में सेव की गई।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = "उपस्थिति सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                onComplete(false)
+            try {
+                val res = repository.saveSingleStudentAttendance(
+                    ownerId = settings.ownerId,
+                    authorizedUids = settings.authorizedUids,
+                    student = student,
+                    dateIso = dateIso,
+                    status = status,
+                    markedByRole = role,
+                    canApproveAttendance = perms.canApproveAttendance
+                )
+                res.onSuccess {
+                    _selectedDateIso.value = dateIso
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "${student.name} (${student.className}-${student.section}) की उपस्थिति ($dateIso: ${status.hindiLabel}) Firestore में सेव की गई।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(err, "त्रुटि", isWriteOperation = true)
+                    _statusMessage.value = if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) safeMsg else "उपस्थिति सेव विफल: $safeMsg"
+                    onComplete(safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2082,15 +2247,24 @@ class SchoolViewModel(
                 return@launch
             }
             _isBusy.value = true
-            val res = repository.updateSchoolPermissions(updatedSettings)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "अनुमतियाँ सफलतापूर्वक सेव की गईं (Permissions saved successfully)।"
-                onResult(true, null)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "सेटिंग्स अपडेट विफल हुई।"
-                _statusMessage.value = "सेटिंग्स अपडेट विफल: $msg"
-                onResult(false, msg)
+            try {
+                val res = repository.updateSchoolPermissions(updatedSettings)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "अनुमतियाँ सफलतापूर्वक सेव की गईं (Permissions saved successfully)।"
+                    )
+                    onResult(true, null)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "सेटिंग्स अपडेट विफल हुई।",
+                        isWriteOperation = true
+                    ) ?: "सेटिंग्स अपडेट विफल हुई।"
+                    _statusMessage.value = msg
+                    onResult(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2103,22 +2277,32 @@ class SchoolViewModel(
         viewModelScope.launch {
             val settings = (settingsState.value as? UiState.Success)?.data ?: return@launch
             _isBusy.value = true
-            val res = repository.authorizeTeacherUid(
-                ownerId = settings.ownerId,
-                teacherUidRaw = memberUid,
-                assignedRole = assignedRole,
-                existingRoleMap = settings.roleByUid,
-                actorRole = currentStaffRole.value,
-                actorEmail = auth.currentUser?.email.orEmpty(),
-                actorName = auth.currentUser?.displayName.orEmpty()
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "${assignedRole.hindiLabel} एक्सेस सफलतापूर्वक जोड़ा गया।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = "त्रुटि: ${err.localizedMessage ?: "एक्सेस नहीं जोड़ा जा सका"}"
-                onComplete(false)
+            try {
+                val res = repository.authorizeTeacherUid(
+                    ownerId = settings.ownerId,
+                    teacherUidRaw = memberUid,
+                    assignedRole = assignedRole,
+                    existingRoleMap = settings.roleByUid,
+                    actorRole = currentStaffRole.value,
+                    actorEmail = auth.currentUser?.email.orEmpty(),
+                    actorName = auth.currentUser?.displayName.orEmpty()
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "${assignedRole.hindiLabel} एक्सेस सफलतापूर्वक जोड़ा गया।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "एक्सेस नहीं जोड़ा जा सका",
+                        isWriteOperation = true
+                    ) ?: "एक्सेस नहीं जोड़ा जा सका"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2131,20 +2315,29 @@ class SchoolViewModel(
             }
             val settings = (settingsState.value as? UiState.Success)?.data ?: return@launch
             _isBusy.value = true
-            val res = repository.updateMemberRole(
-                ownerId = settings.ownerId,
-                memberUidRaw = memberUid,
-                newRole = newRole,
-                existingRoleMap = settings.roleByUid,
-                actorRole = currentStaffRole.value,
-                actorEmail = auth.currentUser?.email.orEmpty(),
-                actorName = auth.currentUser?.displayName.orEmpty()
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "यूज़र की भूमिका '${newRole.hindiLabel}' अपडेट की गई (Firestore में लागू)।"
-            }.onFailure { err ->
-                _statusMessage.value = "भूमिका अपडेट विफल: ${err.localizedMessage ?: "त्रुटि"}"
+            try {
+                val res = repository.updateMemberRole(
+                    ownerId = settings.ownerId,
+                    memberUidRaw = memberUid,
+                    newRole = newRole,
+                    existingRoleMap = settings.roleByUid,
+                    actorRole = currentStaffRole.value,
+                    actorEmail = auth.currentUser?.email.orEmpty(),
+                    actorName = auth.currentUser?.displayName.orEmpty()
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "यूज़र की भूमिका '${newRole.hindiLabel}' अपडेट की गई (Firestore में लागू)।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "भूमिका अपडेट विफल",
+                        isWriteOperation = true
+                    ) ?: "भूमिका अपडेट विफल"
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2170,32 +2363,41 @@ class SchoolViewModel(
             }
             val effectiveNotify = notifyUsers ?: settings.superAdminNotificationsEnabled
             _isBusy.value = true
-            val res = repository.saveDynamicPermissionMatrix(
-                ownerId = settings.ownerId,
-                actorRole = currentStaffRole.value,
-                actorEmail = auth.currentUser?.email.orEmpty(),
-                actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
-                roleMatrix = roleMatrix,
-                userOverrides = userOverrides,
-                changeSummary = changeSummary,
-                notifyUsers = effectiveNotify,
-                broadcastToAllUsers = broadcastToAllUsers,
-                affectedUserUids = affectedUserUids
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = if (effectiveNotify) {
-                    "अनुमतियाँ सेव की गईं और प्रभावित यूज़र्स को सूचित किया गया।"
-                } else {
-                    "अनुमतियाँ साइलेंट रूप से सेव की गईं (यूज़र नोटिफिकेशन OFF)।"
+            try {
+                val res = repository.saveDynamicPermissionMatrix(
+                    ownerId = settings.ownerId,
+                    actorRole = currentStaffRole.value,
+                    actorEmail = auth.currentUser?.email.orEmpty(),
+                    actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                    roleMatrix = roleMatrix,
+                    userOverrides = userOverrides,
+                    changeSummary = changeSummary,
+                    notifyUsers = effectiveNotify,
+                    broadcastToAllUsers = broadcastToAllUsers,
+                    affectedUserUids = affectedUserUids
+                )
+                res.onSuccess {
+                    val onlineMsg = if (effectiveNotify) {
+                        "अनुमतियाँ सेव की गईं और प्रभावित यूज़र्स को सूचित किया गया।"
+                    } else {
+                        "अनुमतियाँ साइलेंट रूप से सेव की गईं (यूज़र नोटिफिकेशन OFF)।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    onComplete(true)
+                    onDetailedResult?.invoke(true, null)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "अनुमति अपडेट विफल।",
+                        isWriteOperation = true
+                    ) ?: "अनुमति अपडेट विफल।"
+                    _statusMessage.value = msg
+                    val savedOffline = msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                    onComplete(savedOffline)
+                    onDetailedResult?.invoke(savedOffline, if (savedOffline) null else msg)
                 }
-                onComplete(true)
-                onDetailedResult?.invoke(true, null)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "अनुमति अपडेट विफल।"
-                _statusMessage.value = msg
-                onComplete(false)
-                onDetailedResult?.invoke(false, msg)
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2216,32 +2418,41 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data ?: return@launch
             val effectiveNotify = notifyUsers ?: settings.superAdminNotificationsEnabled
             _isBusy.value = true
-            val res = repository.appointPrincipalByOwner(
-                ownerId = settings.ownerId,
-                actorRole = currentStaffRole.value,
-                actorEmail = auth.currentUser?.email.orEmpty(),
-                actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
-                targetUid = targetUid,
-                targetName = targetName,
-                targetEmail = targetEmail,
-                employeeId = employeeId,
-                designation = designation,
-                effectiveFromDate = effectiveFromDate,
-                effectiveToDate = effectiveToDate,
-                remarks = remarks,
-                notifyUsers = effectiveNotify
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = if (effectiveNotify) {
-                    "'$targetName' को प्राचार्य (Principal) नियुक्त किया गया व सूचित किया गया।"
-                } else {
-                    "'$targetName' को प्राचार्य (Principal) नियुक्त किया गया (साइलेंट — ऑडिट लॉग दर्ज)।"
+            try {
+                val res = repository.appointPrincipalByOwner(
+                    ownerId = settings.ownerId,
+                    actorRole = currentStaffRole.value,
+                    actorEmail = auth.currentUser?.email.orEmpty(),
+                    actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                    targetUid = targetUid,
+                    targetName = targetName,
+                    targetEmail = targetEmail,
+                    employeeId = employeeId,
+                    designation = designation,
+                    effectiveFromDate = effectiveFromDate,
+                    effectiveToDate = effectiveToDate,
+                    remarks = remarks,
+                    notifyUsers = effectiveNotify
+                )
+                res.onSuccess {
+                    val onlineMsg = if (effectiveNotify) {
+                        "'$targetName' को प्राचार्य (Principal) नियुक्त किया गया व सूचित किया गया।"
+                    } else {
+                        "'$targetName' को प्राचार्य (Principal) नियुक्त किया गया (साइलेंट — ऑडिट लॉग दर्ज)।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "प्राचार्य नियुक्ति विफल।",
+                        isWriteOperation = true
+                    ) ?: "प्राचार्य नियुक्ति विफल।"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
                 }
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "प्राचार्य नियुक्ति विफल।"
-                onComplete(false)
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2259,25 +2470,35 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data ?: return@launch
             val effectiveNotify = notifyUsers ?: settings.superAdminNotificationsEnabled
             _isBusy.value = true
-            val res = repository.updatePrincipalAppointmentStatus(
-                ownerId = settings.ownerId,
-                actorRole = currentStaffRole.value,
-                actorEmail = auth.currentUser?.email.orEmpty(),
-                actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
-                appointmentId = appointmentId,
-                targetUid = targetUid,
-                newStatus = newStatus,
-                fallbackRoleOnRevoke = fallbackRoleOnRevoke,
-                remarks = remarks,
-                notifyUsers = effectiveNotify
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "प्राचार्य नियुक्ति स्थिति '${newStatus.labelHi}' अपडेट की गई।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "प्राचार्य स्थिति अपडेट विफल।"
-                onComplete(false)
+            try {
+                val res = repository.updatePrincipalAppointmentStatus(
+                    ownerId = settings.ownerId,
+                    actorRole = currentStaffRole.value,
+                    actorEmail = auth.currentUser?.email.orEmpty(),
+                    actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                    appointmentId = appointmentId,
+                    targetUid = targetUid,
+                    newStatus = newStatus,
+                    fallbackRoleOnRevoke = fallbackRoleOnRevoke,
+                    remarks = remarks,
+                    notifyUsers = effectiveNotify
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "प्राचार्य नियुक्ति स्थिति '${newStatus.labelHi}' अपडेट की गई।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "प्राचार्य स्थिति अपडेट विफल।",
+                        isWriteOperation = true
+                    ) ?: "प्राचार्य स्थिति अपडेट विफल।"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2299,33 +2520,42 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data ?: return@launch
             val effectiveNotify = notifyUsers ?: settings.superAdminNotificationsEnabled
             _isBusy.value = true
-            val res = repository.appointVicePrincipalByOwner(
-                ownerId = settings.ownerId,
-                actorRole = currentStaffRole.value,
-                actorEmail = auth.currentUser?.email.orEmpty(),
-                actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
-                targetUid = targetUid,
-                targetName = targetName,
-                targetEmail = targetEmail,
-                employeeId = employeeId,
-                designation = designation,
-                wingScope = wingScope,
-                effectiveFromDate = effectiveFromDate,
-                effectiveToDate = effectiveToDate,
-                remarks = remarks,
-                notifyUsers = effectiveNotify
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = if (effectiveNotify) {
-                    "'$targetName' को उप-प्राचार्य (${wingScope.labelHi}) नियुक्त किया गया व सूचित किया गया।"
-                } else {
-                    "'$targetName' को उप-प्राचार्य (${wingScope.labelHi}) नियुक्त किया गया (साइलेंट — ऑडिट लॉग दर्ज)।"
+            try {
+                val res = repository.appointVicePrincipalByOwner(
+                    ownerId = settings.ownerId,
+                    actorRole = currentStaffRole.value,
+                    actorEmail = auth.currentUser?.email.orEmpty(),
+                    actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                    targetUid = targetUid,
+                    targetName = targetName,
+                    targetEmail = targetEmail,
+                    employeeId = employeeId,
+                    designation = designation,
+                    wingScope = wingScope,
+                    effectiveFromDate = effectiveFromDate,
+                    effectiveToDate = effectiveToDate,
+                    remarks = remarks,
+                    notifyUsers = effectiveNotify
+                )
+                res.onSuccess {
+                    val onlineMsg = if (effectiveNotify) {
+                        "'$targetName' को उप-प्राचार्य (${wingScope.labelHi}) नियुक्त किया गया व सूचित किया गया।"
+                    } else {
+                        "'$targetName' को उप-प्राचार्य (${wingScope.labelHi}) नियुक्त किया गया (साइलेंट — ऑडिट लॉग दर्ज)।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "उप-प्राचार्य नियुक्ति विफल।",
+                        isWriteOperation = true
+                    ) ?: "उप-प्राचार्य नियुक्ति विफल।"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
                 }
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "उप-प्राचार्य नियुक्ति विफल।"
-                onComplete(false)
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2343,25 +2573,35 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data ?: return@launch
             val effectiveNotify = notifyUsers ?: settings.superAdminNotificationsEnabled
             _isBusy.value = true
-            val res = repository.updateVicePrincipalAppointmentStatus(
-                ownerId = settings.ownerId,
-                actorRole = currentStaffRole.value,
-                actorEmail = auth.currentUser?.email.orEmpty(),
-                actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
-                appointmentId = appointmentId,
-                targetUid = targetUid,
-                newStatus = newStatus,
-                fallbackRoleOnRevoke = fallbackRoleOnRevoke,
-                remarks = remarks,
-                notifyUsers = effectiveNotify
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "उप-प्राचार्य नियुक्ति स्थिति '${newStatus.labelHi}' अपडेट की गई।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "उप-प्राचार्य स्थिति अपडेट विफल।"
-                onComplete(false)
+            try {
+                val res = repository.updateVicePrincipalAppointmentStatus(
+                    ownerId = settings.ownerId,
+                    actorRole = currentStaffRole.value,
+                    actorEmail = auth.currentUser?.email.orEmpty(),
+                    actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                    appointmentId = appointmentId,
+                    targetUid = targetUid,
+                    newStatus = newStatus,
+                    fallbackRoleOnRevoke = fallbackRoleOnRevoke,
+                    remarks = remarks,
+                    notifyUsers = effectiveNotify
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "उप-प्राचार्य नियुक्ति स्थिति '${newStatus.labelHi}' अपडेट की गई।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "उप-प्राचार्य स्थिति अपडेट विफल।",
+                        isWriteOperation = true
+                    ) ?: "उप-प्राचार्य स्थिति अपडेट विफल।"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2385,32 +2625,41 @@ class SchoolViewModel(
                 return@launch
             }
             _isBusy.value = true
-            val res = repository.updateSuperAdminGovernanceSettings(
-                ownerId = settings.ownerId,
-                actorRole = currentStaffRole.value,
-                actorEmail = auth.currentUser?.email.orEmpty(),
-                actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
-                defaultSchoolTheme = defaultSchoolTheme?.name,
-                superAdminNotificationsEnabled = superAdminNotificationsEnabled,
-                notifyAllUsers = notifyAllUsers
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = when {
-                    defaultSchoolTheme != null && superAdminNotificationsEnabled != null ->
-                        "विद्यालय डिफ़ॉल्ट थीम व नोटिफिकेशन सेटिंग सेव की गई।"
-                    defaultSchoolTheme != null ->
-                        "विद्यालय की डिफ़ॉल्ट थीम '${defaultSchoolTheme.titleHi}' सेट की गई।"
-                    superAdminNotificationsEnabled == true ->
-                        "Super Admin कार्य नोटिफिकेशन चालू (ON) किया गया।"
-                    superAdminNotificationsEnabled == false ->
-                        "Super Admin कार्य नोटिफिकेशन बंद (OFF / साइलेंट मोड) किया गया।"
-                    else -> "सेटिंग्स अपडेट की गईं।"
+            try {
+                val res = repository.updateSuperAdminGovernanceSettings(
+                    ownerId = settings.ownerId,
+                    actorRole = currentStaffRole.value,
+                    actorEmail = auth.currentUser?.email.orEmpty(),
+                    actorName = auth.currentUser?.displayName.orEmpty().ifBlank { com.example.util.OWNER_DISPLAY_NAME },
+                    defaultSchoolTheme = defaultSchoolTheme?.name,
+                    superAdminNotificationsEnabled = superAdminNotificationsEnabled,
+                    notifyAllUsers = notifyAllUsers
+                )
+                res.onSuccess {
+                    val onlineMsg = when {
+                        defaultSchoolTheme != null && superAdminNotificationsEnabled != null ->
+                            "विद्यालय डिफ़ॉल्ट थीम व नोटिफिकेशन सेटिंग सेव की गई।"
+                        defaultSchoolTheme != null ->
+                            "विद्यालय की डिफ़ॉल्ट थीम '${defaultSchoolTheme.titleHi}' सेट की गई।"
+                        superAdminNotificationsEnabled == true ->
+                            "Super Admin कार्य नोटिफिकेशन चालू (ON) किया गया।"
+                        superAdminNotificationsEnabled == false ->
+                            "Super Admin कार्य नोटिफिकेशन बंद (OFF / साइलेंट मोड) किया गया।"
+                        else -> "सेटिंग्स अपडेट की गईं।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "सेटिंग अपडेट विफल।",
+                        isWriteOperation = true
+                    ) ?: "सेटिंग अपडेट विफल।"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
                 }
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "सेटिंग अपडेट विफल।"
-                onComplete(false)
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2423,23 +2672,32 @@ class SchoolViewModel(
         viewModelScope.launch {
             val settings = (settingsState.value as? UiState.Success)?.data
             _isBusy.value = true
-            val res = repository.saveOwnProfilePhoto(
-                photoBase64 = photoBase64,
-                thumbnailBase64 = thumbnailBase64,
-                ownerId = settings?.ownerId.orEmpty(),
-                email = auth.currentUser?.email.orEmpty()
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = if (photoBase64.isBlank()) {
-                    "प्रोफ़ाइल फोटो हटा दी गई।"
-                } else {
-                    "प्रोफ़ाइल फोटो सफलतापूर्वक अपडेट की गई।"
+            try {
+                val res = repository.saveOwnProfilePhoto(
+                    photoBase64 = photoBase64,
+                    thumbnailBase64 = thumbnailBase64,
+                    ownerId = settings?.ownerId.orEmpty(),
+                    email = auth.currentUser?.email.orEmpty()
+                )
+                res.onSuccess {
+                    val onlineMsg = if (photoBase64.isBlank()) {
+                        "प्रोफ़ाइल फोटो हटा दी गई।"
+                    } else {
+                        "प्रोफ़ाइल फोटो सफलतापूर्वक अपडेट की गई।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "प्रोफ़ाइल फोटो सेव विफल",
+                        isWriteOperation = true
+                    ) ?: "प्रोफ़ाइल फोटो सेव विफल"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
                 }
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = "प्रोफ़ाइल फोटो सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                onComplete(false)
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2468,12 +2726,19 @@ class SchoolViewModel(
         viewModelScope.launch {
             val settings = (settingsState.value as? UiState.Success)?.data ?: return@launch
             _isBusy.value = true
-            val res = repository.revokeTeacherUid(settings.ownerId, teacherUid, settings.roleByUid)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "यूज़र एक्सेस हटाया गया।"
-            }.onFailure { err ->
-                _statusMessage.value = "त्रुटि: ${err.localizedMessage ?: "एक्सेस नहीं हटाया जा सका"}"
+            try {
+                val res = repository.revokeTeacherUid(settings.ownerId, teacherUid, settings.roleByUid)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("यूज़र एक्सेस हटाया गया।")
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "एक्सेस नहीं हटाया जा सका",
+                        isWriteOperation = true
+                    ) ?: "एक्सेस नहीं हटाया जा सका"
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2497,24 +2762,33 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data
                 ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
             _isBusy.value = true
-            val res = repository.saveLocationCheckIn(
-                ownerId = settings.ownerId,
-                authorizedUids = settings.authorizedUids,
-                subjectName = subjectName,
-                subjectRole = subjectRole,
-                className = className,
-                section = section,
-                latitude = latitude,
-                longitude = longitude,
-                accuracyMeters = accuracyMeters,
-                addressNote = addressNote,
-                capturedAtMillis = System.currentTimeMillis()
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "लाइव GPS लोकेशन चेक-इन सफलतापूर्वक सेव किया गया।"
-            }.onFailure { err ->
-                _statusMessage.value = "लोकेशन सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
+            try {
+                val res = repository.saveLocationCheckIn(
+                    ownerId = settings.ownerId,
+                    authorizedUids = settings.authorizedUids,
+                    subjectName = subjectName,
+                    subjectRole = subjectRole,
+                    className = className,
+                    section = section,
+                    latitude = latitude,
+                    longitude = longitude,
+                    accuracyMeters = accuracyMeters,
+                    addressNote = addressNote,
+                    capturedAtMillis = System.currentTimeMillis()
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "लाइव GPS लोकेशन चेक-इन सफलतापूर्वक सेव किया गया।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "लोकेशन सेव विफल",
+                        isWriteOperation = true
+                    ) ?: "लोकेशन सेव विफल"
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2529,21 +2803,29 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data
                 ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
             _isBusy.value = true
-            val res = repository.saveClassWhatsAppGroup(
-                ownerId = settings.ownerId,
-                classKey = classKey,
-                groupUrl = groupUrl,
-                existingGroups = settings.classWhatsAppGroups
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = if (groupUrl.isBlank()) {
-                    "कक्षा $classKey का WhatsApp ग्रुप लिंक हटाया गया।"
-                } else {
-                    "कक्षा $classKey का WhatsApp ग्रुप लिंक सुरक्षित सेव किया गया।"
+            try {
+                val res = repository.saveClassWhatsAppGroup(
+                    ownerId = settings.ownerId,
+                    classKey = classKey,
+                    groupUrl = groupUrl,
+                    existingGroups = settings.classWhatsAppGroups
+                )
+                res.onSuccess {
+                    val onlineMsg = if (groupUrl.isBlank()) {
+                        "कक्षा $classKey का WhatsApp ग्रुप लिंक हटाया गया।"
+                    } else {
+                        "कक्षा $classKey का WhatsApp ग्रुप लिंक सुरक्षित सेव किया गया।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "WhatsApp ग्रुप लिंक सेव विफल",
+                        isWriteOperation = true
+                    ) ?: "WhatsApp ग्रुप लिंक सेव विफल"
                 }
-            }.onFailure { err ->
-                _statusMessage.value = "WhatsApp ग्रुप लिंक सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2556,17 +2838,26 @@ class SchoolViewModel(
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.updateOwnStaffProfile(
-                displayName = displayName,
-                designation = designation,
-                dateOfBirth = dateOfBirth,
-                mobileNumber = mobileNumber
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "आपकी प्रोफ़ाइल और जन्मदिन जानकारी सुरक्षित सेव की गई।"
-            }.onFailure { err ->
-                _statusMessage.value = "प्रोफ़ाइल अपडेट विफल: ${err.localizedMessage ?: "त्रुटि"}"
+            try {
+                val res = repository.updateOwnStaffProfile(
+                    displayName = displayName,
+                    designation = designation,
+                    dateOfBirth = dateOfBirth,
+                    mobileNumber = mobileNumber
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "आपकी प्रोफ़ाइल और जन्मदिन जानकारी सुरक्षित सेव की गई।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "प्रोफ़ाइल अपडेट विफल",
+                        isWriteOperation = true
+                    ) ?: "प्रोफ़ाइल अपडेट विफल"
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2586,14 +2877,24 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data
                 ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
             _isBusy.value = true
-            val res = repository.saveBusRoute(route, settings.ownerId, settings.authorizedUids)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "बस रूट '${route.routeNo} (${route.busNumber})' सुरक्षित सेव किया गया।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = "बस रूट सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                onComplete(false)
+            try {
+                val res = repository.saveBusRoute(route, settings.ownerId, settings.authorizedUids)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "बस रूट '${route.routeNo} (${route.busNumber})' सुरक्षित सेव किया गया।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "बस रूट सेव विफल",
+                        isWriteOperation = true
+                    ) ?: "बस रूट सेव विफल"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2605,12 +2906,21 @@ class SchoolViewModel(
                 return@launch
             }
             _isBusy.value = true
-            val res = repository.deleteBusRoute(route.id)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "बस रूट '${route.routeNo}' हटाया गया।"
-            }.onFailure { err ->
-                _statusMessage.value = "बस रूट हटाने में त्रुटि: ${err.localizedMessage ?: "त्रुटि"}"
+            try {
+                val res = repository.deleteBusRoute(route.id)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "बस रूट '${route.routeNo}' हटाया गया।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "बस रूट हटाने में त्रुटि",
+                        isWriteOperation = true
+                    ) ?: "बस रूट हटाने में त्रुटि"
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2627,14 +2937,24 @@ class SchoolViewModel(
                 return@launch
             }
             _isBusy.value = true
-            val res = repository.updateBusRouteWaypoints(route.id, waypoints)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "रूट '${route.routeNo}' का GPS मार्ग (${waypoints.size} स्टॉप) सुरक्षित सेव हुआ।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = "रूट मार्ग सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                onComplete(false)
+            try {
+                val res = repository.updateBusRouteWaypoints(route.id, waypoints)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "रूट '${route.routeNo}' का GPS मार्ग (${waypoints.size} स्टॉप) सुरक्षित सेव हुआ।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "रूट मार्ग सेव विफल",
+                        isWriteOperation = true
+                    ) ?: "रूट मार्ग सेव विफल"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2664,26 +2984,36 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data
                 ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
             _isBusy.value = true
-            val res = repository.publishBusLiveLocation(
-                ownerId = settings.ownerId,
-                authorizedUids = settings.authorizedUids,
-                route = route,
-                latitude = latitude,
-                longitude = longitude,
-                speedKmh = speedKmh,
-                bearing = bearing,
-                accuracyMeters = accuracyMeters,
-                statusNote = statusNote,
-                updatedByRole = role,
-                capturedAtMillis = System.currentTimeMillis()
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "बस ${route.busNumber} (${route.routeNo}) की लाइव GPS लोकेशन अपडेट हुई।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = "लाइव लोकेशन अपडेट विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                onComplete(false)
+            try {
+                val res = repository.publishBusLiveLocation(
+                    ownerId = settings.ownerId,
+                    authorizedUids = settings.authorizedUids,
+                    route = route,
+                    latitude = latitude,
+                    longitude = longitude,
+                    speedKmh = speedKmh,
+                    bearing = bearing,
+                    accuracyMeters = accuracyMeters,
+                    statusNote = statusNote,
+                    updatedByRole = role,
+                    capturedAtMillis = System.currentTimeMillis()
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "बस ${route.busNumber} (${route.routeNo}) की लाइव GPS लोकेशन अपडेट हुई।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "लाइव लोकेशन अपडेट विफल",
+                        isWriteOperation = true
+                    ) ?: "लाइव लोकेशन अपडेट विफल"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2712,27 +3042,36 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data
                 ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
             _isBusy.value = true
-            val res = repository.saveAndVerifyBusGpsDevice(
-                ownerId = settings.ownerId,
-                authorizedUids = settings.authorizedUids,
-                route = route,
-                deviceIdOrImei = deviceIdOrImei,
-                simOrProvider = simOrProvider,
-                trackingMode = trackingMode,
-                webhookOrApiEndpoint = webhookOrApiEndpoint,
-                active = active,
-                verifiedLatitude = verifiedLatitude,
-                verifiedLongitude = verifiedLongitude,
-                accuracyMeters = accuracyMeters,
-                updatedByRole = role
-            )
-            _isBusy.value = false
-            res.onSuccess { device ->
-                _statusMessage.value = "🎉 बधाई हो! बस ${device.busNumber} का GPS डिवाइस (${device.deviceIdOrImei}) सफलतापूर्वक जुड़ा और लाइव है।"
-                onComplete(device)
-            }.onFailure { err ->
-                _statusMessage.value = "GPS डिवाइस कनेक्शन विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                onComplete(null)
+            try {
+                val res = repository.saveAndVerifyBusGpsDevice(
+                    ownerId = settings.ownerId,
+                    authorizedUids = settings.authorizedUids,
+                    route = route,
+                    deviceIdOrImei = deviceIdOrImei,
+                    simOrProvider = simOrProvider,
+                    trackingMode = trackingMode,
+                    webhookOrApiEndpoint = webhookOrApiEndpoint,
+                    active = active,
+                    verifiedLatitude = verifiedLatitude,
+                    verifiedLongitude = verifiedLongitude,
+                    accuracyMeters = accuracyMeters,
+                    updatedByRole = role
+                )
+                res.onSuccess { device ->
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "🎉 बधाई हो! बस ${device.busNumber} का GPS डिवाइस (${device.deviceIdOrImei}) सफलतापूर्वक जुड़ा और लाइव है।"
+                    )
+                    onComplete(device)
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "GPS डिवाइस कनेक्शन विफल",
+                        isWriteOperation = true
+                    ) ?: "GPS डिवाइस कनेक्शन विफल"
+                    onComplete(null)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2770,24 +3109,34 @@ class SchoolViewModel(
                 .map { it.className.trim() to it.section.trim() }
                 .toSet()
             _isBusy.value = true
-            val res = repository.saveTransportAttendance(
-                ownerId = settings.ownerId,
-                authorizedUids = settings.authorizedUids,
-                dateIso = dateIso,
-                route = route,
-                tripType = tripType,
-                entries = entries.mapValues { it.value.name },
-                entryTimestamps = entryTimestamps,
-                markedByRole = role,
-                affectedClasses = affectedClasses
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "बस ${route.busNumber} (${route.routeNo}) — ${tripType.hindiLabel} उपस्थिति सेव की गई।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = "बस उपस्थिति सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                onComplete(false)
+            try {
+                val res = repository.saveTransportAttendance(
+                    ownerId = settings.ownerId,
+                    authorizedUids = settings.authorizedUids,
+                    dateIso = dateIso,
+                    route = route,
+                    tripType = tripType,
+                    entries = entries.mapValues { it.value.name },
+                    entryTimestamps = entryTimestamps,
+                    markedByRole = role,
+                    affectedClasses = affectedClasses
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "बस ${route.busNumber} (${route.routeNo}) — ${tripType.hindiLabel} उपस्थिति सेव की गई।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "बस उपस्थिति सेव विफल",
+                        isWriteOperation = true
+                    ) ?: "बस उपस्थिति सेव विफल"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2805,14 +3154,24 @@ class SchoolViewModel(
                 return@launch
             }
             _isBusy.value = true
-            val res = repository.assignStudentsToBusRoute(studentIdsToAssign, studentIdsToUnassign, routeNo)
-            _isBusy.value = false
-            res.onSuccess { count ->
-                _statusMessage.value = "रूट '$routeNo' हेतु $count विद्यार्थियों का बस असाइनमेंट अपडेट हुआ।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = "रूट असाइनमेंट विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                onComplete(false)
+            try {
+                val res = repository.assignStudentsToBusRoute(studentIdsToAssign, studentIdsToUnassign, routeNo)
+                res.onSuccess { count ->
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "रूट '$routeNo' हेतु $count विद्यार्थियों का बस असाइनमेंट अपडेट हुआ।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "रूट असाइनमेंट विफल",
+                        isWriteOperation = true
+                    ) ?: "रूट असाइनमेंट विफल"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2865,7 +3224,7 @@ class SchoolViewModel(
                 studentsMapped = updatedStudents,
                 skippedCount = skippedCount
             )
-            _statusMessage.value = buildString {
+            val onlineMsg = buildString {
                 append("$datasetLabel इम्पोर्ट पूर्ण: ")
                 val parts = mutableListOf<String>()
                 if (createdRoutes > 0) parts.add("$createdRoutes नए रूट")
@@ -2873,9 +3232,14 @@ class SchoolViewModel(
                 if (updatedStudents > 0) parts.add("$updatedStudents विद्यार्थी रूट मैप्ड")
                 append(if (parts.isNotEmpty()) parts.joinToString(" • ") else "डेटा सिंक हुआ")
             }
+            _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
             Result.success(Triple(createdRoutes, updatedRoutes, updatedStudents))
         } catch (e: Exception) {
-            _statusMessage.value = "परिवहन डेटा इम्पोर्ट विफल: ${e.localizedMessage ?: "त्रुटि"}"
+            _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                e,
+                "परिवहन डेटा इम्पोर्ट विफल",
+                isWriteOperation = true
+            ) ?: "परिवहन डेटा इम्पोर्ट विफल"
             Result.failure(e)
         } finally {
             _isBusy.value = false
@@ -2894,12 +3258,21 @@ class SchoolViewModel(
             val settings = (settingsState.value as? UiState.Success)?.data
                 ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
             _isBusy.value = true
-            val res = repository.updateCustomClassesAndSections(settings.ownerId, classes, sections)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "कक्षा एवं सेक्शन सूची सफलतापूर्वक अपडेट की गई।"
-            }.onFailure { err ->
-                _statusMessage.value = "अपडेट विफल: ${err.localizedMessage ?: "त्रुटि"}"
+            try {
+                val res = repository.updateCustomClassesAndSections(settings.ownerId, classes, sections)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "कक्षा एवं सेक्शन सूची सफलतापूर्वक अपडेट की गई।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "अपडेट विफल",
+                        isWriteOperation = true
+                    ) ?: "अपडेट विफल"
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2928,27 +3301,36 @@ class SchoolViewModel(
             ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.userRegistrationRepository.registerUser(
-                ownerId = settings.ownerId.ifBlank { currentUserId },
-                uniqueUserIdRaw = uniqueUserId,
-                fullNameRaw = fullName,
-                emailRaw = email,
-                mobileRaw = mobileNumber,
-                role = role,
-                designationRaw = designation,
-                assignedClassRaw = assignedClass,
-                assignedSectionRaw = assignedSection,
-                busRouteNoRaw = busRouteNo,
-                plainPassword = plainPassword,
-                existingRoleByEmail = settings.roleByEmail
-            )
-            _isBusy.value = false
-            result.onSuccess { created ->
-                _statusMessage.value = "सुरक्षित पंजीकरण पूर्ण: ${created.fullName} (${created.userId})"
-                onComplete(true, created)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "पंजीकरण विफल रहा।"
-                onComplete(false, null)
+            try {
+                val result = repository.userRegistrationRepository.registerUser(
+                    ownerId = settings.ownerId.ifBlank { currentUserId },
+                    uniqueUserIdRaw = uniqueUserId,
+                    fullNameRaw = fullName,
+                    emailRaw = email,
+                    mobileRaw = mobileNumber,
+                    role = role,
+                    designationRaw = designation,
+                    assignedClassRaw = assignedClass,
+                    assignedSectionRaw = assignedSection,
+                    busRouteNoRaw = busRouteNo,
+                    plainPassword = plainPassword,
+                    existingRoleByEmail = settings.roleByEmail
+                )
+                result.onSuccess { created ->
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "सुरक्षित पंजीकरण पूर्ण: ${created.fullName} (${created.userId})"
+                    )
+                    onComplete(true, created)
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "पंजीकरण विफल रहा।",
+                        isWriteOperation = true
+                    ) ?: "पंजीकरण विफल रहा।"
+                    onComplete(false, null)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -2971,23 +3353,30 @@ class SchoolViewModel(
             ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.userRegistrationRepository.bulkRegisterUsers(
-                ownerId = settings.ownerId.ifBlank { currentUserId },
-                candidates = candidates,
-                existingRoleByEmail = settings.roleByEmail
-            )
-            _isBusy.value = false
-            result.onSuccess { outcome ->
-                val msg = buildString {
-                    append("${outcome.importedCandidates.size} शिक्षक/स्टाफ सफलतापूर्वक इम्पोर्ट हुए")
-                    if (outcome.skippedDuplicatesCount > 0) append(" • ${outcome.skippedDuplicatesCount} डुप्लिकेट छोड़े गए")
-                    if (outcome.failedRows.isNotEmpty()) append(" • ${outcome.failedRows.size} त्रुटियाँ")
+            try {
+                val result = repository.userRegistrationRepository.bulkRegisterUsers(
+                    ownerId = settings.ownerId.ifBlank { currentUserId },
+                    candidates = candidates,
+                    existingRoleByEmail = settings.roleByEmail
+                )
+                result.onSuccess { outcome ->
+                    val msg = buildString {
+                        append("${outcome.importedCandidates.size} शिक्षक/स्टाफ सफलतापूर्वक इम्पोर्ट हुए")
+                        if (outcome.skippedDuplicatesCount > 0) append(" • ${outcome.skippedDuplicatesCount} डुप्लिकेट छोड़े गए")
+                        if (outcome.failedRows.isNotEmpty()) append(" • ${outcome.failedRows.size} त्रुटियाँ")
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(msg)
+                    onComplete(outcome)
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "स्टाफ बल्क इम्पोर्ट विफल रहा।",
+                        isWriteOperation = true
+                    ) ?: "स्टाफ बल्क इम्पोर्ट विफल रहा।"
+                    onComplete(null)
                 }
-                _statusMessage.value = msg
-                onComplete(outcome)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "स्टाफ बल्क इम्पोर्ट विफल रहा।"
-                onComplete(null)
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -3014,26 +3403,36 @@ class SchoolViewModel(
             ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.userRegistrationRepository.updateRegisteredUserDetails(
-                existing = existing,
-                fullNameRaw = fullName,
-                emailRaw = email,
-                mobileRaw = mobileNumber,
-                role = role,
-                designationRaw = designation,
-                assignedClassRaw = assignedClass,
-                assignedSectionRaw = assignedSection,
-                busRouteNoRaw = busRouteNo,
-                active = active,
-                existingRoleByEmail = settings.roleByEmail
-            )
-            _isBusy.value = false
-            result.onSuccess {
-                _statusMessage.value = "'${existing.userId}' का विवरण अपडेट किया गया।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "अपडेट विफल रहा।"
-                onComplete(false)
+            try {
+                val result = repository.userRegistrationRepository.updateRegisteredUserDetails(
+                    existing = existing,
+                    fullNameRaw = fullName,
+                    emailRaw = email,
+                    mobileRaw = mobileNumber,
+                    role = role,
+                    designationRaw = designation,
+                    assignedClassRaw = assignedClass,
+                    assignedSectionRaw = assignedSection,
+                    busRouteNoRaw = busRouteNo,
+                    active = active,
+                    existingRoleByEmail = settings.roleByEmail
+                )
+                result.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "'${existing.userId}' का विवरण अपडेट किया गया।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "अपडेट विफल रहा।",
+                        isWriteOperation = true
+                    ) ?: "अपडेट विफल रहा।"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -3050,17 +3449,27 @@ class SchoolViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.userRegistrationRepository.resetUserPassword(
-                registeredUser = registeredUser,
-                newPlainPassword = newPlainPassword
-            )
-            _isBusy.value = false
-            result.onSuccess {
-                _statusMessage.value = "'${registeredUser.userId}' का पासवर्ड सुरक्षित रूप से रीसेट किया गया।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "पासवर्ड रीसेट विफल रहा।"
-                onComplete(false)
+            try {
+                val result = repository.userRegistrationRepository.resetUserPassword(
+                    registeredUser = registeredUser,
+                    newPlainPassword = newPlainPassword
+                )
+                result.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "'${registeredUser.userId}' का पासवर्ड सुरक्षित रूप से रीसेट किया गया।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "पासवर्ड रीसेट विफल रहा।",
+                        isWriteOperation = true
+                    ) ?: "पासवर्ड रीसेट विफल रहा।"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -3074,18 +3483,27 @@ class SchoolViewModel(
             ?: SchoolSettings(ownerId = currentUserId, authorizedUids = listOf(currentUserId))
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.userRegistrationRepository.deleteRegisteredUser(
-                registeredUser = registeredUser,
-                existingRoleByEmail = settings.roleByEmail
-            )
-            _isBusy.value = false
-            result.onSuccess {
-                if (_activeRegisteredSession.value?.userId == registeredUser.userId) {
-                    _activeRegisteredSession.value = null
+            try {
+                val result = repository.userRegistrationRepository.deleteRegisteredUser(
+                    registeredUser = registeredUser,
+                    existingRoleByEmail = settings.roleByEmail
+                )
+                result.onSuccess {
+                    if (_activeRegisteredSession.value?.userId == registeredUser.userId) {
+                        _activeRegisteredSession.value = null
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "'${registeredUser.userId}' पंजीकरण हटाया गया।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "यूज़र हटाने में त्रुटि।",
+                        isWriteOperation = true
+                    ) ?: "यूज़र हटाने में त्रुटि।"
                 }
-                _statusMessage.value = "'${registeredUser.userId}' पंजीकरण हटाया गया।"
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "यूज़र हटाने में त्रुटि।"
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -3099,31 +3517,38 @@ class SchoolViewModel(
         val ownerId = settings?.ownerId?.ifBlank { currentUserId } ?: currentUserId
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.verifyRegisteredUserCredentials(
-                ownerId = ownerId,
-                identifier = identifier,
-                plainPassword = plainPassword
-            )
-            _isBusy.value = false
-            result.onSuccess { regUser ->
-                val targetRole = regUser.staffRole
-                // Never allow a non-principal Firebase session to escalate into Principal/Admin
-                if (targetRole.isAdminOrPrincipal && !isActualPrincipal.value) {
-                    val denied = "प्रवेश प्रतिबंधित: एडमिन / प्राचार्य सत्र केवल अधिकृत Google खाते से सक्रिय होता है।"
-                    _statusMessage.value = denied
-                    onResult(false, denied)
-                } else {
-                    _activeRegisteredSession.value = regUser
-                    _previewRoleOverride.value = if (targetRole.isAdminOrPrincipal) null else targetRole
-                    _roleAccessNotice.value = null
-                    val msg = "सत्र सक्रिय: ${regUser.fullName} (${regUser.userId} • ${targetRole.hindiLabel})"
+            try {
+                val result = repository.verifyRegisteredUserCredentials(
+                    ownerId = ownerId,
+                    identifier = identifier,
+                    plainPassword = plainPassword
+                )
+                result.onSuccess { regUser ->
+                    val targetRole = regUser.staffRole
+                    // Never allow a non-principal Firebase session to escalate into Principal/Admin
+                    if (targetRole.isAdminOrPrincipal && !isActualPrincipal.value) {
+                        val denied = "प्रवेश प्रतिबंधित: एडमिन / प्राचार्य सत्र केवल अधिकृत Google खाते से सक्रिय होता है।"
+                        _statusMessage.value = denied
+                        onResult(false, denied)
+                    } else {
+                        _activeRegisteredSession.value = regUser
+                        _previewRoleOverride.value = if (targetRole.isAdminOrPrincipal) null else targetRole
+                        _roleAccessNotice.value = null
+                        val msg = "सत्र सक्रिय: ${regUser.fullName} (${regUser.userId} • ${targetRole.hindiLabel})"
+                        _statusMessage.value = msg
+                        onResult(true, msg)
+                    }
+                }.onFailure { err ->
+                    val msg = if (FirestoreCacheConfigurator.isOfflineThrowable(err)) {
+                        "लॉगिन सत्यापन ऑफ़लाइन कैश से उपलब्ध नहीं है — कृपया इंटरनेट कनेक्ट कर पुनः प्रयास करें।"
+                    } else {
+                        err.localizedMessage ?: "लॉगिन सत्यापन विफल।"
+                    }
                     _statusMessage.value = msg
-                    onResult(true, msg)
+                    onResult(false, msg)
                 }
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "लॉगिन सत्यापन विफल।"
-                _statusMessage.value = msg
-                onResult(false, msg)
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -3157,24 +3582,34 @@ class SchoolViewModel(
             ?.takeIf { it.isNotBlank() } ?: "प्राचार्य / एडमिन"
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.publishAppRelease(
-                ownerId = ownerId,
-                latestVersionCode = latestVersionCode,
-                latestVersionName = latestVersionName,
-                minSupportedVersionCode = minSupportedVersionCode,
-                releaseTitle = releaseTitle,
-                releaseNotes = releaseNotes,
-                updateUrl = updateUrl,
-                forceUpdate = forceUpdate,
-                publisherName = publisherName
-            )
-            _isBusy.value = false
-            result.onSuccess { published ->
-                _statusMessage.value = "ऐप अपडेट v${published.latestVersionName} (Code ${published.latestVersionCode}) सभी यूज़र्स के लिए प्रसारित किया गया!"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "ऐप अपडेट नोटिफिकेशन सेव करने में त्रुटि हुई।"
-                onComplete(false)
+            try {
+                val result = repository.publishAppRelease(
+                    ownerId = ownerId,
+                    latestVersionCode = latestVersionCode,
+                    latestVersionName = latestVersionName,
+                    minSupportedVersionCode = minSupportedVersionCode,
+                    releaseTitle = releaseTitle,
+                    releaseNotes = releaseNotes,
+                    updateUrl = updateUrl,
+                    forceUpdate = forceUpdate,
+                    publisherName = publisherName
+                )
+                result.onSuccess { published ->
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "ऐप अपडेट v${published.latestVersionName} (Code ${published.latestVersionCode}) सभी यूज़र्स के लिए प्रसारित किया गया!"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "ऐप अपडेट नोटिफिकेशन सेव करने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "ऐप अपडेट नोटिफिकेशन सेव करने में त्रुटि हुई।"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -3227,14 +3662,19 @@ class SchoolViewModel(
         )
     }
 
-    private fun handleStreamError(streamName: String, error: Throwable): UiState.Error {
+    private fun handleStreamError(streamName: String, error: Throwable): UiState<Nothing> {
         val firestoreError = generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
         if (firestoreError == null && error is CancellationException) throw error
         val rootError = firestoreError ?: error
         Log.w(TAG, "Error observing $streamName", rootError)
-        return UiState.Error(rootError.localizedMessage ?: "डेटा लोड करने में त्रुटि")
+        val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+            error = rootError,
+            fallback = "डेटा लोड करने में त्रुटि",
+            isWriteOperation = false
+        )
+        return UiState.Error(safeMsg ?: "ऑफ़लाइन मोड • कैश्ड डेटा उपयोग हो रहा है")
     }
 
     companion object {

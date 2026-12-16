@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.DakshataCompetency
 import com.example.data.model.DakshataCompetencyRecord
 import com.example.data.model.DakshataDefaults
@@ -198,14 +199,26 @@ class DakshataViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.saveCustomCompetency(competency.copy(ownerId = ownerId))
-                .onSuccess {
-                    _statusMessage.value = "दक्षता (Competency) सफलतापूर्वक जोड़ी/अपडेट की गई।"
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.message ?: "दक्षता सहेजने में त्रुटि हुई।"
-                }
-            _isBusy.value = false
+            try {
+                repository.saveCustomCompetency(competency.copy(ownerId = ownerId))
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "दक्षता (Competency) सफलतापूर्वक जोड़ी/अपडेट की गई।"
+                        )
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "दक्षता सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                        } else {
+                            _errorMessage.value = safe
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -218,15 +231,27 @@ class DakshataViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.saveExam(exam.copy(ownerId = ownerId), actorName)
-                .onSuccess { examId ->
-                    _statusMessage.value = "परीक्षा '${exam.examName}' सफलतापूर्वक सहेजी गई।"
-                    onSaved?.invoke(examId)
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.message ?: "परीक्षा सहेजने में त्रुटि हुई।"
-                }
-            _isBusy.value = false
+            try {
+                repository.saveExam(exam.copy(ownerId = ownerId), actorName)
+                    .onSuccess { examId ->
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "परीक्षा '${exam.examName}' सफलतापूर्वक सहेजी गई।"
+                        )
+                        onSaved?.invoke(examId)
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "परीक्षा सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                        } else {
+                            _errorMessage.value = safe
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -234,14 +259,24 @@ class DakshataViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.deleteExam(examId)
-                .onSuccess {
-                    _statusMessage.value = "परीक्षा हटा दी गई।"
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.message ?: "परीक्षा हटाने में त्रुटि हुई।"
-                }
-            _isBusy.value = false
+            try {
+                repository.deleteExam(examId)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("परीक्षा हटा दी गई।")
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "परीक्षा हटाने में त्रुटि हुई।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                        } else {
+                            _errorMessage.value = safe
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -265,34 +300,45 @@ class DakshataViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.saveMarksSheet(
-                ownerId = ownerId,
-                exam = exam,
-                className = className,
-                section = section,
-                subjectName = subjectName,
-                entries = entries,
-                targetStatus = targetStatus,
-                actorName = actorName,
-                existingSheet = existingSheet,
-                auditEntriesToAppend = auditEntriesToAppend,
-                reviewRemarks = reviewRemarks
-            )
-                .onSuccess {
-                    _statusMessage.value = when (targetStatus) {
-                        MarksSheetStatus.DRAFT -> "अंक ड्राफ्ट के रूप में सहेजे गए। (Saved as Draft.)"
-                        MarksSheetStatus.SUBMITTED -> "अंक प्राचार्य अनुमोदन हेतु सबमिट किए गए। (Submitted for Approval.)"
-                        MarksSheetStatus.APPROVED -> "अंक शीट स्वीकृत की गई। (Approved.)"
-                        MarksSheetStatus.REJECTED -> "अंक शीट अस्वीकृत की गई। (Rejected.)"
-                        MarksSheetStatus.PUBLISHED -> "परिणाम प्रकाशित किया गया। (Published.)"
-                        MarksSheetStatus.LOCKED -> "अंक शीट लॉक की गई। (Locked.)"
-                        MarksSheetStatus.RETURNED -> "अंक शीट सुधार हेतु वापस भेजी गई। (Returned for Correction.)"
+            try {
+                repository.saveMarksSheet(
+                    ownerId = ownerId,
+                    exam = exam,
+                    className = className,
+                    section = section,
+                    subjectName = subjectName,
+                    entries = entries,
+                    targetStatus = targetStatus,
+                    actorName = actorName,
+                    existingSheet = existingSheet,
+                    auditEntriesToAppend = auditEntriesToAppend,
+                    reviewRemarks = reviewRemarks
+                )
+                    .onSuccess {
+                        val onlineMsg = when (targetStatus) {
+                            MarksSheetStatus.DRAFT -> "अंक ड्राफ्ट के रूप में सहेजे गए। (Saved as Draft.)"
+                            MarksSheetStatus.SUBMITTED -> "अंक प्राचार्य अनुमोदन हेतु सबमिट किए गए। (Submitted for Approval.)"
+                            MarksSheetStatus.APPROVED -> "अंक शीट स्वीकृत की गई। (Approved.)"
+                            MarksSheetStatus.REJECTED -> "अंक शीट अस्वीकृत की गई। (Rejected.)"
+                            MarksSheetStatus.PUBLISHED -> "परिणाम प्रकाशित किया गया। (Published.)"
+                            MarksSheetStatus.LOCKED -> "अंक शीट लॉक की गई। (Locked.)"
+                            MarksSheetStatus.RETURNED -> "अंक शीट सुधार हेतु वापस भेजी गई। (Returned for Correction.)"
+                        }
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
                     }
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.message ?: "अंक सहेजने में त्रुटि हुई।"
-                }
-            _isBusy.value = false
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "अंक सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                        } else {
+                            _errorMessage.value = safe
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -306,28 +352,39 @@ class DakshataViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.transitionMarksSheetStatus(
-                sheet = sheet,
-                newStatus = newStatus,
-                actorName = actorName,
-                remarks = remarks,
-                auditReason = auditReason
-            )
-                .onSuccess {
-                    _statusMessage.value = when (newStatus) {
-                        MarksSheetStatus.APPROVED -> "अंक शीट प्राचार्य द्वारा स्वीकृत की गई।"
-                        MarksSheetStatus.REJECTED -> "अंक शीट प्राचार्य द्वारा अस्वीकृत की गई।"
-                        MarksSheetStatus.RETURNED -> "अंक शीट शिक्षक को सुधार हेतु वापस भेजी गई।"
-                        MarksSheetStatus.PUBLISHED -> "परीक्षा परिणाम आधिकारिक रूप से प्रकाशित किया गया।"
-                        MarksSheetStatus.LOCKED -> "अंक शीट स्थायी रूप से लॉक की गई।"
-                        MarksSheetStatus.DRAFT -> "अंक शीट ऑडिट लॉग सहित अनलॉक की गई।"
-                        MarksSheetStatus.SUBMITTED -> "अंक शीट सबमिट की गई।"
+            try {
+                repository.transitionMarksSheetStatus(
+                    sheet = sheet,
+                    newStatus = newStatus,
+                    actorName = actorName,
+                    remarks = remarks,
+                    auditReason = auditReason
+                )
+                    .onSuccess {
+                        val onlineMsg = when (newStatus) {
+                            MarksSheetStatus.APPROVED -> "अंक शीट प्राचार्य द्वारा स्वीकृत की गई।"
+                            MarksSheetStatus.REJECTED -> "अंक शीट प्राचार्य द्वारा अस्वीकृत की गई।"
+                            MarksSheetStatus.RETURNED -> "अंक शीट शिक्षक को सुधार हेतु वापस भेजी गई।"
+                            MarksSheetStatus.PUBLISHED -> "परीक्षा परिणाम आधिकारिक रूप से प्रकाशित किया गया।"
+                            MarksSheetStatus.LOCKED -> "अंक शीट स्थायी रूप से लॉक की गई।"
+                            MarksSheetStatus.DRAFT -> "अंक शीट ऑडिट लॉग सहित अनलॉक की गई।"
+                            MarksSheetStatus.SUBMITTED -> "अंक शीट सबमिट की गई।"
+                        }
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
                     }
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.message ?: "स्थिति अपडेट करने में त्रुटि हुई।"
-                }
-            _isBusy.value = false
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "स्थिति अपडेट करने में त्रुटि हुई।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                        } else {
+                            _errorMessage.value = safe
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -337,14 +394,26 @@ class DakshataViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.saveCompetencyRecord(record.copy(ownerId = ownerId), actorName)
-                .onSuccess {
-                    _statusMessage.value = "${record.studentName} की दक्षता मूल्यांकन प्रविष्टि सहेजी गई।"
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.message ?: "दक्षता प्रविष्टि सहेजने में त्रुटि हुई।"
-                }
-            _isBusy.value = false
+            try {
+                repository.saveCompetencyRecord(record.copy(ownerId = ownerId), actorName)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "${record.studentName} की दक्षता मूल्यांकन प्रविष्टि सहेजी गई।"
+                        )
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "दक्षता प्रविष्टि सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                        } else {
+                            _errorMessage.value = safe
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -354,14 +423,26 @@ class DakshataViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.saveRemedialPlan(plan.copy(ownerId = ownerId), actorName)
-                .onSuccess {
-                    _statusMessage.value = "${plan.studentName} हेतु उपचारात्मक शिक्षण योजना सहेजी गई।"
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.message ?: "उपचारात्मक योजना सहेजने में त्रुटि हुई।"
-                }
-            _isBusy.value = false
+            try {
+                repository.saveRemedialPlan(plan.copy(ownerId = ownerId), actorName)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "${plan.studentName} हेतु उपचारात्मक शिक्षण योजना सहेजी गई।"
+                        )
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "उपचारात्मक योजना सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                        } else {
+                            _errorMessage.value = safe
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -375,20 +456,32 @@ class DakshataViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.updateRemedialProgress(
-                planId = planId,
-                newStatus = newStatus,
-                reassessmentLevel = reassessmentLevel,
-                reassessmentPercent = reassessmentPercent,
-                improvementNote = improvementNote
-            )
-                .onSuccess {
-                    _statusMessage.value = "उपचारात्मक प्रगति एवं पुनर्मूल्यांकन सहेजा गया।"
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.message ?: "उपचारात्मक प्रगति अपडेट करने में त्रुटि हुई।"
-                }
-            _isBusy.value = false
+            try {
+                repository.updateRemedialProgress(
+                    planId = planId,
+                    newStatus = newStatus,
+                    reassessmentLevel = reassessmentLevel,
+                    reassessmentPercent = reassessmentPercent,
+                    improvementNote = improvementNote
+                )
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "उपचारात्मक प्रगति एवं पुनर्मूल्यांकन सहेजा गया।"
+                        )
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "उपचारात्मक प्रगति अपडेट करने में त्रुटि हुई।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                        } else {
+                            _errorMessage.value = safe
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 }

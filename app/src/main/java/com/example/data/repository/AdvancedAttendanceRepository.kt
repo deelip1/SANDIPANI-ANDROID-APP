@@ -5,6 +5,7 @@ import java.util.Locale
 import com.example.R
 import com.example.auth.FirebaseAuthRoleService
 import com.example.auth.RoleAssignmentSpec
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AccountStatus
@@ -159,7 +160,7 @@ class AdvancedAttendanceRepository(
         val docId = sanitizeId("${grant.ownerId}_${grant.teacherUid}")
         val nowMillis = System.currentTimeMillis()
         val docRef = grantsCol.document(docId)
-        val existing = docRef.get().await()
+        val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
 
         val serializedClassGrants = grant.classSpecificGrants.mapValues { (_, flags) ->
             mapOf(
@@ -205,11 +206,11 @@ class AdvancedAttendanceRepository(
             "updatedAtMillis" to nowMillis,
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        if (!existing.exists()) {
+        if (existing?.exists() != true) {
             payload["createdAt"] = FieldValue.serverTimestamp()
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
         } else {
-            docRef.update(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
         }
 
         val cleanEmail = grant.teacherEmail.trim().lowercase(Locale.ROOT)
@@ -258,8 +259,8 @@ class AdvancedAttendanceRepository(
         // Ensure teacher UID & lowercase email + TEACHER role are registered on school_settings/{ownerId}
         runCatching {
             val settingsRef = db.collection("school_settings").document(grant.ownerId.trim())
-            val settingsSnap = settingsRef.get().await()
-            if (settingsSnap.exists()) {
+            val settingsSnap = FirestoreCacheConfigurator.safeGetDocument(settingsRef)
+            if (settingsSnap?.exists() == true) {
                 val adminRoles = setOf("SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL")
                 val cleanTeacherUid = grant.teacherUid.trim()
                 val settingsUpdate = mutableMapOf<String, Any>(
@@ -287,7 +288,7 @@ class AdvancedAttendanceRepository(
                         settingsUpdate["roleByEmail"] = roleByEmail
                     }
                 }
-                settingsRef.update(settingsUpdate).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(settingsRef.update(settingsUpdate))
             }
         }
 
@@ -300,7 +301,7 @@ class AdvancedAttendanceRepository(
                     .replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
                     .take(120)
                 val ctRef = db.collection("class_teacher_assignments").document(ctDocId)
-                val ctSnap = ctRef.get().await()
+                val ctSnap = FirestoreCacheConfigurator.safeGetDocument(ctRef)
                 val ctPayload = hashMapOf<String, Any>(
                     "ownerId" to grant.ownerId.trim(),
                     "authorizedUids" to listOf(grant.ownerId.trim(), uid, grant.teacherUid.trim()).distinct(),
@@ -316,10 +317,10 @@ class AdvancedAttendanceRepository(
                     "active" to true,
                     "assignedByUid" to uid,
                     "assignedByName" to actorName.ifBlank { currentUserName() }.take(120),
-                    "createdAt" to (ctSnap.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                    "createdAt" to (ctSnap?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                ctRef.set(ctPayload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(ctRef.set(ctPayload))
             }
         }
 
@@ -385,8 +386,8 @@ class AdvancedAttendanceRepository(
 
         val docId = sanitizeId("${cleanOwner}_${cleanTargetUid}")
         val docRef = grantsCol.document(docId)
-        val existingSnap = docRef.get().await()
-        val previousGrant = if (existingSnap.exists()) {
+        val existingSnap = FirestoreCacheConfigurator.safeGetDocument(docRef)
+        val previousGrant = if (existingSnap?.exists() == true) {
             existingSnap.toObject(
                 TeacherPermissionGrant::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -498,7 +499,7 @@ class AdvancedAttendanceRepository(
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
-        if (!existingSnap.exists()) {
+        if (existingSnap?.exists() != true) {
             payload["isClassTeacher"] = false
             payload["classTeacherClass"] = ""
             payload["classTeacherSection"] = ""
@@ -517,9 +518,9 @@ class AdvancedAttendanceRepository(
             payload["globalManageAssignedClasses"] = false
             payload["classSpecificGrants"] = emptyMap<String, Any>()
             payload["createdAt"] = FieldValue.serverTimestamp()
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
         } else {
-            docRef.update(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
         }
 
         val resolvedWing = WingPermissionEngine.evaluate(
@@ -556,8 +557,8 @@ class AdvancedAttendanceRepository(
         // Sync role onto school_settings/{ownerId} so real-time role lookup reflects immediately
         runCatching {
             val settingsRef = db.collection("school_settings").document(cleanOwner)
-            val settingsSnap = settingsRef.get().await()
-            if (settingsSnap.exists()) {
+            val settingsSnap = FirestoreCacheConfigurator.safeGetDocument(settingsRef)
+            if (settingsSnap?.exists() == true) {
                 val adminRoles = setOf("SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL")
                 val settingsUpdate = mutableMapOf<String, Any>(
                     "authorizedUids" to FieldValue.arrayUnion(cleanTargetUid),
@@ -584,7 +585,7 @@ class AdvancedAttendanceRepository(
                         settingsUpdate["roleByEmail"] = roleByEmail
                     }
                 }
-                settingsRef.update(settingsUpdate).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(settingsRef.update(settingsUpdate))
             }
         }
 
@@ -626,7 +627,7 @@ class AdvancedAttendanceRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            notificationsCol.document(notifId).set(notifPayload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(notificationsCol.document(notifId).set(notifPayload))
         }
     }
 
@@ -687,8 +688,8 @@ class AdvancedAttendanceRepository(
         val cleanOwner = ownerId.trim()
         val recordId = FirestoreAttendanceRepository.buildRecordId(cleanOwner, dateIso, className, section)
         val docRef = classAttendanceCol.document(recordId)
-        val existingSnap = docRef.get().await()
-        val previousEntries: Map<String, String> = if (existingSnap.exists()) {
+        val existingSnap = FirestoreCacheConfigurator.safeGetDocument(docRef)
+        val previousEntries: Map<String, String> = if (existingSnap?.exists() == true) {
             @Suppress("UNCHECKED_CAST")
             (existingSnap.get("entries") as? Map<*, *>)?.entries
                 ?.mapNotNull { (k, v) ->
@@ -698,7 +699,7 @@ class AdvancedAttendanceRepository(
                 }?.toMap().orEmpty()
         } else emptyMap()
 
-        if (existingSnap.exists()) {
+        if (existingSnap?.exists() == true) {
             val existingLock = AttendanceLockStatus.safeValueOf(existingSnap.getString("lockStatus"))
             if (existingLock.isLockedForNonAdmin && !markedByRole.isAdminOrPrincipal) {
                 throw SecurityException(
@@ -729,7 +730,7 @@ class AdvancedAttendanceRepository(
             com.example.util.AttendanceApprovalStatus.PENDING_APPROVAL.name
         }
 
-        if (existingSnap.exists()) {
+        if (existingSnap?.exists() == true) {
             val updateMap = mutableMapOf<String, Any>(
                 "totalStudents" to counts.totalStudents,
                 "presentCount" to counts.presentCount,
@@ -760,7 +761,7 @@ class AdvancedAttendanceRepository(
                 updateMap["lockedByName"] = marker
                 updateMap["lockedAtMillis"] = nowMillis
             }
-            docRef.update(updateMap).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(updateMap))
         } else {
             val createMap = mutableMapOf<String, Any>(
                 "ownerId" to cleanOwner,
@@ -794,7 +795,7 @@ class AdvancedAttendanceRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(createMap).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(createMap))
         }
 
         FirestoreAttendanceRepository.syncStudentAttendanceMirrorsAndAbsenceAlerts(
@@ -881,20 +882,22 @@ class AdvancedAttendanceRepository(
             )
         }
 
-        classAttendanceCol.document(recordId).update(
-            mapOf(
-                "totalStudents" to counts.totalStudents,
-                "presentCount" to counts.presentCount,
-                "absentCount" to counts.absentCount,
-                "leaveCount" to counts.leaveCount,
-                "entries" to sanitized,
-                "lockStatus" to AttendanceLockStatus.ADMIN_EDITED.name,
-                "lastEditedByUid" to uid,
-                "lastEditedByName" to modifierName,
-                "lastEditReason" to cleanReason.take(300),
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            classAttendanceCol.document(recordId).update(
+                mapOf(
+                    "totalStudents" to counts.totalStudents,
+                    "presentCount" to counts.presentCount,
+                    "absentCount" to counts.absentCount,
+                    "leaveCount" to counts.leaveCount,
+                    "entries" to sanitized,
+                    "lockStatus" to AttendanceLockStatus.ADMIN_EDITED.name,
+                    "lastEditedByUid" to uid,
+                    "lastEditedByName" to modifierName,
+                    "lastEditReason" to cleanReason.take(300),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
 
         FirestoreAttendanceRepository.syncStudentAttendanceMirrorsAndAbsenceAlerts(
             db = db,
@@ -964,9 +967,9 @@ class AdvancedAttendanceRepository(
         // Arrival (MORNING_PICKUP) and Departure (AFTERNOON_DROP) ALWAYS use separate document IDs!
         val recordId = sanitizeId("${cleanOwner}_${dateIso}_${safeRouteId}_${tripType.name}")
         val docRef = transportAttendanceCol.document(recordId)
-        val existingSnap = docRef.get().await()
+        val existingSnap = FirestoreCacheConfigurator.safeGetDocument(docRef)
 
-        if (existingSnap.exists()) {
+        if (existingSnap?.exists() == true) {
             val existingLock = AttendanceLockStatus.safeValueOf(existingSnap.getString("lockStatus"))
             if (existingLock.isLockedForNonAdmin && !markedByRole.isAdminOrPrincipal) {
                 throw SecurityException(
@@ -1006,8 +1009,8 @@ class AdvancedAttendanceRepository(
                 eventCode = eventCode
             )
             val existingStuBus = runCatching {
-                val snap = studentBusCol.document(stuBusDocId).get().await()
-                if (snap.exists()) snap.toObject(com.example.data.model.StudentBusAttendanceRecord::class.java) else null
+                val snap = FirestoreCacheConfigurator.safeGetDocument(studentBusCol.document(stuBusDocId))
+                if (snap?.exists() == true) snap.toObject(com.example.data.model.StudentBusAttendanceRecord::class.java) else null
             }.getOrNull()
             if (existingStuBus != null &&
                 !markedByRole.isAdminOrPrincipal &&
@@ -1028,7 +1031,7 @@ class AdvancedAttendanceRepository(
             throw SecurityException(conflictMessages.joinToString("\n"))
         }
 
-        if (existingSnap.exists()) {
+        if (existingSnap?.exists() == true) {
             val updatePayload = mutableMapOf<String, Any>(
                 "routeNo" to route.routeNo.trim().take(40),
                 "busNumber" to route.busNumber.trim().take(40),
@@ -1055,7 +1058,7 @@ class AdvancedAttendanceRepository(
                 updatePayload["lockedByName"] = marker
                 updatePayload["lockedAtMillis"] = nowMillis
             }
-            docRef.update(updatePayload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(updatePayload))
         } else {
             val createPayload = hashMapOf<String, Any>(
                 "ownerId" to cleanOwner,
@@ -1087,7 +1090,7 @@ class AdvancedAttendanceRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(createPayload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(createPayload))
         }
 
         // Mirror per-student bus attendance records (for Parent/Student privacy & cross-route duplicate detection)
@@ -1127,8 +1130,8 @@ class AdvancedAttendanceRepository(
                         "reason" to entryRemarks[studentId].orEmpty().take(300),
                         "crossRoute" to false,
                         "crossRouteRequestId" to "",
-                        "correctedByUid" to if (markedByRole.isAdminOrPrincipal && existingSnap.exists()) uid else "",
-                        "correctedByName" to if (markedByRole.isAdminOrPrincipal && existingSnap.exists()) marker else "",
+                        "correctedByUid" to if (markedByRole.isAdminOrPrincipal && existingSnap?.exists() == true) uid else "",
+                        "correctedByName" to if (markedByRole.isAdminOrPrincipal && existingSnap?.exists() == true) marker else "",
                         "correctionReason" to "",
                         "timezone" to com.example.data.model.SCHOOL_TIMEZONE_ID,
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -1136,7 +1139,7 @@ class AdvancedAttendanceRepository(
                     com.google.firebase.firestore.SetOptions.merge()
                 )
             }
-            runCatching { mirrorBatch.commit().await() }
+            runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(mirrorBatch.commit()) }
         }
 
         // 1) Always notify BOTH Admin/Principal AND affected Class Teacher(s) with exact Arrival/Departure Date & Time
@@ -1211,7 +1214,9 @@ class AdvancedAttendanceRepository(
                         channel = channel
                     )
                     val logDocRef = deliveryLogsCol.document(idemKey)
-                    val alreadyLogged = runCatching { logDocRef.get().await().exists() }.getOrDefault(false)
+                    val alreadyLogged = runCatching {
+                        FirestoreCacheConfigurator.safeGetDocument(logDocRef)?.exists() == true
+                    }.getOrDefault(false)
                     if (!alreadyLogged) {
                         val isMobileMissing = student.mobileNumber.trim().length < 10
                         val gatewayMode = if (channel == NotificationDeliveryChannel.SMS) {
@@ -1264,7 +1269,9 @@ class AdvancedAttendanceRepository(
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
-                        val created = runCatching { logDocRef.set(logPayload).await() }.isSuccess
+                        val created = runCatching {
+                            FirestoreCacheConfigurator.awaitOfflineSafe(logDocRef.set(logPayload))
+                        }.isSuccess
                         if (created) loggedNotifications++
                     }
                 }
@@ -1319,21 +1326,23 @@ class AdvancedAttendanceRepository(
         val nowMillis = System.currentTimeMillis()
         val recordId = existingRecord.id
 
-        transportAttendanceCol.document(recordId).update(
-            mapOf(
-                "totalStudents" to total,
-                "boardedCount" to boarded,
-                "arrivedDroppedCount" to arrivedDropped,
-                "absentCount" to absent,
-                "entries" to newEntries,
-                "entryRemarks" to newRemarks,
-                "lockStatus" to AttendanceLockStatus.ADMIN_EDITED.name,
-                "lastEditedByUid" to uid,
-                "lastEditedByName" to modifierName,
-                "lastEditReason" to cleanReason.take(300),
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            transportAttendanceCol.document(recordId).update(
+                mapOf(
+                    "totalStudents" to total,
+                    "boardedCount" to boarded,
+                    "arrivedDroppedCount" to arrivedDropped,
+                    "absentCount" to absent,
+                    "entries" to newEntries,
+                    "entryRemarks" to newRemarks,
+                    "lockStatus" to AttendanceLockStatus.ADMIN_EDITED.name,
+                    "lastEditedByUid" to uid,
+                    "lastEditedByName" to modifierName,
+                    "lastEditReason" to cleanReason.take(300),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
 
         // Sync Principal/Admin correction to per-student bus attendance mirrors with audit metadata
         val studentBusCol = db.collection("student_bus_attendance_records")
@@ -1367,7 +1376,7 @@ class AdvancedAttendanceRepository(
                     com.google.firebase.firestore.SetOptions.merge()
                 )
             }
-            runCatching { batch.commit().await() }
+            runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit()) }
         }
 
         writeModificationAudit(
@@ -1434,23 +1443,25 @@ class AdvancedAttendanceRepository(
         val safeAuth = (authorizedUids + cleanOwner + uid).distinct().take(50)
         val status = if (discrepancyCount > 0) "DISCREPANCY_FLAGGED" else "REVIEWED"
 
-        confirmationsCol.document(confirmId).set(
-            mapOf(
-                "ownerId" to cleanOwner,
-                "authorizedUids" to safeAuth,
-                "teacherUid" to uid,
-                "teacherName" to teacherName.ifBlank { currentUserName() }.take(120),
-                "className" to className.trim().take(20),
-                "section" to section.trim().take(10),
-                "dateIso" to dateIso.trim(),
-                "attendanceEvent" to cleanEvent,
-                "confirmedAtMillis" to nowMillis,
-                "status" to status,
-                "discrepancyCount" to discrepancyCount.coerceAtLeast(0),
-                "remarks" to remarks.trim().take(300),
-                "createdAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            confirmationsCol.document(confirmId).set(
+                mapOf(
+                    "ownerId" to cleanOwner,
+                    "authorizedUids" to safeAuth,
+                    "teacherUid" to uid,
+                    "teacherName" to teacherName.ifBlank { currentUserName() }.take(120),
+                    "className" to className.trim().take(20),
+                    "section" to section.trim().take(10),
+                    "dateIso" to dateIso.trim(),
+                    "attendanceEvent" to cleanEvent,
+                    "confirmedAtMillis" to nowMillis,
+                    "status" to status,
+                    "discrepancyCount" to discrepancyCount.coerceAtLeast(0),
+                    "remarks" to remarks.trim().take(300),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
 
         appendAuditLog(
             ownerId = cleanOwner,
@@ -1514,16 +1525,18 @@ class AdvancedAttendanceRepository(
     ): Result<Unit> = runCatching {
         requireUserId()
         val docId = log.idempotencyKey.ifBlank { log.id }
-        deliveryLogsCol.document(docId).update(
-            mapOf(
-                "deliveryStatus" to newStatus.name,
-                "providerMessageId" to providerMessageId.take(120),
-                "errorDetails" to errorDetails.take(250),
-                "attemptCount" to (log.attemptCount + 1L).coerceAtMost(50L),
-                "updatedAtMillis" to System.currentTimeMillis(),
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            deliveryLogsCol.document(docId).update(
+                mapOf(
+                    "deliveryStatus" to newStatus.name,
+                    "providerMessageId" to providerMessageId.take(120),
+                    "errorDetails" to errorDetails.take(250),
+                    "attemptCount" to (log.attemptCount + 1L).coerceAtMost(50L),
+                    "updatedAtMillis" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
     }
 
     fun observeNotificationTemplateConfig(ownerId: String): Flow<NotificationTemplateConfig> = flow {
@@ -1558,7 +1571,7 @@ class AdvancedAttendanceRepository(
         require(adminRole.isAdminOrPrincipal) { "केवल प्राचार्य/एडमिन ही नोटिफिकेशन टेम्पलेट बदल सकते हैं।" }
         val cleanOwner = config.ownerId.trim()
         val docRef = notifConfigCol.document(cleanOwner)
-        val existing = docRef.get().await()
+        val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
         val payload = hashMapOf<String, Any>(
             "ownerId" to cleanOwner,
             "smsGatewayMode" to config.smsGatewayMode,
@@ -1582,11 +1595,11 @@ class AdvancedAttendanceRepository(
             "updatedByName" to adminName.ifBlank { currentUserName() }.take(100),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        if (!existing.exists()) {
+        if (existing?.exists() != true) {
             payload["createdAt"] = FieldValue.serverTimestamp()
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
         } else {
-            docRef.update(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
         }
     }
 
@@ -1632,7 +1645,7 @@ class AdvancedAttendanceRepository(
             "modifiedAtMillis" to modifiedAtMillis,
             "createdAt" to FieldValue.serverTimestamp()
         )
-        runCatching { modLogsCol.document(logId).set(payload).await() }
+        runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(modLogsCol.document(logId).set(payload)) }
         appendAuditLog(
             ownerId = ownerId,
             action = AuditLogAction.ATTENDANCE_ADMIN_EDITED,
@@ -1672,7 +1685,7 @@ class AdvancedAttendanceRepository(
             "createdAt" to FieldValue.serverTimestamp()
         )
         try {
-            auditLogsCol.document(logId).set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(auditLogsCol.document(logId).set(payload))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

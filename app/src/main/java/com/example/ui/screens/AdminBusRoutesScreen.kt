@@ -107,8 +107,9 @@ object BusRouteFilterHelper {
         query: String,
         filterMode: BusRouteFilterMode
     ): List<BusRoute> {
+        val uniqueRoutes = com.example.util.BusRouteDeduplicator.deduplicate(routes)
         val q = query.trim().lowercase()
-        return routes.filter { route ->
+        return uniqueRoutes.filter { route ->
             val matchesMode = when (filterMode) {
                 BusRouteFilterMode.ALL -> true
                 BusRouteFilterMode.ACTIVE -> route.active
@@ -146,7 +147,10 @@ object BusRouteFilterHelper {
                 route.inchargeTeacher2Mobile.lowercase().contains(q) ||
                 route.inchargeTeacher2StaffId.lowercase().contains(q)
             matchesMode && matchesQuery
-        }.sortedWith(compareByDescending<BusRoute> { it.active }.thenBy { it.routeNo.lowercase() })
+        }.sortedWith(
+            compareByDescending<BusRoute> { it.active }
+                .then(com.example.util.BusRouteDeduplicator.naturalRouteComparator())
+        )
     }
 
     fun validateRouteInput(

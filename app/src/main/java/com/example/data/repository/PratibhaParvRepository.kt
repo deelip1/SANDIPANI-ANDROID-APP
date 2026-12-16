@@ -18,11 +18,11 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.example.data.firestore.FirestoreCacheConfigurator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.tasks.await
 
 /**
  * Firestore repository for Pratibha Parv 2026 Examination, Question Paper Configuration,
@@ -181,7 +181,7 @@ class PratibhaParvRepository(
         return try {
             val uid = requireUid()
             val ref = db.collection(COL_EXAMS).document(docId)
-            val existing = runCatching { ref.get().await() }.getOrNull()
+            val existing = FirestoreCacheConfigurator.safeGetDocument(ref)
             val createdAtVal: Any = existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
             val createdByVal: String = existing?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid
             val cleanQuestions = exam.effectiveQuestions
@@ -214,7 +214,7 @@ class PratibhaParvRepository(
                 "createdAt" to createdAtVal,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            ref.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
@@ -228,7 +228,7 @@ class PratibhaParvRepository(
         val path = "$COL_EXAMS/$examId"
         return try {
             requireUid()
-            db.collection(COL_EXAMS).document(examId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(db.collection(COL_EXAMS).document(examId).delete())
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -249,7 +249,7 @@ class PratibhaParvRepository(
         return try {
             val uid = requireUid()
             val ref = db.collection(COL_LOS).document(docId)
-            val existing = runCatching { ref.get().await() }.getOrNull()
+            val existing = FirestoreCacheConfigurator.safeGetDocument(ref)
             val createdAtVal: Any = existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
             val createdByVal: String = existing?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid
 
@@ -266,7 +266,7 @@ class PratibhaParvRepository(
                 "createdAt" to createdAtVal,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            ref.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
@@ -280,7 +280,7 @@ class PratibhaParvRepository(
         val path = "$COL_LOS/$loId"
         return try {
             requireUid()
-            db.collection(COL_LOS).document(loId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(db.collection(COL_LOS).document(loId).delete())
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -361,7 +361,7 @@ class PratibhaParvRepository(
             val existingSnap = if (existingSheet?.createdAt != null) {
                 null
             } else {
-                runCatching { ref.get(com.google.firebase.firestore.Source.CACHE).await() }.getOrNull()
+                FirestoreCacheConfigurator.safeGetDocument(ref)
             }
             val createdAtVal: Any = existingSheet?.createdAt
                 ?: existingSnap?.getTimestamp("createdAt")
@@ -463,7 +463,7 @@ class PratibhaParvRepository(
         return try {
             val uid = requireUid()
             val ref = db.collection(COL_REMEDIAL).document(docId)
-            val existing = runCatching { ref.get().await() }.getOrNull()
+            val existing = FirestoreCacheConfigurator.safeGetDocument(ref)
             val createdAtVal: Any = existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
 
             val payload = hashMapOf<String, Any>(
@@ -495,7 +495,7 @@ class PratibhaParvRepository(
                 "createdAt" to createdAtVal,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            ref.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
@@ -509,7 +509,7 @@ class PratibhaParvRepository(
         val path = "$COL_REMEDIAL/$planId"
         return try {
             requireUid()
-            db.collection(COL_REMEDIAL).document(planId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(db.collection(COL_REMEDIAL).document(planId).delete())
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce

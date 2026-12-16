@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.PratibhaParvExam
 import com.example.data.model.PratibhaParvLearningOutcome
 import com.example.data.model.PratibhaParvQuestionItem
@@ -85,22 +86,34 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
 
         observerJobs += viewModelScope.launch {
             repo.observeExams(clean)
-                .catch { _errorMessage.value = "प्रतिभा पर्व परीक्षाएँ लोड करने में त्रुटि: ${it.localizedMessage}" }
+                .catch { err ->
+                    FirestoreCacheConfigurator.formatOfflineSafeError(err, "प्रतिभा पर्व परीक्षाएँ लोड करने में त्रुटि", isWriteOperation = false)
+                        ?.let { _errorMessage.value = it }
+                }
                 .collect { _exams.value = it }
         }
         observerJobs += viewModelScope.launch {
             repo.observeLearningOutcomes(clean)
-                .catch { _errorMessage.value = "अधिगम प्रतिफल (LO) लोड करने में त्रुटि: ${it.localizedMessage}" }
+                .catch { err ->
+                    FirestoreCacheConfigurator.formatOfflineSafeError(err, "अधिगम प्रतिफल (LO) लोड करने में त्रुटि", isWriteOperation = false)
+                        ?.let { _errorMessage.value = it }
+                }
                 .collect { _learningOutcomes.value = it }
         }
         observerJobs += viewModelScope.launch {
             repo.observeSheets(clean)
-                .catch { _errorMessage.value = "विश्लेषण पत्रक लोड करने में त्रुटि: ${it.localizedMessage}" }
+                .catch { err ->
+                    FirestoreCacheConfigurator.formatOfflineSafeError(err, "विश्लेषण पत्रक लोड करने में त्रुटि", isWriteOperation = false)
+                        ?.let { _errorMessage.value = it }
+                }
                 .collect { _sheets.value = it }
         }
         observerJobs += viewModelScope.launch {
             repo.observeRemedialPlans(clean)
-                .catch { _errorMessage.value = "उपचारात्मक योजना लोड करने में त्रुटि: ${it.localizedMessage}" }
+                .catch { err ->
+                    FirestoreCacheConfigurator.formatOfflineSafeError(err, "उपचारात्मक योजना लोड करने में त्रुटि", isWriteOperation = false)
+                        ?.let { _errorMessage.value = it }
+                }
                 .collect { _remedialPlans.value = it }
         }
     }
@@ -118,25 +131,45 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
         val owner = boundOwnerId?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            repo.saveExam(owner, exam)
-                .onSuccess { id ->
-                    _statusMessage.value = "प्रतिभा पर्व परीक्षा व प्रश्नपत्र सहेजा गया (${exam.className}-${exam.section} • ${exam.subjectName})।"
-                    onSaved(id)
-                }
-                .onFailure { err ->
-                    _errorMessage.value = "परीक्षा सहेजने में त्रुटि: ${err.localizedMessage ?: "Permission denied"}"
-                }
-            _isBusy.value = false
+            try {
+                repo.saveExam(owner, exam)
+                    .onSuccess { id ->
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "प्रतिभा पर्व परीक्षा व प्रश्नपत्र सहेजा गया (${exam.className}-${exam.section} • ${exam.subjectName})।"
+                        )
+                        onSaved(id)
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "परीक्षा सहेजने में त्रुटि।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
     fun deleteExam(examId: String) {
         viewModelScope.launch {
             _isBusy.value = true
-            repo.deleteExam(examId)
-                .onSuccess { _statusMessage.value = "प्रतिभा पर्व परीक्षा रिकॉर्ड हटाया गया।" }
-                .onFailure { _errorMessage.value = "परीक्षा हटाने में त्रुटि: ${it.localizedMessage}" }
-            _isBusy.value = false
+            try {
+                repo.deleteExam(examId)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("प्रतिभा पर्व परीक्षा रिकॉर्ड हटाया गया।")
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            it, "परीक्षा हटाने में त्रुटि।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -144,23 +177,45 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
         val owner = boundOwnerId?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            repo.saveLearningOutcome(owner, lo)
-                .onSuccess { id ->
-                    _statusMessage.value = "अधिगम प्रतिफल (${lo.loCode}) सहेजा गया।"
-                    onSaved(id)
-                }
-                .onFailure { _errorMessage.value = "LO सहेजने में त्रुटि: ${it.localizedMessage}" }
-            _isBusy.value = false
+            try {
+                repo.saveLearningOutcome(owner, lo)
+                    .onSuccess { id ->
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "अधिगम प्रतिफल (${lo.loCode}) सहेजा गया।"
+                        )
+                        onSaved(id)
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            it, "LO सहेजने में त्रुटि।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
     fun deleteLearningOutcome(loId: String) {
         viewModelScope.launch {
             _isBusy.value = true
-            repo.deleteLearningOutcome(loId)
-                .onSuccess { _statusMessage.value = "अधिगम प्रतिफल हटाया गया।" }
-                .onFailure { _errorMessage.value = "LO हटाने में त्रुटि: ${it.localizedMessage}" }
-            _isBusy.value = false
+            try {
+                repo.deleteLearningOutcome(loId)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("अधिगम प्रतिफल हटाया गया।")
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            it, "LO हटाने में त्रुटि।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -179,31 +234,42 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
         val owner = boundOwnerId?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
             if (!silentAutoSave) _isBusy.value = true
-            repo.saveMarksSheet(
-                ownerId = owner,
-                exam = exam,
-                existingSheet = existingSheet,
-                studentEntries = studentEntries,
-                top10Notes = top10Notes,
-                targetStatus = targetStatus,
-                actorName = actorName,
-                actorRole = actorRole,
-                auditSummary = auditSummary,
-                reviewRemarks = reviewRemarks
-            ).onSuccess {
-                if (!silentAutoSave) {
-                    _statusMessage.value = when (targetStatus) {
-                        PratibhaParvSheetStatus.DRAFT -> "ड्राफ्ट सुरक्षित किया गया।"
-                        PratibhaParvSheetStatus.SUBMITTED -> "पत्रक प्राचार्य के अनुमोदन हेतु प्रस्तुत किया गया।"
-                        PratibhaParvSheetStatus.RETURNED -> "पत्रक सुधार हेतु विषय शिक्षक को वापस किया गया।"
-                        PratibhaParvSheetStatus.APPROVED -> "पत्रक प्राचार्य द्वारा अनुमोदित किया गया।"
-                        PratibhaParvSheetStatus.PUBLISHED -> "प्रतिभा पर्व रिपोर्ट आधिकारिक रूप से प्रकाशित की गई।"
+            try {
+                repo.saveMarksSheet(
+                    ownerId = owner,
+                    exam = exam,
+                    existingSheet = existingSheet,
+                    studentEntries = studentEntries,
+                    top10Notes = top10Notes,
+                    targetStatus = targetStatus,
+                    actorName = actorName,
+                    actorRole = actorRole,
+                    auditSummary = auditSummary,
+                    reviewRemarks = reviewRemarks
+                ).onSuccess {
+                    if (!silentAutoSave) {
+                        val onlineMsg = when (targetStatus) {
+                            PratibhaParvSheetStatus.DRAFT -> "ड्राफ्ट सुरक्षित किया गया।"
+                            PratibhaParvSheetStatus.SUBMITTED -> "पत्रक प्राचार्य के अनुमोदन हेतु प्रस्तुत किया गया।"
+                            PratibhaParvSheetStatus.RETURNED -> "पत्रक सुधार हेतु विषय शिक्षक को वापस किया गया।"
+                            PratibhaParvSheetStatus.APPROVED -> "पत्रक प्राचार्य द्वारा अनुमोदित किया गया।"
+                            PratibhaParvSheetStatus.PUBLISHED -> "प्रतिभा पर्व रिपोर्ट आधिकारिक रूप से प्रकाशित की गई।"
+                        }
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    }
+                }.onFailure { err ->
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err, "पत्रक सहेजने में त्रुटि।", isWriteOperation = true
+                    )
+                    if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        if (!silentAutoSave) _statusMessage.value = safe
+                    } else {
+                        _errorMessage.value = safe
                     }
                 }
-            }.onFailure { err ->
-                _errorMessage.value = "पत्रक सहेजने में त्रुटि: ${err.localizedMessage ?: "अपर्याप्त अनुमति"}"
+            } finally {
+                if (!silentAutoSave) _isBusy.value = false
             }
-            if (!silentAutoSave) _isBusy.value = false
         }
     }
 
@@ -211,22 +277,44 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
         val owner = boundOwnerId?.takeIf { it.isNotBlank() } ?: return
         viewModelScope.launch {
             _isBusy.value = true
-            repo.saveRemedialPlan(owner, plan)
-                .onSuccess {
-                    _statusMessage.value = "उपचारात्मक शिक्षण योजना सहेजी गई (${PratibhaParvRemedialStatus.safeValueOf(plan.status).labelHi})।"
-                }
-                .onFailure { _errorMessage.value = "उपचारात्मक योजना सहेजने में त्रुटि: ${it.localizedMessage}" }
-            _isBusy.value = false
+            try {
+                repo.saveRemedialPlan(owner, plan)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "उपचारात्मक शिक्षण योजना सहेजी गई (${PratibhaParvRemedialStatus.safeValueOf(plan.status).labelHi})।"
+                        )
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            it, "उपचारात्मक योजना सहेजने में त्रुटि।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
     fun deleteRemedialPlan(planId: String) {
         viewModelScope.launch {
             _isBusy.value = true
-            repo.deleteRemedialPlan(planId)
-                .onSuccess { _statusMessage.value = "उपचारात्मक योजना हटाई गई।" }
-                .onFailure { _errorMessage.value = "हटाने में त्रुटि: ${it.localizedMessage}" }
-            _isBusy.value = false
+            try {
+                repo.deleteRemedialPlan(planId)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("उपचारात्मक योजना हटाई गई।")
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            it, "हटाने में त्रुटि।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 

@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.AttendanceNoticeStatus
 import com.example.data.model.AttendancePolicyConfig
 import com.example.data.model.NoticeLanguage
@@ -70,28 +71,35 @@ class LowAttendanceViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.createNotice(
-                ownerId = activeOwnerId,
-                row = row,
-                academicSession = academicSession,
-                policy = policy,
-                existingNotices = _notices.value,
-                language = language,
-                customTitleHi = customTitleHi,
-                customTitleEn = customTitleEn,
-                customBodyHi = customBodyHi,
-                customBodyEn = customBodyEn,
-                periodStartIso = periodStartIso,
-                periodEndIso = periodEndIso,
-                initialStatus = initialStatus,
-                forceAuthorized = forceAuthorized
-            )
-            _isBusy.value = false
-            res.onSuccess { created ->
-                _statusMessage.value = "सूचना ${created.noticeNumber} सफलतापूर्वक तैयार की गई (${created.studentName})।"
-                onCreated(created)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "सूचना तैयार करने में त्रुटि हुई।"
+            try {
+                val res = repository.createNotice(
+                    ownerId = activeOwnerId,
+                    row = row,
+                    academicSession = academicSession,
+                    policy = policy,
+                    existingNotices = _notices.value,
+                    language = language,
+                    customTitleHi = customTitleHi,
+                    customTitleEn = customTitleEn,
+                    customBodyHi = customBodyHi,
+                    customBodyEn = customBodyEn,
+                    periodStartIso = periodStartIso,
+                    periodEndIso = periodEndIso,
+                    initialStatus = initialStatus,
+                    forceAuthorized = forceAuthorized
+                )
+                res.onSuccess { created ->
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "सूचना ${created.noticeNumber} सफलतापूर्वक तैयार की गई (${created.studentName})।"
+                    )
+                    onCreated(created)
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err, "सूचना तैयार करने में त्रुटि हुई।", isWriteOperation = true
+                    )
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -108,22 +116,29 @@ class LowAttendanceViewModel(
         if (activeOwnerId.isBlank()) return
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.bulkGenerateNotices(
-                ownerId = activeOwnerId,
-                eligibleRows = eligibleRows,
-                academicSession = academicSession,
-                policy = policy,
-                existingNotices = _notices.value,
-                language = language,
-                periodStartIso = periodStartIso,
-                periodEndIso = periodEndIso
-            )
-            _isBusy.value = false
-            res.onSuccess { (created, skipped) ->
-                _statusMessage.value = "${created.size} विद्यार्थियों के लिए सूचनाएं तैयार की गईं (डुप्लिकेट/अपात्र छोड़े गए: $skipped)।"
-                onCompleted(created, skipped)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "बल्क सूचना निर्माण विफल।"
+            try {
+                val res = repository.bulkGenerateNotices(
+                    ownerId = activeOwnerId,
+                    eligibleRows = eligibleRows,
+                    academicSession = academicSession,
+                    policy = policy,
+                    existingNotices = _notices.value,
+                    language = language,
+                    periodStartIso = periodStartIso,
+                    periodEndIso = periodEndIso
+                )
+                res.onSuccess { (created, skipped) ->
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "${created.size} विद्यार्थियों के लिए सूचनाएं तैयार की गईं (डुप्लिकेट/अपात्र छोड़े गए: $skipped)।"
+                    )
+                    onCompleted(created, skipped)
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err, "बल्क सूचना निर्माण विफल।", isWriteOperation = true
+                    )
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -144,25 +159,32 @@ class LowAttendanceViewModel(
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.updateNotice(
-                notice = notice,
-                newStatus = newStatus,
-                newTitleHi = newTitleHi,
-                newTitleEn = newTitleEn,
-                newBodyHi = newBodyHi,
-                newBodyEn = newBodyEn,
-                newLanguage = newLanguage,
-                communicationMethod = communicationMethod,
-                parentAcknowledgement = parentAcknowledgement,
-                followUpDateIso = followUpDateIso,
-                remarks = remarks
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "सूचना ${notice.noticeNumber} अद्यतन की गई (${newStatus.labelHi})।"
-                onDone()
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "सूचना अद्यतन विफल।"
+            try {
+                val res = repository.updateNotice(
+                    notice = notice,
+                    newStatus = newStatus,
+                    newTitleHi = newTitleHi,
+                    newTitleEn = newTitleEn,
+                    newBodyHi = newBodyHi,
+                    newBodyEn = newBodyEn,
+                    newLanguage = newLanguage,
+                    communicationMethod = communicationMethod,
+                    parentAcknowledgement = parentAcknowledgement,
+                    followUpDateIso = followUpDateIso,
+                    remarks = remarks
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "सूचना ${notice.noticeNumber} अद्यतन की गई (${newStatus.labelHi})।"
+                    )
+                    onDone()
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err, "सूचना अद्यतन विफल।", isWriteOperation = true
+                    )
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -170,12 +192,17 @@ class LowAttendanceViewModel(
     fun deleteNotice(noticeId: String) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.deleteNotice(noticeId)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "सूचना हटाई गई।"
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "सूचना हटाने में त्रुटि।"
+            try {
+                val res = repository.deleteNotice(noticeId)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("सूचना हटाई गई।")
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err, "सूचना हटाने में त्रुटि।", isWriteOperation = true
+                    )
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -188,17 +215,24 @@ class LowAttendanceViewModel(
         if (activeOwnerId.isBlank()) return
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.updateAttendancePolicySettings(
-                ownerId = activeOwnerId,
-                policy = policy,
-                updateThresholds = isSuperAdmin
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "उपस्थिति नीति (Attendance Policy) सफलतापूर्वक सहेजी गई।"
-                onDone()
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "उपस्थिति नीति सहेजने में त्रुटि।"
+            try {
+                val res = repository.updateAttendancePolicySettings(
+                    ownerId = activeOwnerId,
+                    policy = policy,
+                    updateThresholds = isSuperAdmin
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "उपस्थिति नीति (Attendance Policy) सफलतापूर्वक सहेजी गई।"
+                    )
+                    onDone()
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err, "उपस्थिति नीति सहेजने में त्रुटि।", isWriteOperation = true
+                    )
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }

@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.AttendanceStatus
 import com.example.data.model.AuditLogAction
 import com.example.data.model.CollectorRelationship
@@ -30,7 +31,6 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 /**
@@ -310,7 +310,7 @@ class EarlyDepartureRepository(context: Context) {
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
-        departuresCol.document(docId).set(payload).await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(departuresCol.document(docId).set(payload))
 
         val savedRecord = StudentEarlyDepartureRecord(
             id = docId,
@@ -433,7 +433,7 @@ class EarlyDepartureRepository(context: Context) {
             "updatedAt" to FieldValue.serverTimestamp()
         )
 
-        departuresCol.document(record.id).update(updateMap).await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(departuresCol.document(record.id).update(updateMap))
 
         emitFamilyEarlyDepartureNotification(
             record = record,
@@ -485,18 +485,20 @@ class EarlyDepartureRepository(context: Context) {
             "note" to approvalRemarks.trim().ifBlank { if (approve) "Approved by Principal" else "Rejected by Principal" }
         )
 
-        departuresCol.document(record.id).update(
-            mapOf(
-                "status" to newStatus.name,
-                "verificationStatus" to newVerification.name,
-                "approvedByUid" to uid,
-                "approvedByName" to cleanActor,
-                "approvedAtMillis" to nowMillis,
-                "approvalRemarks" to approvalRemarks.trim().take(300),
-                "auditTrail" to (record.auditTrail + auditEntry).takeLast(30),
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            departuresCol.document(record.id).update(
+                mapOf(
+                    "status" to newStatus.name,
+                    "verificationStatus" to newVerification.name,
+                    "approvedByUid" to uid,
+                    "approvedByName" to cleanActor,
+                    "approvedAtMillis" to nowMillis,
+                    "approvalRemarks" to approvalRemarks.trim().take(300),
+                    "auditTrail" to (record.auditTrail + auditEntry).takeLast(30),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
 
         if (approve) {
             emitFamilyEarlyDepartureNotification(
@@ -554,21 +556,23 @@ class EarlyDepartureRepository(context: Context) {
             "note" to "Correction reason: ${correctionReason.trim()} (Time: ${record.departureTimeLabel} -> ${newDepartureTimeLabel.trim()})"
         )
 
-        departuresCol.document(record.id).update(
-            mapOf(
-                "departureTimeLabel" to newDepartureTimeLabel.trim().ifBlank { record.departureTimeLabel },
-                "reasonCode" to newReason.name,
-                "reasonDetail" to newReasonDetail.trim().take(300),
-                "collectorName" to newCollectorName.trim().ifBlank { record.collectorName }.take(120),
-                "collectorMobile" to newCollectorMobile.trim().ifBlank { record.collectorMobile }.take(20),
-                "remarks" to newRemarks.trim().take(400),
-                "lastModifiedByUid" to uid,
-                "lastModifiedByName" to cleanActor,
-                "lastModificationReason" to correctionReason.trim().take(300),
-                "auditTrail" to (record.auditTrail + auditEntry).takeLast(30),
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            departuresCol.document(record.id).update(
+                mapOf(
+                    "departureTimeLabel" to newDepartureTimeLabel.trim().ifBlank { record.departureTimeLabel },
+                    "reasonCode" to newReason.name,
+                    "reasonDetail" to newReasonDetail.trim().take(300),
+                    "collectorName" to newCollectorName.trim().ifBlank { record.collectorName }.take(120),
+                    "collectorMobile" to newCollectorMobile.trim().ifBlank { record.collectorMobile }.take(20),
+                    "remarks" to newRemarks.trim().take(400),
+                    "lastModifiedByUid" to uid,
+                    "lastModifiedByName" to cleanActor,
+                    "lastModificationReason" to correctionReason.trim().take(300),
+                    "auditTrail" to (record.auditTrail + auditEntry).takeLast(30),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
 
         appendAuditLog(
             ownerId = record.ownerId,
@@ -590,7 +594,8 @@ class EarlyDepartureRepository(context: Context) {
         nowMillis: Long
     ) {
         val stu = student ?: runCatching {
-            db.collection("students").document(record.studentId).get().await().toObject(Student::class.java)
+            FirestoreCacheConfigurator.safeGetDocument(db.collection("students").document(record.studentId))
+                ?.toObject(Student::class.java)
         }.getOrNull()
 
         val recipients = buildList {
@@ -600,30 +605,32 @@ class EarlyDepartureRepository(context: Context) {
 
         val docId = "ednotif_${record.id}_${type.name.lowercase()}".take(120)
         runCatching {
-            familyNotifsCol.document(docId).set(
-                mapOf(
-                    "ownerId" to record.ownerId,
-                    "studentId" to record.studentId,
-                    "studentName" to record.studentName,
-                    "className" to record.className,
-                    "section" to record.section,
-                    "dateIso" to record.dateIso,
-                    "eventType" to type.name,
-                    "title" to title.take(180),
-                    "message" to message.take(800),
-                    "attendanceStatus" to AttendanceStatus.PRESENT.name,
-                    "supersededStatus" to "",
-                    "recipientUids" to recipients,
-                    "readByUids" to emptyList<String>(),
-                    "timezone" to SCHOOL_TIMEZONE_ID,
-                    "dateTimeIst" to IstDateTimeHelper.formatTimestampIst(nowMillis),
-                    "createdAtMillis" to nowMillis,
-                    "updatedAtMillis" to nowMillis,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                ),
-                SetOptions.merge()
-            ).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                familyNotifsCol.document(docId).set(
+                    mapOf(
+                        "ownerId" to record.ownerId,
+                        "studentId" to record.studentId,
+                        "studentName" to record.studentName,
+                        "className" to record.className,
+                        "section" to record.section,
+                        "dateIso" to record.dateIso,
+                        "eventType" to type.name,
+                        "title" to title.take(180),
+                        "message" to message.take(800),
+                        "attendanceStatus" to AttendanceStatus.PRESENT.name,
+                        "supersededStatus" to "",
+                        "recipientUids" to recipients,
+                        "readByUids" to emptyList<String>(),
+                        "timezone" to SCHOOL_TIMEZONE_ID,
+                        "dateTimeIst" to IstDateTimeHelper.formatTimestampIst(nowMillis),
+                        "createdAtMillis" to nowMillis,
+                        "updatedAtMillis" to nowMillis,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ),
+                    SetOptions.merge()
+                )
+            )
         }
     }
 
@@ -638,21 +645,23 @@ class EarlyDepartureRepository(context: Context) {
     ) {
         val logId = "aud_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}"
         runCatching {
-            auditLogsCol.document(logId).set(
-                mapOf(
-                    "ownerId" to ownerId.trim(),
-                    "action" to AuditLogAction.LEAVE_ATTENDANCE_UPDATED.name,
-                    "actorUid" to actorUid.trim(),
-                    "actorName" to actorName.trim().take(120),
-                    "actorRole" to actorRole.name,
-                    "targetUid" to targetUid.trim().take(128),
-                    "targetName" to targetName.trim().take(120),
-                    "targetEmail" to "",
-                    "details" to details.trim().take(500),
-                    "timestampMillis" to System.currentTimeMillis(),
-                    "createdAt" to FieldValue.serverTimestamp()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                auditLogsCol.document(logId).set(
+                    mapOf(
+                        "ownerId" to ownerId.trim(),
+                        "action" to AuditLogAction.LEAVE_ATTENDANCE_UPDATED.name,
+                        "actorUid" to actorUid.trim(),
+                        "actorName" to actorName.trim().take(120),
+                        "actorRole" to actorRole.name,
+                        "targetUid" to targetUid.trim().take(128),
+                        "targetName" to targetName.trim().take(120),
+                        "targetEmail" to "",
+                        "details" to details.trim().take(500),
+                        "timestampMillis" to System.currentTimeMillis(),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+            )
         }
     }
 

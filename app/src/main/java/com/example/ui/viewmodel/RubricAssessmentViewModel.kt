@@ -3,6 +3,7 @@ package com.example.ui.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.AssessmentRubricDoc
 import com.example.data.model.LearningOutcomeDoc
 import com.example.data.model.MpBoardGradeBand
@@ -118,10 +119,23 @@ class RubricAssessmentViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.saveLearningOutcome(ownerId, authorizedUids, lo)
-                .onSuccess { _statusMessage.value = "Learning Outcome (${lo.loCode.uppercase()}) सुरक्षित किया गया।" }
-                .onFailure { _errorMessage.value = it.localizedMessage ?: "LO सुरक्षित नहीं हो सका।" }
-            _isBusy.value = false
+            try {
+                repository.saveLearningOutcome(ownerId, authorizedUids, lo)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "Learning Outcome (${lo.loCode.uppercase()}) सुरक्षित किया गया।"
+                        )
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            it, "LO सुरक्षित नहीं हो सका।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -129,10 +143,21 @@ class RubricAssessmentViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.deleteLearningOutcome(docId)
-                .onSuccess { _statusMessage.value = "Learning Outcome हटाया गया।" }
-                .onFailure { _errorMessage.value = it.localizedMessage ?: "LO हटाया नहीं जा सका।" }
-            _isBusy.value = false
+            try {
+                repository.deleteLearningOutcome(docId)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("Learning Outcome हटाया गया।")
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            it, "LO हटाया नहीं जा सका।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -145,10 +170,23 @@ class RubricAssessmentViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.saveAssessmentRubric(ownerId, authorizedUids, actorName, rubric)
-                .onSuccess { _statusMessage.value = "रुब्रिक '${rubric.titleHi.ifBlank { rubric.titleEn }}' सुरक्षित किया गया।" }
-                .onFailure { _errorMessage.value = it.localizedMessage ?: "रुब्रिक सुरक्षित नहीं हो सका।" }
-            _isBusy.value = false
+            try {
+                repository.saveAssessmentRubric(ownerId, authorizedUids, actorName, rubric)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "रुब्रिक '${rubric.titleHi.ifBlank { rubric.titleEn }}' सुरक्षित किया गया।"
+                        )
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            it, "रुब्रिक सुरक्षित नहीं हो सका।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -163,23 +201,31 @@ class RubricAssessmentViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.saveOrSubmitEvaluationSheet(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                actorName = actorName,
-                sheet = sheet,
-                rows = rows,
-                submitToPrincipal = submitToPrincipal
-            ).onSuccess {
-                _statusMessage.value = if (submitToPrincipal) {
-                    "रुब्रिक मूल्यांकन प्राचार्य समीक्षा हेतु सफलतापूर्वक प्रस्तुत व लॉक किया गया।"
-                } else {
-                    "रुब्रिक ड्राफ्ट सफलतापूर्वक सुरक्षित किया गया।"
+            try {
+                repository.saveOrSubmitEvaluationSheet(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    actorName = actorName,
+                    sheet = sheet,
+                    rows = rows,
+                    submitToPrincipal = submitToPrincipal
+                ).onSuccess {
+                    val onlineMsg = if (submitToPrincipal) {
+                        "रुब्रिक मूल्यांकन प्राचार्य समीक्षा हेतु सफलतापूर्वक प्रस्तुत व लॉक किया गया।"
+                    } else {
+                        "रुब्रिक ड्राफ्ट सफलतापूर्वक सुरक्षित किया गया।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                }.onFailure {
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        it, "मूल्यांकन सुरक्षित नहीं हो सका।", isWriteOperation = true
+                    )
+                    if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                    else _errorMessage.value = safe
                 }
-            }.onFailure {
-                _errorMessage.value = it.localizedMessage ?: "मूल्यांकन सुरक्षित नहीं हो सका।"
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 
@@ -195,24 +241,32 @@ class RubricAssessmentViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.reviewEvaluationSheet(
-                ownerId = ownerId,
-                sheet = sheet,
-                approve = approve,
-                remark = remark,
-                reviewerName = reviewerName,
-                reviewerCanApprove = reviewerCanApprove,
-                isSuperAdmin = isSuperAdmin
-            ).onSuccess {
-                _statusMessage.value = if (approve) {
-                    "कक्षा ${sheet.className}-${sheet.section} (${sheet.subject}) का रुब्रिक मूल्यांकन अनुमोदित किया गया।"
-                } else {
-                    "मूल्यांकन शीट सुधार हेतु शिक्षक को वापस भेजी गई।"
+            try {
+                repository.reviewEvaluationSheet(
+                    ownerId = ownerId,
+                    sheet = sheet,
+                    approve = approve,
+                    remark = remark,
+                    reviewerName = reviewerName,
+                    reviewerCanApprove = reviewerCanApprove,
+                    isSuperAdmin = isSuperAdmin
+                ).onSuccess {
+                    val onlineMsg = if (approve) {
+                        "कक्षा ${sheet.className}-${sheet.section} (${sheet.subject}) का रुब्रिक मूल्यांकन अनुमोदित किया गया।"
+                    } else {
+                        "मूल्यांकन शीट सुधार हेतु शिक्षक को वापस भेजी गई।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                }.onFailure {
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        it, "समीक्षा कार्रवाई विफल रही।", isWriteOperation = true
+                    )
+                    if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                    else _errorMessage.value = safe
                 }
-            }.onFailure {
-                _errorMessage.value = it.localizedMessage ?: "समीक्षा कार्रवाई विफल रही।"
+            } finally {
+                _isBusy.value = false
             }
-            _isBusy.value = false
         }
     }
 
@@ -224,10 +278,23 @@ class RubricAssessmentViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _errorMessage.value = null
-            repository.saveMpBoardGradingBands(ownerId, bands, isSuperAdmin)
-                .onSuccess { _statusMessage.value = "MP Board / RSKMP ग्रेडिंग बैंड अपडेट किए गए।" }
-                .onFailure { _errorMessage.value = it.localizedMessage ?: "ग्रेडिंग बैंड अपडेट नहीं हो सके।" }
-            _isBusy.value = false
+            try {
+                repository.saveMpBoardGradingBands(ownerId, bands, isSuperAdmin)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "MP Board / RSKMP ग्रेडिंग बैंड अपडेट किए गए।"
+                        )
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            it, "ग्रेडिंग बैंड अपडेट नहीं हो सके।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 }

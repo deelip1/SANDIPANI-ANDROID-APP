@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AttendanceRecord
@@ -282,14 +283,13 @@ class FirestoreAttendanceRepository(
         return try {
             val uid = requireUserId()
             require(uid == userId) { "Session mismatch" }
-            val snapshot = db.collection(COLLECTION_ATTENDANCE_RECORDS)
+            val query = db.collection(COLLECTION_ATTENDANCE_RECORDS)
                 .whereArrayContains("authorizedUids", uid)
-                .get()
-                .await()
-            val records = snapshot.toObjects(
+            val snapshot = FirestoreCacheConfigurator.safeGetQuery(query)
+            val records = snapshot?.toObjects(
                 AttendanceRecord::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ).sortedWith(ATTENDANCE_COMPARATOR)
+            ).orEmpty().sortedWith(ATTENDANCE_COMPARATOR)
             Result.success(records)
         } catch (e: CancellationException) {
             throw e
@@ -307,14 +307,13 @@ class FirestoreAttendanceRepository(
             val uid = requireUserId()
             require(uid == userId) { "Session mismatch" }
             val targetOwner = schoolOwnerId.trim().ifBlank { uid }
-            val snapshot = db.collection(COLLECTION_ATTENDANCE_RECORDS)
+            val query = db.collection(COLLECTION_ATTENDANCE_RECORDS)
                 .whereEqualTo("ownerId", targetOwner)
-                .get()
-                .await()
-            val records = snapshot.toObjects(
+            val snapshot = FirestoreCacheConfigurator.safeGetQuery(query)
+            val records = snapshot?.toObjects(
                 AttendanceRecord::class.java,
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ).sortedWith(ATTENDANCE_COMPARATOR)
+            ).orEmpty().sortedWith(ATTENDANCE_COMPARATOR)
             Result.success(records)
         } catch (e: CancellationException) {
             throw e
@@ -355,11 +354,10 @@ class FirestoreAttendanceRepository(
             require(isValidDateIso(cleanDate)) { "अमान्य दिनांक प्रारूप।" }
             require(cleanClass.isNotBlank() && cleanSection.isNotBlank()) { "कक्षा और सेक्शन आवश्यक हैं।" }
 
-            val snap = db.collection(COLLECTION_ATTENDANCE_RECORDS)
-                .document(recordId)
-                .get()
-                .await()
-            val record = if (snap.exists()) {
+            val snap = FirestoreCacheConfigurator.safeGetDocument(
+                db.collection(COLLECTION_ATTENDANCE_RECORDS).document(recordId)
+            )
+            val record = if (snap != null && snap.exists()) {
                 snap.toObject(
                     AttendanceRecord::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -423,10 +421,11 @@ class FirestoreAttendanceRepository(
                 ?: currentUserName()
 
             val docRef = db.collection(COLLECTION_ATTENDANCE_RECORDS).document(recordId)
-            val existing = docRef.get().await()
-            val previousEntries: Map<String, String> = if (existing.exists()) {
+            val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
+            val existingExists = existing != null && existing.exists()
+            val previousEntries: Map<String, String> = if (existingExists) {
                 @Suppress("UNCHECKED_CAST")
-                (existing.get("entries") as? Map<*, *>)?.entries
+                (existing?.get("entries") as? Map<*, *>)?.entries
                     ?.mapNotNull { (k, v) ->
                         val ks = k as? String
                         val vs = v as? String
@@ -436,13 +435,14 @@ class FirestoreAttendanceRepository(
 
             val nowMillis = System.currentTimeMillis()
             val academicYear = runCatching {
-                db.collection("school_settings").document(cleanOwner).get().await()
-                    .getString("academicSession").orEmpty()
+                FirestoreCacheConfigurator.safeGetDocument(
+                    db.collection("school_settings").document(cleanOwner)
+                )?.getString("academicSession").orEmpty()
             }.getOrDefault("2026-27").ifBlank { "2026-27" }
 
-            val existingMarkedByUid = existing.getString("markedByUid").orEmpty()
-            val existingApprovalStatus = existing.getString("approvalStatus").orEmpty()
-            val conflictDetected = existing.exists() &&
+            val existingMarkedByUid = existing?.getString("markedByUid").orEmpty()
+            val existingApprovalStatus = existing?.getString("approvalStatus").orEmpty()
+            val conflictDetected = existingExists &&
                 !isAutoApproved &&
                 com.example.util.AttendanceApprovalEngine.detectSyncConflict(
                     existingServerMarkedByUid = existingMarkedByUid,
@@ -457,9 +457,9 @@ class FirestoreAttendanceRepository(
                 com.example.util.AttendanceSyncStatus.SYNCED.name
             }
 
-            if (existing.exists()) {
+            if (existingExists) {
                 val existingLock = com.example.data.model.AttendanceLockStatus.safeValueOf(
-                    existing.getString("lockStatus")
+                    existing?.getString("lockStatus")
                 )
                 val existingApproval = com.example.util.AttendanceApprovalStatus.safeValueOf(existingApprovalStatus)
                 if (existingLock.isLockedForNonAdmin &&
@@ -471,38 +471,42 @@ class FirestoreAttendanceRepository(
                         SecurityException("यह उपस्थिति स्वीकृत/लॉक हो चुकी है। केवल अधिकृत प्राचार्य/एडमिन ही संशोधन कर सकते हैं।")
                     )
                 }
-                docRef.update(
-                    buildUpdatePayload(
-                        counts = counts,
-                        entries = sanitizedEntries,
-                        markedByUid = uid,
-                        markedByName = markerName,
-                        markedByRole = safeRole,
-                        submittedAtMillis = nowMillis,
-                        syncStatus = resolvedSyncStatus,
-                        academicYear = academicYear,
-                        autoApproved = isAutoApproved
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    docRef.update(
+                        buildUpdatePayload(
+                            counts = counts,
+                            entries = sanitizedEntries,
+                            markedByUid = uid,
+                            markedByName = markerName,
+                            markedByRole = safeRole,
+                            submittedAtMillis = nowMillis,
+                            syncStatus = resolvedSyncStatus,
+                            academicYear = academicYear,
+                            autoApproved = isAutoApproved
+                        )
                     )
-                ).await()
+                )
             } else {
-                docRef.set(
-                    buildCreatePayload(
-                        ownerId = cleanOwner,
-                        authorizedUids = safeAuthorized,
-                        dateIso = cleanDate,
-                        className = cleanClass,
-                        section = cleanSection,
-                        counts = counts,
-                        entries = sanitizedEntries,
-                        markedByUid = uid,
-                        markedByName = markerName,
-                        markedByRole = safeRole,
-                        submittedAtMillis = nowMillis,
-                        syncStatus = resolvedSyncStatus,
-                        academicYear = academicYear,
-                        autoApproved = isAutoApproved
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    docRef.set(
+                        buildCreatePayload(
+                            ownerId = cleanOwner,
+                            authorizedUids = safeAuthorized,
+                            dateIso = cleanDate,
+                            className = cleanClass,
+                            section = cleanSection,
+                            counts = counts,
+                            entries = sanitizedEntries,
+                            markedByUid = uid,
+                            markedByName = markerName,
+                            markedByRole = safeRole,
+                            submittedAtMillis = nowMillis,
+                            syncStatus = resolvedSyncStatus,
+                            academicYear = academicYear,
+                            autoApproved = isAutoApproved
+                        )
                     )
-                ).await()
+                )
             }
             syncStudentAttendanceMirrorsAndAbsenceAlerts(
                 db = db,
@@ -524,15 +528,18 @@ class FirestoreAttendanceRepository(
                 // NEVER create a pending approval queue notification, and resolve any stale one.
                 runCatching {
                     val notifRef = db.collection("app_notifications").document(approvalNotifId)
-                    if (notifRef.get().await().exists()) {
-                        notifRef.update(
-                            mapOf(
-                                "isRead" to true,
-                                "readByUids" to FieldValue.arrayUnion(uid),
-                                "registrationStatus" to com.example.util.AttendanceApprovalStatus.APPROVED.name,
-                                "updatedAt" to FieldValue.serverTimestamp()
+                    val notifSnap = FirestoreCacheConfigurator.safeGetDocument(notifRef)
+                    if (notifSnap != null && notifSnap.exists()) {
+                        FirestoreCacheConfigurator.awaitOfflineSafe(
+                            notifRef.update(
+                                mapOf(
+                                    "isRead" to true,
+                                    "readByUids" to FieldValue.arrayUnion(uid),
+                                    "registrationStatus" to com.example.util.AttendanceApprovalStatus.APPROVED.name,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        ).await()
+                        )
                     }
                 }
             } else {
@@ -544,33 +551,35 @@ class FirestoreAttendanceRepository(
                 val notifTitle = "उपस्थिति अनुमोदन लंबित: कक्षा $cleanClass-$cleanSection ($cleanDate)"
                 val notifMessage = "शिक्षक $markerName ने कक्षा $cleanClass-$cleanSection ($cleanDate) की उपस्थिति दर्ज की — उपस्थित: ${counts.presentCount}/${counts.totalStudents} (${String.format(java.util.Locale.US, "%.1f", pct)}%), अनुपस्थित: ${counts.absentCount}, अवकाश: ${counts.leaveCount}$conflictNote। कृपया अनुमोदन डैशबोर्ड में समीक्षा करें।"
                 runCatching {
-                    db.collection("app_notifications").document(approvalNotifId).set(
-                        hashMapOf<String, Any>(
-                            "ownerId" to cleanOwner,
-                            "type" to com.example.data.model.AppNotificationType.ATTENDANCE_PENDING_APPROVAL.name,
-                            "targetAudience" to "ADMIN_PRINCIPAL",
-                            "targetUid" to cleanOwner,
-                            "title" to notifTitle.take(160),
-                            "message" to notifMessage.take(1200),
-                            "applicantUid" to uid,
-                            "applicantName" to markerName.take(120),
-                            "applicantEmail" to "",
-                            "applicantMobile" to "",
-                            "applicantDesignation" to "कक्षा $cleanClass-$cleanSection",
-                            "applicantSubject" to cleanDate,
-                            "registrationStatus" to com.example.util.AttendanceApprovalStatus.PENDING_APPROVAL.name,
-                            "actorUid" to uid,
-                            "actorName" to markerName.take(120),
-                            "readByUids" to emptyList<String>(),
-                            "isRead" to false,
-                            "isInfinite" to false,
-                            "expiresAtMillis" to (nowMillis + 14L * 24L * 60L * 60L * 1000L),
-                            "expiryLabel" to "14 दिन (Auto-Expire)",
-                            "createdAtMillis" to nowMillis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
+                    FirestoreCacheConfigurator.awaitOfflineSafe(
+                        db.collection("app_notifications").document(approvalNotifId).set(
+                            hashMapOf<String, Any>(
+                                "ownerId" to cleanOwner,
+                                "type" to com.example.data.model.AppNotificationType.ATTENDANCE_PENDING_APPROVAL.name,
+                                "targetAudience" to "ADMIN_PRINCIPAL",
+                                "targetUid" to cleanOwner,
+                                "title" to notifTitle.take(160),
+                                "message" to notifMessage.take(1200),
+                                "applicantUid" to uid,
+                                "applicantName" to markerName.take(120),
+                                "applicantEmail" to "",
+                                "applicantMobile" to "",
+                                "applicantDesignation" to "कक्षा $cleanClass-$cleanSection",
+                                "applicantSubject" to cleanDate,
+                                "registrationStatus" to com.example.util.AttendanceApprovalStatus.PENDING_APPROVAL.name,
+                                "actorUid" to uid,
+                                "actorName" to markerName.take(120),
+                                "readByUids" to emptyList<String>(),
+                                "isRead" to false,
+                                "isInfinite" to false,
+                                "expiresAtMillis" to (nowMillis + 14L * 24L * 60L * 60L * 1000L),
+                                "expiryLabel" to "14 दिन (Auto-Expire)",
+                                "createdAtMillis" to nowMillis,
+                                "createdAt" to FieldValue.serverTimestamp(),
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    ).await()
+                    )
                 }
             }
             Result.success(Unit)
@@ -606,8 +615,8 @@ class FirestoreAttendanceRepository(
             }
 
             val docRef = db.collection(COLLECTION_ATTENDANCE_RECORDS).document(recordId)
-            val existing = docRef.get().await()
-            val existingEntries = if (existing.exists()) {
+            val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
+            val existingEntries = if (existing != null && existing.exists()) {
                 (existing.get("entries") as? Map<*, *>)
                     ?.entries
                     ?.mapNotNull { (k, v) ->
@@ -652,7 +661,9 @@ class FirestoreAttendanceRepository(
         return try {
             requireUserId()
             require(cleanId.isNotBlank()) { "अमान्य उपस्थिति रिकॉर्ड आईडी।" }
-            db.collection(COLLECTION_ATTENDANCE_RECORDS).document(cleanId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection(COLLECTION_ATTENDANCE_RECORDS).document(cleanId).delete()
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -682,12 +693,13 @@ class FirestoreAttendanceRepository(
             val cleanRemark = remark.trim().take(300)
 
             val docRef = db.collection(COLLECTION_ATTENDANCE_RECORDS).document(recordId)
-            val liveSnap = docRef.get().await()
-            if (!liveSnap.exists()) {
-                return Result.failure(IllegalStateException("उपस्थिति रिकॉर्ड सर्वर पर उपलब्ध नहीं है।"))
+            val liveSnap = FirestoreCacheConfigurator.safeGetDocument(docRef)
+            val liveRecord = if (liveSnap != null && liveSnap.exists()) {
+                liveSnap.toObject(AttendanceRecord::class.java)?.copy(id = liveSnap.id)
+                    ?: record.copy(id = recordId)
+            } else {
+                record.copy(id = recordId)
             }
-            val liveRecord = liveSnap.toObject(AttendanceRecord::class.java)?.copy(id = liveSnap.id)
-                ?: record.copy(id = recordId)
 
             val validation = com.example.util.AttendanceApprovalEngine.validateDecision(
                 record = liveRecord,
@@ -699,21 +711,23 @@ class FirestoreAttendanceRepository(
             if (!validation.valid) {
                 runCatching {
                     val deniedAt = System.currentTimeMillis()
-                    db.collection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS).document().set(
-                        mapOf(
-                            "ownerId" to cleanOwner,
-                            "action" to com.example.data.model.AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT.name,
-                            "actorUid" to actorUid,
-                            "actorName" to cleanActorName.take(120),
-                            "actorRole" to actorRole.name,
-                            "targetUid" to liveRecord.resolvedMarkedByUid.ifBlank { recordId },
-                            "targetName" to "${liveRecord.className}-${liveRecord.section} (${liveRecord.dateIso})".take(120),
-                            "targetEmail" to "",
-                            "details" to "Blocked attendance ${decision.name}: ${validation.errorMessage.orEmpty()}".take(500),
-                            "timestampMillis" to deniedAt,
-                            "createdAt" to FieldValue.serverTimestamp()
+                    FirestoreCacheConfigurator.awaitOfflineSafe(
+                        db.collection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS).document().set(
+                            mapOf(
+                                "ownerId" to cleanOwner,
+                                "action" to com.example.data.model.AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT.name,
+                                "actorUid" to actorUid,
+                                "actorName" to cleanActorName.take(120),
+                                "actorRole" to actorRole.name,
+                                "targetUid" to liveRecord.resolvedMarkedByUid.ifBlank { recordId },
+                                "targetName" to "${liveRecord.className}-${liveRecord.section} (${liveRecord.dateIso})".take(120),
+                                "targetEmail" to "",
+                                "details" to "Blocked attendance ${decision.name}: ${validation.errorMessage.orEmpty()}".take(500),
+                                "timestampMillis" to deniedAt,
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    ).await()
+                    )
                 }
                 return Result.failure(SecurityException(validation.errorMessage ?: "अनुमोदन अस्वीकृत।"))
             }
@@ -751,7 +765,7 @@ class FirestoreAttendanceRepository(
                 updatePayload["lockedByName"] = cleanActorName.take(120)
                 updatePayload["lockedAtMillis"] = nowMillis
             }
-            docRef.update(updatePayload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(updatePayload))
 
             // Mark the deterministic pending-approval notification as read/resolved
             runCatching {
@@ -759,15 +773,18 @@ class FirestoreAttendanceRepository(
                     .buildDeterministicApprovalNotificationId(recordId)
                 val notifRef = db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
                     .document(pendingNotifId)
-                if (notifRef.get().await().exists()) {
-                    notifRef.update(
-                        mapOf(
-                            "isRead" to true,
-                            "readByUids" to FieldValue.arrayUnion(actorUid),
-                            "registrationStatus" to newStatus.name,
-                            "updatedAt" to FieldValue.serverTimestamp()
+                val notifSnap = FirestoreCacheConfigurator.safeGetDocument(notifRef)
+                if (notifSnap != null && notifSnap.exists()) {
+                    FirestoreCacheConfigurator.awaitOfflineSafe(
+                        notifRef.update(
+                            mapOf(
+                                "isRead" to true,
+                                "readByUids" to FieldValue.arrayUnion(actorUid),
+                                "registrationStatus" to newStatus.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    ).await()
+                    )
                 }
             }
 
@@ -792,35 +809,37 @@ class FirestoreAttendanceRepository(
                             "दिनांक ${liveRecord.dateIso} की उपस्थिति $cleanActorName द्वारा अस्वीकृत की गई। कारण: $cleanRemark"
                         )
                     }
-                    db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
-                        .document()
-                        .set(
-                            mapOf(
-                                "ownerId" to cleanOwner,
-                                "type" to notifType,
-                                "targetAudience" to "USER",
-                                "targetUid" to submitterUid,
-                                "title" to notifTitle.take(160),
-                                "message" to notifMsg.take(1200),
-                                "applicantUid" to submitterUid,
-                                "applicantName" to liveRecord.markedByName.take(120),
-                                "applicantEmail" to "",
-                                "applicantMobile" to "",
-                                "applicantDesignation" to "कक्षा ${liveRecord.className}-${liveRecord.section}",
-                                "applicantSubject" to liveRecord.dateIso,
-                                "registrationStatus" to newStatus.name,
-                                "actorUid" to actorUid,
-                                "actorName" to cleanActorName.take(120),
-                                "readByUids" to emptyList<String>(),
-                                "isRead" to false,
-                                "isInfinite" to false,
-                                "expiresAtMillis" to (nowMillis + 14L * 24L * 60L * 60L * 1000L),
-                                "expiryLabel" to "14 दिन (Auto-Expire)",
-                                "createdAtMillis" to nowMillis,
-                                "createdAt" to FieldValue.serverTimestamp(),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                    FirestoreCacheConfigurator.awaitOfflineSafe(
+                        db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
+                            .document()
+                            .set(
+                                mapOf(
+                                    "ownerId" to cleanOwner,
+                                    "type" to notifType,
+                                    "targetAudience" to "USER",
+                                    "targetUid" to submitterUid,
+                                    "title" to notifTitle.take(160),
+                                    "message" to notifMsg.take(1200),
+                                    "applicantUid" to submitterUid,
+                                    "applicantName" to liveRecord.markedByName.take(120),
+                                    "applicantEmail" to "",
+                                    "applicantMobile" to "",
+                                    "applicantDesignation" to "कक्षा ${liveRecord.className}-${liveRecord.section}",
+                                    "applicantSubject" to liveRecord.dateIso,
+                                    "registrationStatus" to newStatus.name,
+                                    "actorUid" to actorUid,
+                                    "actorName" to cleanActorName.take(120),
+                                    "readByUids" to emptyList<String>(),
+                                    "isRead" to false,
+                                    "isInfinite" to false,
+                                    "expiresAtMillis" to (nowMillis + 14L * 24L * 60L * 60L * 1000L),
+                                    "expiryLabel" to "14 दिन (Auto-Expire)",
+                                    "createdAtMillis" to nowMillis,
+                                    "createdAt" to FieldValue.serverTimestamp(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        ).await()
+                    )
                 }
             }
 
@@ -834,21 +853,23 @@ class FirestoreAttendanceRepository(
                     com.example.util.AttendanceApprovalDecision.REJECT ->
                         com.example.data.model.AuditLogAction.ATTENDANCE_REJECTED
                 }
-                db.collection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS).document().set(
-                    mapOf(
-                        "ownerId" to cleanOwner,
-                        "action" to auditAction.name,
-                        "actorUid" to actorUid,
-                        "actorName" to cleanActorName.take(120),
-                        "actorRole" to actorRole.name,
-                        "targetUid" to submitterUid.ifBlank { recordId },
-                        "targetName" to "Class ${liveRecord.className}-${liveRecord.section} (${liveRecord.dateIso})".take(120),
-                        "targetEmail" to "",
-                        "details" to "Status=${newStatus.name}; Present=${liveRecord.presentCount}/${liveRecord.totalStudents}; Remark=${cleanRemark.ifBlank { "-" }}".take(500),
-                        "timestampMillis" to nowMillis,
-                        "createdAt" to FieldValue.serverTimestamp()
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    db.collection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS).document().set(
+                        mapOf(
+                            "ownerId" to cleanOwner,
+                            "action" to auditAction.name,
+                            "actorUid" to actorUid,
+                            "actorName" to cleanActorName.take(120),
+                            "actorRole" to actorRole.name,
+                            "targetUid" to submitterUid.ifBlank { recordId },
+                            "targetName" to "Class ${liveRecord.className}-${liveRecord.section} (${liveRecord.dateIso})".take(120),
+                            "targetEmail" to "",
+                            "details" to "Status=${newStatus.name}; Present=${liveRecord.presentCount}/${liveRecord.totalStudents}; Remark=${cleanRemark.ifBlank { "-" }}".take(500),
+                            "timestampMillis" to nowMillis,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             }
 
             Result.success(Unit)
@@ -928,27 +949,29 @@ class FirestoreAttendanceRepository(
                 runCatching {
                     val notifRef = db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
                         .document(pendingNotifId)
-                    if (notifRef.get().await().exists()) {
-                        notifRef.update(
-                            mapOf(
-                                "isRead" to true,
-                                "readByUids" to FieldValue.arrayUnion(actorUid),
-                                "registrationStatus" to com.example.util.AttendanceApprovalStatus.APPROVED.name,
-                                "updatedAt" to FieldValue.serverTimestamp()
+                    val notifSnap = FirestoreCacheConfigurator.safeGetDocument(notifRef)
+                    if (notifSnap != null && notifSnap.exists()) {
+                        FirestoreCacheConfigurator.awaitOfflineSafe(
+                            notifRef.update(
+                                mapOf(
+                                    "isRead" to true,
+                                    "readByUids" to FieldValue.arrayUnion(actorUid),
+                                    "registrationStatus" to com.example.util.AttendanceApprovalStatus.APPROVED.name,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        ).await()
+                        )
                     }
                 }
             }
             if (cleanOwner.isNotBlank()) {
                 runCatching {
-                    val staleAlerts = db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
+                    val staleQuery = db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
                         .whereEqualTo("ownerId", cleanOwner)
                         .whereEqualTo("type", com.example.data.model.AppNotificationType.ATTENDANCE_PENDING_APPROVAL.name)
                         .whereEqualTo("isRead", false)
-                        .get()
-                        .await()
-                    val adminAlertRefs = staleAlerts.documents.filter { doc ->
+                    val staleAlerts = FirestoreCacheConfigurator.safeGetQuery(staleQuery)
+                    val adminAlertRefs = staleAlerts?.documents.orEmpty().filter { doc ->
                         val appUid = doc.getString("applicantUid").orEmpty().trim()
                         val actUid = doc.getString("actorUid").orEmpty().trim()
                         val appName = doc.getString("applicantName").orEmpty().trim().lowercase()
@@ -971,7 +994,7 @@ class FirestoreAttendanceRepository(
                                 )
                             )
                         }
-                        com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(notifBatch.commit())
+                        FirestoreCacheConfigurator.awaitOfflineSafe(notifBatch.commit())
                     }
                 }
             }
@@ -1066,9 +1089,11 @@ class FirestoreAttendanceRepository(
         ) {
             if (ownerId.isBlank() || newEntries.isEmpty()) return
             val holidayDates: Set<String> = runCatching {
-                val settingsSnap = db.collection("school_settings").document(ownerId).get().await()
+                val settingsSnap = FirestoreCacheConfigurator.safeGetDocument(
+                    db.collection("school_settings").document(ownerId)
+                )
                 @Suppress("UNCHECKED_CAST")
-                (settingsSnap.get("holidayDatesIso") as? List<*>)
+                (settingsSnap?.get("holidayDatesIso") as? List<*>)
                     ?.mapNotNull { it as? String }
                     ?.map { it.trim() }
                     ?.toSet()
@@ -1076,14 +1101,14 @@ class FirestoreAttendanceRepository(
             }.getOrDefault(emptySet())
 
             val classStudentsById: Map<String, Student> = runCatching {
-                db.collection("students")
+                val studentsQuery = db.collection("students")
                     .whereEqualTo("ownerId", ownerId)
                     .whereEqualTo("className", className.trim())
                     .whereEqualTo("section", section.trim())
-                    .get()
-                    .await()
-                    .toObjects(Student::class.java)
-                    .associateBy { it.id }
+                FirestoreCacheConfigurator.safeGetQuery(studentsQuery)
+                    ?.toObjects(Student::class.java)
+                    ?.associateBy { it.id }
+                    .orEmpty()
             }.getOrDefault(emptyMap())
 
             val istDateTime = com.example.util.IstDateTimeHelper.formatTimestampIst(nowMillis)
@@ -1236,7 +1261,7 @@ class FirestoreAttendanceRepository(
                     }
                 }
                 if (ops > 0) {
-                    runCatching { batch.commit().await() }
+                    runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit()) }
                 }
             }
         }

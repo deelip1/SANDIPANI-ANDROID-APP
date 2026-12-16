@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AppNotificationType
@@ -26,7 +27,6 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
 
 /**
  * Firestore Repository for the MP Board / RSKMP Rubric Assessment, Learning Level & Learning Outcome (LO) Module.
@@ -139,7 +139,7 @@ class RubricAssessmentRepository(
         val docId = lo.id.takeIf { it.isNotBlank() && !it.startsWith("sample_lo_") }
             ?: "lo_${sanitizeIdSegment(lo.className)}_${sanitizeIdSegment(cleanCode)}"
         val ref = losCol.document(docId)
-        val exists = runCatching { ref.get().await().exists() }.getOrDefault(false)
+        val exists = FirestoreCacheConfigurator.safeGetDocument(ref)?.exists() == true
         val authList = (authorizedUids + cleanOwner + uid).filter { it.isNotBlank() }.distinct().take(300)
 
         val payload = hashMapOf<String, Any>(
@@ -159,9 +159,9 @@ class RubricAssessmentRepository(
         if (!exists) {
             payload["createdByUid"] = uid
             payload["createdAt"] = FieldValue.serverTimestamp()
-            ref.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
         } else {
-            ref.update(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(ref.update(payload))
         }
         Unit
     }.onFailure { err ->
@@ -174,7 +174,7 @@ class RubricAssessmentRepository(
         require(docId.isNotBlank() && !docId.startsWith("sample_lo_")) {
             "डिफ़ॉल्ट नमूना LO को हटाया नहीं जा सकता; आप इसे संपादित कर सकते हैं।"
         }
-        losCol.document(docId).delete().await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(losCol.document(docId).delete())
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -200,7 +200,7 @@ class RubricAssessmentRepository(
         val docId = rubric.id.takeIf { it.isNotBlank() && !it.startsWith("sample_rubric_") }
             ?: "rubric_${sanitizeIdSegment(rubric.className)}_${sanitizeIdSegment(rubric.subject)}_${System.currentTimeMillis() % 100000}"
         val ref = rubricsCol.document(docId)
-        val exists = runCatching { ref.get().await().exists() }.getOrDefault(false)
+        val exists = FirestoreCacheConfigurator.safeGetDocument(ref)?.exists() == true
         val authList = (authorizedUids + cleanOwner + uid).filter { it.isNotBlank() }.distinct().take(300)
         val allMappedLos = criteria.flatMap { it.mappedLoCodes }.map { it.trim().uppercase() }
             .filter { it.isNotBlank() }.distinct().take(40)
@@ -228,9 +228,9 @@ class RubricAssessmentRepository(
             payload["createdByUid"] = uid
             payload["createdByName"] = actorName.trim().ifBlank { "Teacher" }.take(100)
             payload["createdAt"] = FieldValue.serverTimestamp()
-            ref.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
         } else {
-            ref.update(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(ref.update(payload))
         }
         docId
     }.onFailure { err ->
@@ -284,7 +284,7 @@ class RubricAssessmentRepository(
             rubricId = sheet.rubricId
         )
         val ref = evalsCol.document(docId)
-        val existingSnap = runCatching { ref.get().await() }.getOrNull()
+        val existingSnap = FirestoreCacheConfigurator.safeGetDocument(ref)
         val exists = existingSnap?.exists() == true
 
         // Prevent teacher editing a locked sheet unless it was RETURNED or DRAFT
@@ -335,9 +335,9 @@ class RubricAssessmentRepository(
 
         if (!exists) {
             payload["createdAt"] = FieldValue.serverTimestamp()
-            ref.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
         } else {
-            ref.update(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(ref.update(payload))
         }
 
         // Notify Principal / Super Admin on Submission using deterministic ID
@@ -361,7 +361,7 @@ class RubricAssessmentRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            runCatching { notificationsCol.document(notifId).set(notifPayload).await() }
+            runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(notificationsCol.document(notifId).set(notifPayload)) }
         }
         docId
     }.onFailure { err ->
@@ -394,17 +394,19 @@ class RubricAssessmentRepository(
         val nowMillis = System.currentTimeMillis()
         val ref = evalsCol.document(sheet.id)
 
-        ref.update(
-            mapOf(
-                "status" to targetStatus.name,
-                "reviewedByUid" to reviewerUid,
-                "reviewedByName" to reviewerName.trim().ifBlank { "Principal" }.take(100),
-                "reviewedAtMillis" to nowMillis,
-                "reviewRemark" to cleanRemark.take(300),
-                "updatedByUid" to reviewerUid,
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            ref.update(
+                mapOf(
+                    "status" to targetStatus.name,
+                    "reviewedByUid" to reviewerUid,
+                    "reviewedByName" to reviewerName.trim().ifBlank { "Principal" }.take(100),
+                    "reviewedAtMillis" to nowMillis,
+                    "reviewRemark" to cleanRemark.take(300),
+                    "updatedByUid" to reviewerUid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
 
         // Notify submitting teacher
         if (sheet.teacherUid.isNotBlank()) {
@@ -438,7 +440,7 @@ class RubricAssessmentRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            runCatching { notificationsCol.document(notifId).set(notifPayload).await() }
+            runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(notificationsCol.document(notifId).set(notifPayload)) }
         }
 
         // Immutable Audit Log
@@ -454,7 +456,7 @@ class RubricAssessmentRepository(
             "timestampMillis" to nowMillis,
             "createdAt" to FieldValue.serverTimestamp()
         )
-        runCatching { auditLogsCol.add(auditPayload).await() }
+        runCatching { FirestoreCacheConfigurator.awaitTaskOfflineSafe(auditLogsCol.add(auditPayload)) }
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -475,12 +477,14 @@ class RubricAssessmentRepository(
             throw SecurityException("MP Board ग्रेडिंग बैंड में बदलाव केवल Owner / Super Admin ही कर सकते हैं।")
         }
         require(bands.size in 4..12) { "कम से कम 4 ग्रेड बैंड आवश्यक हैं।" }
-        settingsCol.document(ownerId.trim()).update(
-            mapOf(
-                "mpBoardGradingBands" to bands.map { it.toMap() },
-                "updatedAt" to FieldValue.serverTimestamp()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            settingsCol.document(ownerId.trim()).update(
+                mapOf(
+                    "mpBoardGradingBands" to bands.map { it.toMap() },
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
             )
-        ).await()
+        )
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err

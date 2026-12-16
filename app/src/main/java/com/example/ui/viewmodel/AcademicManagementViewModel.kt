@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.firestore.toFriendlyAdminFirestoreError
 import com.example.data.model.AppNotificationType
 import com.example.data.model.AttendanceDelegation
@@ -70,6 +71,21 @@ class AcademicManagementViewModel(
 
     fun dismissPermissionNotice() {
         repository.clearPermissionNotice()
+    }
+
+    private fun formatWriteError(
+        err: Throwable,
+        fallback: String,
+        collection: String? = null
+    ): String {
+        if (FirestoreCacheConfigurator.isOfflineThrowable(err) || !FirestoreCacheConfigurator.isOnlineNow()) {
+            return FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+        }
+        return if (collection != null) {
+            err.toFriendlyAdminFirestoreError(fallback, collection)
+        } else {
+            FirestoreCacheConfigurator.formatOfflineSafeError(err, fallback, isWriteOperation = true) ?: fallback
+        }
     }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -159,24 +175,30 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.saveClassTeacherAssignment(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                className = className,
-                section = section,
-                teacherUserId = teacherUserId,
-                teacherAuthUid = teacherAuthUid,
-                teacherName = teacherName,
-                teacherEmail = teacherEmail,
-                teacherMobile = teacherMobile
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "कक्षा $className-$section के कक्षा शिक्षक '$teacherName ($teacherUserId)' नियुक्त किए गए।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "कक्षा शिक्षक आवंटन विफल।"
-                onComplete(false)
+            try {
+                val res = repository.saveClassTeacherAssignment(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    className = className,
+                    section = section,
+                    teacherUserId = teacherUserId,
+                    teacherAuthUid = teacherAuthUid,
+                    teacherName = teacherName,
+                    teacherEmail = teacherEmail,
+                    teacherMobile = teacherMobile
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "कक्षा $className-$section के कक्षा शिक्षक '$teacherName ($teacherUserId)' नियुक्त किए गए।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "कक्षा शिक्षक आवंटन विफल।")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -191,12 +213,17 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.deleteClassTeacherAssignment(assignment.id)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "कक्षा ${assignment.classSectionKey} से कक्षा शिक्षक आवंटन हटाया गया।"
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "आवंटन हटाने में त्रुटि।"
+            try {
+                val res = repository.deleteClassTeacherAssignment(assignment.id)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "कक्षा ${assignment.classSectionKey} से कक्षा शिक्षक आवंटन हटाया गया।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = formatWriteError(err, "आवंटन हटाने में त्रुटि।")
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -225,29 +252,35 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.saveAttendanceDelegation(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                className = className,
-                section = section,
-                dateIso = dateIso,
-                endDateIso = endDateIso,
-                absentTeacherUserId = absentTeacherUserId,
-                absentTeacherName = absentTeacherName,
-                substituteTeacherUserId = substituteTeacherUserId,
-                substituteTeacherAuthUid = substituteTeacherAuthUid,
-                substituteTeacherName = substituteTeacherName,
-                substituteTeacherEmail = substituteTeacherEmail,
-                reason = reason
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                val rangeText = if (endDateIso.isBlank() || endDateIso == dateIso) dateIso else "$dateIso से $endDateIso"
-                _statusMessage.value = "कक्षा $className-$section ($rangeText) की वैकल्पिक उपस्थिति अनुमति '$substituteTeacherName' को दी गई।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "वैकल्पिक अनुमति सेव नहीं हो सकी।"
-                onComplete(false)
+            try {
+                val res = repository.saveAttendanceDelegation(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    className = className,
+                    section = section,
+                    dateIso = dateIso,
+                    endDateIso = endDateIso,
+                    absentTeacherUserId = absentTeacherUserId,
+                    absentTeacherName = absentTeacherName,
+                    substituteTeacherUserId = substituteTeacherUserId,
+                    substituteTeacherAuthUid = substituteTeacherAuthUid,
+                    substituteTeacherName = substituteTeacherName,
+                    substituteTeacherEmail = substituteTeacherEmail,
+                    reason = reason
+                )
+                res.onSuccess {
+                    val rangeText = if (endDateIso.isBlank() || endDateIso == dateIso) dateIso else "$dateIso से $endDateIso"
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "कक्षा $className-$section ($rangeText) की वैकल्पिक उपस्थिति अनुमति '$substituteTeacherName' को दी गई।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "वैकल्पिक अनुमति सेव नहीं हो सकी।")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -263,16 +296,20 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.setDelegationActive(delegation.id, active)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = if (active) {
-                    "वैकल्पिक अनुमति पुनः सक्रिय की गई।"
-                } else {
-                    "कक्षा ${delegation.classSectionKey} की वैकल्पिक अनुमति निरस्त (Revoke) की गई।"
+            try {
+                val res = repository.setDelegationActive(delegation.id, active)
+                res.onSuccess {
+                    val onlineMsg = if (active) {
+                        "वैकल्पिक अनुमति पुनः सक्रिय की गई।"
+                    } else {
+                        "कक्षा ${delegation.classSectionKey} की वैकल्पिक अनुमति निरस्त (Revoke) की गई।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                }.onFailure { err ->
+                    _statusMessage.value = formatWriteError(err, "अनुमति अपडेट विफल।")
                 }
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "अनुमति अपडेट विफल।"
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -287,12 +324,17 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.deleteAttendanceDelegation(delegation.id)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "वैकल्पिक उपस्थिति रिकॉर्ड हटाया गया।"
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "हटाने में त्रुटि।"
+            try {
+                val res = repository.deleteAttendanceDelegation(delegation.id)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "वैकल्पिक उपस्थिति रिकॉर्ड हटाया गया।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = formatWriteError(err, "हटाने में त्रुटि।")
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -318,25 +360,31 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.saveTeacherSubjectMapping(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                teacherUserId = teacherUserId,
-                teacherAuthUid = teacherAuthUid,
-                teacherName = teacherName,
-                teacherEmail = teacherEmail,
-                subjectName = subjectName,
-                className = className,
-                section = section,
-                periodsPerWeek = periodsPerWeek
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "$teacherName → $subjectName (कक्षा $className-$section) मैपिंग सेव की गई।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "मैपिंग सेव विफल।"
-                onComplete(false)
+            try {
+                val res = repository.saveTeacherSubjectMapping(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    teacherUserId = teacherUserId,
+                    teacherAuthUid = teacherAuthUid,
+                    teacherName = teacherName,
+                    teacherEmail = teacherEmail,
+                    subjectName = subjectName,
+                    className = className,
+                    section = section,
+                    periodsPerWeek = periodsPerWeek
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "$teacherName → $subjectName (कक्षा $className-$section) मैपिंग सेव की गई।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "मैपिंग सेव विफल।")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -351,12 +399,17 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.deleteTeacherSubjectMapping(mapping.id)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "'${mapping.subjectName}' (${mapping.classSectionKey}) मैपिंग हटाई गई।"
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "मैपिंग हटाने में त्रुटि।"
+            try {
+                val res = repository.deleteTeacherSubjectMapping(mapping.id)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "'${mapping.subjectName}' (${mapping.classSectionKey}) मैपिंग हटाई गई।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = formatWriteError(err, "मैपिंग हटाने में त्रुटि।")
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -388,68 +441,73 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.saveTeacherClassSubjectAssignmentsBatch(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                actorRole = actorRole,
-                teacherUserId = teacherUserId,
-                teacherAuthUid = teacherAuthUid,
-                teacherName = teacherName,
-                teacherEmail = teacherEmail,
-                teacherMobile = teacherMobile,
-                staffRecordId = staffRecordId,
-                classTeacherPairs = classTeacherPairs,
-                subjectPairs = subjectPairs,
-                subjects = subjects,
-                periodsPerWeek = periodsPerWeek,
-                existingClassTeacherAssignments = classTeacherAssignments.value
-            )
-            _isBusy.value = false
-            res.onSuccess { (ctSaved, subSaved) ->
-                val parts = buildList {
-                    if (ctSaved > 0) add("$ctSaved कक्षा शिक्षक")
-                    if (subSaved > 0) add("$subSaved विषय-कक्षा मैपिंग")
-                }.joinToString(" व ")
-                val msg = "$teacherName के लिए $parts सफलतापूर्वक सेव किया गया। (Assignments saved successfully.)"
-                _statusMessage.value = msg
-
-                val ctText = classTeacherPairs.joinToString(", ") { "${it.first}-${it.second}" }
-                val subText = subjects.joinToString(", ")
-                val notifType = if (ctSaved > 0 && subSaved == 0) {
-                    AppNotificationType.CLASS_TEACHER_ASSIGNED
-                } else {
-                    AppNotificationType.CLASS_SUBJECT_MAPPING_UPDATED
-                }
-                val notifTitle = if (ctSaved > 0 && subSaved == 0) {
-                    "कक्षा शिक्षक आवंटन अपडेट ($ctText)"
-                } else {
-                    "शिक्षक कक्षा-विषय आवंटन अपडेट"
-                }
-                val detailMsg = buildString {
-                    append("$teacherName ($teacherUserId) को नया आवंटन: ")
-                    if (ctText.isNotBlank()) append("कक्षा शिक्षक: $ctText. ")
-                    if (subText.isNotBlank()) {
-                        val clsList = subjectPairs.joinToString(", ") { "${it.first}-${it.second}" }
-                        append("विषय: $subText ($clsList).")
-                    }
-                }
-                repository.dispatchAcademicChangeNotification(
+            try {
+                val res = repository.saveTeacherClassSubjectAssignmentsBatch(
                     ownerId = ownerId,
-                    targetAudience = if (teacherAuthUid.isNotBlank()) "USER" else "APPROVED_STAFF",
-                    targetUid = teacherAuthUid,
-                    type = notifType,
-                    title = notifTitle,
-                    message = detailMsg,
-                    targetName = teacherName,
-                    targetEmail = teacherEmail,
-                    expiryPreset = notificationExpiry,
-                    customExpiresAtMillis = customExpiresAtMillis
+                    authorizedUids = authorizedUids,
+                    actorRole = actorRole,
+                    teacherUserId = teacherUserId,
+                    teacherAuthUid = teacherAuthUid,
+                    teacherName = teacherName,
+                    teacherEmail = teacherEmail,
+                    teacherMobile = teacherMobile,
+                    staffRecordId = staffRecordId,
+                    classTeacherPairs = classTeacherPairs,
+                    subjectPairs = subjectPairs,
+                    subjects = subjects,
+                    periodsPerWeek = periodsPerWeek,
+                    existingClassTeacherAssignments = classTeacherAssignments.value
                 )
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "शिक्षक आवंटन सेव करने में त्रुटि।"
-                _statusMessage.value = msg
-                onComplete(false, msg)
+                res.onSuccess { (ctSaved, subSaved) ->
+                    val parts = buildList {
+                        if (ctSaved > 0) add("$ctSaved कक्षा शिक्षक")
+                        if (subSaved > 0) add("$subSaved विषय-कक्षा मैपिंग")
+                    }.joinToString(" व ")
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        "$teacherName के लिए $parts सफलतापूर्वक सेव किया गया। (Assignments saved successfully.)"
+                    )
+                    _statusMessage.value = msg
+
+                    val ctText = classTeacherPairs.joinToString(", ") { "${it.first}-${it.second}" }
+                    val subText = subjects.joinToString(", ")
+                    val notifType = if (ctSaved > 0 && subSaved == 0) {
+                        AppNotificationType.CLASS_TEACHER_ASSIGNED
+                    } else {
+                        AppNotificationType.CLASS_SUBJECT_MAPPING_UPDATED
+                    }
+                    val notifTitle = if (ctSaved > 0 && subSaved == 0) {
+                        "कक्षा शिक्षक आवंटन अपडेट ($ctText)"
+                    } else {
+                        "शिक्षक कक्षा-विषय आवंटन अपडेट"
+                    }
+                    val detailMsg = buildString {
+                        append("$teacherName ($teacherUserId) को नया आवंटन: ")
+                        if (ctText.isNotBlank()) append("कक्षा शिक्षक: $ctText. ")
+                        if (subText.isNotBlank()) {
+                            val clsList = subjectPairs.joinToString(", ") { "${it.first}-${it.second}" }
+                            append("विषय: $subText ($clsList).")
+                        }
+                    }
+                    repository.dispatchAcademicChangeNotification(
+                        ownerId = ownerId,
+                        targetAudience = if (teacherAuthUid.isNotBlank()) "USER" else "APPROVED_STAFF",
+                        targetUid = teacherAuthUid,
+                        type = notifType,
+                        title = notifTitle,
+                        message = detailMsg,
+                        targetName = teacherName,
+                        targetEmail = teacherEmail,
+                        expiryPreset = notificationExpiry,
+                        customExpiresAtMillis = customExpiresAtMillis
+                    )
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "शिक्षक आवंटन सेव करने में त्रुटि।")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -478,46 +536,50 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val plan = TimetableArrangementEngine.generateTimetableFromSubjectMappings(
-                mappings = mappings,
-                existingEntries = timetableEntries.value,
-                preserveExisting = preserveExisting
-            )
-            if (plan.generatedSlots.isEmpty()) {
-                _isBusy.value = false
-                val msg = "सभी आवंटित पीरियड पहले से समय सारिणी में निर्धारित हैं।"
-                _statusMessage.value = msg
-                onComplete(true, msg)
-                return@launch
-            }
-            val saveRes = repository.saveTimetableBatchEntries(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                slots = plan.generatedSlots
-            )
-            _isBusy.value = false
-            saveRes.onSuccess { written ->
-                val unplacedCount = plan.unplacedMappings.sumOf { it.second }
-                val summaryMsg = buildString {
-                    append("समय सारिणी तैयार: $written नए पीरियड (${plan.classesCovered} कक्षाएँ, ${plan.teachersScheduled} शिक्षक) सेव किए गए।")
-                    if (unplacedCount > 0) append(" ($unplacedCount पीरियड स्लॉट अभाव से शेष।)")
-                }
-                _statusMessage.value = summaryMsg
-                repository.dispatchAcademicChangeNotification(
-                    ownerId = ownerId,
-                    targetAudience = "APPROVED_STAFF",
-                    targetUid = "",
-                    type = AppNotificationType.TIMETABLE_UPDATED,
-                    title = "नई समय सारिणी अपडेट (Timetable Updated)",
-                    message = "शिक्षक-कक्षा-विषय आवंटन सूची से $written पीरियड (${plan.classesCovered} कक्षाएँ) समय सारिणी में अपडेट किए गए हैं। कृपया अपनी समय सारिणी देखें।",
-                    expiryPreset = notificationExpiry,
-                    customExpiresAtMillis = customExpiresAtMillis
+            try {
+                val plan = TimetableArrangementEngine.generateTimetableFromSubjectMappings(
+                    mappings = mappings,
+                    existingEntries = timetableEntries.value,
+                    preserveExisting = preserveExisting
                 )
-                onComplete(true, summaryMsg)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "समय सारिणी तैयार करने में त्रुटि।"
-                _statusMessage.value = msg
-                onComplete(false, msg)
+                if (plan.generatedSlots.isEmpty()) {
+                    val msg = "सभी आवंटित पीरियड पहले से समय सारिणी में निर्धारित हैं।"
+                    _statusMessage.value = msg
+                    onComplete(true, msg)
+                    return@launch
+                }
+                val saveRes = repository.saveTimetableBatchEntries(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    slots = plan.generatedSlots
+                )
+                saveRes.onSuccess { written ->
+                    val unplacedCount = plan.unplacedMappings.sumOf { it.second }
+                    val summaryMsg = FirestoreCacheConfigurator.writeFeedback(
+                        buildString {
+                            append("समय सारिणी तैयार: $written नए पीरियड (${plan.classesCovered} कक्षाएँ, ${plan.teachersScheduled} शिक्षक) सेव किए गए।")
+                            if (unplacedCount > 0) append(" ($unplacedCount पीरियड स्लॉट अभाव से शेष।)")
+                        }
+                    )
+                    _statusMessage.value = summaryMsg
+                    repository.dispatchAcademicChangeNotification(
+                        ownerId = ownerId,
+                        targetAudience = "APPROVED_STAFF",
+                        targetUid = "",
+                        type = AppNotificationType.TIMETABLE_UPDATED,
+                        title = "नई समय सारिणी अपडेट (Timetable Updated)",
+                        message = "शिक्षक-कक्षा-विषय आवंटन सूची से $written पीरियड (${plan.classesCovered} कक्षाएँ) समय सारिणी में अपडेट किए गए हैं। कृपया अपनी समय सारिणी देखें।",
+                        expiryPreset = notificationExpiry,
+                        customExpiresAtMillis = customExpiresAtMillis
+                    )
+                    onComplete(true, summaryMsg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "समय सारिणी तैयार करने में त्रुटि।")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -569,40 +631,55 @@ class AcademicManagementViewModel(
 
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.saveTeacherArrangement(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                dateIso = dateIso,
-                dayOfWeek = dayOfWeek,
-                periodNumber = periodNumber,
-                startTime = startTime,
-                endTime = endTime,
-                className = className,
-                section = section,
-                subjectName = subjectName,
-                absentTeacherUserId = absentTeacher.displayTeacherId,
-                absentTeacherAuthUid = absentTeacher.authUid,
-                absentTeacherName = absentTeacher.fullName,
-                substituteTeacherUserId = substituteTeacher.displayTeacherId,
-                substituteTeacherAuthUid = substituteTeacher.authUid,
-                substituteTeacherName = substituteTeacher.fullName,
-                substituteTeacherEmail = substituteTeacher.normalizedEmail,
-                reason = reason
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                val msg = "अरेंजमेंट सेव: $dateIso पीरियड $periodNumber (कक्षा $className-$section, $subjectName) → ${substituteTeacher.fullName} (अनुपस्थित: ${absentTeacher.fullName})।"
-                _statusMessage.value = msg
+            try {
+                val res = repository.saveTeacherArrangement(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    dateIso = dateIso,
+                    dayOfWeek = dayOfWeek,
+                    periodNumber = periodNumber,
+                    startTime = startTime,
+                    endTime = endTime,
+                    className = className,
+                    section = section,
+                    subjectName = subjectName,
+                    absentTeacherUserId = absentTeacher.displayTeacherId,
+                    absentTeacherAuthUid = absentTeacher.authUid,
+                    absentTeacherName = absentTeacher.fullName,
+                    substituteTeacherUserId = substituteTeacher.displayTeacherId,
+                    substituteTeacherAuthUid = substituteTeacher.authUid,
+                    substituteTeacherName = substituteTeacher.fullName,
+                    substituteTeacherEmail = substituteTeacher.normalizedEmail,
+                    reason = reason
+                )
+                res.onSuccess {
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        "अरेंजमेंट सेव: $dateIso पीरियड $periodNumber (कक्षा $className-$section, $subjectName) → ${substituteTeacher.fullName} (अनुपस्थित: ${absentTeacher.fullName})।"
+                    )
+                    _statusMessage.value = msg
 
-                val notifTitle = "अरेंजमेंट ड्यूटी: पीरियड $periodNumber — कक्षा $className-$section ($dateIso)"
-                val notifMsg = "${absentTeacher.fullName} के अनुपस्थित रहने पर दिनांक $dateIso (${dayOfWeek.hindiLabel}) पीरियड $periodNumber ($startTime-$endTime) कक्षा $className-$section ($subjectName) हेतु ${substituteTeacher.fullName} को अरेंजमेंट सौंपा गया है।" +
-                    if (reason.isNotBlank()) " कारण: $reason" else ""
+                    val notifTitle = "अरेंजमेंट ड्यूटी: पीरियड $periodNumber — कक्षा $className-$section ($dateIso)"
+                    val notifMsg = "${absentTeacher.fullName} के अनुपस्थित रहने पर दिनांक $dateIso (${dayOfWeek.hindiLabel}) पीरियड $periodNumber ($startTime-$endTime) कक्षा $className-$section ($subjectName) हेतु ${substituteTeacher.fullName} को अरेंजमेंट सौंपा गया है।" +
+                        if (reason.isNotBlank()) " कारण: $reason" else ""
 
-                if (substituteTeacher.authUid.isNotBlank()) {
+                    if (substituteTeacher.authUid.isNotBlank()) {
+                        repository.dispatchAcademicChangeNotification(
+                            ownerId = ownerId,
+                            targetAudience = "USER",
+                            targetUid = substituteTeacher.authUid,
+                            type = AppNotificationType.TEACHER_ARRANGEMENT_ASSIGNED,
+                            title = notifTitle,
+                            message = notifMsg,
+                            targetName = substituteTeacher.fullName,
+                            targetEmail = substituteTeacher.normalizedEmail,
+                            expiryPreset = notificationExpiry,
+                            customExpiresAtMillis = customExpiresAtMillis
+                        )
+                    }
                     repository.dispatchAcademicChangeNotification(
                         ownerId = ownerId,
-                        targetAudience = "USER",
-                        targetUid = substituteTeacher.authUid,
+                        targetAudience = "APPROVED_STAFF",
+                        targetUid = "",
                         type = AppNotificationType.TEACHER_ARRANGEMENT_ASSIGNED,
                         title = notifTitle,
                         message = notifMsg,
@@ -611,24 +688,14 @@ class AcademicManagementViewModel(
                         expiryPreset = notificationExpiry,
                         customExpiresAtMillis = customExpiresAtMillis
                     )
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "अरेंजमेंट सेव करने में त्रुटि।")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
                 }
-                repository.dispatchAcademicChangeNotification(
-                    ownerId = ownerId,
-                    targetAudience = "APPROVED_STAFF",
-                    targetUid = "",
-                    type = AppNotificationType.TEACHER_ARRANGEMENT_ASSIGNED,
-                    title = notifTitle,
-                    message = notifMsg,
-                    targetName = substituteTeacher.fullName,
-                    targetEmail = substituteTeacher.normalizedEmail,
-                    expiryPreset = notificationExpiry,
-                    customExpiresAtMillis = customExpiresAtMillis
-                )
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "अरेंजमेंट सेव करने में त्रुटि।"
-                _statusMessage.value = msg
-                onComplete(false, msg)
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -643,12 +710,17 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.deleteTeacherArrangement(arrangement.id)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "${arrangement.dateIso} पीरियड ${arrangement.periodNumber} (कक्षा ${arrangement.classSectionKey}) का अरेंजमेंट हटाया गया।"
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "अरेंजमेंट हटाने में त्रुटि।"
+            try {
+                val res = repository.deleteTeacherArrangement(arrangement.id)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "${arrangement.dateIso} पीरियड ${arrangement.periodNumber} (कक्षा ${arrangement.classSectionKey}) का अरेंजमेंट हटाया गया।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = formatWriteError(err, "अरेंजमेंट हटाने में त्रुटि।")
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -704,32 +776,38 @@ class AcademicManagementViewModel(
 
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.saveTimetableEntry(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                className = className,
-                section = section,
-                dayOfWeek = dayOfWeek,
-                periodNumber = periodNumber,
-                startTime = startTime,
-                endTime = endTime,
-                subjectName = subjectName,
-                teacherUserId = teacherUserId,
-                teacherAuthUid = teacherAuthUid,
-                teacherName = teacherName,
-                roomNo = roomNo,
-                assignmentId = validation.matchedAssignmentId,
-                syncStatus = "VALID",
-                syncNote = ""
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                val warn = if (validation.warningMessage.isNotBlank()) " (${validation.warningMessage})" else ""
-                _statusMessage.value = "${dayOfWeek.hindiLabel} पीरियड $periodNumber (कक्षा $className-$section): $subjectName — $teacherName सेव किया गया।$warn"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "समय सारिणी स्लॉट सेव विफल।"
-                onComplete(false)
+            try {
+                val res = repository.saveTimetableEntry(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    className = className,
+                    section = section,
+                    dayOfWeek = dayOfWeek,
+                    periodNumber = periodNumber,
+                    startTime = startTime,
+                    endTime = endTime,
+                    subjectName = subjectName,
+                    teacherUserId = teacherUserId,
+                    teacherAuthUid = teacherAuthUid,
+                    teacherName = teacherName,
+                    roomNo = roomNo,
+                    assignmentId = validation.matchedAssignmentId,
+                    syncStatus = "VALID",
+                    syncNote = ""
+                )
+                res.onSuccess {
+                    val warn = if (validation.warningMessage.isNotBlank()) " (${validation.warningMessage})" else ""
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "${dayOfWeek.hindiLabel} पीरियड $periodNumber (कक्षा $className-$section): $subjectName — $teacherName सेव किया गया।$warn"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "समय सारिणी स्लॉट सेव विफल।")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -744,12 +822,17 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.deleteTimetableEntry(entry.id)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "${entry.dayEnum.hindiLabel} पीरियड ${entry.periodNumber} स्लॉट खाली किया गया।"
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "स्लॉट हटाने में त्रुटि।"
+            try {
+                val res = repository.deleteTimetableEntry(entry.id)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "${entry.dayEnum.hindiLabel} पीरियड ${entry.periodNumber} स्लॉट खाली किया गया।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = formatWriteError(err, "स्लॉट हटाने में त्रुटि।")
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -768,16 +851,21 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.saveTimetableConfig(ownerId, config)
-            _isBusy.value = false
-            res.onSuccess {
-                val msg = "समय-सारिणी कॉन्फ़िगरेशन सेव किया गया (${config.periodsPerDay} पीरियड/दिन, ${config.periodDurationMinutes} मिनट)।"
-                _statusMessage.value = msg
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "कॉन्फ़िगरेशन सेव करने में त्रुटि।"
-                _statusMessage.value = msg
-                onComplete(false, msg)
+            try {
+                val res = repository.saveTimetableConfig(ownerId, config)
+                res.onSuccess {
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        "समय-सारिणी कॉन्फ़िगरेशन सेव किया गया (${config.periodsPerDay} पीरियड/दिन, ${config.periodDurationMinutes} मिनट)।"
+                    )
+                    _statusMessage.value = msg
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "कॉन्फ़िगरेशन सेव करने में त्रुटि।")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -798,24 +886,29 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.saveMultiSubjectBatchItems(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                teacherUserId = teacher.displayTeacherId,
-                teacherAuthUid = teacher.authUid,
-                teacherName = teacher.fullName,
-                teacherEmail = teacher.normalizedEmail,
-                items = items
-            )
-            _isBusy.value = false
-            res.onSuccess { count ->
-                val msg = "${teacher.fullName} के लिए $count नए बहु-विषय आवंटन सुरक्षित रूप से सेव किए गए।"
-                _statusMessage.value = msg
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "बहु-विषय आवंटन सेव करने में त्रुटि।"
-                _statusMessage.value = msg
-                onComplete(false, msg)
+            try {
+                val res = repository.saveMultiSubjectBatchItems(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    teacherUserId = teacher.displayTeacherId,
+                    teacherAuthUid = teacher.authUid,
+                    teacherName = teacher.fullName,
+                    teacherEmail = teacher.normalizedEmail,
+                    items = items
+                )
+                res.onSuccess { count ->
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        "${teacher.fullName} के लिए $count नए बहु-विषय आवंटन सुरक्षित रूप से सेव किए गए।"
+                    )
+                    _statusMessage.value = msg
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "बहु-विषय आवंटन सेव करने में त्रुटि।")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -852,40 +945,45 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.reconcileTeacherAllocations(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                actorRole = actorRole,
-                teacherUserId = teacher.displayTeacherId,
-                teacherAuthUid = teacher.authUid,
-                teacherName = teacher.fullName,
-                teacherEmail = teacher.normalizedEmail,
-                staffRecordId = teacher.staffRecord?.id.orEmpty(),
-                plan = plan,
-                academicSession = timetableConfig.value.academicSession
-            )
-            _isBusy.value = false
-            res.onSuccess { (created, updated, flagged) ->
-                val msg = buildString {
-                    append("${teacher.fullName} आवंटन सेव: +$created नए, $updated अपडेट, -${plan.toRemove.size} हटाए गए।")
-                    if (flagged > 0) append(" ($flagged टाइमटेबल स्लॉट समीक्षा हेतु चिह्नित)")
-                }
-                _statusMessage.value = msg
-                repository.dispatchAcademicChangeNotification(
+            try {
+                val res = repository.reconcileTeacherAllocations(
                     ownerId = ownerId,
-                    targetAudience = if (teacher.authUid.isNotBlank()) "USER" else "APPROVED_STAFF",
-                    targetUid = teacher.authUid,
-                    type = AppNotificationType.CLASS_SUBJECT_MAPPING_UPDATED,
-                    title = "शिक्षक विषय-कक्षा आवंटन अपडेट",
-                    message = msg,
-                    targetName = teacher.fullName,
-                    targetEmail = teacher.normalizedEmail
+                    authorizedUids = authorizedUids,
+                    actorRole = actorRole,
+                    teacherUserId = teacher.displayTeacherId,
+                    teacherAuthUid = teacher.authUid,
+                    teacherName = teacher.fullName,
+                    teacherEmail = teacher.normalizedEmail,
+                    staffRecordId = teacher.staffRecord?.id.orEmpty(),
+                    plan = plan,
+                    academicSession = timetableConfig.value.academicSession
                 )
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "शिक्षक आवंटन अपडेट विफल।"
-                _statusMessage.value = msg
-                onComplete(false, msg)
+                res.onSuccess { (created, updated, flagged) ->
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        buildString {
+                            append("${teacher.fullName} आवंटन सेव: +$created नए, $updated अपडेट, -${plan.toRemove.size} हटाए गए।")
+                            if (flagged > 0) append(" ($flagged टाइमटेबल स्लॉट समीक्षा हेतु चिह्नित)")
+                        }
+                    )
+                    _statusMessage.value = msg
+                    repository.dispatchAcademicChangeNotification(
+                        ownerId = ownerId,
+                        targetAudience = if (teacher.authUid.isNotBlank()) "USER" else "APPROVED_STAFF",
+                        targetUid = teacher.authUid,
+                        type = AppNotificationType.CLASS_SUBJECT_MAPPING_UPDATED,
+                        title = "शिक्षक विषय-कक्षा आवंटन अपडेट",
+                        message = msg,
+                        targetName = teacher.fullName,
+                        targetEmail = teacher.normalizedEmail
+                    )
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "शिक्षक आवंटन अपडेट विफल।")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -916,89 +1014,93 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            // 1. Save config first
-            repository.saveTimetableConfig(ownerId, config)
-            // 2. Run conflict-free scheduler off main thread (Fixed 6-Day Master or per-day / wing / single class)
-            val result = withContext(Dispatchers.Default) {
-                if (config.fixedSixDayMode && targetClassName.isNullOrBlank()) {
-                    val existingTags = timetableEntries.value
-                        .filter { it.activityTags.isNotBlank() }
-                        .associate { e ->
-                            (TimetableAutoGenerator.classSectionKeyOf(e.className, e.section) to
-                                e.subjectName.trim().lowercase()) to e.activityTags
-                        }
-                    TimetableAutoGenerator.generateFixedSixDayMasterTimetable(
-                        mappings = mappings,
-                        config = config.copy(workingDays = SchoolDayOfWeek.entries.map { it.name }),
-                        existingActivityTagsByClassSubject = existingTags,
-                        existingEntries = timetableEntries.value,
-                        targetWing = targetWing,
-                        preserveExisting = preserveExisting
-                    )
-                } else {
-                    TimetableAutoGenerator.generateConflictFreeTimetable(
-                        mappings = mappings,
-                        config = config,
-                        existingEntries = timetableEntries.value,
-                        preserveExisting = preserveExisting,
-                        targetClassName = targetClassName,
-                        targetSection = targetSection,
-                        targetWing = targetWing
-                    )
-                }
-            }
-            if (result.generatedSlots.isEmpty()) {
-                _isBusy.value = false
-                val reason = result.unplacedReports.firstOrNull()?.reason
-                val wingHint = targetWing?.let { " (${it.hindiLabel} में पहले शिक्षक-विषय आवंटन जोड़ें)" }.orEmpty()
-                val msg = reason ?: "चयनित विंग/कक्षा के लिए कोई नया पीरियड शेड्यूल नहीं हो सका$wingHint।"
-                _statusMessage.value = msg
-                onComplete(false, msg)
-                return@launch
-            }
-            // 3. Persist generated slots (preserving all other wings / classes!)
-            val saveRes = repository.replaceTimetableWithGeneratedSlots(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                slots = result.generatedSlots,
-                existingEntries = timetableEntries.value,
-                preserveExisting = preserveExisting,
-                targetClassName = targetClassName,
-                targetSection = targetSection,
-                targetWing = targetWing
-            )
-            _isBusy.value = false
-            saveRes.onSuccess { written ->
-                val unplaced = result.unplacedRequests.sumOf { it.second }
-                val scopeLabel = when {
-                    !targetClassName.isNullOrBlank() ->
-                        "कक्षा ${targetClassName.trim()}-${targetSection?.trim()?.ifBlank { "A" } ?: "All"}"
-                    targetWing != null ->
-                        "${targetWing.hindiLabel} (${result.classesCovered} कक्षाएँ)"
-                    else ->
-                        "सभी 5 विंग (${result.classesCovered} कक्षाएँ)"
-                }
-                val msg = buildString {
-                    append("टकराव-मुक्त समय-सारिणी ($scopeLabel): $written पीरियड (${result.teachersScheduled} शिक्षक, ${result.conflicts.size} टकराव)।")
-                    if (unplaced > 0) {
-                        val firstReason = result.unplacedReports.firstOrNull()?.reason.orEmpty()
-                        append(" $unplaced शेष: $firstReason")
+            try {
+                // 1. Save config first
+                repository.saveTimetableConfig(ownerId, config)
+                // 2. Run conflict-free scheduler off main thread (Fixed 6-Day Master or per-day / wing / single class)
+                val result = withContext(Dispatchers.Default) {
+                    if (config.fixedSixDayMode && targetClassName.isNullOrBlank()) {
+                        val existingTags = timetableEntries.value
+                            .filter { it.activityTags.isNotBlank() }
+                            .associate { e ->
+                                (TimetableAutoGenerator.classSectionKeyOf(e.className, e.section) to
+                                    e.subjectName.trim().lowercase()) to e.activityTags
+                            }
+                        TimetableAutoGenerator.generateFixedSixDayMasterTimetable(
+                            mappings = mappings,
+                            config = config.copy(workingDays = SchoolDayOfWeek.entries.map { it.name }),
+                            existingActivityTagsByClassSubject = existingTags,
+                            existingEntries = timetableEntries.value,
+                            targetWing = targetWing,
+                            preserveExisting = preserveExisting
+                        )
+                    } else {
+                        TimetableAutoGenerator.generateConflictFreeTimetable(
+                            mappings = mappings,
+                            config = config,
+                            existingEntries = timetableEntries.value,
+                            preserveExisting = preserveExisting,
+                            targetClassName = targetClassName,
+                            targetSection = targetSection,
+                            targetWing = targetWing
+                        )
                     }
                 }
-                _statusMessage.value = msg
-                repository.dispatchAcademicChangeNotification(
+                if (result.generatedSlots.isEmpty()) {
+                    val reason = result.unplacedReports.firstOrNull()?.reason
+                    val wingHint = targetWing?.let { " (${it.hindiLabel} में पहले शिक्षक-विषय आवंटन जोड़ें)" }.orEmpty()
+                    val msg = reason ?: "चयनित विंग/कक्षा के लिए कोई नया पीरियड शेड्यूल नहीं हो सका$wingHint।"
+                    _statusMessage.value = msg
+                    onComplete(false, msg)
+                    return@launch
+                }
+                // 3. Persist generated slots (preserving all other wings / classes!)
+                val saveRes = repository.replaceTimetableWithGeneratedSlots(
                     ownerId = ownerId,
-                    targetAudience = "APPROVED_STAFF",
-                    targetUid = "",
-                    type = AppNotificationType.TIMETABLE_UPDATED,
-                    title = "नई समय-सारिणी प्रकाशित (Timetable Updated)",
-                    message = msg
+                    authorizedUids = authorizedUids,
+                    slots = result.generatedSlots,
+                    existingEntries = timetableEntries.value,
+                    preserveExisting = preserveExisting,
+                    targetClassName = targetClassName,
+                    targetSection = targetSection,
+                    targetWing = targetWing
                 )
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "समय-सारिणी सेव करने में त्रुटि।"
-                _statusMessage.value = msg
-                onComplete(false, msg)
+                saveRes.onSuccess { written ->
+                    val unplaced = result.unplacedRequests.sumOf { it.second }
+                    val scopeLabel = when {
+                        !targetClassName.isNullOrBlank() ->
+                            "कक्षा ${targetClassName.trim()}-${targetSection?.trim()?.ifBlank { "A" } ?: "All"}"
+                        targetWing != null ->
+                            "${targetWing.hindiLabel} (${result.classesCovered} कक्षाएँ)"
+                        else ->
+                            "सभी 5 विंग (${result.classesCovered} कक्षाएँ)"
+                    }
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        buildString {
+                            append("टकराव-मुक्त समय-सारिणी ($scopeLabel): $written पीरियड (${result.teachersScheduled} शिक्षक, ${result.conflicts.size} टकराव)।")
+                            if (unplaced > 0) {
+                                val firstReason = result.unplacedReports.firstOrNull()?.reason.orEmpty()
+                                append(" $unplaced शेष: $firstReason")
+                            }
+                        }
+                    )
+                    _statusMessage.value = msg
+                    repository.dispatchAcademicChangeNotification(
+                        ownerId = ownerId,
+                        targetAudience = "APPROVED_STAFF",
+                        targetUid = "",
+                        type = AppNotificationType.TIMETABLE_UPDATED,
+                        title = "नई समय-सारिणी प्रकाशित (Timetable Updated)",
+                        message = msg
+                    )
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "समय-सारिणी सेव करने में त्रुटि।")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1036,57 +1138,66 @@ class AcademicManagementViewModel(
         val (movedSource, swappedTarget) = validation.getOrThrow()
         viewModelScope.launch {
             _isBusy.value = true
-            // If moving to an empty slot, delete original slot first
-            if (swappedTarget == null && sourceEntry.id.isNotBlank()) {
-                repository.deleteTimetableEntry(sourceEntry.id)
-            }
-            val r1 = repository.saveTimetableEntry(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                className = movedSource.className,
-                section = movedSource.section,
-                dayOfWeek = movedSource.dayEnum,
-                periodNumber = movedSource.periodNumber,
-                startTime = movedSource.startTime,
-                endTime = movedSource.endTime,
-                subjectName = movedSource.subjectName,
-                teacherUserId = movedSource.teacherUserId,
-                teacherAuthUid = movedSource.teacherAuthUid,
-                teacherName = movedSource.teacherName,
-                roomNo = movedSource.roomNo
-            )
-            val r2 = if (swappedTarget != null) {
-                repository.saveTimetableEntry(
+            try {
+                // If moving to an empty slot, delete original slot first
+                if (swappedTarget == null && sourceEntry.id.isNotBlank()) {
+                    repository.deleteTimetableEntry(sourceEntry.id)
+                }
+                val r1 = repository.saveTimetableEntry(
                     ownerId = ownerId,
                     authorizedUids = authorizedUids,
-                    className = swappedTarget.className,
-                    section = swappedTarget.section,
-                    dayOfWeek = swappedTarget.dayEnum,
-                    periodNumber = swappedTarget.periodNumber,
-                    startTime = swappedTarget.startTime,
-                    endTime = swappedTarget.endTime,
-                    subjectName = swappedTarget.subjectName,
-                    teacherUserId = swappedTarget.teacherUserId,
-                    teacherAuthUid = swappedTarget.teacherAuthUid,
-                    teacherName = swappedTarget.teacherName,
-                    roomNo = swappedTarget.roomNo
+                    className = movedSource.className,
+                    section = movedSource.section,
+                    dayOfWeek = movedSource.dayEnum,
+                    periodNumber = movedSource.periodNumber,
+                    startTime = movedSource.startTime,
+                    endTime = movedSource.endTime,
+                    subjectName = movedSource.subjectName,
+                    teacherUserId = movedSource.teacherUserId,
+                    teacherAuthUid = movedSource.teacherAuthUid,
+                    teacherName = movedSource.teacherName,
+                    roomNo = movedSource.roomNo
                 )
-            } else {
-                Result.success(Unit)
-            }
-            _isBusy.value = false
-            if (r1.isSuccess && r2.isSuccess) {
-                val msg = if (swappedTarget != null) {
-                    "पीरियड Swap सफल: ${movedSource.subjectName} ↔ ${swappedTarget.subjectName} (0 टकराव)।"
+                val r2 = if (swappedTarget != null) {
+                    repository.saveTimetableEntry(
+                        ownerId = ownerId,
+                        authorizedUids = authorizedUids,
+                        className = swappedTarget.className,
+                        section = swappedTarget.section,
+                        dayOfWeek = swappedTarget.dayEnum,
+                        periodNumber = swappedTarget.periodNumber,
+                        startTime = swappedTarget.startTime,
+                        endTime = swappedTarget.endTime,
+                        subjectName = swappedTarget.subjectName,
+                        teacherUserId = swappedTarget.teacherUserId,
+                        teacherAuthUid = swappedTarget.teacherAuthUid,
+                        teacherName = swappedTarget.teacherName,
+                        roomNo = swappedTarget.roomNo
+                    )
                 } else {
-                    "पीरियड Move सफल: ${movedSource.subjectName} → ${targetDay.hindiLabel} P$targetPeriod।"
+                    Result.success(Unit)
                 }
-                _statusMessage.value = msg
-                onComplete(true, msg)
-            } else {
-                val msg = (r1.exceptionOrNull() ?: r2.exceptionOrNull())?.localizedMessage ?: "पीरियड Swap विफल।"
-                _statusMessage.value = msg
-                onComplete(false, msg)
+                if (r1.isSuccess && r2.isSuccess) {
+                    val onlineMsg = if (swappedTarget != null) {
+                        "पीरियड Swap सफल: ${movedSource.subjectName} ↔ ${swappedTarget.subjectName} (0 टकराव)।"
+                    } else {
+                        "पीरियड Move सफल: ${movedSource.subjectName} → ${targetDay.hindiLabel} P$targetPeriod।"
+                    }
+                    val msg = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    _statusMessage.value = msg
+                    onComplete(true, msg)
+                } else {
+                    val firstErr = r1.exceptionOrNull() ?: r2.exceptionOrNull()
+                    val msg = if (firstErr != null) {
+                        formatWriteError(firstErr, "पीरियड Swap विफल।")
+                    } else {
+                        "पीरियड Swap विफल।"
+                    }
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1108,31 +1219,36 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val seedConfig = SandipaniMasterTimetableSeed.DEFAULT_CONFIG
-            repository.saveTimetableConfig(ownerId, seedConfig)
-            val slots = withContext(Dispatchers.Default) {
-                SandipaniMasterTimetableSeed.buildSixDayGeneratedSlots(
-                    config = seedConfig,
-                    cells = SandipaniMasterTimetableSeed.MASTER_GRID_CELLS,
-                    approvedTeachers = approvedTeachers
+            try {
+                val seedConfig = SandipaniMasterTimetableSeed.DEFAULT_CONFIG
+                repository.saveTimetableConfig(ownerId, seedConfig)
+                val slots = withContext(Dispatchers.Default) {
+                    SandipaniMasterTimetableSeed.buildSixDayGeneratedSlots(
+                        config = seedConfig,
+                        cells = SandipaniMasterTimetableSeed.MASTER_GRID_CELLS,
+                        approvedTeachers = approvedTeachers
+                    )
+                }
+                val saveRes = repository.replaceTimetableWithGeneratedSlots(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    slots = slots,
+                    existingEntries = timetableEntries.value,
+                    preserveExisting = false
                 )
-            }
-            val saveRes = repository.replaceTimetableWithGeneratedSlots(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                slots = slots,
-                existingEntries = timetableEntries.value,
-                preserveExisting = false
-            )
-            _isBusy.value = false
-            saveRes.onSuccess { written ->
-                val msg = "SVBP सान्दीपनि मास्टर टाइमटेबल (6A–8D, 25 शिक्षक, 6 कार्यदिवस, P7 दक्षता, 0 टकराव) लोड हो गया ($written स्लॉट)।"
-                _statusMessage.value = msg
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.toFriendlyAdminFirestoreError("मास्टर टाइमटेबल लोड करने में त्रुटि।", "timetable_entries")
-                _statusMessage.value = msg
-                onComplete(false, msg)
+                saveRes.onSuccess { written ->
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        "SVBP सान्दीपनि मास्टर टाइमटेबल (6A–8D, 25 शिक्षक, 6 कार्यदिवस, P7 दक्षता, 0 टकराव) लोड हो गया ($written स्लॉट)।"
+                    )
+                    _statusMessage.value = msg
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "मास्टर टाइमटेबल लोड करने में त्रुटि।", "timetable_entries")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1162,34 +1278,39 @@ class AcademicManagementViewModel(
         val cells = parsed.getOrThrow()
         viewModelScope.launch {
             _isBusy.value = true
-            val fixedConfig = config.copy(
-                fixedSixDayMode = true,
-                workingDays = SchoolDayOfWeek.entries.map { it.name }
-            )
-            repository.saveTimetableConfig(ownerId, fixedConfig)
-            val slots = withContext(Dispatchers.Default) {
-                SandipaniMasterTimetableSeed.buildSixDayGeneratedSlots(
-                    config = fixedConfig,
-                    cells = cells,
-                    approvedTeachers = approvedTeachers
+            try {
+                val fixedConfig = config.copy(
+                    fixedSixDayMode = true,
+                    workingDays = SchoolDayOfWeek.entries.map { it.name }
                 )
-            }
-            val saveRes = repository.replaceTimetableWithGeneratedSlots(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                slots = slots,
-                existingEntries = timetableEntries.value,
-                preserveExisting = false
-            )
-            _isBusy.value = false
-            saveRes.onSuccess { written ->
-                val msg = "CSV मास्टर टाइमटेबल इम्पोर्ट सफल: ${cells.size} सेल × 6 दिन ($written स्लॉट) सेव किए गए।"
-                _statusMessage.value = msg
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.toFriendlyAdminFirestoreError("CSV इम्पोर्ट सेव विफल।", "timetable_entries")
-                _statusMessage.value = msg
-                onComplete(false, msg)
+                repository.saveTimetableConfig(ownerId, fixedConfig)
+                val slots = withContext(Dispatchers.Default) {
+                    SandipaniMasterTimetableSeed.buildSixDayGeneratedSlots(
+                        config = fixedConfig,
+                        cells = cells,
+                        approvedTeachers = approvedTeachers
+                    )
+                }
+                val saveRes = repository.replaceTimetableWithGeneratedSlots(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    slots = slots,
+                    existingEntries = timetableEntries.value,
+                    preserveExisting = false
+                )
+                saveRes.onSuccess { written ->
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        "CSV मास्टर टाइमटेबल इम्पोर्ट सफल: ${cells.size} सेल × 6 दिन ($written स्लॉट) सेव किए गए।"
+                    )
+                    _statusMessage.value = msg
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "CSV इम्पोर्ट सेव विफल।", "timetable_entries")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1216,40 +1337,45 @@ class AcademicManagementViewModel(
 
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveTimetableConfig(ownerId, config.copy(fixedSchoolWidePeriod = periodNum, fixedSchoolWideLabel = label))
-            val slots = buildList {
-                for ((cls, sec) in resolvedClasses) {
-                    for (day in activeDays) {
-                        add(
-                            GeneratedTimetableSlot(
-                                className = cls.trim(),
-                                section = sec.trim().ifBlank { "A" }.uppercase(),
-                                dayOfWeek = day,
-                                periodNumber = periodNum,
-                                startTime = periodTiming?.startTime ?: "04:00",
-                                endTime = periodTiming?.endTime ?: "04:35",
-                                subjectName = label,
-                                teacherUserId = SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_CODE,
-                                teacherAuthUid = "",
-                                teacherName = SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_TEACHER,
-                                roomNo = "R-${cls.trim()}${sec.trim().uppercase()}",
-                                assignmentId = "fixed_p${periodNum}_${cls.trim()}_${sec.trim().uppercase()}",
-                                activityTags = ""
+            try {
+                repository.saveTimetableConfig(ownerId, config.copy(fixedSchoolWidePeriod = periodNum, fixedSchoolWideLabel = label))
+                val slots = buildList {
+                    for ((cls, sec) in resolvedClasses) {
+                        for (day in activeDays) {
+                            add(
+                                GeneratedTimetableSlot(
+                                    className = cls.trim(),
+                                    section = sec.trim().ifBlank { "A" }.uppercase(),
+                                    dayOfWeek = day,
+                                    periodNumber = periodNum,
+                                    startTime = periodTiming?.startTime ?: "04:00",
+                                    endTime = periodTiming?.endTime ?: "04:35",
+                                    subjectName = label,
+                                    teacherUserId = SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_CODE,
+                                    teacherAuthUid = "",
+                                    teacherName = SandipaniMasterTimetableSeed.SCHOOL_WIDE_DAKSHATA_TEACHER,
+                                    roomNo = "R-${cls.trim()}${sec.trim().uppercase()}",
+                                    assignmentId = "fixed_p${periodNum}_${cls.trim()}_${sec.trim().uppercase()}",
+                                    activityTags = ""
+                                )
                             )
-                        )
+                        }
                     }
                 }
-            }
-            val saveRes = repository.saveTimetableBatchEntries(ownerId, authorizedUids, slots)
-            _isBusy.value = false
-            saveRes.onSuccess {
-                val msg = "P$periodNum ('$label') सभी ${resolvedClasses.size} कक्षाओं (सोम–शनि) में लॉक कर दिया गया।"
-                _statusMessage.value = msg
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.toFriendlyAdminFirestoreError("पीरियड लॉक विफल।", "timetable_entries")
-                _statusMessage.value = msg
-                onComplete(false, msg)
+                val saveRes = repository.saveTimetableBatchEntries(ownerId, authorizedUids, slots)
+                saveRes.onSuccess {
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        "P$periodNum ('$label') सभी ${resolvedClasses.size} कक्षाओं (सोम–शनि) में लॉक कर दिया गया।"
+                    )
+                    _statusMessage.value = msg
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "पीरियड लॉक विफल।", "timetable_entries")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1300,33 +1426,38 @@ class AcademicManagementViewModel(
 
         viewModelScope.launch {
             _isBusy.value = true
-            val slots = activeDays.map { day ->
-                GeneratedTimetableSlot(
-                    className = cleanClass,
-                    section = cleanSec,
-                    dayOfWeek = day,
-                    periodNumber = periodNumber,
-                    startTime = periodTiming?.startTime ?: "11:00",
-                    endTime = periodTiming?.endTime ?: "11:50",
-                    subjectName = subjectName.trim(),
-                    teacherUserId = cleanTeacherId,
-                    teacherAuthUid = teacherAuthUid.trim(),
-                    teacherName = teacherName.trim(),
-                    roomNo = "R-$cleanClass$cleanSec",
-                    assignmentId = "master_${cleanClass}_${cleanSec}_P$periodNumber",
-                    activityTags = activityTags.trim()
-                )
-            }
-            val res = repository.saveTimetableBatchEntries(ownerId, authorizedUids, slots)
-            _isBusy.value = false
-            res.onSuccess {
-                val msg = "कक्षा $cleanClass$cleanSec पीरियड P$periodNumber (${teacherName.trim()} - ${subjectName.trim()}) सभी 6 दिनों में अपडेट हुआ।"
-                _statusMessage.value = msg
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.toFriendlyAdminFirestoreError("सेल अपडेट विफल।", "timetable_entries")
-                _statusMessage.value = msg
-                onComplete(false, msg)
+            try {
+                val slots = activeDays.map { day ->
+                    GeneratedTimetableSlot(
+                        className = cleanClass,
+                        section = cleanSec,
+                        dayOfWeek = day,
+                        periodNumber = periodNumber,
+                        startTime = periodTiming?.startTime ?: "11:00",
+                        endTime = periodTiming?.endTime ?: "11:50",
+                        subjectName = subjectName.trim(),
+                        teacherUserId = cleanTeacherId,
+                        teacherAuthUid = teacherAuthUid.trim(),
+                        teacherName = teacherName.trim(),
+                        roomNo = "R-$cleanClass$cleanSec",
+                        assignmentId = "master_${cleanClass}_${cleanSec}_P$periodNumber",
+                        activityTags = activityTags.trim()
+                    )
+                }
+                val res = repository.saveTimetableBatchEntries(ownerId, authorizedUids, slots)
+                res.onSuccess {
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        "कक्षा $cleanClass$cleanSec पीरियड P$periodNumber (${teacherName.trim()} - ${subjectName.trim()}) सभी 6 दिनों में अपडेट हुआ।"
+                    )
+                    _statusMessage.value = msg
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "सेल अपडेट विफल।", "timetable_entries")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1405,65 +1536,70 @@ class AcademicManagementViewModel(
         val activeDays = if (config.fixedSixDayMode) SchoolDayOfWeek.entries.toList() else config.activeDayEnums
         viewModelScope.launch {
             _isBusy.value = true
-            val slotsToWrite = mutableListOf<GeneratedTimetableSlot>()
-            for (day in activeDays) {
-                if (entryA != null) {
-                    val tB = timingMap[periodB]
-                    slotsToWrite += GeneratedTimetableSlot(
-                        className = cleanClass,
-                        section = cleanSec,
-                        dayOfWeek = day,
-                        periodNumber = periodB,
-                        startTime = tB?.startTime ?: entryA.startTime,
-                        endTime = tB?.endTime ?: entryA.endTime,
-                        subjectName = entryA.subjectName,
-                        teacherUserId = entryA.teacherUserId,
-                        teacherAuthUid = entryA.teacherAuthUid,
-                        teacherName = entryA.teacherName,
-                        roomNo = entryA.roomNo.ifBlank { "R-$cleanClass$cleanSec" },
-                        assignmentId = entryA.assignmentId,
-                        activityTags = entryA.activityTags
-                    )
-                }
-                if (entryB != null) {
-                    val tA = timingMap[periodA]
-                    slotsToWrite += GeneratedTimetableSlot(
-                        className = cleanClass,
-                        section = cleanSec,
-                        dayOfWeek = day,
-                        periodNumber = periodA,
-                        startTime = tA?.startTime ?: entryB.startTime,
-                        endTime = tA?.endTime ?: entryB.endTime,
-                        subjectName = entryB.subjectName,
-                        teacherUserId = entryB.teacherUserId,
-                        teacherAuthUid = entryB.teacherAuthUid,
-                        teacherName = entryB.teacherName,
-                        roomNo = entryB.roomNo.ifBlank { "R-$cleanClass$cleanSec" },
-                        assignmentId = entryB.assignmentId,
-                        activityTags = entryB.activityTags
-                    )
-                }
-            }
-            // If one side was empty, delete the old slots for that emptied period
-            if (entryB == null) {
-                timetableEntries.value
-                    .filter {
-                        it.className.trim().equals(cleanClass, true) &&
-                            it.section.trim().ifBlank { "A" }.equals(cleanSec, true) &&
-                            it.periodNumber == periodA
+            try {
+                val slotsToWrite = mutableListOf<GeneratedTimetableSlot>()
+                for (day in activeDays) {
+                    if (entryA != null) {
+                        val tB = timingMap[periodB]
+                        slotsToWrite += GeneratedTimetableSlot(
+                            className = cleanClass,
+                            section = cleanSec,
+                            dayOfWeek = day,
+                            periodNumber = periodB,
+                            startTime = tB?.startTime ?: entryA.startTime,
+                            endTime = tB?.endTime ?: entryA.endTime,
+                            subjectName = entryA.subjectName,
+                            teacherUserId = entryA.teacherUserId,
+                            teacherAuthUid = entryA.teacherAuthUid,
+                            teacherName = entryA.teacherName,
+                            roomNo = entryA.roomNo.ifBlank { "R-$cleanClass$cleanSec" },
+                            assignmentId = entryA.assignmentId,
+                            activityTags = entryA.activityTags
+                        )
                     }
-                    .forEach { if (it.id.isNotBlank()) repository.deleteTimetableEntry(it.id) }
-            }
-            val res = repository.saveTimetableBatchEntries(ownerId, authorizedUids, slotsToWrite)
-            _isBusy.value = false
-            res.onSuccess {
-                val msg = "कक्षा $cleanClass$cleanSec: P$periodA ↔ P$periodB टकराव-मुक्त स्वैप (सोम–शनि) सफल!"
-                _statusMessage.value = msg
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.toFriendlyAdminFirestoreError("पीरियड स्वैप विफल।", "timetable_entries")
-                _statusMessage.value = msg
-                onComplete(false, msg)
+                    if (entryB != null) {
+                        val tA = timingMap[periodA]
+                        slotsToWrite += GeneratedTimetableSlot(
+                            className = cleanClass,
+                            section = cleanSec,
+                            dayOfWeek = day,
+                            periodNumber = periodA,
+                            startTime = tA?.startTime ?: entryB.startTime,
+                            endTime = tA?.endTime ?: entryB.endTime,
+                            subjectName = entryB.subjectName,
+                            teacherUserId = entryB.teacherUserId,
+                            teacherAuthUid = entryB.teacherAuthUid,
+                            teacherName = entryB.teacherName,
+                            roomNo = entryB.roomNo.ifBlank { "R-$cleanClass$cleanSec" },
+                            assignmentId = entryB.assignmentId,
+                            activityTags = entryB.activityTags
+                        )
+                    }
+                }
+                // If one side was empty, delete the old slots for that emptied period
+                if (entryB == null) {
+                    timetableEntries.value
+                        .filter {
+                            it.className.trim().equals(cleanClass, true) &&
+                                it.section.trim().ifBlank { "A" }.equals(cleanSec, true) &&
+                                it.periodNumber == periodA
+                        }
+                        .forEach { if (it.id.isNotBlank()) repository.deleteTimetableEntry(it.id) }
+                }
+                val res = repository.saveTimetableBatchEntries(ownerId, authorizedUids, slotsToWrite)
+                res.onSuccess {
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        "कक्षा $cleanClass$cleanSec: P$periodA ↔ P$periodB टकराव-मुक्त स्वैप (सोम–शनि) सफल!"
+                    )
+                    _statusMessage.value = msg
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "पीरियड स्वैप विफल।", "timetable_entries")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1491,27 +1627,32 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.saveDailyTeacherAttendance(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                dateIso = dateIso,
-                teacherKey = teacherKey,
-                teacherUserId = teacherUserId,
-                teacherAuthUid = teacherAuthUid,
-                teacherName = teacherName,
-                status = status,
-                remark = remark
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _lastAttendanceSyncMillis.value = System.currentTimeMillis()
-                val msg = "$teacherName ($dateIso): ${status.englishLabel} / ${status.hindiLabel} दर्ज।"
-                _statusMessage.value = msg
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.toFriendlyAdminFirestoreError("शिक्षक उपस्थिति सेव विफल।", "staff_daily_attendance")
-                _statusMessage.value = msg
-                onComplete(false, msg)
+            try {
+                val res = repository.saveDailyTeacherAttendance(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    dateIso = dateIso,
+                    teacherKey = teacherKey,
+                    teacherUserId = teacherUserId,
+                    teacherAuthUid = teacherAuthUid,
+                    teacherName = teacherName,
+                    status = status,
+                    remark = remark
+                )
+                res.onSuccess {
+                    _lastAttendanceSyncMillis.value = System.currentTimeMillis()
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        "$teacherName ($dateIso): ${status.englishLabel} / ${status.hindiLabel} दर्ज।"
+                    )
+                    _statusMessage.value = msg
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "शिक्षक उपस्थिति सेव विफल।", "staff_daily_attendance")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1532,22 +1673,27 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.bulkMarkAllTeachersPresent(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                dateIso = dateIso,
-                teachers = teachers
-            )
-            _isBusy.value = false
-            res.onSuccess { count ->
-                _lastAttendanceSyncMillis.value = System.currentTimeMillis()
-                val msg = "$dateIso: सभी $count शिक्षक 'उपस्थित (Present)' चिह्नित किए गए।"
-                _statusMessage.value = msg
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.toFriendlyAdminFirestoreError("सभी शिक्षक उपस्थिति सेव विफल।", "staff_daily_attendance")
-                _statusMessage.value = msg
-                onComplete(false, msg)
+            try {
+                val res = repository.bulkMarkAllTeachersPresent(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    dateIso = dateIso,
+                    teachers = teachers
+                )
+                res.onSuccess { count ->
+                    _lastAttendanceSyncMillis.value = System.currentTimeMillis()
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        "$dateIso: सभी $count शिक्षक 'उपस्थित (Present)' चिह्नित किए गए।"
+                    )
+                    _statusMessage.value = msg
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "सभी शिक्षक उपस्थिति सेव विफल।", "staff_daily_attendance")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -1582,36 +1728,41 @@ class AcademicManagementViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.saveTeacherArrangement(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                dateIso = dateIso,
-                dayOfWeek = dayOfWeek,
-                periodNumber = periodNumber,
-                startTime = startTime,
-                endTime = endTime,
-                className = className,
-                section = section,
-                subjectName = subjectName,
-                absentTeacherUserId = absentTeacherUserId,
-                absentTeacherAuthUid = absentTeacherAuthUid,
-                absentTeacherName = absentTeacherName,
-                substituteTeacherUserId = substituteTeacherUserId,
-                substituteTeacherAuthUid = substituteTeacherAuthUid,
-                substituteTeacherName = substituteTeacherName,
-                substituteTeacherEmail = substituteTeacherEmail,
-                reason = reason
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _lastAttendanceSyncMillis.value = System.currentTimeMillis()
-                val msg = "प्रॉक्सी अरेंजमेंट सेव: P$periodNumber (कक्षा $className$section, $subjectName) → $substituteTeacherName।"
-                _statusMessage.value = msg
-                onComplete(true, msg)
-            }.onFailure { err ->
-                val msg = err.toFriendlyAdminFirestoreError("प्रॉक्सी अरेंजमेंट सेव विफल।", "daily_teacher_arrangements")
-                _statusMessage.value = msg
-                onComplete(false, msg)
+            try {
+                val res = repository.saveTeacherArrangement(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    dateIso = dateIso,
+                    dayOfWeek = dayOfWeek,
+                    periodNumber = periodNumber,
+                    startTime = startTime,
+                    endTime = endTime,
+                    className = className,
+                    section = section,
+                    subjectName = subjectName,
+                    absentTeacherUserId = absentTeacherUserId,
+                    absentTeacherAuthUid = absentTeacherAuthUid,
+                    absentTeacherName = absentTeacherName,
+                    substituteTeacherUserId = substituteTeacherUserId,
+                    substituteTeacherAuthUid = substituteTeacherAuthUid,
+                    substituteTeacherName = substituteTeacherName,
+                    substituteTeacherEmail = substituteTeacherEmail,
+                    reason = reason
+                )
+                res.onSuccess {
+                    _lastAttendanceSyncMillis.value = System.currentTimeMillis()
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        "प्रॉक्सी अरेंजमेंट सेव: P$periodNumber (कक्षा $className$section, $subjectName) → $substituteTeacherName।"
+                    )
+                    _statusMessage.value = msg
+                    onComplete(true, msg)
+                }.onFailure { err ->
+                    val msg = formatWriteError(err, "प्रॉक्सी अरेंजमेंट सेव विफल।", "daily_teacher_arrangements")
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }

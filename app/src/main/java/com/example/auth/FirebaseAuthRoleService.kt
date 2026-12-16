@@ -3,6 +3,7 @@ package com.example.auth
 import android.content.Context
 import androidx.annotation.Keep
 import com.example.R
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AccountStatus
@@ -24,7 +25,6 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
 import java.util.Locale
 
 /**
@@ -159,8 +159,8 @@ class FirebaseAuthRoleService(
         val targetUid = uid?.trim().orEmpty()
         if (targetUid.isBlank()) return Result.success(null)
         return try {
-            val snap = usersCol.document(targetUid).get().await()
-            val profile = if (snap.exists()) {
+            val snap = FirestoreCacheConfigurator.safeGetDocument(usersCol.document(targetUid))
+            val profile = if (snap != null && snap.exists()) {
                 snap.toObject(UserAuthRoleProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             } else {
                 null
@@ -214,7 +214,7 @@ class FirebaseAuthRoleService(
         require(cleanOwner.isNotBlank()) { "ownerId required" }
 
         val docRef = usersCol.document(uid)
-        val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+        val existingSnap = FirestoreCacheConfigurator.safeGetDocument(docRef)
         val cleanName = displayName.trim().ifBlank {
             auth.currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "School User"
         }.take(120)
@@ -225,12 +225,14 @@ class FirebaseAuthRoleService(
             val currentName = existingSnap.getString("displayName").orEmpty()
             if (currentName != cleanName) {
                 runCatching {
-                    docRef.update(
-                        mapOf(
-                            "displayName" to cleanName,
-                            "updatedAt" to FieldValue.serverTimestamp()
+                    FirestoreCacheConfigurator.awaitOfflineSafe(
+                        docRef.update(
+                            mapOf(
+                                "displayName" to cleanName,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    ).await()
+                    )
                 }
             }
             return@runCatching
@@ -259,7 +261,7 @@ class FirebaseAuthRoleService(
             "createdAt" to FieldValue.serverTimestamp(),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        docRef.set(payload).await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
     }
 
     /**
@@ -299,7 +301,7 @@ class FirebaseAuthRoleService(
         val cleanName = targetDisplayName.trim().ifBlank { "School Member" }.take(120)
 
         val docRef = usersCol.document(cleanTarget)
-        val existingSnap = runCatching { docRef.get().await() }.getOrNull()
+        val existingSnap = FirestoreCacheConfigurator.safeGetDocument(docRef)
 
         val cleanLinkedStudents = spec.linkedStudentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(20)
         val payload = hashMapOf<String, Any>(
@@ -324,49 +326,53 @@ class FirebaseAuthRoleService(
             "updatedAt" to FieldValue.serverTimestamp()
         )
         if (existingSnap != null && existingSnap.exists()) {
-            docRef.update(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
         } else {
             payload["createdAt"] = FieldValue.serverTimestamp()
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
         }
 
         if (syncSettingsAndStaffProfile) {
             runCatching {
                 val staffRef = staffProfilesCol.document(cleanTarget)
-                val staffSnap = staffRef.get().await()
-                if (staffSnap.exists()) {
-                    staffRef.update(
-                        mapOf(
-                            "ownerId" to cleanOwner,
-                            "role" to spec.role.name,
-                            "accountStatus" to spec.accountStatus.name,
-                            "classTeacherClass" to cleanCtClass,
-                            "classTeacherSection" to cleanCtSection,
-                            "assignedClasses" to cleanClasses,
-                            "assignedSections" to cleanSections,
-                            "assignedBusRoutes" to (cleanRouteIds + cleanRouteNos).distinct().take(30),
-                            "canMarkAttendance" to (if (spec.role.isStudentOrParent) false else (spec.role.isAdminOrPrincipal || spec.isClassTeacher || spec.canMarkClassAttendance)),
-                            "linkedStudentIds" to cleanLinkedStudents,
-                            "updatedAt" to FieldValue.serverTimestamp()
+                val staffSnap = FirestoreCacheConfigurator.safeGetDocument(staffRef)
+                if (staffSnap != null && staffSnap.exists()) {
+                    FirestoreCacheConfigurator.awaitOfflineSafe(
+                        staffRef.update(
+                            mapOf(
+                                "ownerId" to cleanOwner,
+                                "role" to spec.role.name,
+                                "accountStatus" to spec.accountStatus.name,
+                                "classTeacherClass" to cleanCtClass,
+                                "classTeacherSection" to cleanCtSection,
+                                "assignedClasses" to cleanClasses,
+                                "assignedSections" to cleanSections,
+                                "assignedBusRoutes" to (cleanRouteIds + cleanRouteNos).distinct().take(30),
+                                "canMarkAttendance" to (if (spec.role.isStudentOrParent) false else (spec.role.isAdminOrPrincipal || spec.isClassTeacher || spec.canMarkClassAttendance)),
+                                "linkedStudentIds" to cleanLinkedStudents,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    ).await()
+                    )
                 }
             }
             if (cleanTarget != cleanOwner) {
                 runCatching {
                     val settingsRef = schoolSettingsCol.document(cleanOwner)
-                    val settingsSnap = settingsRef.get().await()
-                    if (settingsSnap.exists()) {
+                    val settingsSnap = FirestoreCacheConfigurator.safeGetDocument(settingsRef)
+                    if (settingsSnap != null && settingsSnap.exists()) {
                         @Suppress("UNCHECKED_CAST")
                         val roles = (settingsSnap.get("roleByUid") as? Map<String, String>).orEmpty().toMutableMap()
                         roles[cleanTarget] = spec.role.name
-                        settingsRef.update(
-                            mapOf(
-                                "authorizedUids" to FieldValue.arrayUnion(cleanTarget),
-                                "roleByUid" to roles,
-                                "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreCacheConfigurator.awaitOfflineSafe(
+                            settingsRef.update(
+                                mapOf(
+                                    "authorizedUids" to FieldValue.arrayUnion(cleanTarget),
+                                    "roleByUid" to roles,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        ).await()
+                        )
                     }
                 }
             }
@@ -395,23 +401,25 @@ class FirebaseAuthRoleService(
         val actorUid = auth.currentUser?.uid?.takeIf { it.isNotBlank() } ?: return
         runCatching {
             val userRef = usersCol.document(cleanUid)
-            val snap = userRef.get().await()
-            if (snap.exists()) {
+            val snap = FirestoreCacheConfigurator.safeGetDocument(userRef)
+            if (snap != null && snap.exists()) {
                 @Suppress("UNCHECKED_CAST")
                 val existingIds = (snap.get("assignedBusRouteIds") as? List<String>).orEmpty()
                 @Suppress("UNCHECKED_CAST")
                 val existingNos = (snap.get("assignedBusRouteNos") as? List<String>).orEmpty()
                 val newIds = (existingIds + listOfNotNull(cleanRouteId.takeIf { it.isNotBlank() })).distinct().take(20)
                 val newNos = (existingNos + listOfNotNull(cleanRouteNo.takeIf { it.isNotBlank() })).distinct().take(20)
-                userRef.update(
-                    mapOf(
-                        "assignedBusRouteIds" to newIds,
-                        "assignedBusRouteNos" to newNos,
-                        "canMarkBusAttendance" to true,
-                        "updatedByUid" to actorUid,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    userRef.update(
+                        mapOf(
+                            "assignedBusRouteIds" to newIds,
+                            "assignedBusRouteNos" to newNos,
+                            "canMarkBusAttendance" to true,
+                            "updatedByUid" to actorUid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             } else {
                 val payload = hashMapOf<String, Any>(
                     "uid" to cleanUid,
@@ -434,25 +442,27 @@ class FirebaseAuthRoleService(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                userRef.set(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(userRef.set(payload))
             }
         }
         runCatching {
             val staffRef = staffProfilesCol.document(cleanUid)
-            val staffSnap = staffRef.get().await()
-            if (staffSnap.exists()) {
+            val staffSnap = FirestoreCacheConfigurator.safeGetDocument(staffRef)
+            if (staffSnap != null && staffSnap.exists()) {
                 @Suppress("UNCHECKED_CAST")
                 val existingRoutes = (staffSnap.get("assignedBusRoutes") as? List<String>).orEmpty()
                 val updatedRoutes = (existingRoutes + listOfNotNull(
                     cleanRouteId.takeIf { it.isNotBlank() },
                     cleanRouteNo.takeIf { it.isNotBlank() }
                 )).distinct().take(30)
-                staffRef.update(
-                    mapOf(
-                        "assignedBusRoutes" to updatedRoutes,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    staffRef.update(
+                        mapOf(
+                            "assignedBusRoutes" to updatedRoutes,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             }
         }
     }
@@ -470,18 +480,20 @@ class FirebaseAuthRoleService(
         if (cleanTarget.isBlank()) return
         runCatching {
             val docRef = usersCol.document(cleanTarget)
-            val snap = docRef.get().await()
-            if (snap.exists() && snap.getString("ownerId") == ownerId.trim()) {
+            val snap = FirestoreCacheConfigurator.safeGetDocument(docRef)
+            if (snap != null && snap.exists() && snap.getString("ownerId") == ownerId.trim()) {
                 val isApproved = newStatus == AccountStatus.APPROVED
-                docRef.update(
-                    mapOf(
-                        "accountStatus" to newStatus.name,
-                        "canMarkClassAttendance" to if (isApproved) (snap.getBoolean("canMarkClassAttendance") ?: false) else false,
-                        "canMarkBusAttendance" to if (isApproved) (snap.getBoolean("canMarkBusAttendance") ?: false) else false,
-                        "updatedByUid" to actorUid,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    docRef.update(
+                        mapOf(
+                            "accountStatus" to newStatus.name,
+                            "canMarkClassAttendance" to if (isApproved) (snap.getBoolean("canMarkClassAttendance") ?: false) else false,
+                            "canMarkBusAttendance" to if (isApproved) (snap.getBoolean("canMarkBusAttendance") ?: false) else false,
+                            "updatedByUid" to actorUid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             }
         }
     }
@@ -511,19 +523,21 @@ class FirebaseAuthRoleService(
         }
 
         val userRef = usersCol.document(cleanTarget)
-        val userSnap = runCatching { userRef.get().await() }.getOrNull()
+        val userSnap = FirestoreCacheConfigurator.safeGetDocument(userRef)
         if (userSnap != null && userSnap.exists()) {
-            userRef.update(
-                mapOf(
-                    "role" to targetRole.name,
-                    "accountStatus" to AccountStatus.APPROVED.name,
-                    "linkedStudentIds" to cleanIds,
-                    "canMarkClassAttendance" to false,
-                    "canMarkBusAttendance" to false,
-                    "updatedByUid" to actorUid,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                userRef.update(
+                    mapOf(
+                        "role" to targetRole.name,
+                        "accountStatus" to AccountStatus.APPROVED.name,
+                        "linkedStudentIds" to cleanIds,
+                        "canMarkClassAttendance" to false,
+                        "canMarkBusAttendance" to false,
+                        "updatedByUid" to actorUid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+            )
         } else {
             val payload = hashMapOf<String, Any>(
                 "uid" to cleanTarget,
@@ -547,22 +561,24 @@ class FirebaseAuthRoleService(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            userRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(userRef.set(payload))
         }
 
         // Mirror to staff_profiles/{targetUid} if present
         runCatching {
             val staffRef = staffProfilesCol.document(cleanTarget)
-            val staffSnap = staffRef.get().await()
-            if (staffSnap.exists()) {
-                staffRef.update(
-                    mapOf(
-                        "role" to targetRole.name,
-                        "linkedStudentIds" to cleanIds,
-                        "canMarkAttendance" to false,
-                        "updatedAt" to FieldValue.serverTimestamp()
+            val staffSnap = FirestoreCacheConfigurator.safeGetDocument(staffRef)
+            if (staffSnap != null && staffSnap.exists()) {
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    staffRef.update(
+                        mapOf(
+                            "role" to targetRole.name,
+                            "linkedStudentIds" to cleanIds,
+                            "canMarkAttendance" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             }
         }
 
@@ -572,26 +588,30 @@ class FirebaseAuthRoleService(
         removedIds.forEach { oldStuId ->
             runCatching {
                 val stuRef = studentsCol.document(oldStuId)
-                val stuSnap = stuRef.get().await()
-                if (stuSnap.exists()) {
+                val stuSnap = FirestoreCacheConfigurator.safeGetDocument(stuRef)
+                if (stuSnap != null && stuSnap.exists()) {
                     if (targetRole == StaffRole.PARENT) {
-                        stuRef.update(
-                            mapOf(
-                                "linkedParentUids" to FieldValue.arrayRemove(cleanTarget),
-                                "updatedByUid" to actorUid,
-                                "updatedByName" to actorName.take(100),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreCacheConfigurator.awaitOfflineSafe(
+                            stuRef.update(
+                                mapOf(
+                                    "linkedParentUids" to FieldValue.arrayRemove(cleanTarget),
+                                    "updatedByUid" to actorUid,
+                                    "updatedByName" to actorName.take(100),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        ).await()
+                        )
                     } else if (stuSnap.getString("linkedStudentUid") == cleanTarget) {
-                        stuRef.update(
-                            mapOf(
-                                "linkedStudentUid" to "",
-                                "updatedByUid" to actorUid,
-                                "updatedByName" to actorName.take(100),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreCacheConfigurator.awaitOfflineSafe(
+                            stuRef.update(
+                                mapOf(
+                                    "linkedStudentUid" to "",
+                                    "updatedByUid" to actorUid,
+                                    "updatedByName" to actorName.take(100),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        ).await()
+                        )
                     }
                 }
             }
@@ -599,8 +619,8 @@ class FirebaseAuthRoleService(
         cleanIds.forEach { stuId ->
             runCatching {
                 val stuRef = studentsCol.document(stuId)
-                val stuSnap = stuRef.get().await()
-                if (stuSnap.exists()) {
+                val stuSnap = FirestoreCacheConfigurator.safeGetDocument(stuRef)
+                if (stuSnap != null && stuSnap.exists()) {
                     val updateMap = if (targetRole == StaffRole.PARENT) {
                         mapOf(
                             "linkedParentUids" to FieldValue.arrayUnion(cleanTarget),
@@ -616,7 +636,7 @@ class FirebaseAuthRoleService(
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     }
-                    stuRef.update(updateMap).await()
+                    FirestoreCacheConfigurator.awaitOfflineSafe(stuRef.update(updateMap))
                 }
             }
         }

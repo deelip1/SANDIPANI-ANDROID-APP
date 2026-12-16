@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.R
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.LESSON_PLAN_CLASSES
 import com.example.data.model.LessonPlanRecord
 import com.example.data.model.MpBoardNcertSyllabusDefaults
@@ -291,36 +292,52 @@ class LessonPlanViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveLessonPlan(ownerId, planToSave)
-                .onSuccess { docId ->
-                    val saved = planToSave.copy(id = docId, ownerId = ownerId)
-                    _activePlan.value = saved
-                    _aiState.value = LessonPlanAiUiState.Ready(saved)
-                    _statusMessage.value = "दैनिक पाठ योजना सफलतापूर्वक डेटाबेस में सेव की गई।"
-                    onSaved(docId)
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.localizedMessage ?: "पाठ योजना सेव करने में त्रुटि (अनुमति जांचें)।"
-                }
-            _isBusy.value = false
+            try {
+                repository.saveLessonPlan(ownerId, planToSave)
+                    .onSuccess { docId ->
+                        val saved = planToSave.copy(id = docId, ownerId = ownerId)
+                        _activePlan.value = saved
+                        _aiState.value = LessonPlanAiUiState.Ready(saved)
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "दैनिक पाठ योजना सफलतापूर्वक डेटाबेस में सेव की गई।"
+                        )
+                        onSaved(docId)
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "पाठ योजना सेव करने में त्रुटि (अनुमति जांचें)।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
     fun deleteLessonPlan(planId: String) {
         viewModelScope.launch {
             _isBusy.value = true
-            repository.deleteLessonPlan(planId)
-                .onSuccess {
-                    if (_activePlan.value?.id == planId) {
-                        _activePlan.value = null
-                        _aiState.value = LessonPlanAiUiState.Idle
+            try {
+                repository.deleteLessonPlan(planId)
+                    .onSuccess {
+                        if (_activePlan.value?.id == planId) {
+                            _activePlan.value = null
+                            _aiState.value = LessonPlanAiUiState.Idle
+                        }
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("पाठ योजना हटाई गई।")
                     }
-                    _statusMessage.value = "पाठ योजना हटाई गई।"
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.localizedMessage ?: "पाठ योजना हटाने में त्रुटि।"
-                }
-            _isBusy.value = false
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "पाठ योजना हटाने में त्रुटि।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -332,25 +349,43 @@ class LessonPlanViewModel(application: Application) : AndroidViewModel(applicati
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveSyllabusChapter(ownerId, entry)
-                .onSuccess {
-                    _statusMessage.value = "MP बोर्ड / NCERT पाठ्यक्रम अध्याय सहेजा गया।"
-                    onDone()
-                }
-                .onFailure { err ->
-                    _errorMessage.value = err.localizedMessage ?: "पाठ्यक्रम सहेजने में त्रुटि।"
-                }
-            _isBusy.value = false
+            try {
+                repository.saveSyllabusChapter(ownerId, entry)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("MP बोर्ड / NCERT पाठ्यक्रम अध्याय सहेजा गया।")
+                        onDone()
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "पाठ्यक्रम सहेजने में त्रुटि।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
     fun deleteSyllabusChapter(chapterId: String) {
         viewModelScope.launch {
             _isBusy.value = true
-            repository.deleteSyllabusChapter(chapterId)
-                .onSuccess { _statusMessage.value = "कस्टम पाठ्यक्रम अध्याय हटाया गया।" }
-                .onFailure { err -> _errorMessage.value = err.localizedMessage ?: "अध्याय हटाने में त्रुटि।" }
-            _isBusy.value = false
+            try {
+                repository.deleteSyllabusChapter(chapterId)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("कस्टम पाठ्यक्रम अध्याय हटाया गया।")
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "अध्याय हटाने में त्रुटि।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 }

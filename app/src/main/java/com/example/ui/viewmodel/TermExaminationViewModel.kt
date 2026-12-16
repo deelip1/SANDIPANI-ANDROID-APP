@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.AdmitCardEligibilityStatus
 import com.example.data.model.CcleUmangSessionRecord
 import com.example.data.model.Class10MathLevel
@@ -129,18 +130,25 @@ class TermExaminationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveSchedule(ownerId, schedule, actorName)
-                .onSuccess {
-                    val msg = "परीक्षा समय-सारिणी सहेजी गई: ${schedule.classSectionLabel} • ${schedule.subjectName}"
-                    _statusMessage.value = msg
-                    onDone(true, msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "समय-सारिणी सहेजने में त्रुटि हुई।"
-                    _statusMessage.value = msg
-                    onDone(false, msg)
-                }
-            _isBusy.value = false
+            try {
+                repository.saveSchedule(ownerId, schedule, actorName)
+                    .onSuccess {
+                        val msg = FirestoreCacheConfigurator.writeFeedback(
+                            "परीक्षा समय-सारिणी सहेजी गई: ${schedule.classSectionLabel} • ${schedule.subjectName}"
+                        )
+                        _statusMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "समय-सारिणी सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -160,18 +168,25 @@ class TermExaminationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveSchedulesBatch(ownerId, newSchedules, actorName)
-                .onSuccess { count ->
-                    val msg = "$count परीक्षा समय-सारिणी प्रविष्टियाँ सफलतापूर्वक सहेजी गईं।"
-                    _statusMessage.value = msg
-                    onDone(true, msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "समय-सारिणी सहेजने में त्रुटि हुई।"
-                    _statusMessage.value = msg
-                    onDone(false, msg)
-                }
-            _isBusy.value = false
+            try {
+                repository.saveSchedulesBatch(ownerId, newSchedules, actorName)
+                    .onSuccess { count ->
+                        val msg = FirestoreCacheConfigurator.writeFeedback(
+                            "$count परीक्षा समय-सारिणी प्रविष्टियाँ सफलतापूर्वक सहेजी गईं।"
+                        )
+                        _statusMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "समय-सारिणी सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -181,16 +196,24 @@ class TermExaminationViewModel(
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            repository.deleteSchedule(schedule.id)
-                .onSuccess {
-                    _statusMessage.value = "${schedule.classSectionLabel} (${schedule.subjectName}) समय-सारिणी हटाई गई।"
-                    onDone(true)
-                }
-                .onFailure { err ->
-                    _statusMessage.value = err.localizedMessage ?: "हटाने में त्रुटि हुई।"
-                    onDone(false)
-                }
-            _isBusy.value = false
+            try {
+                repository.deleteSchedule(schedule.id)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "${schedule.classSectionLabel} (${schedule.subjectName}) समय-सारिणी हटाई गई।"
+                        )
+                        onDone(true)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "हटाने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -207,18 +230,25 @@ class TermExaminationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveMarksBatch(ownerId, schedule, records, actorName)
-                .onSuccess { count ->
-                    val msg = "$count विद्यार्थियों के अंक व ग्रेड सफलतापूर्वक सहेजे गए (ऑफ़लाइन सुरक्षित)।"
-                    _statusMessage.value = msg
-                    onDone(true, msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "अंक सहेजने में त्रुटि हुई।"
-                    _statusMessage.value = msg
-                    onDone(false, msg)
-                }
-            _isBusy.value = false
+            try {
+                repository.saveMarksBatch(ownerId, schedule, records, actorName)
+                    .onSuccess { count ->
+                        val msg = FirestoreCacheConfigurator.writeFeedback(
+                            "$count विद्यार्थियों के अंक व ग्रेड सफलतापूर्वक सहेजे गए (ऑफ़लाइन सुरक्षित)।"
+                        )
+                        _statusMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "अंक सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -230,18 +260,25 @@ class TermExaminationViewModel(
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            repository.approveTermMarksBatch(markRecords, actorName, publishStatus)
-                .onSuccess { count ->
-                    val msg = "$count परीक्षा अंक प्रविष्टियाँ अनुमोदित ($publishStatus) की गईं।"
-                    _statusMessage.value = msg
-                    onDone(true, msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "परिणाम अनुमोदन में त्रुटि हुई।"
-                    _statusMessage.value = msg
-                    onDone(false, msg)
-                }
-            _isBusy.value = false
+            try {
+                repository.approveTermMarksBatch(markRecords, actorName, publishStatus)
+                    .onSuccess { count ->
+                        val msg = FirestoreCacheConfigurator.writeFeedback(
+                            "$count परीक्षा अंक प्रविष्टियाँ अनुमोदित ($publishStatus) की गईं।"
+                        )
+                        _statusMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "परिणाम अनुमोदन में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -257,18 +294,25 @@ class TermExaminationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveMpbsePolicy(ownerId, policy, actorName)
-                .onSuccess {
-                    val msg = "MPBSE कक्षा 9–12 नीति, बेस्ट-ऑफ-5 व बोर्ड कोड सहेजे गए।"
-                    _statusMessage.value = msg
-                    onDone(true, msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "नीति सहेजने में त्रुटि हुई।"
-                    _statusMessage.value = msg
-                    onDone(false, msg)
-                }
-            _isBusy.value = false
+            try {
+                repository.saveMpbsePolicy(ownerId, policy, actorName)
+                    .onSuccess {
+                        val msg = FirestoreCacheConfigurator.writeFeedback(
+                            "MPBSE कक्षा 9–12 नीति, बेस्ट-ऑफ-5 व बोर्ड कोड सहेजे गए।"
+                        )
+                        _statusMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "नीति सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -284,18 +328,25 @@ class TermExaminationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveStudentStreamAssignment(ownerId, assignment, actorName)
-                .onSuccess {
-                    val msg = "${assignment.studentName} का संकाय (${assignment.streamEnum.hindiLabel}) सहेजा गया।"
-                    _statusMessage.value = msg
-                    onDone(true, msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "संकाय सहेजने में त्रुटि हुई।"
-                    _statusMessage.value = msg
-                    onDone(false, msg)
-                }
-            _isBusy.value = false
+            try {
+                repository.saveStudentStreamAssignment(ownerId, assignment, actorName)
+                    .onSuccess {
+                        val msg = FirestoreCacheConfigurator.writeFeedback(
+                            "${assignment.studentName} का संकाय (${assignment.streamEnum.hindiLabel}) सहेजा गया।"
+                        )
+                        _statusMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "संकाय सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -316,18 +367,25 @@ class TermExaminationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.bulkAssignStreamToStudents(ownerId, students, stream, mainSubjects, additionalSubject, medium, actorName, mathLevel)
-                .onSuccess { count ->
-                    val msg = "$count विद्यार्थियों को ${stream.hindiLabel} आवंटित किया गया।"
-                    _statusMessage.value = msg
-                    onDone(true, msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "सामूहिक संकाय आवंटन में त्रुटि हुई।"
-                    _statusMessage.value = msg
-                    onDone(false, msg)
-                }
-            _isBusy.value = false
+            try {
+                repository.bulkAssignStreamToStudents(ownerId, students, stream, mainSubjects, additionalSubject, medium, actorName, mathLevel)
+                    .onSuccess { count ->
+                        val msg = FirestoreCacheConfigurator.writeFeedback(
+                            "$count विद्यार्थियों को ${stream.hindiLabel} आवंटित किया गया।"
+                        )
+                        _statusMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "सामूहिक संकाय आवंटन में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -343,28 +401,44 @@ class TermExaminationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveCcleUmangSession(ownerId, session, actorName)
-                .onSuccess {
-                    val msg = "${session.programType} गतिविधि सत्र सहेजा गया: ${session.activityTitle}"
-                    _statusMessage.value = msg
-                    onDone(true, msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "गतिविधि सहेजने में त्रुटि हुई।"
-                    _statusMessage.value = msg
-                    onDone(false, msg)
-                }
-            _isBusy.value = false
+            try {
+                repository.saveCcleUmangSession(ownerId, session, actorName)
+                    .onSuccess {
+                        val msg = FirestoreCacheConfigurator.writeFeedback(
+                            "${session.programType} गतिविधि सत्र सहेजा गया: ${session.activityTitle}"
+                        )
+                        _statusMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "गतिविधि सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
     fun deleteCcleUmangSession(session: CcleUmangSessionRecord) {
         viewModelScope.launch {
             _isBusy.value = true
-            repository.deleteCcleUmangSession(session.id)
-                .onSuccess { _statusMessage.value = "सत्र हटाया गया।" }
-                .onFailure { err -> _statusMessage.value = err.localizedMessage ?: "हटाने में त्रुटि हुई।" }
-            _isBusy.value = false
+            try {
+                repository.deleteCcleUmangSession(session.id)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("सत्र हटाया गया।")
+                    }
+                    .onFailure { err ->
+                        _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "हटाने में त्रुटि हुई।", isWriteOperation = true
+                        )
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -380,18 +454,25 @@ class TermExaminationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveStudentCoScholasticRecord(ownerId, record, actorName)
-                .onSuccess {
-                    val msg = "${record.studentName} के CCLE / UMANG व सह-शैक्षिक ग्रेड सहेजे गए।"
-                    _statusMessage.value = msg
-                    onDone(true, msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "सह-शैक्षिक रिकॉर्ड सहेजने में त्रुटि हुई।"
-                    _statusMessage.value = msg
-                    onDone(false, msg)
-                }
-            _isBusy.value = false
+            try {
+                repository.saveStudentCoScholasticRecord(ownerId, record, actorName)
+                    .onSuccess {
+                        val msg = FirestoreCacheConfigurator.writeFeedback(
+                            "${record.studentName} के CCLE / UMANG व सह-शैक्षिक ग्रेड सहेजे गए।"
+                        )
+                        _statusMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "सह-शैक्षिक रिकॉर्ड सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -407,18 +488,23 @@ class TermExaminationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveAdmitCardPolicy(ownerId, policy, actorName)
-                .onSuccess {
-                    val msg = "प्रवेश पत्र निर्देश एवं नियम सहेजे गए।"
-                    _statusMessage.value = msg
-                    onDone(true, msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "प्रवेश पत्र नीति सहेजने में त्रुटि हुई।"
-                    _statusMessage.value = msg
-                    onDone(false, msg)
-                }
-            _isBusy.value = false
+            try {
+                repository.saveAdmitCardPolicy(ownerId, policy, actorName)
+                    .onSuccess {
+                        val msg = FirestoreCacheConfigurator.writeFeedback("प्रवेश पत्र निर्देश एवं नियम सहेजे गए।")
+                        _statusMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "प्रवेश पत्र नीति सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -434,18 +520,25 @@ class TermExaminationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.saveAdmitCardsBatch(ownerId, records, actorName)
-                .onSuccess { count ->
-                    val msg = "$count विद्यार्थियों के रोल नंबर, परीक्षा कक्ष एवं प्रवेश पत्र आवंटन सहेजे गए।"
-                    _statusMessage.value = msg
-                    onDone(true, msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "प्रवेश पत्र आवंटन सहेजने में त्रुटि हुई।"
-                    _statusMessage.value = msg
-                    onDone(false, msg)
-                }
-            _isBusy.value = false
+            try {
+                repository.saveAdmitCardsBatch(ownerId, records, actorName)
+                    .onSuccess { count ->
+                        val msg = FirestoreCacheConfigurator.writeFeedback(
+                            "$count विद्यार्थियों के रोल नंबर, परीक्षा कक्ष एवं प्रवेश पत्र आवंटन सहेजे गए।"
+                        )
+                        _statusMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "प्रवेश पत्र आवंटन सहेजने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 
@@ -463,18 +556,25 @@ class TermExaminationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            repository.updateAdmitCardEligibility(ownerId, record, newStatus, reason, actorName)
-                .onSuccess {
-                    val msg = "${record.studentName}: ${newStatus.hindiLabel} अपडेट किया गया।"
-                    _statusMessage.value = msg
-                    onDone(true, msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "पात्रता स्थिति अपडेट करने में त्रुटि हुई।"
-                    _statusMessage.value = msg
-                    onDone(false, msg)
-                }
-            _isBusy.value = false
+            try {
+                repository.updateAdmitCardEligibility(ownerId, record, newStatus, reason, actorName)
+                    .onSuccess {
+                        val msg = FirestoreCacheConfigurator.writeFeedback(
+                            "${record.studentName}: ${newStatus.hindiLabel} अपडेट किया गया।"
+                        )
+                        _statusMessage.value = msg
+                        onDone(true, msg)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "पात्रता स्थिति अपडेट करने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
         }
     }
 }

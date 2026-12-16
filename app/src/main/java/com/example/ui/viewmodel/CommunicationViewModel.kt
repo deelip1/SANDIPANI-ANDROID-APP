@@ -2,6 +2,7 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.AnnouncementAudience
 import com.example.data.model.AnnouncementPriority
 import com.example.data.model.ClassWhatsAppGroupLink
@@ -98,29 +99,39 @@ class CommunicationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.upsertClassWhatsAppGroup(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                className = className,
-                section = section,
-                groupName = groupName,
-                inviteUrl = inviteUrl,
-                description = description,
-                classTeacherUserId = classTeacherUserId,
-                classTeacherName = classTeacherName,
-                active = active,
-                updatedByUid = currentUserId,
-                updatedByName = updatedByName,
-                updatedByRole = updatedByRole,
-                existingCreatedAt = existingGroup?.createdAt
-            )
-            _isBusy.value = false
-            result.onSuccess { saved ->
-                _statusMessage.value = "${saved.displayClassLabel} का आधिकारिक WhatsApp ग्रुप लिंक Firestore में सहेजा गया।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "WhatsApp ग्रुप लिंक सहेजने में त्रुटि हुई।"
-                onComplete(false)
+            try {
+                val result = repository.upsertClassWhatsAppGroup(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    className = className,
+                    section = section,
+                    groupName = groupName,
+                    inviteUrl = inviteUrl,
+                    description = description,
+                    classTeacherUserId = classTeacherUserId,
+                    classTeacherName = classTeacherName,
+                    active = active,
+                    updatedByUid = currentUserId,
+                    updatedByName = updatedByName,
+                    updatedByRole = updatedByRole,
+                    existingCreatedAt = existingGroup?.createdAt
+                )
+                result.onSuccess { saved ->
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "${saved.displayClassLabel} का आधिकारिक WhatsApp ग्रुप लिंक Firestore में सहेजा गया।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "WhatsApp ग्रुप लिंक सहेजने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "WhatsApp ग्रुप लिंक सहेजने में त्रुटि हुई।"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -137,14 +148,24 @@ class CommunicationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.deleteClassWhatsAppGroup(group.id)
-            _isBusy.value = false
-            result.onSuccess {
-                _statusMessage.value = "${group.displayClassLabel} का WhatsApp ग्रुप लिंक हटाया गया।"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "लिंक हटाने में त्रुटि हुई।"
-                onComplete(false)
+            try {
+                val result = repository.deleteClassWhatsAppGroup(group.id)
+                result.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "${group.displayClassLabel} का WhatsApp ग्रुप लिंक हटाया गया।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "लिंक हटाने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "लिंक हटाने में त्रुटि हुई।"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -170,26 +191,36 @@ class CommunicationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val result = repository.broadcastAnnouncement(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                title = title,
-                message = message,
-                priority = priority.name,
-                targetAudience = audience.name,
-                pinned = pinned,
-                createdByUid = currentUserId,
-                createdByName = senderName,
-                createdByRole = senderRole,
-                expiresAtMillis = expiresAtMillis
-            )
-            _isBusy.value = false
-            result.onSuccess {
-                _statusMessage.value = "📢 नोटिस / सूचना सभी उपयोगकर्ताओं के होम स्क्रीन पर लाइव प्रकाशित हो गई!"
-                onComplete(true)
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "सूचना पोस्ट करने में त्रुटि हुई।"
-                onComplete(false)
+            try {
+                val result = repository.broadcastAnnouncement(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    title = title,
+                    message = message,
+                    priority = priority.name,
+                    targetAudience = audience.name,
+                    pinned = pinned,
+                    createdByUid = currentUserId,
+                    createdByName = senderName,
+                    createdByRole = senderRole,
+                    expiresAtMillis = expiresAtMillis
+                )
+                result.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "📢 नोटिस / सूचना सभी उपयोगकर्ताओं के होम स्क्रीन पर लाइव प्रकाशित हो गई!"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "सूचना पोस्ट करने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "सूचना पोस्ट करने में त्रुटि हुई।"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -205,16 +236,25 @@ class CommunicationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.updateAnnouncementFlags(
-                existing = announcement,
-                active = true,
-                expiresAtMillis = expiresAtMillis
-            )
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "सूचना की स्वतः समाप्ति दिनांक व समय अपडेट हो गई।"
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "समाप्ति दिनांक अपडेट विफल रहा।"
+            try {
+                val res = repository.updateAnnouncementFlags(
+                    existing = announcement,
+                    active = true,
+                    expiresAtMillis = expiresAtMillis
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "सूचना की स्वतः समाप्ति दिनांक व समय अपडेट हो गई।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "समाप्ति दिनांक अपडेट विफल रहा।",
+                        isWriteOperation = true
+                    ) ?: "समाप्ति दिनांक अपडेट विफल रहा।"
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -230,12 +270,21 @@ class CommunicationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.updateAnnouncementFlags(announcement, active = active)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = if (active) "सूचना पुनः सक्रिय की गई।" else "सूचना को समाप्त (Archive) किया गया।"
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "अपडेट विफल रहा।"
+            try {
+                val res = repository.updateAnnouncementFlags(announcement, active = active)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        if (active) "सूचना पुनः सक्रिय की गई।" else "सूचना को समाप्त (Archive) किया गया।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "अपडेट विफल रहा।",
+                        isWriteOperation = true
+                    ) ?: "अपडेट विफल रहा।"
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -251,12 +300,21 @@ class CommunicationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.updateAnnouncementFlags(announcement, pinned = pinned)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = if (pinned) "सूचना शीर्ष पर पिन की गई।" else "सूचना अनपिन की गई।"
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "अपडेट विफल रहा।"
+            try {
+                val res = repository.updateAnnouncementFlags(announcement, pinned = pinned)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        if (pinned) "सूचना शीर्ष पर पिन की गई।" else "सूचना अनपिन की गई।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "अपडेट विफल रहा।",
+                        isWriteOperation = true
+                    ) ?: "अपडेट विफल रहा।"
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }
@@ -271,12 +329,21 @@ class CommunicationViewModel(
         }
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.deleteAnnouncement(announcement.id)
-            _isBusy.value = false
-            res.onSuccess {
-                _statusMessage.value = "सूचना सफलतापूर्वक हटाई गई।"
-            }.onFailure { err ->
-                _statusMessage.value = err.localizedMessage ?: "सूचना हटाने में त्रुटि हुई।"
+            try {
+                val res = repository.deleteAnnouncement(announcement.id)
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "सूचना सफलतापूर्वक हटाई गई।"
+                    )
+                }.onFailure { err ->
+                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "सूचना हटाने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "सूचना हटाने में त्रुटि हुई।"
+                }
+            } finally {
+                _isBusy.value = false
             }
         }
     }

@@ -286,7 +286,7 @@ fun AttendanceScreen(
         scopedStudents.filter {
             it.className.equals(selectedClass, ignoreCase = true) &&
                 it.section.equals(selectedSection, ignoreCase = true)
-        }
+        }.distinctBy { it.id }
     }
 
     val existingRecord = remember(recordsForDate, selectedClass, selectedSection) {
@@ -395,9 +395,24 @@ fun AttendanceScreen(
         }
     }
 
-    val presentCount by remember { derivedStateOf { statusMap.values.count { it == AttendanceStatus.PRESENT } } }
-    val absentCount by remember { derivedStateOf { statusMap.values.count { it == AttendanceStatus.ABSENT } } }
-    val leaveCount by remember { derivedStateOf { statusMap.values.count { it == AttendanceStatus.LEAVE } } }
+    val presentCount by remember(classStudents) {
+        derivedStateOf {
+            classStudents.count { (statusMap[it.id] ?: AttendanceStatus.PRESENT) == AttendanceStatus.PRESENT }
+        }
+    }
+    val absentCount by remember(classStudents) {
+        derivedStateOf {
+            classStudents.count { (statusMap[it.id] ?: AttendanceStatus.PRESENT) == AttendanceStatus.ABSENT }
+        }
+    }
+    val leaveCount by remember(classStudents) {
+        derivedStateOf {
+            classStudents.count {
+                val status = statusMap[it.id] ?: AttendanceStatus.PRESENT
+                status == AttendanceStatus.LEAVE || status == AttendanceStatus.APPROVED_LEAVE
+            }
+        }
+    }
     val totalCount = classStudents.size
 
     val preMarkedBreakdown by remember(classStudents, existingRecord, busCrossCheck) {
@@ -1234,7 +1249,11 @@ private fun LazyListScope.studentRosterItems(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "कक्षा $selectedClass-$selectedSection विद्यार्थी सूची (${visibleStudents.size})",
+                        text = if (visibleStudents.size == classStudents.size) {
+                            "कक्षा $selectedClass-$selectedSection विद्यार्थी सूची (${classStudents.size})"
+                        } else {
+                            "कक्षा $selectedClass-$selectedSection विद्यार्थी सूची (${visibleStudents.size} / कुल ${classStudents.size})"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary

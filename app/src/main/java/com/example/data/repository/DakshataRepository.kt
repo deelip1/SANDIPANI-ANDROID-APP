@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.DakshataCompetency
@@ -28,7 +29,6 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 /**
@@ -174,7 +174,7 @@ class DakshataRepository(
         val cleanOwner = config.ownerId.trim()
         require(cleanOwner.isNotBlank()) { "School ownerId required." }
         val docRef = configsCol.document(cleanOwner)
-        val existing = runCatching { docRef.get().await() }.getOrNull()
+        val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
 
         val payload = hashMapOf<String, Any>(
             "ownerId" to cleanOwner,
@@ -193,10 +193,10 @@ class DakshataRepository(
         )
         try {
             if (existing != null && existing.exists()) {
-                docRef.update(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
             } else {
                 payload["createdAt"] = FieldValue.serverTimestamp()
-                docRef.set(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             }
         } catch (e: CancellationException) {
             throw e
@@ -212,7 +212,7 @@ class DakshataRepository(
         require(cleanOwner.isNotBlank() && competency.titleEn.isNotBlank()) { "Competency title is required." }
         val docId = competency.id.ifBlank { "comp_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
         val docRef = competenciesCol.document(docId)
-        val existing = runCatching { docRef.get().await() }.getOrNull()
+        val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
 
         val payload = hashMapOf<String, Any>(
             "ownerId" to cleanOwner,
@@ -226,10 +226,10 @@ class DakshataRepository(
         )
         try {
             if (existing != null && existing.exists()) {
-                docRef.update(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
             } else {
                 payload["createdAt"] = FieldValue.serverTimestamp()
-                docRef.set(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             }
         } catch (e: CancellationException) {
             throw e
@@ -253,7 +253,7 @@ class DakshataRepository(
 
         val docId = exam.id.ifBlank { "exam_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
         val docRef = examsCol.document(docId)
-        val existing = runCatching { docRef.get().await() }.getOrNull()
+        val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
 
         val payload = hashMapOf<String, Any>(
             "ownerId" to cleanOwner,
@@ -280,10 +280,10 @@ class DakshataRepository(
         )
         try {
             if (existing != null && existing.exists()) {
-                docRef.update(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
             } else {
                 payload["createdAt"] = FieldValue.serverTimestamp()
-                docRef.set(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             }
             docId
         } catch (e: CancellationException) {
@@ -298,7 +298,7 @@ class DakshataRepository(
         requireUserId()
         require(examId.isNotBlank())
         try {
-            examsCol.document(examId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(examsCol.document(examId).delete())
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -336,7 +336,7 @@ class DakshataRepository(
                 subjectName = subjectName
             )
         val docRef = marksSheetsCol.document(sheetId)
-        val snap = runCatching { docRef.get().await() }.getOrNull()
+        val snap = FirestoreCacheConfigurator.safeGetDocument(docRef)
         val nowMillis = System.currentTimeMillis()
 
         val serializedEntries: Map<String, Map<String, Any>> = entries.entries
@@ -413,10 +413,10 @@ class DakshataRepository(
         )
         try {
             if (snap != null && snap.exists()) {
-                docRef.update(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
             } else {
                 payload["createdAt"] = FieldValue.serverTimestamp()
-                docRef.set(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             }
             if (targetStatus == MarksSheetStatus.PUBLISHED) {
                 val savedSheet = DakshataMarksSheet(
@@ -515,7 +515,7 @@ class DakshataRepository(
         }
 
         try {
-            marksSheetsCol.document(sheet.id).update(updates).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(marksSheetsCol.document(sheet.id).update(updates))
             if (newStatus == MarksSheetStatus.PUBLISHED) {
                 syncPublishedStudentResults(
                     ownerId = sheet.ownerId,
@@ -558,18 +558,19 @@ class DakshataRepository(
     ) {
         if (ownerId.isBlank() || sheet.entries.isEmpty()) return
         val studentsById = runCatching {
-            db.collection("students")
-                .whereEqualTo("ownerId", ownerId)
-                .whereEqualTo("className", sheet.className.trim())
-                .whereEqualTo("section", sheet.section.trim())
-                .get()
-                .await()
-                .toObjects(com.example.data.model.Student::class.java)
-                .associateBy { it.id }
+            FirestoreCacheConfigurator.safeGetQuery(
+                db.collection("students")
+                    .whereEqualTo("ownerId", ownerId)
+                    .whereEqualTo("className", sheet.className.trim())
+                    .whereEqualTo("section", sheet.section.trim())
+            )
+                ?.toObjects(com.example.data.model.Student::class.java)
+                ?.associateBy { it.id }
+                .orEmpty()
         }.getOrDefault(emptyMap())
         val config = runCatching {
-            configsCol.document(ownerId).get().await()
-                .toObject(DakshataExamConfig::class.java)
+            FirestoreCacheConfigurator.safeGetDocument(configsCol.document(ownerId))
+                ?.toObject(DakshataExamConfig::class.java)
         }.getOrNull() ?: DakshataExamConfig(ownerId = ownerId)
 
         val publishedList = com.example.util.ExamResultApprovalEngine.buildPublishedResultsForSheet(
@@ -659,7 +660,7 @@ class DakshataRepository(
                     com.google.firebase.firestore.SetOptions.merge()
                 )
             }
-            runCatching { batch.commit().await() }
+            runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit()) }
         }
     }
 
@@ -683,7 +684,7 @@ class DakshataRepository(
                     com.google.firebase.firestore.SetOptions.merge()
                 )
             }
-            runCatching { batch.commit().await() }
+            runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit()) }
         }
     }
 
@@ -697,7 +698,7 @@ class DakshataRepository(
         require(cleanOwner.isNotBlank() && record.studentId.isNotBlank()) { "Student & school owner required." }
         val docId = record.id.ifBlank { "cr_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
         val docRef = competencyRecordsCol.document(docId)
-        val existing = runCatching { docRef.get().await() }.getOrNull()
+        val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
         val nowMillis = System.currentTimeMillis()
 
         val payload = hashMapOf<String, Any>(
@@ -722,10 +723,10 @@ class DakshataRepository(
         )
         try {
             if (existing != null && existing.exists()) {
-                docRef.update(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
             } else {
                 payload["createdAt"] = FieldValue.serverTimestamp()
-                docRef.set(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             }
             docId
         } catch (e: CancellationException) {
@@ -746,7 +747,7 @@ class DakshataRepository(
         require(cleanOwner.isNotBlank() && plan.studentId.isNotBlank()) { "Student required for remedial plan." }
         val docId = plan.id.ifBlank { "rem_${UUID.randomUUID().toString().replace("-", "").take(16)}" }
         val docRef = remedialPlansCol.document(docId)
-        val existing = runCatching { docRef.get().await() }.getOrNull()
+        val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
 
         val payload = hashMapOf<String, Any>(
             "ownerId" to cleanOwner,
@@ -771,10 +772,10 @@ class DakshataRepository(
         )
         try {
             if (existing != null && existing.exists()) {
-                docRef.update(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
             } else {
                 payload["createdAt"] = FieldValue.serverTimestamp()
-                docRef.set(payload).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             }
             docId
         } catch (e: CancellationException) {
@@ -795,15 +796,17 @@ class DakshataRepository(
         requireUserId()
         require(planId.isNotBlank())
         try {
-            remedialPlansCol.document(planId).update(
-                mapOf(
-                    "completionStatus" to newStatus.name,
-                    "reassessmentCompetencyLevel" to reassessmentLevel.coerceIn(0, 4),
-                    "reassessmentMarksPercent" to reassessmentPercent.coerceIn(0.0, 100.0),
-                    "improvementNote" to improvementNote.trim().take(500),
-                    "updatedAt" to FieldValue.serverTimestamp()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                remedialPlansCol.document(planId).update(
+                    mapOf(
+                        "completionStatus" to newStatus.name,
+                        "reassessmentCompetencyLevel" to reassessmentLevel.coerceIn(0, 4),
+                        "reassessmentMarksPercent" to reassessmentPercent.coerceIn(0.0, 100.0),
+                        "improvementNote" to improvementNote.trim().take(500),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

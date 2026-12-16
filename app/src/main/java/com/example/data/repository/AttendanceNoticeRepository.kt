@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.AttendanceNoticeStatus
 import com.example.data.model.AttendancePolicyConfig
 import com.example.data.model.NoticeLanguage
@@ -14,7 +15,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.tasks.await
 
 /**
  * Firestore repository for `/attendance_notices/{noticeId}` and Super Admin attendance policy settings.
@@ -167,7 +167,9 @@ class AttendanceNoticeRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
 
-            db.collection(COLLECTION_ATTENDANCE_NOTICES).document(docId).set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection(COLLECTION_ATTENDANCE_NOTICES).document(docId).set(payload)
+            )
 
             Result.success(
                 StudentAttendanceNotice(
@@ -300,10 +302,11 @@ class AttendanceNoticeRepository(
                 patch["issuedByName"] = actorName.take(120)
             }
 
-            db.collection(COLLECTION_ATTENDANCE_NOTICES)
-                .document(notice.id)
-                .update(patch)
-                .await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection(COLLECTION_ATTENDANCE_NOTICES)
+                    .document(notice.id)
+                    .update(patch)
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -314,7 +317,9 @@ class AttendanceNoticeRepository(
 
     suspend fun deleteNotice(noticeId: String): Result<Unit> {
         return try {
-            db.collection(COLLECTION_ATTENDANCE_NOTICES).document(noticeId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection(COLLECTION_ATTENDANCE_NOTICES).document(noticeId).delete()
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -340,10 +345,11 @@ class AttendanceNoticeRepository(
                 patch["watchAttendanceThresholdPercent"] = policy.watchThresholdPercent.coerceIn(1.0, 99.0)
                 patch["goodAttendanceThresholdPercent"] = policy.goodThresholdPercent.coerceIn(1.0, 100.0)
             }
-            db.collection(COLLECTION_SCHOOL_SETTINGS)
-                .document(ownerId)
-                .update(patch)
-                .await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection(COLLECTION_SCHOOL_SETTINGS)
+                    .document(ownerId)
+                    .update(patch)
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

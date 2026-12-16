@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.model.CompetencyAssessmentSchedule
 import com.example.data.model.CompetencyAuditEntry
 import com.example.data.model.CompetencyMasterItem
@@ -19,7 +20,6 @@ import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
 class CompetencyAssessmentRepository(
@@ -102,7 +102,7 @@ class CompetencyAssessmentRepository(
                 val ref = masterCol.document(item.id)
                 batch.set(ref, masterItemToMap(item, uid, existingCreatedAt = null, existingCreatedBy = null))
             }
-            batch.commit().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
         }
         seedList.size
     }
@@ -113,20 +113,20 @@ class CompetencyAssessmentRepository(
             buildStableCompetencyDocId("cm", ownerId, item.subjectName, UUID.randomUUID().toString().take(8))
         }
         val ref = masterCol.document(docId)
-        val snap = ref.get().await()
+        val snap = FirestoreCacheConfigurator.safeGetDocument(ref)
         val payload = masterItemToMap(
             item = item.copy(id = docId, ownerId = ownerId),
             uid = uid,
-            existingCreatedAt = snap.getTimestamp("createdAt"),
-            existingCreatedBy = snap.getString("createdByUid")
+            existingCreatedAt = snap?.getTimestamp("createdAt"),
+            existingCreatedBy = snap?.getString("createdByUid")
         )
-        ref.set(payload).await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
         docId
     }
 
     suspend fun deleteMasterItem(itemId: String): Result<Unit> = runCatching {
         requireUid()
-        masterCol.document(itemId).delete().await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(masterCol.document(itemId).delete())
     }
 
     suspend fun saveSchedule(ownerId: String, schedule: CompetencyAssessmentSchedule): Result<String> = runCatching {
@@ -135,7 +135,7 @@ class CompetencyAssessmentRepository(
             buildStableCompetencyDocId("cs", ownerId, schedule.subjectName, schedule.startDateIso, UUID.randomUUID().toString().take(6))
         }
         val ref = schedulesCol.document(docId)
-        val snap = ref.get().await()
+        val snap = FirestoreCacheConfigurator.safeGetDocument(ref)
         val payload = mapOf(
             "ownerId" to ownerId,
             "academicSession" to schedule.academicSession.ifBlank { "2026-27" },
@@ -148,18 +148,18 @@ class CompetencyAssessmentRepository(
             "dueDateIso" to schedule.dueDateIso.trim(),
             "guidanceNote" to schedule.guidanceNote.trim(),
             "active" to schedule.active,
-            "createdByUid" to (snap.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
+            "createdByUid" to (snap?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
             "updatedByUid" to uid,
-            "createdAt" to (snap.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+            "createdAt" to (snap?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        ref.set(payload).await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
         docId
     }
 
     suspend fun deleteSchedule(scheduleId: String): Result<Unit> = runCatching {
         requireUid()
-        schedulesCol.document(scheduleId).delete().await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(schedulesCol.document(scheduleId).delete())
     }
 
     suspend fun saveAssessment(
@@ -184,8 +184,8 @@ class CompetencyAssessmentRepository(
             )
         }
         val ref = assessmentsCol.document(docId)
-        val snap = ref.get().await()
-        val existingLogs = parseAuditLogs(snap.get("auditLogs"))
+        val snap = FirestoreCacheConfigurator.safeGetDocument(ref)
+        val existingLogs = parseAuditLogs(snap?.get("auditLogs"))
         val mergedLogs = (existingLogs + auditEntry).takeLast(180)
         val payload = mapOf(
             "ownerId" to ownerId,
@@ -230,18 +230,18 @@ class CompetencyAssessmentRepository(
             "reviewedByName" to assessment.reviewedByName,
             "reviewRemarks" to assessment.reviewRemarks.trim(),
             "auditLogs" to mergedLogs.map { auditToMap(it) },
-            "createdByUid" to (snap.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
+            "createdByUid" to (snap?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
             "updatedByUid" to uid,
-            "createdAt" to (snap.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+            "createdAt" to (snap?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        ref.set(payload).await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
         docId
     }
 
     suspend fun deleteAssessment(assessmentId: String): Result<Unit> = runCatching {
         requireUid()
-        assessmentsCol.document(assessmentId).delete().await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(assessmentsCol.document(assessmentId).delete())
     }
 
     suspend fun saveWrittenTest(
@@ -263,8 +263,8 @@ class CompetencyAssessmentRepository(
             )
         }
         val ref = writtenTestsCol.document(docId)
-        val snap = ref.get().await()
-        val existingLogs = parseAuditLogs(snap.get("auditLogs"))
+        val snap = FirestoreCacheConfigurator.safeGetDocument(ref)
+        val existingLogs = parseAuditLogs(snap?.get("auditLogs"))
         val mergedLogs = (existingLogs + auditEntry).takeLast(180)
         val scoresMap = test.studentScores.mapValues { (_, sc) ->
             mapOf(
@@ -309,18 +309,18 @@ class CompetencyAssessmentRepository(
             "reviewedByName" to test.reviewedByName,
             "reviewRemarks" to test.reviewRemarks.trim(),
             "auditLogs" to mergedLogs.map { auditToMap(it) },
-            "createdByUid" to (snap.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
+            "createdByUid" to (snap?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
             "updatedByUid" to uid,
-            "createdAt" to (snap.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+            "createdAt" to (snap?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        ref.set(payload).await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
         docId
     }
 
     suspend fun deleteWrittenTest(testId: String): Result<Unit> = runCatching {
         requireUid()
-        writtenTestsCol.document(testId).delete().await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(writtenTestsCol.document(testId).delete())
     }
 
     suspend fun saveRemedialPlan(
@@ -341,8 +341,8 @@ class CompetencyAssessmentRepository(
             )
         }
         val ref = remedialCol.document(docId)
-        val snap = ref.get().await()
-        val existingLogs = parseAuditLogs(snap.get("auditLogs"))
+        val snap = FirestoreCacheConfigurator.safeGetDocument(ref)
+        val existingLogs = parseAuditLogs(snap?.get("auditLogs"))
         val mergedLogs = (existingLogs + auditEntry).takeLast(120)
         val payload = mapOf(
             "ownerId" to ownerId,
@@ -370,18 +370,18 @@ class CompetencyAssessmentRepository(
             "status" to plan.status,
             "finalObservation" to plan.finalObservation.trim(),
             "auditLogs" to mergedLogs.map { auditToMap(it) },
-            "createdByUid" to (snap.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
+            "createdByUid" to (snap?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
             "updatedByUid" to uid,
-            "createdAt" to (snap.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+            "createdAt" to (snap?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
             "updatedAt" to FieldValue.serverTimestamp()
         )
-        ref.set(payload).await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
         docId
     }
 
     suspend fun deleteRemedialPlan(planId: String): Result<Unit> = runCatching {
         requireUid()
-        remedialCol.document(planId).delete().await()
+        FirestoreCacheConfigurator.awaitOfflineSafe(remedialCol.document(planId).delete())
     }
 
     private fun masterItemToMap(

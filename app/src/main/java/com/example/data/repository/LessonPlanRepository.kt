@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import android.util.Log
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.LessonPlanRecord
@@ -15,7 +16,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
 
 /**
  * Firestore repository for AI Daily Lesson Plans (`lesson_plans`) and
@@ -105,7 +105,7 @@ class LessonPlanRepository(
         return try {
             val uid = requireUid()
             val existing = if (plan.id.isNotBlank()) {
-                runCatching { docRef.get().await() }.getOrNull()
+                FirestoreCacheConfigurator.safeGetDocument(docRef)
             } else null
 
             val existingCreatedAt = if (existing?.exists() == true) existing.getTimestamp("createdAt") else null
@@ -123,7 +123,7 @@ class LessonPlanRepository(
                 existingCreatedAt = existingCreatedAt,
                 existingCreatedByUid = existingCreatedBy
             )
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(docRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -137,7 +137,7 @@ class LessonPlanRepository(
         val path = "$COL_LESSON_PLANS/$planId"
         return try {
             requireUid()
-            plansCol.document(planId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(plansCol.document(planId).delete())
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -156,14 +156,14 @@ class LessonPlanRepository(
         val path = "$COL_SYLLABUS_CHAPTERS/${docRef.id}"
         return try {
             val uid = requireUid()
-            val existing = if (isCustomDoc) runCatching { docRef.get().await() }.getOrNull() else null
+            val existing = if (isCustomDoc) FirestoreCacheConfigurator.safeGetDocument(docRef) else null
             val payload = chapter.toFirestoreMap(
                 ownerId = ownerId,
                 actorUid = uid,
                 existingCreatedAt = if (existing?.exists() == true) existing.getTimestamp("createdAt") else null,
                 existingCreatedByUid = if (existing?.exists() == true) existing.getString("createdByUid") else null
             )
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(docRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -177,7 +177,7 @@ class LessonPlanRepository(
         val path = "$COL_SYLLABUS_CHAPTERS/$chapterId"
         return try {
             requireUid()
-            syllabusCol.document(chapterId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(syllabusCol.document(chapterId).delete())
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce

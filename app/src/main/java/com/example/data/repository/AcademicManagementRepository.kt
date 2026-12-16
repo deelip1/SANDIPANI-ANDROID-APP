@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.data.firestore.FirestoreCacheConfigurator
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.firestore.isFirestorePermissionDenied
@@ -35,7 +36,6 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.tasks.await
 
 /**
  * Firestore repository managing:
@@ -188,35 +188,23 @@ class AcademicManagementRepository(
             // Resolve teacherAuthUid from staff_profiles / registered_users if not provided yet
             var resolvedAuthUid = teacherAuthUid.trim().take(128)
             if (resolvedAuthUid.isBlank() && cleanEmail.contains("@")) {
-                resolvedAuthUid = runCatching {
+                resolvedAuthUid = FirestoreCacheConfigurator.safeGetQuery(
                     db.collection("staff_profiles")
                         .whereEqualTo("ownerId", ownerId)
                         .whereEqualTo("email", cleanEmail)
                         .limit(1)
-                        .get()
-                        .await()
-                        .documents
-                        .firstOrNull()
-                        ?.id
-                        .orEmpty()
-                }.getOrDefault("")
+                )?.documents?.firstOrNull()?.id.orEmpty()
             }
             if (resolvedAuthUid.isBlank() && cleanEmail.contains("@")) {
-                resolvedAuthUid = runCatching {
+                resolvedAuthUid = FirestoreCacheConfigurator.safeGetQuery(
                     db.collection(UserRegistrationRepository.COLLECTION)
                         .whereEqualTo("email", cleanEmail)
                         .limit(1)
-                        .get()
-                        .await()
-                        .documents
-                        .firstOrNull()
-                        ?.getString("linkedAuthUid")
-                        .orEmpty()
-                }.getOrDefault("")
+                )?.documents?.firstOrNull()?.getString("linkedAuthUid").orEmpty()
             }
 
             val docRef = db.collection("class_teacher_assignments").document(docId)
-            val existing = docRef.get().await()
+            val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
             val safeAuthUids = safeAuthorizedList(authorizedUids + resolvedAuthUid, ownerId, uid)
 
             val payload = hashMapOf<String, Any>(
@@ -234,10 +222,10 @@ class AcademicManagementRepository(
                 "active" to true,
                 "assignedByUid" to uid,
                 "assignedByName" to currentUserName(),
-                "createdAt" to (existing.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                "createdAt" to (existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
 
             // Keep school_settings, /users/{uid}, staff_profiles/{uid}, and teacher_permission_grants synchronized
             syncClassTeacherPermissionsToBackend(
@@ -275,8 +263,8 @@ class AcademicManagementRepository(
         // 1. Ensure teacher is authorized with TEACHER role in school_settings/{ownerId}
         runCatching {
             val settingsRef = db.collection("school_settings").document(ownerId)
-            val snap = settingsRef.get().await()
-            if (snap.exists()) {
+            val snap = FirestoreCacheConfigurator.safeGetDocument(settingsRef)
+            if (snap != null && snap.exists()) {
                 val adminRoles = setOf("SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL")
                 val updates = mutableMapOf<String, Any>("updatedAt" to FieldValue.serverTimestamp())
                 if (teacherAuthUid.isNotBlank()) {
@@ -305,7 +293,7 @@ class AcademicManagementRepository(
                         updates["roleByEmail"] = roleByEmail
                     }
                 }
-                settingsRef.update(updates).await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(settingsRef.update(updates))
             }
         }
 
@@ -314,8 +302,8 @@ class AcademicManagementRepository(
         // 2. Sync /users/{teacherAuthUid} matching isValidUserAuthRole schema without removing existing assignments
         runCatching {
             val userRef = db.collection("users").document(teacherAuthUid)
-            val userSnap = userRef.get().await()
-            if (userSnap.exists()) {
+            val userSnap = FirestoreCacheConfigurator.safeGetDocument(userRef)
+            if (userSnap != null && userSnap.exists()) {
                 @Suppress("UNCHECKED_CAST")
                 val existingClasses = (userSnap.get("assignedClasses") as? List<String>).orEmpty()
                 @Suppress("UNCHECKED_CAST")
@@ -325,62 +313,68 @@ class AcademicManagementRepository(
                 val mergedClasses = (existingClasses + className).distinct().take(30)
                 val mergedSectionsOnly = (existingSectionsOnly + section).distinct().take(20)
                 val mergedSections = (existingSections + normKey).distinct().take(60)
-                userRef.update(
-                    mapOf(
-                        "isClassTeacher" to true,
-                        "classTeacherClass" to className,
-                        "classTeacherSection" to section,
-                        "assignedClasses" to mergedClasses,
-                        "assignedSections" to mergedSectionsOnly,
-                        "assignedClassSections" to mergedSections,
-                        "canMarkClassAttendance" to true,
-                        "updatedByUid" to actorUid,
-                        "updatedAt" to FieldValue.serverTimestamp()
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    userRef.update(
+                        mapOf(
+                            "isClassTeacher" to true,
+                            "classTeacherClass" to className,
+                            "classTeacherSection" to section,
+                            "assignedClasses" to mergedClasses,
+                            "assignedSections" to mergedSectionsOnly,
+                            "assignedClassSections" to mergedSections,
+                            "canMarkClassAttendance" to true,
+                            "updatedByUid" to actorUid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             } else {
-                userRef.set(
-                    mapOf(
-                        "uid" to teacherAuthUid,
-                        "ownerId" to ownerId,
-                        "email" to cleanEmail,
-                        "displayName" to teacherName.ifBlank { "Teacher" }.take(120),
-                        "role" to com.example.data.model.StaffRole.TEACHER.name,
-                        "accountStatus" to com.example.data.model.AccountStatus.APPROVED.name,
-                        "isClassTeacher" to true,
-                        "classTeacherClass" to className,
-                        "classTeacherSection" to section,
-                        "assignedClasses" to listOf(className),
-                        "assignedSections" to listOf(section),
-                        "assignedClassSections" to listOf(normKey),
-                        "assignedBusRouteIds" to emptyList<String>(),
-                        "assignedBusRouteNos" to emptyList<String>(),
-                        "canMarkClassAttendance" to true,
-                        "canMarkBusAttendance" to false,
-                        "updatedByUid" to actorUid,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    userRef.set(
+                        mapOf(
+                            "uid" to teacherAuthUid,
+                            "ownerId" to ownerId,
+                            "email" to cleanEmail,
+                            "displayName" to teacherName.ifBlank { "Teacher" }.take(120),
+                            "role" to com.example.data.model.StaffRole.TEACHER.name,
+                            "accountStatus" to com.example.data.model.AccountStatus.APPROVED.name,
+                            "isClassTeacher" to true,
+                            "classTeacherClass" to className,
+                            "classTeacherSection" to section,
+                            "assignedClasses" to listOf(className),
+                            "assignedSections" to listOf(section),
+                            "assignedClassSections" to listOf(normKey),
+                            "assignedBusRouteIds" to emptyList<String>(),
+                            "assignedBusRouteNos" to emptyList<String>(),
+                            "canMarkClassAttendance" to true,
+                            "canMarkBusAttendance" to false,
+                            "updatedByUid" to actorUid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             }
         }
 
         // 3. Sync /staff_profiles/{teacherAuthUid} Class Teacher fields (preserving other fields)
         runCatching {
             val profRef = db.collection("staff_profiles").document(teacherAuthUid)
-            val profSnap = profRef.get().await()
-            if (profSnap.exists()) {
-                profRef.update(
-                    mapOf(
-                        "classTeacherClass" to className,
-                        "classTeacherSection" to section,
-                        "assignedClass" to className,
-                        "assignedSection" to section,
-                        "canMarkAttendance" to true,
-                        "canAccessStudents" to true,
-                        "updatedAt" to FieldValue.serverTimestamp()
+            val profSnap = FirestoreCacheConfigurator.safeGetDocument(profRef)
+            if (profSnap != null && profSnap.exists()) {
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    profRef.update(
+                        mapOf(
+                            "classTeacherClass" to className,
+                            "classTeacherSection" to section,
+                            "assignedClass" to className,
+                            "assignedSection" to section,
+                            "canMarkAttendance" to true,
+                            "canAccessStudents" to true,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
             }
         }
 
@@ -388,8 +382,8 @@ class AcademicManagementRepository(
         runCatching {
             val grantDocId = "${ownerId}_${teacherAuthUid}"
             val grantRef = db.collection("teacher_permission_grants").document(grantDocId)
-            val grantSnap = grantRef.get().await()
-            if (grantSnap.exists()) {
+            val grantSnap = FirestoreCacheConfigurator.safeGetDocument(grantRef)
+            if (grantSnap != null && grantSnap.exists()) {
                 @Suppress("UNCHECKED_CAST")
                 val existingAdditional = (grantSnap.get("additionalClassTeacherSections") as? List<String>).orEmpty()
                 val existingPrimaryCls = grantSnap.getString("classTeacherClass").orEmpty()
@@ -399,57 +393,14 @@ class AcademicManagementRepository(
                 ) {
                     (existingAdditional + "${existingPrimaryCls.trim().uppercase()}_${existingPrimarySec.trim().ifBlank { "A" }.uppercase()}").distinct().take(10)
                 } else existingAdditional
-                grantRef.update(
-                    mapOf(
-                        "isClassTeacher" to true,
-                        "classTeacherClass" to className,
-                        "classTeacherSection" to section,
-                        "additionalClassTeacherSections" to additionalUpdated,
-                        "classSpecificGrants.$normKey" to mapOf(
-                            "canViewStudents" to true,
-                            "canViewAttendance" to true,
-                            "canMarkAttendance" to true,
-                            "canEditAttendanceBeforeLock" to true,
-                            "canEditStudentProfile" to true,
-                            "canUpdateStudentMobile" to true,
-                            "canUpdateStudentAddress" to true,
-                            "canUpdateStudentInfo" to true,
-                            "canViewReports" to true,
-                            "canExportReports" to true,
-                            "canManageAssignedClasses" to true
-                        ),
-                        "updatedByUid" to actorUid,
-                        "updatedByName" to currentUserName().take(100),
-                        "updatedAtMillis" to System.currentTimeMillis(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                ).await()
-            } else {
-                grantRef.set(
-                    mapOf(
-                        "ownerId" to ownerId,
-                        "teacherUid" to teacherAuthUid,
-                        "teacherUserId" to teacherUserId,
-                        "teacherName" to teacherName,
-                        "teacherEmail" to cleanEmail,
-                        "isClassTeacher" to true,
-                        "classTeacherClass" to className,
-                        "classTeacherSection" to section,
-                        "additionalClassTeacherSections" to emptyList<String>(),
-                        "subjectAssignedClasses" to emptyList<String>(),
-                        "globalViewStudents" to true,
-                        "globalViewAttendance" to true,
-                        "globalMarkAttendance" to false,
-                        "globalEditAttendanceBeforeLock" to true,
-                        "globalEditStudentProfile" to false,
-                        "globalUpdateStudentMobile" to false,
-                        "globalUpdateStudentAddress" to false,
-                        "globalUpdateStudentInfo" to false,
-                        "globalViewReports" to true,
-                        "globalExportReports" to false,
-                        "globalManageAssignedClasses" to false,
-                        "classSpecificGrants" to mapOf(
-                            normKey to mapOf(
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    grantRef.update(
+                        mapOf(
+                            "isClassTeacher" to true,
+                            "classTeacherClass" to className,
+                            "classTeacherSection" to section,
+                            "additionalClassTeacherSections" to additionalUpdated,
+                            "classSpecificGrants.$normKey" to mapOf(
                                 "canViewStudents" to true,
                                 "canViewAttendance" to true,
                                 "canMarkAttendance" to true,
@@ -461,15 +412,62 @@ class AcademicManagementRepository(
                                 "canViewReports" to true,
                                 "canExportReports" to true,
                                 "canManageAssignedClasses" to true
-                            )
-                        ),
-                        "updatedByUid" to actorUid,
-                        "updatedByName" to currentUserName().take(100),
-                        "updatedAtMillis" to System.currentTimeMillis(),
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
+                            ),
+                            "updatedByUid" to actorUid,
+                            "updatedByName" to currentUserName().take(100),
+                            "updatedAtMillis" to System.currentTimeMillis(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                ).await()
+                )
+            } else {
+                FirestoreCacheConfigurator.awaitOfflineSafe(
+                    grantRef.set(
+                        mapOf(
+                            "ownerId" to ownerId,
+                            "teacherUid" to teacherAuthUid,
+                            "teacherUserId" to teacherUserId,
+                            "teacherName" to teacherName,
+                            "teacherEmail" to cleanEmail,
+                            "isClassTeacher" to true,
+                            "classTeacherClass" to className,
+                            "classTeacherSection" to section,
+                            "additionalClassTeacherSections" to emptyList<String>(),
+                            "subjectAssignedClasses" to emptyList<String>(),
+                            "globalViewStudents" to true,
+                            "globalViewAttendance" to true,
+                            "globalMarkAttendance" to false,
+                            "globalEditAttendanceBeforeLock" to true,
+                            "globalEditStudentProfile" to false,
+                            "globalUpdateStudentMobile" to false,
+                            "globalUpdateStudentAddress" to false,
+                            "globalUpdateStudentInfo" to false,
+                            "globalViewReports" to true,
+                            "globalExportReports" to false,
+                            "globalManageAssignedClasses" to false,
+                            "classSpecificGrants" to mapOf(
+                                normKey to mapOf(
+                                    "canViewStudents" to true,
+                                    "canViewAttendance" to true,
+                                    "canMarkAttendance" to true,
+                                    "canEditAttendanceBeforeLock" to true,
+                                    "canEditStudentProfile" to true,
+                                    "canUpdateStudentMobile" to true,
+                                    "canUpdateStudentAddress" to true,
+                                    "canUpdateStudentInfo" to true,
+                                    "canViewReports" to true,
+                                    "canExportReports" to true,
+                                    "canManageAssignedClasses" to true
+                                )
+                            ),
+                            "updatedByUid" to actorUid,
+                            "updatedByName" to currentUserName().take(100),
+                            "updatedAtMillis" to System.currentTimeMillis(),
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                )
             }
         }
     }
@@ -480,24 +478,22 @@ class AcademicManagementRepository(
             val actorUid = requireUserId()
             require(assignmentId.isNotBlank()) { "अमान्य असाइनमेंट आईडी।" }
             val docRef = db.collection("class_teacher_assignments").document(assignmentId)
-            val snap = runCatching { docRef.get().await() }.getOrNull()
+            val snap = FirestoreCacheConfigurator.safeGetDocument(docRef)
             val ownerId = snap?.getString("ownerId").orEmpty()
             val teacherAuthUid = snap?.getString("teacherAuthUid").orEmpty()
             val removedCls = snap?.getString("className").orEmpty()
             val removedSec = snap?.getString("section").orEmpty()
 
-            docRef.delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.delete())
 
             // Clear ONLY Class Teacher fields on backend docs if this was their active Class Teacher assignment,
             // strictly preserving all Subject Teacher mappings and other class assignments!
             if (ownerId.isNotBlank() && teacherAuthUid.isNotBlank()) {
-                val remainingCtSnap = runCatching {
+                val remainingCtSnap = FirestoreCacheConfigurator.safeGetQuery(
                     db.collection("class_teacher_assignments")
                         .whereEqualTo("ownerId", ownerId)
                         .whereEqualTo("teacherAuthUid", teacherAuthUid)
-                        .get()
-                        .await()
-                }.getOrNull()
+                )
                 val nextCt = remainingCtSnap?.documents?.firstOrNull { it.getBoolean("active") != false }
                 val nextCls = nextCt?.getString("className").orEmpty()
                 val nextSec = nextCt?.getString("section").orEmpty()
@@ -505,50 +501,56 @@ class AcademicManagementRepository(
 
                 runCatching {
                     val userRef = db.collection("users").document(teacherAuthUid)
-                    if (userRef.get().await().exists()) {
-                        userRef.update(
-                            mapOf(
-                                "isClassTeacher" to stillCt,
-                                "classTeacherClass" to nextCls,
-                                "classTeacherSection" to nextSec,
-                                "updatedByUid" to actorUid,
-                                "updatedAt" to FieldValue.serverTimestamp()
+                    if (FirestoreCacheConfigurator.safeGetDocument(userRef)?.exists() == true) {
+                        FirestoreCacheConfigurator.awaitOfflineSafe(
+                            userRef.update(
+                                mapOf(
+                                    "isClassTeacher" to stillCt,
+                                    "classTeacherClass" to nextCls,
+                                    "classTeacherSection" to nextSec,
+                                    "updatedByUid" to actorUid,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        ).await()
+                        )
                     }
                 }
                 runCatching {
                     val profRef = db.collection("staff_profiles").document(teacherAuthUid)
-                    if (profRef.get().await().exists()) {
-                        profRef.update(
-                            mapOf(
-                                "classTeacherClass" to nextCls,
-                                "classTeacherSection" to nextSec,
-                                "updatedAt" to FieldValue.serverTimestamp()
+                    if (FirestoreCacheConfigurator.safeGetDocument(profRef)?.exists() == true) {
+                        FirestoreCacheConfigurator.awaitOfflineSafe(
+                            profRef.update(
+                                mapOf(
+                                    "classTeacherClass" to nextCls,
+                                    "classTeacherSection" to nextSec,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        ).await()
+                        )
                     }
                 }
                 runCatching {
                     val grantRef = db.collection("teacher_permission_grants").document("${ownerId}_${teacherAuthUid}")
-                    val grantSnap = grantRef.get().await()
-                    if (grantSnap.exists()) {
+                    val grantSnap = FirestoreCacheConfigurator.safeGetDocument(grantRef)
+                    if (grantSnap != null && grantSnap.exists()) {
                         val removedKey = "${removedCls.trim().uppercase()}_${removedSec.trim().ifBlank { "A" }.uppercase()}"
                         @Suppress("UNCHECKED_CAST")
                         val existingAdd = (grantSnap.get("additionalClassTeacherSections") as? List<String>).orEmpty()
-                        grantRef.update(
-                            mapOf(
-                                "isClassTeacher" to stillCt,
-                                "classTeacherClass" to nextCls,
-                                "classTeacherSection" to nextSec,
-                                "additionalClassTeacherSections" to existingAdd.filterNot {
-                                    it.trim().uppercase().replace("-", "_") == removedKey
-                                },
-                                "updatedByUid" to actorUid,
-                                "updatedAtMillis" to System.currentTimeMillis(),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreCacheConfigurator.awaitOfflineSafe(
+                            grantRef.update(
+                                mapOf(
+                                    "isClassTeacher" to stillCt,
+                                    "classTeacherClass" to nextCls,
+                                    "classTeacherSection" to nextSec,
+                                    "additionalClassTeacherSections" to existingAdd.filterNot {
+                                        it.trim().uppercase().replace("-", "_") == removedKey
+                                    },
+                                    "updatedByUid" to actorUid,
+                                    "updatedAtMillis" to System.currentTimeMillis(),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        ).await()
+                        )
                     }
                 }
             }
@@ -599,7 +601,7 @@ class AcademicManagementRepository(
             require(cleanSubId.length >= 2 && cleanSubName.isNotBlank()) { "वैकल्पिक शिक्षक चुनें।" }
 
             val docRef = db.collection("attendance_delegations").document(docId)
-            val existing = docRef.get().await()
+            val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
             val safeAuthUids = safeAuthorizedList(authorizedUids + substituteTeacherAuthUid, ownerId, uid)
 
             val payload = hashMapOf<String, Any>(
@@ -619,10 +621,10 @@ class AcademicManagementRepository(
                 "active" to true,
                 "grantedByUid" to uid,
                 "grantedByName" to currentUserName(),
-                "createdAt" to (existing.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                "createdAt" to (existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -637,12 +639,14 @@ class AcademicManagementRepository(
         return try {
             requireUserId()
             require(delegationId.isNotBlank()) { "अमान्य डेलिगेशन आईडी।" }
-            db.collection("attendance_delegations").document(delegationId).update(
-                mapOf(
-                    "active" to active,
-                    "updatedAt" to FieldValue.serverTimestamp()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection("attendance_delegations").document(delegationId).update(
+                    mapOf(
+                        "active" to active,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -657,7 +661,9 @@ class AcademicManagementRepository(
         return try {
             requireUserId()
             require(delegationId.isNotBlank()) { "अमान्य डेलिगेशन आईडी।" }
-            db.collection("attendance_delegations").document(delegationId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection("attendance_delegations").document(delegationId).delete()
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -714,7 +720,7 @@ class AcademicManagementRepository(
             } else "ACTIVE"
 
             val docRef = db.collection("teacher_subject_mappings").document(docId)
-            val existing = runCatching { docRef.get(com.google.firebase.firestore.Source.CACHE).await() }.getOrNull()
+            val existing = FirestoreCacheConfigurator.getCacheFirst(docRef)
             val safeAuthUids = safeAuthorizedList(authorizedUids + teacherAuthUid, ownerId, uid)
 
             val payload = hashMapOf<String, Any>(
@@ -739,7 +745,7 @@ class AcademicManagementRepository(
                 "createdAt" to (existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -754,7 +760,7 @@ class AcademicManagementRepository(
         return try {
             requireUserId()
             require(mappingId.isNotBlank()) { "अमान्य मैपिंग आईडी।" }
-            com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
+            FirestoreCacheConfigurator.awaitOfflineSafe(
                 db.collection("teacher_subject_mappings").document(mappingId).delete()
             )
             Result.success(Unit)
@@ -835,21 +841,23 @@ class AcademicManagementRepository(
                     "Assigned $cleanTeacherName ($cleanTeacherId) as Class Teacher of Class $cls-$sec."
                 }
                 runCatching {
-                    db.collection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS).document().set(
-                        mapOf(
-                            "ownerId" to ownerId.take(128),
-                            "action" to com.example.data.model.AuditLogAction.CLASS_TEACHER_CHANGED.name,
-                            "actorUid" to uid,
-                            "actorName" to currentUserName().take(120),
-                            "actorRole" to actorRole.name,
-                            "targetUid" to cleanTeacherAuthUid.ifBlank { cleanTeacherId },
-                            "targetName" to cleanTeacherName,
-                            "targetEmail" to cleanTeacherEmail,
-                            "details" to auditDetails.take(600),
-                            "timestampMillis" to System.currentTimeMillis(),
-                            "createdAt" to FieldValue.serverTimestamp()
+                    FirestoreCacheConfigurator.awaitOfflineSafe(
+                        db.collection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS).document().set(
+                            mapOf(
+                                "ownerId" to ownerId.take(128),
+                                "action" to com.example.data.model.AuditLogAction.CLASS_TEACHER_CHANGED.name,
+                                "actorUid" to uid,
+                                "actorName" to currentUserName().take(120),
+                                "actorRole" to actorRole.name,
+                                "targetUid" to cleanTeacherAuthUid.ifBlank { cleanTeacherId },
+                                "targetName" to cleanTeacherName,
+                                "targetEmail" to cleanTeacherEmail,
+                                "details" to auditDetails.take(600),
+                                "timestampMillis" to System.currentTimeMillis(),
+                                "createdAt" to FieldValue.serverTimestamp()
+                            )
                         )
-                    ).await()
+                    )
                 }
             }
 
@@ -866,7 +874,7 @@ class AcademicManagementRepository(
                     val cleanSub = subject.trim().take(80)
                     val docId = sanitizeId("${ownerId}_${cleanTeacherId}_${cls}_${sec}_${cleanSub.lowercase().hashCode().toUInt()}")
                     val docRef = db.collection("teacher_subject_mappings").document(docId)
-                    val cached = runCatching { docRef.get(com.google.firebase.firestore.Source.CACHE).await() }.getOrNull()
+                    val cached = FirestoreCacheConfigurator.getCacheFirst(docRef)
                     val payload = hashMapOf<String, Any>(
                         "ownerId" to ownerId,
                         "authorizedUids" to safeAuthUids,
@@ -897,7 +905,7 @@ class AcademicManagementRepository(
                 chunk.forEach { (docId, payload) ->
                     batch.set(db.collection("teacher_subject_mappings").document(docId), payload)
                 }
-                com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+                FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
             }
             savedSubjectMappingCount = mappingPayloads.size
 
@@ -911,8 +919,8 @@ class AcademicManagementRepository(
             if (staffRecordId.isNotBlank()) {
                 runCatching {
                     val staffRef = db.collection(StaffManagementRepository.COLLECTION_STAFF_RECORDS).document(staffRecordId)
-                    val snap = staffRef.get().await()
-                    if (snap.exists()) {
+                    val snap = FirestoreCacheConfigurator.safeGetDocument(staffRef)
+                    if (snap != null && snap.exists()) {
                         @Suppress("UNCHECKED_CAST")
                         val existingSubjs = (snap.get("assignedSubjects") as? List<String>).orEmpty()
                         val mergedSubjs = (existingSubjs + cleanSubjects).distinct().take(20)
@@ -930,7 +938,7 @@ class AcademicManagementRepository(
                             updateMap["assignedClass"] = allAssignedClasses.first().take(24)
                             updateMap["assignedSection"] = allAssignedSections.firstOrNull().orEmpty().take(12)
                         }
-                        staffRef.update(updateMap).await()
+                        FirestoreCacheConfigurator.awaitOfflineSafe(staffRef.update(updateMap))
                     }
                 }
             }
@@ -938,8 +946,8 @@ class AcademicManagementRepository(
             if (cleanTeacherAuthUid.isNotBlank()) {
                 runCatching {
                     val profRef = db.collection("staff_profiles").document(cleanTeacherAuthUid)
-                    val snap = profRef.get().await()
-                    if (snap.exists()) {
+                    val snap = FirestoreCacheConfigurator.safeGetDocument(profRef)
+                    if (snap != null && snap.exists()) {
                         @Suppress("UNCHECKED_CAST")
                         val existingClasses = (snap.get("assignedClasses") as? List<String>).orEmpty()
                         @Suppress("UNCHECKED_CAST")
@@ -963,7 +971,7 @@ class AcademicManagementRepository(
                             updateMap["assignedClass"] = primaryCt.first.trim().take(20)
                             updateMap["assignedSection"] = primaryCt.second.trim().uppercase().take(10)
                         }
-                        profRef.update(updateMap).await()
+                        FirestoreCacheConfigurator.awaitOfflineSafe(profRef.update(updateMap))
                     }
                 }
             }
@@ -1018,7 +1026,7 @@ class AcademicManagementRepository(
             require(cleanTeacherId.length >= 2 && cleanTeacherName.isNotBlank()) { "शिक्षक चुनें।" }
 
             val docRef = db.collection("timetable_entries").document(docId)
-            val existing = docRef.get().await()
+            val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
             val safeAuthUids = safeAuthorizedList(authorizedUids + teacherAuthUid, ownerId, uid)
 
             val payload = hashMapOf<String, Any>(
@@ -1039,11 +1047,11 @@ class AcademicManagementRepository(
                 "assignmentId" to assignmentId.trim().take(160),
                 "syncStatus" to safeSyncStatus,
                 "syncNote" to syncNote.trim().take(240),
-                "createdByUid" to (existing.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
-                "createdAt" to (existing.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                "createdByUid" to (existing?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
+                "createdAt" to (existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1058,7 +1066,9 @@ class AcademicManagementRepository(
         return try {
             requireUserId()
             require(slotId.isNotBlank()) { "अमान्य टाइमटेबल स्लॉट आईडी।" }
-            db.collection("timetable_entries").document(slotId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection("timetable_entries").document(slotId).delete()
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1091,16 +1101,11 @@ class AcademicManagementRepository(
         if (slots.isEmpty()) return Result.success(0)
         return try {
             // Preserve existing createdAt & createdByUid on updates so firestore.rules immutability checks pass cleanly.
-            val existingMetaById = runCatching {
-                db.collection("timetable_entries")
-                    .whereEqualTo("ownerId", ownerId)
-                    .get()
-                    .await()
-                    .documents
-                    .associate { doc ->
-                        doc.id to (doc.getTimestamp("createdAt") to doc.getString("createdByUid"))
-                    }
-            }.getOrDefault(emptyMap())
+            val existingMetaById = FirestoreCacheConfigurator.safeGetQuery(
+                db.collection("timetable_entries").whereEqualTo("ownerId", ownerId)
+            )?.documents?.associate { doc ->
+                doc.id to (doc.getTimestamp("createdAt") to doc.getString("createdByUid"))
+            } ?: emptyMap()
 
             var written = 0
             val chunks = slots.chunked(400)
@@ -1139,7 +1144,7 @@ class AcademicManagementRepository(
                     batch.set(docRef, payload)
                     written++
                 }
-                batch.commit().await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
             }
             Result.success(written)
         } catch (e: CancellationException) {
@@ -1218,7 +1223,7 @@ class AcademicManagementRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1233,7 +1238,9 @@ class AcademicManagementRepository(
         return try {
             requireUserId()
             require(arrangementId.isNotBlank()) { "अमान्य अरेंजमेंट आईडी।" }
-            db.collection(COLLECTION_DAILY_ARRANGEMENTS).document(arrangementId).delete().await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection(COLLECTION_DAILY_ARRANGEMENTS).document(arrangementId).delete()
+            )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1291,7 +1298,9 @@ class AcademicManagementRepository(
             "updatedAt" to FieldValue.serverTimestamp()
         )
         runCatching {
-            db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS).add(payload).await()
+            FirestoreCacheConfigurator.awaitTaskOfflineSafe(
+                db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS).add(payload)
+            )
         }
     }
 
@@ -1327,7 +1336,7 @@ class AcademicManagementRepository(
         return try {
             require(cleanOwner.isNotBlank()) { "विद्यालय स्वामी आईडी आवश्यक है।" }
             val docRef = db.collection(COLLECTION_TIMETABLE_CONFIGS).document(cleanOwner)
-            val existing = runCatching { docRef.get().await() }.getOrNull()
+            val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
             val safeDays = config.workingDays.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
                 .ifEmpty { listOf(SchoolDayOfWeek.MONDAY.name) }
                 .take(7)
@@ -1370,7 +1379,7 @@ class AcademicManagementRepository(
                 "createdAt" to (existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1582,37 +1591,41 @@ class AcademicManagementRepository(
             if (staffRecordId.isNotBlank()) {
                 runCatching {
                     val staffRef = db.collection(StaffManagementRepository.COLLECTION_STAFF_RECORDS).document(staffRecordId)
-                    if (staffRef.get().await().exists()) {
-                        staffRef.update(
-                            mapOf(
-                                "assignedSubjects" to finalSubjects,
-                                "updatedByUid" to uid,
-                                "updatedByName" to currentUserName().take(120),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                    if (FirestoreCacheConfigurator.safeGetDocument(staffRef)?.exists() == true) {
+                        FirestoreCacheConfigurator.awaitOfflineSafe(
+                            staffRef.update(
+                                mapOf(
+                                    "assignedSubjects" to finalSubjects,
+                                    "updatedByUid" to uid,
+                                    "updatedByName" to currentUserName().take(120),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        ).await()
+                        )
                     }
                 }
             }
             if (cleanAuthUid.isNotBlank()) {
                 runCatching {
                     val profRef = db.collection("staff_profiles").document(cleanAuthUid)
-                    val snap = profRef.get().await()
-                    if (snap.exists()) {
+                    val snap = FirestoreCacheConfigurator.safeGetDocument(profRef)
+                    if (snap != null && snap.exists()) {
                         val existingCtCls = snap.getString("classTeacherClass").orEmpty()
                         val existingCtSec = snap.getString("classTeacherSection").orEmpty()
                         val mergedClasses = (finalClasses + existingCtCls).filter { it.isNotBlank() }.distinct().take(20)
                         val mergedSections = (finalSections + existingCtSec).filter { it.isNotBlank() }.distinct().take(12)
-                        profRef.update(
-                            mapOf(
-                                "assignedSubjects" to finalSubjects,
-                                "assignedClasses" to mergedClasses,
-                                "assignedSections" to mergedSections,
-                                "class_ids" to com.example.data.model.TeacherClassIdMapper.toClassIds(mergedClasses),
-                                "section_ids" to com.example.data.model.TeacherClassIdMapper.toSectionIds(mergedSections),
-                                "updatedAt" to FieldValue.serverTimestamp()
+                        FirestoreCacheConfigurator.awaitOfflineSafe(
+                            profRef.update(
+                                mapOf(
+                                    "assignedSubjects" to finalSubjects,
+                                    "assignedClasses" to mergedClasses,
+                                    "assignedSections" to mergedSections,
+                                    "class_ids" to com.example.data.model.TeacherClassIdMapper.toClassIds(mergedClasses),
+                                    "section_ids" to com.example.data.model.TeacherClassIdMapper.toSectionIds(mergedSections),
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
                             )
-                        ).await()
+                        )
                     }
                 }
             }
@@ -1665,21 +1678,23 @@ class AcademicManagementRepository(
     ) {
         if (ownerId.isBlank() || actorUid.isBlank()) return
         runCatching {
-            db.collection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS).document().set(
-                mapOf(
-                    "ownerId" to ownerId.take(128),
-                    "action" to action.name,
-                    "actorUid" to actorUid.take(128),
-                    "actorName" to currentUserName().take(120),
-                    "actorRole" to actorRole.name,
-                    "targetUid" to targetUid.take(128),
-                    "targetName" to targetName.take(120),
-                    "targetEmail" to targetEmail.trim().lowercase().take(150),
-                    "details" to details.take(600),
-                    "timestampMillis" to System.currentTimeMillis(),
-                    "createdAt" to FieldValue.serverTimestamp()
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                db.collection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS).document().set(
+                    mapOf(
+                        "ownerId" to ownerId.take(128),
+                        "action" to action.name,
+                        "actorUid" to actorUid.take(128),
+                        "actorName" to currentUserName().take(120),
+                        "actorRole" to actorRole.name,
+                        "targetUid" to targetUid.take(128),
+                        "targetName" to targetName.take(120),
+                        "targetEmail" to targetEmail.trim().lowercase().take(150),
+                        "details" to details.take(600),
+                        "timestampMillis" to System.currentTimeMillis(),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
                 )
-            ).await()
+            )
         }
     }
 
@@ -1731,7 +1746,7 @@ class AcademicManagementRepository(
                     chunk.forEach { entry ->
                         delBatch.delete(db.collection("timetable_entries").document(entry.id))
                     }
-                    delBatch.commit().await()
+                    FirestoreCacheConfigurator.awaitOfflineSafe(delBatch.commit())
                 }
             }
             saveTimetableBatchEntries(ownerId, authorizedUids, slots)
@@ -1786,7 +1801,7 @@ class AcademicManagementRepository(
                 "तिथि और शिक्षक विवरण आवश्यक हैं।"
             }
             val docRef = db.collection(COLLECTION_STAFF_DAILY_ATTENDANCE).document(docId)
-            val existing = runCatching { docRef.get().await() }.getOrNull()
+            val existing = FirestoreCacheConfigurator.safeGetDocument(docRef)
             val safeAuthUids = safeAuthorizedList(authorizedUids + teacherAuthUid, cleanOwner, uid)
             val payload = hashMapOf<String, Any>(
                 "ownerId" to cleanOwner,
@@ -1803,7 +1818,7 @@ class AcademicManagementRepository(
                 "createdAt" to (existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            docRef.set(payload).await()
+            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1830,15 +1845,11 @@ class AcademicManagementRepository(
         if (cleanOwner.isBlank() || cleanDate.length < 8 || teachers.isEmpty()) return Result.success(0)
         return try {
             // Preserve existing createdAt on updates so re-running 'Mark All Present' passes firestore.rules immutability check.
-            val existingCreatedAtById = runCatching {
+            val existingCreatedAtById = FirestoreCacheConfigurator.safeGetQuery(
                 db.collection(COLLECTION_STAFF_DAILY_ATTENDANCE)
                     .whereEqualTo("ownerId", cleanOwner)
                     .whereEqualTo("dateIso", cleanDate)
-                    .get()
-                    .await()
-                    .documents
-                    .associate { doc -> doc.id to doc.getTimestamp("createdAt") }
-            }.getOrDefault(emptyMap())
+            )?.documents?.associate { doc -> doc.id to doc.getTimestamp("createdAt") } ?: emptyMap()
 
             var count = 0
             val actorName = currentUserName().take(120)
@@ -1867,7 +1878,7 @@ class AcademicManagementRepository(
                     batch.set(docRef, payload)
                     count++
                 }
-                batch.commit().await()
+                FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
             }
             Result.success(count)
         } catch (e: CancellationException) {

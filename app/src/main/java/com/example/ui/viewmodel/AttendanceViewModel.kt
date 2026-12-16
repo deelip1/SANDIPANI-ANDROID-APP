@@ -3,6 +3,8 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.model.AttendanceLockStatus
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceStatus
 import com.example.data.model.EffectivePermissions
@@ -10,6 +12,8 @@ import com.example.data.model.StaffRole
 import com.example.data.model.Student
 import com.example.data.repository.AttendanceRepository
 import com.example.data.repository.FirestoreAttendanceRepository
+import com.example.util.AttendanceApprovalEngine
+import com.example.util.AttendanceApprovalStatus
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -65,13 +69,19 @@ class AttendanceViewModel(
 
     private val _centralSchoolOwnerId = MutableStateFlow<String?>(null)
 
+    private val _optimisticAttendanceOverrides = MutableStateFlow<Map<String, AttendanceRecord>>(emptyMap())
+    private val _optimisticDeletedRecordIds = MutableStateFlow<Set<String>>(emptySet())
+
     fun setCentralSchoolOwnerId(ownerId: String?) {
         _centralSchoolOwnerId.value = ownerId?.trim()?.takeIf { it.isNotBlank() }
     }
 
+    private fun recordKey(dateIso: String, className: String, section: String): String =
+        "${dateIso.trim()}|${className.trim().lowercase(Locale.ROOT)}|${section.trim().ifBlank { "A" }.lowercase(Locale.ROOT)}"
+
     /**
-     * Live real-time stream of all shared central school daily attendance records from Firestore.
-     * Emits an empty list until the user is verified as an approved school member.
+     * Live real-time stream of all shared central school daily attendance records from Firestore,
+     * merged with optimistic local updates so offline saves appear immediately.
      */
     @OptIn(ExperimentalCoroutinesApi::class)
     val attendanceRecordsState: StateFlow<UiState<List<AttendanceRecord>>> =
@@ -80,21 +90,54 @@ class AttendanceViewModel(
                 if (ownerId.isNullOrBlank()) {
                     flowOf<UiState<List<AttendanceRecord>>>(UiState.Success(emptyList()))
                 } else {
-                    attendanceRepository.observeAttendanceForSchool(currentUserId, ownerId)
-                        .map<List<AttendanceRecord>, UiState<List<AttendanceRecord>>> { UiState.Success(it) }
-                        .catch { error ->
-                            val firestoreError = generateSequence(error) { it.cause }
-                                .filterIsInstance<FirebaseFirestoreException>()
-                                .firstOrNull()
-                            if (firestoreError == null && error is CancellationException) {
-                                throw error
+                    combine(
+                        attendanceRepository.observeAttendanceForSchool(currentUserId, ownerId)
+                            .map<List<AttendanceRecord>, UiState<List<AttendanceRecord>>> { UiState.Success(it) }
+                            .catch { error ->
+                                val firestoreError = generateSequence(error) { it.cause }
+                                    .filterIsInstance<FirebaseFirestoreException>()
+                                    .firstOrNull()
+                                if (firestoreError == null && error is CancellationException) {
+                                    throw error
+                                }
+                                Log.e(TAG, "Attendance stream error", firestoreError ?: error)
+                                val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                                    error = firestoreError ?: error,
+                                    fallback = "उपस्थिति डेटा लोड करने में त्रुटि हुई।",
+                                    isWriteOperation = false
+                                )
+                                if (safeMsg == null) {
+                                    emit(UiState.Success(emptyList()))
+                                } else {
+                                    emit(UiState.Error(safeMsg))
+                                }
+                            },
+                        _optimisticAttendanceOverrides,
+                        _optimisticDeletedRecordIds
+                    ) { baseState, overrides, deletedIds ->
+                        if (baseState !is UiState.Success) {
+                            baseState
+                        } else {
+                            val filtered = baseState.data.filterNot { it.id in deletedIds }
+                            if (overrides.isEmpty()) {
+                                UiState.Success(filtered)
+                            } else {
+                                val mergedByKey = linkedMapOf<String, AttendanceRecord>()
+                                filtered.forEach { rec ->
+                                    mergedByKey[recordKey(rec.dateIso, rec.className, rec.section)] = rec
+                                }
+                                overrides.forEach { (key, localRec) ->
+                                    if (localRec.id !in deletedIds) {
+                                        val cloudRec = mergedByKey[key]
+                                        if (cloudRec == null || localRec.submittedAtMillis >= cloudRec.submittedAtMillis) {
+                                            mergedByKey[key] = localRec
+                                        }
+                                    }
+                                }
+                                UiState.Success(mergedByKey.values.toList())
                             }
-                            Log.e(TAG, "Attendance stream error", firestoreError ?: error)
-                            val msg = firestoreError?.localizedMessage
-                                ?: error.localizedMessage
-                                ?: "उपस्थिति डेटा लोड करने में त्रुटि हुई।"
-                            emit(UiState.Error(msg))
                         }
+                    }
                 }
             }
             .stateIn(
@@ -211,6 +254,55 @@ class AttendanceViewModel(
         }
     }
 
+    private fun putOptimisticRecord(
+        ownerId: String,
+        dateIso: String,
+        className: String,
+        section: String,
+        entries: Map<String, String>,
+        markedByRole: StaffRole,
+        markedByNameOverride: String?,
+        isAutoApproved: Boolean,
+        lockStatus: AttendanceLockStatus = if (isAutoApproved) AttendanceLockStatus.LOCKED else AttendanceLockStatus.DRAFT
+    ) {
+        val cleanOwner = ownerId.trim()
+        val cleanDate = dateIso.trim()
+        val cleanClass = className.trim()
+        val cleanSec = section.trim().ifBlank { "A" }
+        val key = recordKey(cleanDate, cleanClass, cleanSec)
+        val recordId = FirestoreAttendanceRepository.buildRecordId(cleanOwner, cleanDate, cleanClass, cleanSec)
+        val counts = FirestoreAttendanceRepository.summarizeCounts(entries)
+        val marker = markedByNameOverride?.trim()?.takeIf { it.isNotBlank() } ?: "Staff"
+        val nowMillis = System.currentTimeMillis()
+        val optimistic = AttendanceRecord(
+            id = recordId,
+            ownerId = cleanOwner,
+            dateIso = cleanDate,
+            className = cleanClass,
+            section = cleanSec,
+            totalStudents = counts.totalStudents,
+            presentCount = counts.presentCount,
+            absentCount = counts.absentCount,
+            leaveCount = counts.leaveCount,
+            entries = entries,
+            markedByUid = currentUserId,
+            markedByName = marker,
+            markedByRole = markedByRole.name,
+            markedBy = currentUserId,
+            lockStatus = lockStatus.name,
+            approvalStatus = if (isAutoApproved) {
+                AttendanceApprovalStatus.APPROVED.name
+            } else {
+                AttendanceApprovalStatus.PENDING_APPROVAL.name
+            },
+            autoApproved = isAutoApproved,
+            submittedAtMillis = nowMillis,
+            syncStatus = if (FirestoreCacheConfigurator.isOnlineNow()) "SYNCED" else "PENDING"
+        )
+        _optimisticDeletedRecordIds.update { it - recordId }
+        _optimisticAttendanceOverrides.update { it + (key to optimistic) }
+    }
+
     /**
      * Explicitly loads all accessible attendance records from Firestore in a one-shot call.
      */
@@ -218,15 +310,25 @@ class AttendanceViewModel(
         viewModelScope.launch {
             _isLoading.value = true
             _errorMessage.value = null
-            val result = attendanceRepository.getAttendanceRecords(currentUserId)
-            _isLoading.value = false
-            result.onSuccess { records ->
-                onComplete(records)
-            }.onFailure { err ->
-                val message = "उपस्थिति लोड विफल: ${err.localizedMessage ?: "नेटवर्क जांचें"}"
-                _errorMessage.value = message
-                _statusMessage.value = message
-                onComplete(emptyList())
+            try {
+                val result = attendanceRepository.getAttendanceRecords(currentUserId)
+                result.onSuccess { records ->
+                    onComplete(records)
+                }.onFailure { err ->
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "उपस्थिति लोड विफल: नेटवर्क जांचें",
+                        isWriteOperation = false
+                    )
+                    if (safeMsg != null) {
+                        val message = "उपस्थिति लोड विफल: $safeMsg"
+                        _errorMessage.value = message
+                        _statusMessage.value = message
+                    }
+                    onComplete(emptyList())
+                }
+            } finally {
+                _isLoading.value = false
             }
         }
     }
@@ -246,23 +348,33 @@ class AttendanceViewModel(
         viewModelScope.launch {
             _isLoading.value = true
             _errorMessage.value = null
-            val result = attendanceRepository.getAttendanceForClassAndDate(
-                ownerId = ownerId,
-                dateIso = dateIso,
-                className = className,
-                section = section
-            )
-            _isLoading.value = false
-            result.onSuccess { record ->
-                if (roster.isNotEmpty()) {
-                    initializeDraftForStudents(roster, record)
+            try {
+                val result = attendanceRepository.getAttendanceForClassAndDate(
+                    ownerId = ownerId,
+                    dateIso = dateIso,
+                    className = className,
+                    section = section
+                )
+                result.onSuccess { record ->
+                    if (roster.isNotEmpty()) {
+                        initializeDraftForStudents(roster, record)
+                    }
+                    onLoaded(record)
+                }.onFailure { err ->
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "कक्षा उपस्थिति लोड विफल",
+                        isWriteOperation = false
+                    )
+                    if (safeMsg != null) {
+                        val message = "कक्षा उपस्थिति लोड विफल: $safeMsg"
+                        _errorMessage.value = message
+                        _statusMessage.value = message
+                    }
+                    onLoaded(null)
                 }
-                onLoaded(record)
-            }.onFailure { err ->
-                val message = "कक्षा उपस्थिति लोड विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                _errorMessage.value = message
-                _statusMessage.value = message
-                onLoaded(null)
+            } finally {
+                _isLoading.value = false
             }
         }
     }
@@ -298,7 +410,7 @@ class AttendanceViewModel(
             }
 
             val role = permissions.activeRole
-            val isAutoApproved = com.example.util.AttendanceApprovalEngine.shouldAutoApprove(
+            val isAutoApproved = AttendanceApprovalEngine.shouldAutoApprove(
                 role = role,
                 rawRole = role.name,
                 canApproveAttendance = permissions.canApproveAttendance
@@ -306,34 +418,69 @@ class AttendanceViewModel(
             _isSaving.value = true
             _errorMessage.value = null
 
-            val result = attendanceRepository.saveAttendance(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                dateIso = dateIso,
-                className = className,
-                section = section,
-                entries = entries.mapValues { it.value.name },
-                markedByRole = role,
-                markedByNameOverride = markedByNameOverride,
-                canApproveAttendance = permissions.canApproveAttendance
-            )
+            try {
+                val stringEntries = entries.mapValues { it.value.name }
+                val result = attendanceRepository.saveAttendance(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    dateIso = dateIso,
+                    className = className,
+                    section = section,
+                    entries = stringEntries,
+                    markedByRole = role,
+                    markedByNameOverride = markedByNameOverride,
+                    canApproveAttendance = permissions.canApproveAttendance
+                )
 
-            _isSaving.value = false
-            result.onSuccess {
-                _selectedDateIso.value = dateIso
-                _selectedClass.value = className.trim()
-                _selectedSection.value = section.trim()
-                _statusMessage.value = if (isAutoApproved) {
-                    "कक्षा $className-$section की उपस्थिति ($dateIso) स्वतः अनुमोदित (Auto-Approved) होकर सेव की गई।"
-                } else {
-                    "कक्षा $className-$section की उपस्थिति ($dateIso) सेव की गई।"
+                result.onSuccess {
+                    putOptimisticRecord(
+                        ownerId = ownerId,
+                        dateIso = dateIso,
+                        className = className,
+                        section = section,
+                        entries = stringEntries,
+                        markedByRole = role,
+                        markedByNameOverride = markedByNameOverride,
+                        isAutoApproved = isAutoApproved
+                    )
+                    _selectedDateIso.value = dateIso
+                    _selectedClass.value = className.trim()
+                    _selectedSection.value = section.trim()
+                    val onlineMsg = if (isAutoApproved) {
+                        "कक्षा $className-$section की उपस्थिति ($dateIso) स्वतः अनुमोदित (Auto-Approved) होकर सेव की गई।"
+                    } else {
+                        "कक्षा $className-$section की उपस्थिति ($dateIso) सेव की गई।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    onComplete(true)
+                }.onFailure { err ->
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "उपस्थिति सेव विफल: त्रुटि",
+                        isWriteOperation = true
+                    )
+                    if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        putOptimisticRecord(
+                            ownerId = ownerId,
+                            dateIso = dateIso,
+                            className = className,
+                            section = section,
+                            entries = stringEntries,
+                            markedByRole = role,
+                            markedByNameOverride = markedByNameOverride,
+                            isAutoApproved = isAutoApproved
+                        )
+                        _statusMessage.value = safeMsg
+                        onComplete(true)
+                    } else {
+                        val msg = "उपस्थिति सेव विफल: ${safeMsg ?: "त्रुटि"}"
+                        _errorMessage.value = msg
+                        _statusMessage.value = msg
+                        onComplete(false)
+                    }
                 }
-                onComplete(true)
-            }.onFailure { err ->
-                val msg = "उपस्थिति सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                _errorMessage.value = msg
-                _statusMessage.value = msg
-                onComplete(false)
+            } finally {
+                _isSaving.value = false
             }
         }
     }
@@ -365,28 +512,64 @@ class AttendanceViewModel(
             _isSaving.value = true
             _errorMessage.value = null
 
-            val result = attendanceRepository.saveSingleStudentAttendance(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                student = student,
-                dateIso = dateIso,
-                status = status,
-                markedByRole = role,
-                markedByNameOverride = markedByNameOverride,
-                canApproveAttendance = permissions.canApproveAttendance
-            )
+            try {
+                val result = attendanceRepository.saveSingleStudentAttendance(
+                    ownerId = ownerId,
+                    authorizedUids = authorizedUids,
+                    student = student,
+                    dateIso = dateIso,
+                    status = status,
+                    markedByRole = role,
+                    markedByNameOverride = markedByNameOverride,
+                    canApproveAttendance = permissions.canApproveAttendance
+                )
 
-            _isSaving.value = false
-            result.onSuccess {
-                _selectedDateIso.value = dateIso
-                _statusMessage.value =
-                    "${student.name} (${student.className}-${student.section}) की उपस्थिति ($dateIso: ${status.hindiLabel}) Firestore में सेव की गई।"
-                onComplete(true)
-            }.onFailure { err ->
-                val msg = "उपस्थिति सेव विफल: ${err.localizedMessage ?: "त्रुटि"}"
-                _errorMessage.value = msg
-                _statusMessage.value = msg
-                onComplete(false)
+                result.onSuccess {
+                    _selectedDateIso.value = dateIso
+                    val existing = (attendanceRecordsState.value as? UiState.Success)?.data
+                        .orEmpty()
+                        .firstOrNull {
+                            it.dateIso == dateIso &&
+                                it.className.equals(student.className, ignoreCase = true) &&
+                                it.section.equals(student.section, ignoreCase = true)
+                        }
+                    val mergedEntries = (existing?.entries.orEmpty()) + (student.id to status.name)
+                    putOptimisticRecord(
+                        ownerId = ownerId,
+                        dateIso = dateIso,
+                        className = student.className,
+                        section = student.section,
+                        entries = mergedEntries,
+                        markedByRole = role,
+                        markedByNameOverride = markedByNameOverride,
+                        isAutoApproved = AttendanceApprovalEngine.shouldAutoApprove(
+                            role = role,
+                            rawRole = role.name,
+                            canApproveAttendance = permissions.canApproveAttendance
+                        )
+                    )
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "${student.name} (${student.className}-${student.section}) की उपस्थिति ($dateIso: ${status.hindiLabel}) Firestore में सेव की गई।"
+                    )
+                    onComplete(true)
+                }.onFailure { err ->
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "त्रुटि",
+                        isWriteOperation = true
+                    )
+                    if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = safeMsg
+                        onComplete(true)
+                    } else {
+                        val msg = "उपस्थिति सेव विफल: ${safeMsg ?: "त्रुटि"}"
+                        _errorMessage.value = msg
+                        _statusMessage.value = msg
+                        onComplete(false)
+                    }
+                }
+            } finally {
+                _isSaving.value = false
             }
         }
     }
@@ -429,9 +612,18 @@ class AttendanceViewModel(
                 _selectedDateIso.value = dateIso
                 onResult(true, null)
             }.onFailure { err ->
-                val msg = err.localizedMessage ?: "Firestore उपस्थिति अपडेट विफल हुआ।"
-                _errorMessage.value = msg
-                onResult(false, msg)
+                val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                    error = err,
+                    fallback = "Firestore उपस्थिति अपडेट विफल हुआ।",
+                    isWriteOperation = true
+                )
+                if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                    onResult(true, safeMsg)
+                } else {
+                    val msg = safeMsg ?: "Firestore उपस्थिति अपडेट विफल हुआ।"
+                    _errorMessage.value = msg
+                    onResult(false, msg)
+                }
             }
         }
     }
@@ -454,16 +646,31 @@ class AttendanceViewModel(
             }
             _isSaving.value = true
             _errorMessage.value = null
-            val result = attendanceRepository.deleteAttendanceRecord(recordId)
-            _isSaving.value = false
-            result.onSuccess {
-                _statusMessage.value = "उपस्थिति रिकॉर्ड हटाया गया।"
-                onComplete(true)
-            }.onFailure { err ->
-                val msg = "रिकॉर्ड हटाने में त्रुटि: ${err.localizedMessage ?: "त्रुटि"}"
-                _errorMessage.value = msg
-                _statusMessage.value = msg
-                onComplete(false)
+            _optimisticDeletedRecordIds.update { it + recordId }
+            try {
+                val result = attendanceRepository.deleteAttendanceRecord(recordId)
+                result.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("उपस्थिति रिकॉर्ड हटाया गया।")
+                    onComplete(true)
+                }.onFailure { err ->
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "त्रुटि",
+                        isWriteOperation = true
+                    )
+                    if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = safeMsg
+                        onComplete(true)
+                    } else {
+                        _optimisticDeletedRecordIds.update { it - recordId }
+                        val msg = "रिकॉर्ड हटाने में त्रुटि: ${safeMsg ?: "त्रुटि"}"
+                        _errorMessage.value = msg
+                        _statusMessage.value = msg
+                        onComplete(false)
+                    }
+                }
+            } finally {
+                _isSaving.value = false
             }
         }
     }
@@ -480,31 +687,56 @@ class AttendanceViewModel(
         viewModelScope.launch {
             _isSaving.value = true
             _errorMessage.value = null
-            val result = attendanceRepository.reviewAttendanceSubmission(
-                ownerId = ownerId,
-                record = record,
-                decision = decision,
-                remark = remark,
-                actorRole = permissions.activeRole,
-                actorName = actorName,
-                canApproveAttendance = permissions.canApproveAttendance
-            )
-            _isSaving.value = false
-            result.onSuccess {
-                _statusMessage.value = when (decision) {
-                    com.example.util.AttendanceApprovalDecision.APPROVE ->
-                        "कक्षा ${record.className}-${record.section} (${record.dateIso}) की उपस्थिति स्वीकृत व लॉक की गई।"
-                    com.example.util.AttendanceApprovalDecision.RETURN_FOR_CORRECTION ->
-                        "कक्षा ${record.className}-${record.section} (${record.dateIso}) सुधार हेतु शिक्षक को वापस भेजी गई।"
-                    com.example.util.AttendanceApprovalDecision.REJECT ->
-                        "कक्षा ${record.className}-${record.section} (${record.dateIso}) की उपस्थिति अस्वीकृत की गई (इतिहास सुरक्षित)।"
+            try {
+                val result = attendanceRepository.reviewAttendanceSubmission(
+                    ownerId = ownerId,
+                    record = record,
+                    decision = decision,
+                    remark = remark,
+                    actorRole = permissions.activeRole,
+                    actorName = actorName,
+                    canApproveAttendance = permissions.canApproveAttendance
+                )
+                result.onSuccess {
+                    val key = recordKey(record.dateIso, record.className, record.section)
+                    val updated = record.copy(
+                        approvalStatus = decision.targetStatus.name,
+                        approvedByUid = currentUserId,
+                        approvedByName = actorName,
+                        approvedByRole = permissions.activeRole.name,
+                        approvedAtMillis = System.currentTimeMillis(),
+                        approvalRemark = remark,
+                        submittedAtMillis = System.currentTimeMillis()
+                    )
+                    _optimisticAttendanceOverrides.update { it + (key to updated) }
+                    val onlineMsg = when (decision) {
+                        com.example.util.AttendanceApprovalDecision.APPROVE ->
+                            "कक्षा ${record.className}-${record.section} (${record.dateIso}) की उपस्थिति स्वीकृत व लॉक की गई।"
+                        com.example.util.AttendanceApprovalDecision.RETURN_FOR_CORRECTION ->
+                            "कक्षा ${record.className}-${record.section} (${record.dateIso}) सुधार हेतु शिक्षक को वापस भेजी गई।"
+                        com.example.util.AttendanceApprovalDecision.REJECT ->
+                            "कक्षा ${record.className}-${record.section} (${record.dateIso}) की उपस्थिति अस्वीकृत की गई (इतिहास सुरक्षित)।"
+                    }
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    onComplete(true)
+                }.onFailure { err ->
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "अनुमोदन क्रिया विफल रही।",
+                        isWriteOperation = true
+                    )
+                    val msg = safeMsg ?: "अनुमोदन क्रिया विफल रही।"
+                    if (msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = msg
+                        onComplete(true)
+                    } else {
+                        _errorMessage.value = msg
+                        _statusMessage.value = msg
+                        onComplete(false)
+                    }
                 }
-                onComplete(true)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "अनुमोदन क्रिया विफल रही।"
-                _errorMessage.value = msg
-                _statusMessage.value = msg
-                onComplete(false)
+            } finally {
+                _isSaving.value = false
             }
         }
     }
@@ -519,25 +751,37 @@ class AttendanceViewModel(
         viewModelScope.launch {
             _isSaving.value = true
             _errorMessage.value = null
-            val result = attendanceRepository.repairStuckAdminAttendanceRecords(
-                ownerId = ownerId,
-                records = records,
-                actorName = actorName,
-                actorRole = actorRole
-            )
-            _isSaving.value = false
-            result.onSuccess { repaired ->
-                _statusMessage.value = if (repaired > 0) {
-                    "$repaired स्टक एडमिन उपस्थिति रिकॉर्ड स्वतः अनुमोदित (APPROVED) किए गए।"
-                } else {
-                    "कोई स्टक एडमिन उपस्थिति रिकॉर्ड नहीं मिला।"
+            try {
+                val result = attendanceRepository.repairStuckAdminAttendanceRecords(
+                    ownerId = ownerId,
+                    records = records,
+                    actorName = actorName,
+                    actorRole = actorRole
+                )
+                result.onSuccess { repaired ->
+                    val onlineMsg = if (repaired > 0) {
+                        "$repaired स्टक एडमिन उपस्थिति रिकॉर्ड स्वतः अनुमोदित (APPROVED) किए गए।"
+                    } else {
+                        "कोई स्टक एडमिन उपस्थिति रिकॉर्ड नहीं मिला।"
+                    }
+                    _statusMessage.value = if (repaired > 0) {
+                        FirestoreCacheConfigurator.writeFeedback(onlineMsg)
+                    } else {
+                        onlineMsg
+                    }
+                    onComplete(repaired, null)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        error = err,
+                        fallback = "स्टक उपस्थिति सुधारने में त्रुटि हुई।",
+                        isWriteOperation = true
+                    ) ?: "स्टक उपस्थिति सुधारने में त्रुटि हुई।"
+                    _errorMessage.value = msg
+                    _statusMessage.value = msg
+                    onComplete(0, msg)
                 }
-                onComplete(repaired, null)
-            }.onFailure { err ->
-                val msg = err.localizedMessage ?: "स्टक उपस्थिति सुधारने में त्रुटि हुई।"
-                _errorMessage.value = msg
-                _statusMessage.value = msg
-                onComplete(0, msg)
+            } finally {
+                _isSaving.value = false
             }
         }
     }

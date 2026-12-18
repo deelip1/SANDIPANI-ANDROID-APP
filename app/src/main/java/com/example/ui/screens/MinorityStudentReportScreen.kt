@@ -85,6 +85,7 @@ import com.example.data.model.SCHOOL_FULL_NAME_EN
 import com.example.data.model.Student
 import com.example.data.model.StudentGender
 import com.example.ui.components.PermissionLockedBanner
+import com.example.ui.components.ZoomableContainer
 import com.example.util.DailyAttendanceRegisterExporter
 import com.example.util.ExportManager
 import com.example.util.ExportedArtifact
@@ -344,14 +345,19 @@ fun MinorityStudentReportScreen(
             return@Scaffold
         }
 
-        LazyColumn(
+        ZoomableContainer(
+            testTagPrefix = "minority_report_zoom",
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .testTag("minority_report_list"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("minority_report_list"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 72.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             // Official Header & Live KPI Summary
             item(key = "minority_kpi_hero") {
                 val kpis = report.kpis
@@ -752,6 +758,7 @@ fun MinorityStudentReportScreen(
 
             item(key = "bottom_spacer") {
                 Spacer(Modifier.height(24.dp))
+            }
             }
         }
     }

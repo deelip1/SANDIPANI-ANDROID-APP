@@ -56,6 +56,7 @@ import com.example.data.model.Student
 import com.example.ui.components.PermissionLockedBanner
 import com.example.ui.components.PrincipalPdfExportHubCard
 import com.example.ui.components.SectionHeader
+import com.example.ui.components.ZoomableContainer
 
 enum class ExportFormat(val label: String, val extension: String) {
     EXCEL("Excel (.xlsx)", "xlsx"),
@@ -266,11 +267,15 @@ private fun ExportCenterContent(
     onOpenClassTeacherReports: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ZoomableContainer(
+        testTagPrefix = "reports_export_zoom",
+        modifier = modifier.fillMaxSize()
     ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 72.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
         val anyReportOutputAllowed = permissions.canPrintReports ||
             permissions.canExportPdfReports ||
             permissions.canExportExcelReports
@@ -837,6 +842,7 @@ private fun ExportCenterContent(
         }
 
         item { Spacer(Modifier.height(12.dp)) }
+        }
     }
 }
 

@@ -101,6 +101,7 @@ import com.example.ui.theme.SaffronGold
 import com.example.ui.viewmodel.UiState
 import com.example.util.TeacherActivationStatus
 import com.example.util.TeacherRecordSource
+import com.example.util.TestLabRegistrationDetector
 import com.example.util.UnifiedTeacherRecord
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -931,17 +932,39 @@ private fun PendingTeacherApprovalCard(
                         )
                     }
                 }
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = SaffronContainer
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "PENDING_APPROVAL",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = OnSaffronContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
+                    if (TestLabRegistrationDetector.isAutomatedTestLabRegistration(registration)) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.testTag("pending_teacher_test_lab_bot_badge_${registration.resolvedUid}")
+                        ) {
+                            Text(
+                                text = TestLabRegistrationDetector.TEST_LAB_BOT_TAG,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = SaffronContainer
+                    ) {
+                        Text(
+                            text = "PENDING_APPROVAL",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = OnSaffronContainer,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 

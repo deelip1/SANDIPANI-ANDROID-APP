@@ -55,6 +55,9 @@ internal fun SchoolAccessGateHost(
     session: SchoolWorkspaceSession,
     nav: SchoolUiNavState
 ): Boolean {
+    val activeZoomLabel = remember(session.fontSizeOption) {
+        com.example.util.DisplayZoomOption.fromScale(session.fontSizeOption.scaleFactor).percentLabel
+    }
     when (val access = session.workspaceAccessState) {
         WorkspaceAccessState.Loading -> {
             WorkspaceLoadingSurface(
@@ -99,7 +102,9 @@ internal fun SchoolAccessGateHost(
                     )
                 },
                 onRefreshStatus = { session.viewModel.refreshWorkspaceAccess() },
-                onSignOut = session.performSignOut
+                onSignOut = session.performSignOut,
+                currentZoomLabel = activeZoomLabel,
+                onOpenZoomDialog = { nav.showFontSizeDialog = true }
             )
             return true
         }
@@ -112,7 +117,9 @@ internal fun SchoolAccessGateHost(
                 onActivateAccount = {
                     session.viewModel.activateImportedTeacherAccount(access)
                 },
-                onSignOut = session.performSignOut
+                onSignOut = session.performSignOut,
+                currentZoomLabel = activeZoomLabel,
+                onOpenZoomDialog = { nav.showFontSizeDialog = true }
             )
             return true
         }
@@ -125,7 +132,9 @@ internal fun SchoolAccessGateHost(
                 schoolName = access.schoolName,
                 isBusy = session.isBusy,
                 onRefreshStatus = { session.viewModel.refreshWorkspaceAccess() },
-                onSignOut = session.performSignOut
+                onSignOut = session.performSignOut,
+                currentZoomLabel = activeZoomLabel,
+                onOpenZoomDialog = { nav.showFontSizeDialog = true }
             )
             return true
         }
@@ -191,7 +200,12 @@ internal fun SchoolAccessGateHost(
                     lockImmediately = lockNow
                 )
             },
-            onSignOut = session.performSignOut
+            onSignOut = session.performSignOut,
+            fontSizeOption = session.fontSizeOption,
+            onSelectFontSize = session.onSelectFontSize,
+            themeOption = session.themeOption,
+            onOpenThemeDialog = { nav.showThemeDialog = true },
+            onOpenZoomDialog = { nav.showFontSizeDialog = true }
         )
         return true
     }
@@ -251,6 +265,9 @@ private fun RenderBlockedOrReRegisterGate(
 ) {
     val activeReg = session.ownRegistration ?: fallbackRegistration
     val targetOwnerId = activeReg?.ownerId?.ifBlank { session.centralSchoolOwnerId.orEmpty() }.orEmpty()
+    val activeZoomLabel = remember(session.fontSizeOption) {
+        com.example.util.DisplayZoomOption.fromScale(session.fontSizeOption.scaleFactor).percentLabel
+    }
     if (nav.reRegisterOverride && targetOwnerId.isNotBlank()) {
         TeacherSelfRegistrationScreen(
             centralSchoolOwnerId = targetOwnerId,
@@ -291,7 +308,9 @@ private fun RenderBlockedOrReRegisterGate(
                 nav.reRegisterOverride = false
                 session.viewModel.refreshWorkspaceAccess()
             },
-            onSignOut = session.performSignOut
+            onSignOut = session.performSignOut,
+            currentZoomLabel = activeZoomLabel,
+            onOpenZoomDialog = { nav.showFontSizeDialog = true }
         )
     } else {
         AccountStatusGateScreen(
@@ -303,7 +322,9 @@ private fun RenderBlockedOrReRegisterGate(
             onReRegister = if (targetOwnerId.isNotBlank()) {
                 { nav.reRegisterOverride = true }
             } else null,
-            onSignOut = session.performSignOut
+            onSignOut = session.performSignOut,
+            currentZoomLabel = activeZoomLabel,
+            onOpenZoomDialog = { nav.showFontSizeDialog = true }
         )
     }
 }

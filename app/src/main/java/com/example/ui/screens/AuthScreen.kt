@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
@@ -105,7 +106,9 @@ enum class AuthLoginMode(val hindiLabel: String) {
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: (LoginPortalChoice, PendingPortalCredentials?) -> Unit
+    onAuthSuccess: (LoginPortalChoice, PendingPortalCredentials?) -> Unit,
+    currentZoomLabel: String = "100%",
+    onOpenZoomDialog: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -188,7 +191,9 @@ fun AuthScreen(
                     isLoading = false
                 }
             )
-        }
+        },
+        currentZoomLabel = currentZoomLabel,
+        onOpenZoomDialog = onOpenZoomDialog
     )
 }
 
@@ -207,7 +212,9 @@ fun AuthScreenContent(
     userPassword: String = "",
     onUserPasswordChange: (String) -> Unit = {},
     showPassword: Boolean = false,
-    onToggleShowPassword: () -> Unit = {}
+    onToggleShowPassword: () -> Unit = {},
+    currentZoomLabel: String = "100%",
+    onOpenZoomDialog: (() -> Unit)? = null
 ) {
     val accentCircleColor = SaffronGold.copy(alpha = 0.14f)
     val glowCircleColor = Color.White.copy(alpha = 0.08f)
@@ -245,6 +252,42 @@ fun AuthScreenContent(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (onOpenZoomDialog != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Surface(
+                        onClick = onOpenZoomDialog,
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color.White.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("auth_zoom_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FormatSize,
+                                contentDescription = "ऐप ज़ूम / टेक्स्ट साइज़ बदलें",
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "ज़ूम: $currentZoomLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+                }
+            }
+
             // Compact Official School Banner Card
             Card(
                 modifier = Modifier.fillMaxWidth(),

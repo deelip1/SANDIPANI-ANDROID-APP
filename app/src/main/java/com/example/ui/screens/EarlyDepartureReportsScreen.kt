@@ -72,6 +72,7 @@ import com.example.data.model.SchoolWing
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
 import com.example.data.model.StudentEarlyDepartureRecord
+import com.example.ui.components.ZoomableContainer
 import com.example.util.DailyAttendanceRegisterEngine
 import com.example.util.DailyAttendanceRegisterExporter
 import com.example.util.EarlyDepartureEngine
@@ -236,13 +237,17 @@ fun EarlyDepartureReportsScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
-        LazyColumn(
+        ZoomableContainer(
+            testTagPrefix = "early_departure_zoom",
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(innerPadding)
         ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 72.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             // Principal Approval Queue for Unverified / Exceptional Handovers
             if (isExecutiveAdmin && pendingApprovals.isNotEmpty()) {
                 item {
@@ -534,6 +539,7 @@ fun EarlyDepartureReportsScreen(
                         onAdminCorrect = { editTarget = rec }
                     )
                 }
+            }
             }
         }
     }

@@ -621,6 +621,7 @@ data class StaffProfile(
     val photoThumbnailBase64: String = "",
     val photoURL: String = "",
     val preferredTheme: String = "",
+    val preferredZoomScale: Double? = null,
     val accountStatus: String = AccountStatus.APPROVED.name,
     val employeeId: String = "",
     val assignedClasses: List<String> = emptyList(),

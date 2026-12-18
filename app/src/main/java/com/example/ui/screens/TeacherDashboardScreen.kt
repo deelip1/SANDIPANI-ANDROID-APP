@@ -137,7 +137,11 @@ fun TeacherDashboardScreen(
     onOpenRubricHub: (Int) -> Unit = {},
     userPhotoBase64: String = "",
     onOpenProfilePhotoEditor: (() -> Unit)? = null,
-    onOpenClassTeacherReports: (() -> Unit)? = null
+    onOpenClassTeacherReports: (() -> Unit)? = null,
+    fontSizeOption: com.example.util.AppFontSizeOption = com.example.util.AppFontSizeOption.DEFAULT,
+    onSelectFontSize: (com.example.util.AppFontSizeOption) -> Unit = {},
+    themeOption: com.example.util.AppThemeOption = com.example.util.AppThemeOption.CLASSIC_LIGHT,
+    onOpenThemeDialog: (() -> Unit)? = null
 ) {
     var showChangePasswordDialog by remember { mutableStateOf(false) }
     var showAssignedClassesDialog by remember { mutableStateOf(false) }
@@ -792,6 +796,15 @@ fun TeacherDashboardScreen(
                     }
                 }
             }
+        }
+
+        item {
+            com.example.ui.components.DisplaySettingsSideBySideCard(
+                themeOption = themeOption,
+                onOpenThemeDialog = onOpenThemeDialog,
+                currentOption = fontSizeOption,
+                onSelectOption = onSelectFontSize
+            )
         }
 
         item { Spacer(Modifier.height(24.dp)) }

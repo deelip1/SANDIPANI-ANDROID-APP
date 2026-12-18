@@ -67,9 +67,9 @@ data class PresentationSlide(
 }
 
 /**
- * Complete 20-Slide Bilingual (Hindi + English) Master Deck Catalog covering EVERY module,
- * sub-module, facility, per-module workflow, high-resolution UI screenshot, stakeholder benefit,
- * and creator credit for SVBP Sandipani Vidyalaya, Shajapur.
+ * Complete 30-Slide Bilingual (Hindi + English) Master Deck Catalog covering ALL 22 Modules,
+ * 85+ sub-modules, facilities, per-module workflows, high-resolution UI screenshots,
+ * stakeholder benefits, and creator credit for SVBP Sandipani Vidyalaya, Shajapur.
  */
 object AppPresentationSlideContent {
 
@@ -162,14 +162,14 @@ object AppPresentationSlideContent {
                 title = pick(lang, ctx.schoolNameHi, ctx.schoolNameEn),
                 subtitle = pick(
                     lang,
-                    "सभी 19 मॉड्यूल, 75+ उप-मॉड्यूल, DPI प्रीबोर्ड 2026–27, प्रवेश पत्र QR स्कैनर, 5 थीम, Vico चार्ट्स व AI सुविधाएँ — हिंदी व English संपूर्ण गाइड",
-                    "All 19 Modules, 75+ Sub-Modules, DPI Pre-Board 2026–27, Admit Card QR Gate Scanner, 5 Themes, Vico Charts & AI — Bilingual Guide"
+                    "सभी 22 मॉड्यूल, 85+ उप-मॉड्यूल, DPI प्रीबोर्ड 2026–27, QR प्रवेश पत्र, मनोवैज्ञानिक काउंसलिंग, ऐप ज़ूम (85–150%) व ऑफ़लाइन सिंक — हिंदी व English संपूर्ण गाइड",
+                    "All 22 Modules, 85+ Sub-Modules, DPI Pre-Board 2026–27, QR Admit Card, Psychometric Counseling, App Zoom (85–150%) & Offline Sync — Bilingual Guide"
                 ),
                 bullets = listOf(
                     pick(
                         lang,
-                        "संपूर्ण डिजिटल विद्यालय इकोसिस्टम: उपस्थिति, <70% नोटिस, एनिमेटेड समय-सारणी, MPBSE 9–12 परीक्षा व DPI प्रीबोर्ड 2026–27, प्रवेश पत्र QR स्कैनर, प्रतिभा पर्व AI, FLN (1–5), Vico ग्राफ़, 5 थीम व बस GPS।",
-                        "Complete School Ecosystem: Attendance, <70% Notices, Animated Timetable, MPBSE 9–12 Exams & DPI Pre-Board 2026–27, Admit Card QR Gate Scanner, Pratibha AI, FLN (1–5), Vico Charts, 5 Themes & Bus GPS."
+                        "संपूर्ण डिजिटल विद्यालय इकोसिस्टम: उपस्थिति, <70% नोटिस, क्लास टीचर/अल्पसंख्यक रिपोर्ट, एनिमेटेड समय-सारणी, MPBSE 9–12 व DPI प्रीबोर्ड, QR प्रवेश पत्र, मनोवैज्ञानिक/PTM हब, उप-प्राचार्य विंग शासन, सूचना केंद्र, ऐप ज़ूम व ऑफ़लाइन-फ़र्स्ट सिंक।",
+                        "Complete School Ecosystem: Attendance, <70% Notices, Class Teacher/Minority Reports, Animated Timetable, MPBSE 9–12 & DPI Pre-Board, QR Admit Cards, Psychometric/PTM Hub, Vice Principal Governance, Notification Center, App Zoom & Offline Sync."
                     ),
                     pick(
                         lang,
@@ -186,12 +186,12 @@ object AppPresentationSlideContent {
                 accentHex = "1E3A8A",
                 highlightStrip = pick(
                     lang,
-                    "27-स्लाइड संपूर्ण ग्राफ़िकल मास्टर डेक • PowerPoint (.pptx) + प्रिंट-रेडी PDF (.pdf) • केवल Super Admin कंसोल",
-                    "27-Slide Graphical Master Presentation Deck • PowerPoint (.pptx) + Print-Ready PDF (.pdf) • Super Admin Exclusive"
+                    "30-स्लाइड संपूर्ण ग्राफ़िकल मास्टर डेक • PowerPoint (.pptx) + प्रिंट-रेडी PDF (.pdf) • केवल Super Admin कंसोल",
+                    "30-Slide Graphical Master Presentation Deck • PowerPoint (.pptx) + Print-Ready PDF (.pdf) • Super Admin Exclusive"
                 ),
                 moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
                 screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_MODULES_OVERVIEW,
-                screenshotCaption = pick(lang, "सांदीपनि स्मार्ट स्कूल • 19-मॉड्यूल संपूर्ण इकोसिस्टम", "Sandipani Smart School • 19-Module Complete Ecosystem"),
+                screenshotCaption = pick(lang, "सांदीपनि स्मार्ट स्कूल • 22-मॉड्यूल संपूर्ण इकोसिस्टम", "Sandipani Smart School • 22-Module Complete Ecosystem"),
                 isCoverSlide = true
             ),
 
@@ -239,19 +239,19 @@ object AppPresentationSlideContent {
             // Slide 3: Complete Modules & Sub-Modules Architecture Matrix
             PresentationSlide(
                 slideNumber = 3,
-                badge = pick(lang, "मॉड्यूल आर्किटेक्चर • 19 मॉड्यूल व 75+ उप-मॉड्यूल", "SYSTEM ARCHITECTURE • 19 MODULES & 75+ SUB-MODULES"),
-                title = pick(lang, "सभी 19 मॉड्यूल एवं 75+ उप-मॉड्यूल का संपूर्ण मानचित्र", "Complete Map of All 19 Modules & 75+ Sub-Modules"),
+                badge = pick(lang, "मॉड्यूल आर्किटेक्चर • 22 मॉड्यूल व 85+ उप-मॉड्यूल", "SYSTEM ARCHITECTURE • 22 MODULES & 85+ SUB-MODULES"),
+                title = pick(lang, "सभी 22 मॉड्यूल एवं 85+ उप-मॉड्यूल का संपूर्ण मानचित्र", "Complete Map of All 22 Modules & 85+ Sub-Modules"),
                 subtitle = pick(
                     lang,
-                    "प्रशासन, MPBSE 9–12 परीक्षा, DPI प्रीबोर्ड, QR प्रवेश पत्र सत्यापन, एनिमेटेड समय-सारणी, 5 थीम, Vico चार्ट्स व AI एक ऐप में",
-                    "Governance, MPBSE 9–12 Exams, DPI Pre-Board, Admit Card QR Scanner, Animated Timetables, 5 Themes, Vico Charts & AI"
+                    "प्रशासन, MPBSE 9–12 परीक्षा, DPI प्रीबोर्ड, QR प्रवेश पत्र, मनोवैज्ञानिक काउंसलिंग, ऐप ज़ूम (85–150%) व ऑफ़लाइन सिंक एक ऐप में",
+                    "Governance, MPBSE 9–12, DPI Pre-Board, QR Admit Cards, Psychometric Counseling, App Zoom (85–150%) & Offline Sync"
                 ),
                 subModules = listOf(
                     pick(lang, "प्रशासन व एनिमेटेड टाइमटेबल", "Admin & Animated TT"),
                     pick(lang, "MPBSE 9–12 व DPI प्रीबोर्ड", "MPBSE & DPI Pre-Board"),
                     pick(lang, "प्रवेश पत्र + QR स्कैनर", "Admit Card & QR Gate"),
-                    pick(lang, "FLN, प्रतिभा पर्व व AI", "FLN, Pratibha & AI"),
-                    pick(lang, "5 थीम, Vico व Super Admin", "5 Themes, Vico & RBAC")
+                    pick(lang, "मनोवैज्ञानिक/PTM व उप-प्राचार्य", "Psychometric & Vice Principal"),
+                    pick(lang, "ऐप ज़ूम (85–150%) व ऑफ़लाइन", "Full App Zoom & Offline")
                 ),
                 bullets = listOf(
                     pick(
@@ -266,30 +266,30 @@ object AppPresentationSlideContent {
                     ),
                     pick(
                         lang,
-                        "MPBSE 9–12, DPI प्रीबोर्ड व प्रवेश पत्र QR गेट (मॉड्यूल 10–13): 9–12 संकाय व अंकसूची, DPI म.प्र. प्रीबोर्ड 2026–27 (परिशिष्ट-2), प्रवेश पत्र स्टूडियो व लाइव कक्ष प्रवेश QR स्कैनर।",
-                        "MPBSE 9–12, DPI Pre-Board & QR Gate (Modules 10–13): 9–12 Streams & Marksheets, Official DPI MP Pre-Board 2026–27, Admit Card Studio & Live Room Entry QR Scanner."
+                        "पहचान, GPS, रिपोर्ट्स, MPBSE व QR गेट (मॉड्यूल 10–17): स्टाफ/छात्र ID, बस GPS, जन्मदिन, नोटिस/Gemini AI, क्लास/अल्पसंख्यक रिपोर्ट्स, MPBSE 9–12, DPI प्रीबोर्ड व प्रवेश पत्र QR स्कैनर।",
+                        "Identity, Reports, MPBSE & QR Gate (Modules 10–17): IDs, Bus GPS, Birthday, Notices/AI, Class/Minority Reports, MPBSE 9–12, DPI Pre-Board & QR Admit Card Gate."
                     ),
                     pick(
                         lang,
-                        "पहचान, Vico ग्राफ़, 5 थीम व Super Admin (मॉड्यूल 14–19): स्टाफ/छात्र ID कार्ड, बस GPS, जन्मदिन पोस्टर, Gemini AI चैट, Vico प्रदर्शन चार्ट्स, 5 आई-फ्रेंडली थीम व डायनामिक Super Admin RBAC।",
-                        "Identity, Vico, Themes & Super Admin (Modules 14–19): Staff/Student IDs, Bus GPS, Birthday Posters, Gemini AI, Vico Analytics Charts, 5 Eye-Comfort Themes & Super Admin RBAC."
+                        "आधुनिक शासन, काउंसलिंग, ज़ूम व सुरक्षा (मॉड्यूल 18–22): 5 थीम व Vico चार्ट्स, उप-प्राचार्य व सूचना केंद्र/Test-Lab गार्ड, मनोवैज्ञानिक व PTM हब, ऐप ज़ूम (85–150%) + ज़िरो-हैंग ऑफ़लाइन तथा Super Admin RBAC।",
+                        "Governance, Counseling, Zoom & Security (Modules 18–22): 5 Themes & Vico Charts, Vice Principal & Notice/Test-Lab Guard, Psychometric/PTM Hub, Full App Zoom (85–150%) + Offline Sync & Super Admin RBAC."
                     )
                 ),
                 moduleWorkflowSteps = listOf(
-                    pick(lang, "1. रोल लॉगिन व थीम", "1. Login & Theme"),
-                    pick(lang, "2. 19-मॉड्यूल हब खोलें", "2. Open 19 Modules"),
-                    pick(lang, "3. लाइव AI / QR सत्यापन", "3. Live AI & QR Scan"),
+                    pick(lang, "1. रोल लॉगिन व ज़ूम/थीम", "1. Login, Zoom & Theme"),
+                    pick(lang, "2. 22-मॉड्यूल हब खोलें", "2. Open 22 Modules"),
+                    pick(lang, "3. लाइव AI / QR व ऑफ़लाइन", "3. Live AI, QR & Offline"),
                     pick(lang, "4. Vico चार्ट व PDF/PPTX", "4. Vico & PDF/PPTX")
                 ),
                 accentHex = "1E3A8A",
                 highlightStrip = pick(
                     lang,
-                    "19 मुख्य मॉड्यूल • 75+ उप-मॉड्यूल • 100% एकसमान Firebase + ऑफ़लाइन डेटाबेस",
-                    "19 Core Modules • 75+ Sub-Modules • Single Source of Truth Firebase + Offline Database"
+                    "22 मुख्य मॉड्यूल • 85+ उप-मॉड्यूल • 100% एकसमान Firebase + ज़िरो-हैंग ऑफ़लाइन डेटाबेस",
+                    "22 Core Modules • 85+ Sub-Modules • Single Source of Truth Firebase + Zero-Hang Offline Database"
                 ),
                 moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
                 screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_MODULES_OVERVIEW,
-                screenshotCaption = pick(lang, "संपूर्ण 19-मॉड्यूल इकोसिस्टम स्क्रीनशॉट", "Complete 19-Module App Ecosystem Screen")
+                screenshotCaption = pick(lang, "संपूर्ण 22-मॉड्यूल इकोसिस्टम स्क्रीनशॉट", "Complete 22-Module App Ecosystem Screen")
             ),
 
             // Slide 4: Module 1 — Smart Dashboard, Daily Attendance & QR Scanner
@@ -905,13 +905,13 @@ object AppPresentationSlideContent {
                     "Complete Arrival + Departure Safety Loop • Zero Unaccounted Student Risk"
                 ),
                 moduleDrawableRes = R.drawable.img_ppt_bus_transport_1796386968971,
-                screenshotCaption = pick(lang, "मॉड्यूल 8 स्क्रीनशॉट: बस आगमन/प्रस्थान एवं GPS रूट मैप", "Module 8 Screenshot: Bus Attendance & GPS Map")
+                screenshotCaption = pick(lang, "मॉड्यूल 11 स्क्रीनशॉट: बस आगमन/प्रस्थान एवं GPS रूट मैप", "Module 11 Screenshot: Bus Attendance & GPS Map")
             ),
 
-            // Slide 12: Module 9 — Birthday Wishes Hub, Bilingual Pre-Messages & Poster Studio
+            // Slide 15: Module 12 — Birthday Wishes Hub, Bilingual Pre-Messages & Poster Studio
             PresentationSlide(
-                slideNumber = 12,
-                badge = pick(lang, "मॉड्यूल 9 • जन्मदिन बधाई हब एवं पोस्टर स्टूडियो", "MODULE 9 • BIRTHDAY WISHES & POSTER STUDIO"),
+                slideNumber = 15,
+                badge = pick(lang, "मॉड्यूल 12 • जन्मदिन बधाई हब एवं पोस्टर स्टूडियो", "MODULE 12 • BIRTHDAY WISHES & POSTER STUDIO"),
                 title = pick(lang, "विद्यार्थी व स्टाफ जन्मदिन टैब, हिंदी/English संदेश व ब्रांडेड पोस्टर मेकर", "Student & Staff Birthday Hub, Bilingual Wishes & Poster Studio"),
                 subtitle = pick(
                     lang,
@@ -961,13 +961,13 @@ object AppPresentationSlideContent {
                 ),
                 moduleDrawableRes = R.drawable.img_ppt_students_idcards_1796386933713,
                 screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_BIRTHDAY_STUDIO,
-                screenshotCaption = pick(lang, "मॉड्यूल 9 स्क्रीनशॉट: जन्मदिन बधाई टैब व पोस्टर स्टूडियो", "Module 9 Screenshot: Birthday Wishes & Poster Studio")
+                screenshotCaption = pick(lang, "मॉड्यूल 12 स्क्रीनशॉट: जन्मदिन बधाई टैब व पोस्टर स्टूडियो", "Module 12 Screenshot: Birthday Wishes & Poster Studio")
             ),
 
-            // Slide 13: Module 10 — Academic Hub, Digital Notice Board & Gemini AI Assistant
+            // Slide 16: Module 13 — Academic Hub, Digital Notice Board & Gemini AI Assistant
             PresentationSlide(
-                slideNumber = 13,
-                badge = pick(lang, "मॉड्यूल 10 • शैक्षणिक हब, नोटिस बोर्ड व Gemini AI", "MODULE 10 • ACADEMICS, NOTICES & GEMINI AI"),
+                slideNumber = 16,
+                badge = pick(lang, "मॉड्यूल 13 • शैक्षणिक हब, नोटिस बोर्ड व Gemini AI", "MODULE 13 • ACADEMICS, NOTICES & GEMINI AI"),
                 title = pick(lang, "गृहकार्य, डिजिटल नोटिस बोर्ड (एक्सपायरी नियंत्रण) एवं Gemini AI सहायक", "Homework Hub, Timed Digital Notices & Gemini AI Assistant"),
                 subtitle = pick(
                     lang,
@@ -1017,36 +1017,36 @@ object AppPresentationSlideContent {
                 ),
                 moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
                 screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_ACADEMIC_AI_CHAT,
-                screenshotCaption = pick(lang, "मॉड्यूल 10 स्क्रीनशॉट: नोटिस बोर्ड व Gemini AI सहायक", "Module 10 Screenshot: Notices & Gemini AI Chat")
+                screenshotCaption = pick(lang, "मॉड्यूल 13 स्क्रीनशॉट: नोटिस बोर्ड व Gemini AI सहायक", "Module 13 Screenshot: Notices & Gemini AI Chat")
             ),
 
-            // Slide 14: Module 11 — Consolidated Reports, Official Logo PDFs & PPTX Studio
+            // Slide 17: Module 14 — Consolidated Reports, Class Teacher Reports, Official Logo PDFs & PPTX Studio
             PresentationSlide(
-                slideNumber = 14,
-                badge = pick(lang, "मॉड्यूल 11 • रिपोर्ट्स, PDF/Excel व PPTX स्टूडियो", "MODULE 11 • REPORTS, OFFICIAL PDF & PPTX STUDIO"),
-                title = pick(lang, "आधिकारिक रिपोर्ट सेंटर: मासिक 1–31 रजिस्टर, नामांकन, HPC, प्रतिभा पर्व व PPTX", "Official Reports Center: Monthly Register, Enrollment, HPC, Pratibha & PPTX"),
+                slideNumber = 17,
+                badge = pick(lang, "मॉड्यूल 14 • रिपोर्ट्स, क्लास टीचर रिपोर्ट व PPTX स्टूडियो", "MODULE 14 • REPORTS CENTER, CLASS REPORTS & PPTX"),
+                title = pick(lang, "आधिकारिक रिपोर्ट सेंटर: मासिक 1–31, क्लास टीचर, अल्पसंख्यक व 30-स्लाइड PPTX", "Official Reports: Monthly Register, Class Teacher, Minority & PPTX"),
                 subtitle = pick(
                     lang,
                     "सभी रिपोर्ट्स व ID कार्ड में एकसमान SVBP सांदीपनि लोगो मानक — DEO / BEO निरीक्षण हेतु 1-क्लिक तैयार",
                     "Unified official SVBP Sandipani logo on all PDFs & ID cards — 1-click ready for DEO / BEO reviews"
                 ),
                 subModules = listOf(
-                    pick(lang, "मासिक 1–31 PDF रजिस्टर", "Monthly 1–31 PDF"),
-                    pick(lang, "सेक्शन/जेंडर नामांकन PDF", "Enrollment PDF"),
-                    pick(lang, "प्रतिभा पर्व 3-पेज PDF", "Pratibha 3-Page PDF"),
-                    pick(lang, "दक्षता HPC कार्ड PDF", "Holistic HPC PDF"),
-                    pick(lang, "PPTX व PDF प्रेजेंटेशन", "PPTX & PDF Studio")
+                    pick(lang, "मासिक 1–31 व दैनिक रजिस्टर", "Monthly & Daily Register"),
+                    pick(lang, "क्लास टीचर रिपोर्ट्स", "Class Teacher Reports"),
+                    pick(lang, "अल्पसंख्यक व अर्ली डिपार्चर", "Minority & Early Exit"),
+                    pick(lang, "दक्षता HPC व प्रतिभा PDF", "HPC & Pratibha PDF"),
+                    pick(lang, "30-स्लाइड PPTX व PDF", "30-Slide PPTX Studio")
                 ),
                 bullets = listOf(
                     pick(
                         lang,
-                        "मासिक 1 से 31 उपस्थिति रजिस्टर PDF: A4 लैंडस्केप प्रारूप में दैनिक P/A/L, कुल योग, प्रतिशत व प्राचार्य/शिक्षक हस्ताक्षर ब्लॉक।",
-                        "Monthly 1–31 Attendance Register PDF: Official A4 Landscape grid with daily status, totals, percentage & signature blocks."
+                        "मासिक 1–31 एवं दैनिक उपस्थिति रजिस्टर PDF: A4 लैंडस्केप प्रारूप में दैनिक P/A/L, कुल योग, प्रतिशत व प्राचार्य/शिक्षक हस्ताक्षर ब्लॉक।",
+                        "Monthly 1–31 & Daily Register PDF: Official A4 Landscape grid with daily status, totals, percentage & signature blocks."
                     ),
                     pick(
                         lang,
-                        "कक्षा-सेक्शन-जेंडर नामांकन व कम उपस्थिति रिपोर्ट: निरीक्षण हेतु सटीक बालक/बालिका संख्या और <70% नोटिस सूची PDF/CSV।",
-                        "Enrollment & Low-Attendance Exports: Inspection-ready Boys/Girls/Section counts and <70% notice tracking PDF/CSV."
+                        "क्लास टीचर रिपोर्ट्स, अल्पसंख्यक (Minority Auto-Identify) व अर्ली डिपार्चर रिपोर्ट: कक्षा शिक्षकों के डिफ़ॉल्ट व्यू/एक्सपोर्ट अनुमतियों सहित।" ,
+                        "Class Teacher, Minority Auto-Identify & Early Departure Reports: Built-in default view & PDF export rights for Class Teachers."
                     ),
                     pick(
                         lang,
@@ -1055,15 +1055,15 @@ object AppPresentationSlideContent {
                     ),
                     pick(
                         lang,
-                        "इन-ऐप PowerPoint (.pptx) व PDF प्रेजेंटेशन स्टूडियो: हिंदी, English और द्विभाषी संस्करणों में 20-स्लाइड आधिकारिक डेक।",
-                        "In-App PowerPoint (.pptx) & PDF Studio: Generates complete 20-slide official presentation in Hindi, English & Bilingual."
+                        "इन-ऐप PowerPoint (.pptx) व PDF प्रेजेंटेशन स्टूडियो: हिंदी, English और द्विभाषी संस्करणों में 30-स्लाइड आधिकारिक डेक।",
+                        "In-App PowerPoint (.pptx) & PDF Studio: Generates complete 30-slide official presentation in Hindi, English & Bilingual."
                     )
                 ),
                 moduleWorkflowSteps = listOf(
                     pick(lang, "1. रिपोर्ट प्रकार चुनें", "1. Select Report Type"),
                     pick(lang, "2. कक्षा/माह फ़िल्टर करें", "2. Choose Filters"),
-                    pick(lang, "3. इन-ऐप प्रीव्यू व Vico ग्राफ़", "3. Preview & Vico Charts"),
-                    pick(lang, "4. PDF / Excel एक्सपोर्ट", "4. Save or Share PDF")
+                    pick(lang, "3. पिंच ज़ूम व Vico ग्राफ़", "3. Pinch Zoom & Vico"),
+                    pick(lang, "4. 100% A4 PDF एक्सपोर्ट", "4. Save 100% A4 PDF")
                 ),
                 accentHex = "0369A1",
                 highlightStrip = pick(
@@ -1076,10 +1076,10 @@ object AppPresentationSlideContent {
                 screenshotCaption = pick(lang, "मॉड्यूल 14 स्क्रीनशॉट: आधिकारिक PDF, Excel व Vico रिपोर्ट सेंटर", "Module 14 Screenshot: Official PDF, Excel & Vico Report Center")
             ),
 
-            // NEW Module 16: MPBSE Class 9–12 Streams, Split Marks Entry, CCLE/UMANG & Official Marksheets
+            // Slide 18: Module 15 — MPBSE Class 9–12 Streams, Split Marks Entry, CCLE/UMANG & Official Marksheets
             PresentationSlide(
-                slideNumber = 16,
-                badge = pick(lang, "मॉड्यूल 16 • MPBSE कक्षा 9–12 संकाय, अंक व अंकसूची", "MODULE 16 • MPBSE CLASS 9–12 EXAMS, STREAMS & MARKSHEETS"),
+                slideNumber = 18,
+                badge = pick(lang, "मॉड्यूल 15 • MPBSE कक्षा 9–12 संकाय, अंक व अंकसूची", "MODULE 15 • MPBSE CLASS 9–12 EXAMS, STREAMS & MARKSHEETS"),
                 title = pick(lang, "MPBSE कक्षा 9–12 संकाय/विषय समूह, विभाजित अंक प्रविष्टि, CCLE/UMANG व A4 अंकसूची", "MPBSE Class 9–12 Streams, Split Marks Entry, CCLE/UMANG & Marksheets"),
                 subtitle = pick(
                     lang,
@@ -1129,13 +1129,13 @@ object AppPresentationSlideContent {
                 ),
                 moduleDrawableRes = R.drawable.img_ppt_dakshata_reports_1796386937471,
                 screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_MPBSE_EXAMS_9_12,
-                screenshotCaption = pick(lang, "मॉड्यूल 16 स्क्रीनशॉट: MPBSE 9–12 संकाय, विभाजित अंक व अंकसूची", "Module 16 Screenshot: MPBSE 9–12 Streams & Marksheet Hub")
+                screenshotCaption = pick(lang, "मॉड्यूल 15 स्क्रीनशॉट: MPBSE 9–12 संकाय, विभाजित अंक व अंकसूची", "Module 15 Screenshot: MPBSE 9–12 Streams & Marksheet Hub")
             ),
 
-            // NEW Module 17: Official DPI MP Pre-Board 2026–27 & Animated Examination Time Table Generator
+            // Slide 19: Module 16 — Official DPI MP Pre-Board 2026–27 & Animated Examination Time Table Generator
             PresentationSlide(
-                slideNumber = 17,
-                badge = pick(lang, "मॉड्यूल 17 • DPI म.प्र. प्रीबोर्ड 2026–27 व एनिमेटेड समय-सारिणी", "MODULE 17 • DPI MP PRE-BOARD 2026–27 & ANIMATED TIMETABLE"),
+                slideNumber = 19,
+                badge = pick(lang, "मॉड्यूल 16 • DPI म.प्र. प्रीबोर्ड 2026–27 व एनिमेटेड समय-सारिणी", "MODULE 16 • DPI MP PRE-BOARD 2026–27 & ANIMATED TIMETABLE"),
                 title = pick(lang, "आधिकारिक DPI प्रीबोर्ड 2026–27 समय-सारिणी, ऑटो डेटशीट जनरेटर व एनिमेटेड टाइमटेबल", "Official DPI Pre-Board 2026–27, Date Sheet Generator & Animated Timetables"),
                 subtitle = pick(
                     lang,
@@ -1185,13 +1185,13 @@ object AppPresentationSlideContent {
                 ),
                 moduleDrawableRes = R.drawable.img_ppt_teacher_timetable_1796386935507,
                 screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_DPI_PREBOARD_TIMETABLE,
-                screenshotCaption = pick(lang, "मॉड्यूल 17 स्क्रीनशॉट: DPI प्रीबोर्ड 2026–27 व एनिमेटेड समय-सारिणी", "Module 17 Screenshot: DPI Pre-Board 2026–27 & Animated Timetable")
+                screenshotCaption = pick(lang, "मॉड्यूल 16 स्क्रीनशॉट: DPI प्रीबोर्ड 2026–27 व एनिमेटेड समय-सारिणी", "Module 16 Screenshot: DPI Pre-Board 2026–27 & Animated Timetable")
             ),
 
-            // NEW Module 18: Student Admit Card (प्रवेश पत्र) Studio & Live Exam Room Entry QR Scanner
+            // Slide 20: Module 17 — Student Admit Card (प्रवेश पत्र) Studio & Live Exam Room Entry QR Scanner
             PresentationSlide(
-                slideNumber = 18,
-                badge = pick(lang, "मॉड्यूल 18 • प्रवेश पत्र (ADMIT CARD) एवं लाइव कक्ष प्रवेश QR स्कैनर", "MODULE 18 • ADMIT CARD STUDIO & LIVE EXAM ROOM QR SCANNER"),
+                slideNumber = 20,
+                badge = pick(lang, "मॉड्यूल 17 • प्रवेश पत्र (ADMIT CARD) एवं लाइव कक्ष प्रवेश QR स्कैनर", "MODULE 17 • ADMIT CARD STUDIO & LIVE EXAM ROOM QR SCANNER"),
                 title = pick(lang, "व्यक्तिगत प्रवेश पत्र, बैठक व्यवस्था, 75% उपस्थिति गेट व लाइव कक्ष प्रवेश QR सत्यापन", "Personalized Admit Cards, Seating Plan, 75% Gate & Live Room Entry QR Scanner"),
                 subtitle = pick(
                     lang,
@@ -1241,13 +1241,13 @@ object AppPresentationSlideContent {
                 ),
                 moduleDrawableRes = R.drawable.img_ppt_students_idcards_1796386933713,
                 screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_ADMIT_CARD_QR_GATE,
-                screenshotCaption = pick(lang, "मॉड्यूल 18 स्क्रीनशॉट: प्रवेश पत्र एवं लाइव कक्ष प्रवेश QR स्कैनर", "Module 18 Screenshot: Admit Card Studio & Live Entry QR Scanner")
+                screenshotCaption = pick(lang, "मॉड्यूल 17 स्क्रीनशॉट: प्रवेश पत्र एवं लाइव कक्ष प्रवेश QR स्कैनर", "Module 17 Screenshot: Admit Card Studio & Live Entry QR Scanner")
             ),
 
-            // NEW Module 19: Multi-Theme Eye-Comfort System, Vico Analytics Charts & Super Admin Dynamic Permissions
+            // Slide 21: Module 18 — Multi-Theme Eye-Comfort System, Vico Analytics Charts & Super Admin Dynamic Permissions
             PresentationSlide(
-                slideNumber = 19,
-                badge = pick(lang, "मॉड्यूल 19 • 5 आई-फ्रेंडली थीम, Vico ग्राफ़ व Super Admin कंसोल", "MODULE 19 • 5 EYE-COMFORT THEMES, VICO CHARTS & SUPER ADMIN"),
+                slideNumber = 21,
+                badge = pick(lang, "मॉड्यूल 18 • 5 आई-फ्रेंडली थीम, Vico ग्राफ़ व Super Admin कंसोल", "MODULE 18 • 5 EYE-COMFORT THEMES, VICO CHARTS & SUPER ADMIN"),
                 title = pick(lang, "5 आई-फ्रेंडली थीम सिस्टम, Vico प्रदर्शन चार्ट्स एवं डायनामिक Super Admin अनुमति कंसोल", "5 Eye-Friendly Themes, Vico Performance Charts & Super Admin Governance"),
                 subtitle = pick(
                     lang,
@@ -1274,13 +1274,13 @@ object AppPresentationSlideContent {
                     ),
                     pick(
                         lang,
-                        "संपूर्ण Super Admin कंसोल (Deelip Jaiswal — Owner / Super Admin): 8 भूमिकाओं का लाइव अनुमति मैट्रिक्स, व्यक्तिगत यूज़र ओवरराइड, प्राचार्य नियुक्ति/कार्यकाल नियंत्रण, साइलेंट नोटिफिकेशन मोड व लाइव रोल प्रीव्यू।",
-                        "Complete Super Admin Console (Deelip Jaiswal — Owner): Live 8-role permission matrix, per-user overrides, Principal appointment management, Silent Notification mode & Live Role Preview."
+                        "संपूर्ण Super Admin कंसोल (Deelip Jaiswal — Owner / Super Admin): 8 भूमिकाओं का लाइव अनुमति मैट्रिक्स, व्यक्तिगत यूज़र ओवरराइड, प्राचार्य/उप-प्राचार्य नियुक्ति, साइलेंट नोटिफिकेशन मोड व लाइव रोल प्रीव्यू।",
+                        "Complete Super Admin Console (Deelip Jaiswal — Owner): Live 8-role permission matrix, per-user overrides, Principal & Vice Principal appointments, Silent Notification mode & Live Role Preview."
                     ),
                     pick(
                         lang,
-                        "एक्सक्लूसिव Super Admin PPTX व PDF स्टूडियो: आधिकारिक 27-स्लाइड प्रस्तुति अब केवल सत्यापित Super Admin स्क्रीन पर सुरक्षित रूप से उपलब्ध है।",
-                        "Exclusive Super Admin PPTX & PDF Studio: Official 27-slide presentation deck is securely restricted exclusively to the verified Super Admin Governance Console."
+                        "एक्सक्लूसिव Super Admin PPTX व PDF स्टूडियो: आधिकारिक 30-स्लाइड प्रस्तुति अब केवल सत्यापित Super Admin स्क्रीन पर सुरक्षित रूप से उपलब्ध है।",
+                        "Exclusive Super Admin PPTX & PDF Studio: Official 30-slide presentation deck is securely restricted exclusively to the verified Super Admin Governance Console."
                     )
                 ),
                 moduleWorkflowSteps = listOf(
@@ -1297,46 +1297,214 @@ object AppPresentationSlideContent {
                 ),
                 moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
                 screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_THEMES_VICO_SUPER_ADMIN,
-                screenshotCaption = pick(lang, "मॉड्यूल 19 स्क्रीनशॉट: 5 थीम, Vico ग्राफ़ व Super Admin कंसोल", "Module 19 Screenshot: 5 Themes, Vico Charts & Super Admin Console")
+                screenshotCaption = pick(lang, "मॉड्यूल 18 स्क्रीनशॉट: 5 थीम, Vico ग्राफ़ व Super Admin कंसोल", "Module 18 Screenshot: 5 Themes, Vico Charts & Super Admin Console")
             ),
 
-            // Slide 20: Zero-Trust RBAC, Super Admin & Offline-First Security
+            // Slide 22: Module 19 — Vice Principal Governance, Wing Scope, Notification Center & Automated Test-Lab Guard
             PresentationSlide(
-                slideNumber = 20,
-                badge = pick(lang, "सुरक्षा आर्किटेक्चर • डायनामिक RBAC व ज़ीरो-ट्रस्ट सुरक्षा", "SECURITY ARCHITECTURE • DYNAMIC RBAC & ZERO-TRUST"),
+                slideNumber = 22,
+                badge = pick(lang, "मॉड्यूल 19 • उप-प्राचार्य विंग शासन, सूचना केंद्र व Test-Lab सुरक्षा", "MODULE 19 • VICE PRINCIPAL, NOTIFICATION CENTER & TEST-LAB GUARD"),
+                title = pick(lang, "उप-प्राचार्य (Vice Principal) विंग नियंत्रण, सूचना केंद्र एवं ऑटो टेस्ट-लैब बॉट सुरक्षा", "Vice Principal Wing Governance, Clean Notification Hub & Test-Lab Guard"),
+                subtitle = pick(
+                    lang,
+                    "प्राथमिक/माध्यमिक/उ.मा. विंग दायरा, पूर्ण-चौड़ाई सूचना कार्ड शीर्षक व @cloudtestlabaccounts बॉट फ़िल्टरिंग",
+                    "Scoped Primary/Middle/Higher-Secondary governance, clean full-width notifications & Test-Lab crawler guard"
+                ),
+                subModules = listOf(
+                    pick(lang, "उप-प्राचार्य (Vice Principal) टैब", "Vice Principal Mgmt"),
+                    pick(lang, "विंग दायरा (Wing Scope)", "Primary / Mid / HS Scope"),
+                    pick(lang, "कस्टम एक्सपायरी सूचना", "Expiry / Infinite Alerts"),
+                    pick(lang, "पूर्ण-चौड़ाई कार्ड लेआउट", "Non-Breaking Titles"),
+                    pick(lang, "Test-Lab बॉट सुरक्षा", "Test Lab Bot Filter")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "उप-प्राचार्य नियुक्ति एवं विंग नियंत्रण: Super Admin द्वारा कार्यकाल सहित Vice Principal की नियुक्ति व प्राथमिक (1–5), माध्यमिक (6–8) या उ.मा. (9–12) विंग अधिकार आवंटन।",
+                        "Vice Principal Appointment & Wing Scoping: Super Admin appoints Vice Principals with explicit term dates and Primary/Middle/HS Wing access control."
+                    ),
+                    pick(
+                        lang,
+                        "सूचना केंद्र (Notifications Center) सुधार: स्टेटस बैज व डिलीट बटन शीर्ष पंक्ति में तथा शीर्षक को पूर्ण कार्ड चौड़ाई दी गई है ताकि शब्द कभी बीच से न टूटें।",
+                        "Clean Notification Card Header: Metadata badge and delete icon sit on top row so card titles receive full width with zero awkward word-breaks."
+                    ),
+                    pick(
+                        lang,
+                        "कस्टम अवधि एवं अनंत सूचना प्रसारण: प्राचार्य/एडमिन शिक्षक, छात्र या संपूर्ण विद्यालय को कस्टम एक्सपायरी या स्थायी (Infinite) अलर्ट भेज सकते हैं।",
+                        "Custom Expiry & Infinite Broadcasts: Send targeted or school-wide notices with configurable auto-expiry or permanent pinning."
+                    ),
+                    pick(
+                        lang,
+                        "ऑटो टेस्ट-लैब बॉट रोकथाम: @cloudtestlabaccounts.com व Nuage Laboratoire जैसे स्वचालित क्रॉलर साइन-अप को लाइव शिक्षक अनुमोदन कतार से स्वतः अलग/टैग करता है।",
+                        "Automated Test-Lab Bot Guard: Automatically blocks or tags crawler registrations (@cloudtestlabaccounts.com / Nuage Laboratoire) so real teacher approvals stay clean."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. उप-प्राचार्य व विंग चुनें", "1. Set VP & Wing Scope"),
+                    pick(lang, "2. कस्टम सूचना प्रसारित", "2. Send Timed Alerts"),
+                    pick(lang, "3. पूर्ण-चौड़ाई सूचना पठन", "3. Read Clean Alerts"),
+                    pick(lang, "4. बॉट मुक्त अनुमोदन", "4. Clean Staff Queue")
+                ),
+                accentHex = "7C3AED",
+                highlightStrip = pick(
+                    lang,
+                    "स्वच्छ स्टाफ अनुमोदन कतार • विंग-स्तरीय उप-प्राचार्य नियंत्रण • पठनीय सूचना केंद्र",
+                    "Clutter-Free Staff Approval Queue • Wing-Scoped Vice Principal • Readable Alert Cards"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_VICE_PRINCIPAL_NOTIFICATIONS_TESTLAB,
+                screenshotCaption = pick(lang, "मॉड्यूल 19 स्क्रीनशॉट: उप-प्राचार्य विंग शासन, सूचना केंद्र व Test-Lab सुरक्षा", "Module 19 Screenshot: Vice Principal, Notifications & Test-Lab Guard")
+            ),
+
+            // Slide 23: Module 20 — Psychometric Assessment, Career Counseling & PTM Tracker Hub
+            PresentationSlide(
+                slideNumber = 23,
+                badge = pick(lang, "मॉड्यूल 20 • मनोवैज्ञानिक परीक्षण, करियर काउंसलिंग व PTM हब", "MODULE 20 • PSYCHOMETRIC TESTING, COUNSELING & PTM HUB"),
+                title = pick(lang, "मनोवैज्ञानिक अभिरुचि परीक्षण, करियर परामर्श केस नोट्स व PTM ट्रैकर", "Psychometric Assessments, Confidential Counseling Notes & PTM Tracker"),
+                subtitle = pick(
+                    lang,
+                    "NEP 2020 के अनुरूप संकाय चयन मार्गदर्शन, गोपनीय काउंसलिंग लॉग, PTM रिकॉर्ड एवं ज़ूम-सक्षम A4 रिपोर्ट PDF",
+                    "NEP 2020 stream guidance, role-protected counseling logs, parent-teacher meeting tracker & zoomable A4 PDFs"
+                ),
+                subModules = listOf(
+                    pick(lang, "अभिरुचि व रुचि परीक्षण", "Psychometric Question Bank"),
+                    pick(lang, "स्ट्रीम व करियर सुझाव", "Stream Recommendations"),
+                    pick(lang, "गोपनीय केस नोट्स", "Counseling Case Notes"),
+                    pick(lang, "PTM परामर्श रिकॉर्ड", "PTM Counseling Tracker"),
+                    pick(lang, "ज़ूम-सक्षम A4 रिपोर्ट PDF", "Zoomable Report PDF")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "मानकीकृत मनोवैज्ञानिक परीक्षण (psychometric_tests): विज्ञान, वाणिज्य, कला व कौशल अभिरुचि आकलन हेतु द्विभाषी प्रश्न बैंक व बहु-आयामी स्कोरिंग।",
+                        "Standardized Psychometric Assessments: Bilingual aptitude and career interest question banks with automated multi-dimensional scoring."
+                    ),
+                    pick(
+                        lang,
+                        "Super Admin / Owner एवं परामर्शदाता सिंक: केस-असंवेदनशील भूमिका सत्यापन (super_admin / owner / isOwner) व मानकीकृत संग्रह नामों से त्रुटि-रहित सेव।",
+                        "Super Admin & Counselor Save Parity: Case-insensitive role authorization & standardized Firestore collections ensure zero permission save errors."
+                    ),
+                    pick(
+                        lang,
+                        "गोपनीय केस नोट्स एवं PTM ट्रैकर (counseling_case_notes & ptm_counseling_records): छात्र अनुवर्ती कार्रवाई व अभिभावक बैठक विवरण सुरक्षित।",
+                        "Confidential Case Notes & PTM Records: Securely logs individual student sessions, parent consultation feedback & follow-up plans."
+                    ),
+                    pick(
+                        lang,
+                        "पिंच-टू-ज़ूम एवं A4 द्विभाषी रिपोर्ट कार्ड: अभिभावक-शिक्षक बैठक में साझा करने हेतु स्पष्ट संकाय अनुशंसा चार्ट व हस्ताक्षर युक्त PDF।",
+                        "Pinch-Zoomable Reports & A4 PTM PDFs: Visual aptitude profile bars and clear stream guidance cards ready for PTM discussions."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. परीक्षण व छात्र चुनें", "1. Select Test & Student"),
+                    pick(lang, "2. अभिरुचि उत्तर दर्ज", "2. Record Responses"),
+                    pick(lang, "3. केस नोट्स व PTM लॉग", "3. Log Case & PTM Notes"),
+                    pick(lang, "4. ज़ूम व A4 PDF साझा", "4. Zoom & Share PDF")
+                ),
+                accentHex = "0E7490",
+                highlightStrip = pick(
+                    lang,
+                    "सही संकाय व करियर चुनाव • गोपनीय काउंसलिंग सुरक्षा • Zero Permission Error सेव",
+                    "Data-Driven Stream Choice • Confidential Counseling Logs • Zero-Error Super Admin Save"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dakshata_reports_1796386937471,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_PSYCHOMETRIC_COUNSELING_PTM,
+                screenshotCaption = pick(lang, "मॉड्यूल 20 स्क्रीनशॉट: मनोवैज्ञानिक परीक्षण, करियर काउंसलिंग व PTM हब", "Module 20 Screenshot: Psychometric Testing, Counseling & PTM Hub")
+            ),
+
+            // Slide 24: Module 21 — Full-App Display Zoom (85%–150%), Pinch-to-Zoom (1.0x–3.0x) & Zero-Hang Offline Sync
+            PresentationSlide(
+                slideNumber = 24,
+                badge = pick(lang, "मॉड्यूल 21 • संपूर्ण ऐप ज़ूम (85–150%), पिंच ज़ूम व ज़िरो-हैंग ऑफ़लाइन", "MODULE 21 • FULL-APP ZOOM (85–150%), PINCH ZOOM & OFFLINE SYNC"),
+                title = pick(lang, "संपूर्ण ऐप डिस्प्ले ज़ूम (85–150%), पिंच-टू-ज़ूम (1x–3x) व ज़िरो-हैंग ऑफ़लाइन आर्किटेक्चर", "Global App Zoom (85–150%), Pinch-to-Zoom (1x–3x) & Zero-Hang Offline Mode"),
+                subtitle = pick(
+                    lang,
+                    "लॉगिन से डैशबोर्ड व रिपोर्ट्स तक हर स्क्रीन पर त्वरित ज़ूम नियंत्रण + इंटरनेट न होने पर भी तुरंत सेव व पठन",
+                    "Instant zoom control from Auth & Gates to all Tabs & Sub-Screens + non-blocking offline writes & cached reads"
+                ),
+                subModules = listOf(
+                    pick(lang, "वैश्विक ज़ूम 85%–150%", "Global App Zoom 85–150%"),
+                    pick(lang, "पिंच व डबल-टैप (1x–3x)", "Pinch & Double-Tap 1–3x"),
+                    pick(lang, "PDF/प्रिंट 100% लॉक", "100% A4 Print Integrity"),
+                    pick(lang, "ज़िरो-हैंग ऑफ़लाइन सेव", "Instant Offline Writes"),
+                    pick(lang, "सेफ़ कैश पठन फ़ॉलबैक", "Safe Cache Read Fallback")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "संपूर्ण ऐप ज़ूम स्तर (85%, 100%, 115%, 130%, 150%): लॉगिन, अनुमोदन गेट, मुख्य टैब, एडमिन व हर स्क्रीन से 1-टैप सुलभ; क्लाउड (preferredZoomScale) में स्वतः सिंक।",
+                        "Global App Zoom (85% to 150%): Accessible on Auth, Gates, Top Bar & Display Settings with DataStore + Firestore sync; Navigation Bar stays unclipped."
+                    ),
+                    pick(
+                        lang,
+                        "पिंच-टू-ज़ूम (1.0x–3.0x) व डबल-टैप कंटेनर: समय-सारणी, प्रवेश पत्र, MPBSE/प्रतिभा पर्व अंकसूची, मनोवैज्ञानिक रिपोर्ट, उपस्थिति रजिस्टर व प्रोफ़ाइल फोटो पर सक्रिय; A4 PDF सदैव 100% मानक पर।",
+                        "Pinch-to-Zoom & Double-Tap (1.0x–3.0x): Active on Timetables, Admit Cards, Marksheets, Psychometric & Class Teacher/Attendance Reports while keeping A4 PDFs at 100%."
+                    ),
+                    pick(
+                        lang,
+                        "ज़िरो-हैंग ऑफ़लाइन राइट्स (Firestore में सेव हो रहा है फिक्स): नेटवर्क न होने पर रिकॉर्ड तुरंत स्थानीय कैश व कतार में सहेजा जाता है — बटन कभी अटकता नहीं और इंटरनेट आते ही स्वतः सिंक।",
+                        "Zero-Hang Offline Writes: Attendance, Student edits, Deletes & Marks immediately commit locally with confirmation toast when offline and auto-sync upon reconnection."
+                    ),
+                    pick(
+                        lang,
+                        "त्रुटि-रहित ऑफ़लाइन रीड्स: safeGetDocument() पहले कैश जाँचता है ताकि बिना नेटवर्क के भी कक्षा सूची, संपादन व रिपोर्ट खोलने पर 'client is offline' त्रुटि न आए।",
+                        "Safe Offline Cache Reads: safeGetDocument() falls back seamlessly to Source.CACHE so opening class rosters offline works instantaneously without offline error toasts."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. शीर्ष बार से ज़ूम चुनें", "1. Tap Header Zoom Pill"),
+                    pick(lang, "2. रिपोर्ट पर पिंच/डबल-टैप", "2. Pinch Dense Reports"),
+                    pick(lang, "3. ऑफ़लाइन तुरंत कार्य", "3. Save Offline Instantly"),
+                    pick(lang, "4. ऑटो क्लाउड सिंक व PDF", "4. Auto Sync & 100% PDF")
+                ),
+                accentHex = "D97706",
+                highlightStrip = pick(
+                    lang,
+                    "हर स्क्रीन पर आरामदायक पठनीयता (85–150%) • ग्रामीण नेटवर्क पर भी 100% तेज़ और विश्वसनीय",
+                    "Effortless Readability on Every Screen (85–150%) • 100% Reliable in Low/No Connectivity"
+                ),
+                moduleDrawableRes = R.drawable.img_ppt_dakshata_reports_1796386937471,
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_APP_ZOOM_OFFLINE_REPORTS,
+                screenshotCaption = pick(lang, "मॉड्यूल 21 स्क्रीनशॉट: ऐप ज़ूम (85–150%), पिंच ज़ूम व ऑफ़लाइन सिंक", "Module 21 Screenshot: Full-App Zoom, Pinch Zoom & Offline Sync")
+            ),
+
+            // Slide 25: Module 22 — Zero-Trust RBAC, Super Admin & Offline-First Security
+            PresentationSlide(
+                slideNumber = 25,
+                badge = pick(lang, "मॉड्यूल 22 • डायनामिक RBAC, ज़ीरो-ट्रस्ट नियम व सुरक्षा", "MODULE 22 • DYNAMIC RBAC, FIRESTORE RULES & ZERO-TRUST"),
                 title = pick(lang, "सुपर एडमिन नियंत्रण, डायनामिक RBAC ज़ीरो-ट्रस्ट सुरक्षा एवं ऑफ़लाइन-फ़र्स्ट गति", "Super Admin Access, Dynamic RBAC Zero-Trust Security & Offline Speed"),
                 subtitle = pick(
                     lang,
-                    "Google Sign-In, Firebase App Check, Firestore ज़ीरो-ट्रस्ट नियम व ग्रामीण नेटवर्क हेतु त्वरित कैश",
-                    "Google Sign-In, Firebase App Check, Zero-Trust Firestore rules & instant offline cache"
+                    "Google Sign-In, Firebase App Check, सभी 33+ संग्रहों के लिए Firestore ज़ीरो-ट्रस्ट नियम व त्वरित कैश",
+                    "Google Sign-In, Firebase App Check, Firestore rules covering 33+ collections & instant offline cache"
                 ),
                 subModules = listOf(
                     pick(lang, "सुपर एडमिन कंसोल", "Super Admin Console"),
                     pick(lang, "डायनामिक RBAC मैट्रिक्स", "Dynamic RBAC Rules"),
                     pick(lang, "Google Sign-In", "Credential Manager"),
                     pick(lang, "Firebase App Check", "App Check Shield"),
-                    pick(lang, "ऑफ़लाइन-फ़र्स्ट कैश", "Offline-First Sync")
+                    pick(lang, "33+ संग्रह Firestore नियम", "Production Rules")
                 ),
                 bullets = listOf(
                     pick(
                         lang,
-                        "स्पष्ट भूमिकाएँ (RBAC): सुपर एडमिन (ओनर), प्राचार्य, उप-प्राचार्य, विंग प्रभारी, कक्षा शिक्षक, विषय शिक्षक, बस स्टाफ तथा विद्यार्थी/अभिभावक।",
-                        "Granular Roles (RBAC): Super Admin (Owner), Principal, Vice Principal, Wing In-Charge, Class Teacher, Subject Teacher, Bus Crew & Student/Parent."
+                        "स्पष्ट भूमिकाएँ (RBAC): सुपर एडमिन (ओनर), प्राचार्य, उप-प्राचार्य, विंग प्रभारी, परामर्शदाता, कक्षा शिक्षक, विषय शिक्षक, बस स्टाफ तथा विद्यार्थी/अभिभावक।",
+                        "Granular Roles (RBAC): Super Admin (Owner), Principal, Vice Principal, Wing In-Charge, Counselor, Class Teacher, Subject Teacher, Bus Crew & Student/Parent."
                     ),
                     pick(
                         lang,
-                        "सुपर एडमिन विशेषाधिकार: डायनामिक रोल/यूज़र अनुमति मैट्रिक्स, प्राचार्य नियुक्ति, स्कूल डिफ़ॉल्ट थीम, साइलेंट नोटिफिकेशन व एक्सक्लूसिव PPTX स्टूडियो।",
-                        "Super Admin Privileges: Dynamic role/user permission matrix, Principal appointments, school default theme, silent mode & exclusive PPTX Studio."
+                        "सुपर एडमिन विशेषाधिकार: डायनामिक रोल/यूज़र अनुमति मैट्रिक्स, प्राचार्य/उप-प्राचार्य नियुक्ति, स्कूल डिफ़ॉल्ट थीम, साइलेंट नोटिफिकेशन व एक्सक्लूसिव 30-स्लाइड PPTX स्टूडियो।",
+                        "Super Admin Privileges: Dynamic role/user permission matrix, Principal/VP appointments, school default theme, silent mode & exclusive 30-slide PPTX Studio."
                     ),
                     pick(
                         lang,
-                        "ऑफ़लाइन-फ़र्स्ट तेज़ लोडिंग: स्थानीय कैश से ऐप मिलीसेकंड में खुलता है; इंटरनेट आते ही Firestore क्लाउड से स्वतः सिंक होता है।",
-                        "Offline-First Instant Load: Local cache opens dashboards & rosters in milliseconds and auto-syncs when back online."
+                        "ऑफ़लाइन-फ़र्स्ट तेज़ लोडिंग: स्थानीय कैश व नॉन-ब्लॉकिंग राइट कतार से ऐप मिलीसेकंड में खुलता है; इंटरनेट आते ही Firestore क्लाउड से स्वतः सिंक होता है।",
+                        "Offline-First Instant Load: Local cache and non-blocking write queue keep dashboards fast offline and auto-sync when connected."
                     ),
                     pick(
                         lang,
                         "ज़ीरो-ट्रस्ट क्लाउड सुरक्षा: Google Sign-In + Firebase App Check + सत्यापित Firestore नियम सुनिश्चित करते हैं कि डेटा केवल अधिकृत उपयोगकर्ता देखें।",
-                        "Zero-Trust Cloud Security: Google Sign-In + Firebase App Check + tested Firestore rules protect every school record."
+                        "Zero-Trust Cloud Security: Google Sign-In + Firebase App Check + production Firestore rules safeguard every record."
                     )
                 ),
                 moduleWorkflowSteps = listOf(
@@ -1353,12 +1521,12 @@ object AppPresentationSlideContent {
                 ),
                 moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
                 screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_RBAC_SECURITY,
-                screenshotCaption = pick(lang, "सुरक्षा स्क्रीनशॉट: डायनामिक RBAC व ज़ीरो-ट्रस्ट सुरक्षा", "Security Screenshot: Dynamic RBAC & Zero-Trust Security")
+                screenshotCaption = pick(lang, "मॉड्यूल 22 स्क्रीनशॉट: डायनामिक RBAC व ज़ीरो-ट्रस्ट सुरक्षा", "Module 22 Screenshot: Dynamic RBAC & Zero-Trust Security")
             ),
 
-            // Slide 16: Benefits for School & Administration
+            // Slide 26: Benefits for School & Administration
             PresentationSlide(
-                slideNumber = 16,
+                slideNumber = 26,
                 badge = pick(lang, "लाभ 1 • विद्यालय एवं प्रशासन", "BENEFITS 1 • SCHOOL & ADMINISTRATION"),
                 title = pick(lang, "विद्यालय, प्राचार्य एवं सुपर एडमिन के प्रमुख लाभ", "Key Benefits for School, Principal & Super Admin"),
                 subtitle = pick(
@@ -1369,13 +1537,13 @@ object AppPresentationSlideContent {
                 bullets = listOf(
                     pick(
                         lang,
-                        "100% लाइव निगरानी: उपस्थिति, <70% छात्र, बस आगमन/प्रस्थान, प्रतिभा पर्व, दक्षता HPC व शिक्षक व्यवस्था एक डैशबोर्ड पर।",
-                        "Real-Time Oversight: Monitor attendance, <70% alerts, bus trips, Pratibha Parv, Competency HPC & substitutions on one console."
+                        "100% लाइव निगरानी: उपस्थिति, <70% छात्र, बस आगमन/प्रस्थान, प्रतिभा पर्व, दक्षता HPC, मनोवैज्ञानिक/PTM व शिक्षक व्यवस्था एक डैशबोर्ड पर।",
+                        "Real-Time Oversight: Monitor attendance, <70% alerts, bus trips, Pratibha Parv, Competency HPC, Psychometric/PTM & substitutions on one console."
                     ),
                     pick(
                         lang,
-                        "केंद्रीकृत नियंत्रण: एक ही मॉड्यूल से स्टाफ स्वीकृति, कक्षा-विषय आवंटन, समय-सारणी, नोटिस एक्सपायरी व लॉक नियम।",
-                        "Centralized Control: Approve staff, map classes/subjects, auto-build timetables & manage timed notices from one place."
+                        "केंद्रीकृत नियंत्रण: एक ही मॉड्यूल से स्टाफ स्वीकृति (Test-Lab बॉट मुक्त), उप-प्राचार्य विंग दायरा, कक्षा-विषय आवंटन व समय-सारणी नियंत्रित।",
+                        "Centralized Control: Bot-free staff approvals, Vice Principal wing governance, teacher mapping & auto-timetables from one place."
                     ),
                     pick(
                         lang,
@@ -1384,8 +1552,8 @@ object AppPresentationSlideContent {
                     ),
                     pick(
                         lang,
-                        "निरीक्षण-रेडी आधिकारिक दस्तावेज़: मासिक 1–31 रजिस्टर, जेंडर-सेक्शन नामांकन, 3-पेज प्रतिभा पर्व, HPC व 20-स्लाइड PPTX 1 क्लिक में।",
-                        "Inspection-Ready Exports: Monthly 1–31 PDFs, enrollment analytics, Pratibha Parv PDFs, HPC cards & 20-slide PPTX in 1 click."
+                        "निरीक्षण-रेडी आधिकारिक दस्तावेज़: मासिक 1–31 रजिस्टर, क्लास टीचर/अल्पसंख्यक रिपोर्ट, 3-पेज प्रतिभा पर्व, HPC व 30-स्लाइड PPTX 1 क्लिक में।",
+                        "Inspection-Ready Exports: Monthly 1–31 PDFs, Class Teacher/Minority reports, Pratibha Parv PDFs, HPC cards & 30-slide PPTX in 1 click."
                     ),
                     pick(
                         lang,
@@ -1549,13 +1717,13 @@ object AppPresentationSlideContent {
                     ),
                     pick(
                         lang,
-                        "दैनिक भूमिका सार: सुपर एडमिन (डायनामिक RBAC/थीम/PPTX) • प्राचार्य (अनुमोदन/DPI प्रीबोर्ड/अंकसूची) • शिक्षक (उपस्थिति/कक्ष QR स्कैनर/प्रतिभा पर्व AI) • अभिभावक (प्रवेश पत्र/प्रगति/नोटिस)।",
-                        "Daily Roles: Super Admin (Dynamic RBAC/Themes/PPTX) • Principal (Approvals/DPI Pre-Board/Marksheets) • Teachers (Attendance/Room QR Gate/Pratibha AI) • Parents (Admit Card/Progress)."
+                        "दैनिक भूमिका सार: सुपर एडमिन (डायनामिक RBAC/थीम/PPTX) • प्राचार्य/उप-प्राचार्य (अनुमोदन/विंग/DPI प्रीबोर्ड) • शिक्षक (उपस्थिति/क्लास रिपोर्ट्स/QR स्कैनर/AI) • अभिभावक (प्रवेश पत्र/प्रगति/नोटिस) व सभी स्क्रीन पर 85%–150% ज़ूम।",
+                        "Daily Roles: Super Admin (RBAC/Themes/PPTX) • Principal/VP (Approvals/Wings/DPI Pre-Board) • Teachers (Attendance/Class Reports/QR Gate/AI) • Parents (Admit Card/Progress) with 85%–150% Full-App Zoom."
                     ),
                     pick(
                         lang,
-                        "धन्यवाद! यह संपूर्ण 27-स्लाइड ग्राफ़िकल प्रस्तुति (सभी 19 मॉड्यूल सहित) हिंदी, English एवं द्विभाषी रूपों (PowerPoint .pptx + Print PDF) में केवल Super Admin कंसोल में उपलब्ध है।",
-                        "Thank You! This complete 27-slide graphical deck (all 19 modules) is available in Hindi, English & Bilingual formats (PowerPoint .pptx + Print PDF) exclusively on the Super Admin screen."
+                        "धन्यवाद! यह संपूर्ण 30-स्लाइड ग्राफ़िकल प्रस्तुति (सभी 22 मॉड्यूल सहित) हिंदी, English एवं द्विभाषी रूपों (PowerPoint .pptx + Print PDF) में केवल Super Admin कंसोल में उपलब्ध है।",
+                        "Thank You! This complete 30-slide graphical deck (all 22 modules) is available in Hindi, English & Bilingual formats (PowerPoint .pptx + Print PDF) exclusively on the Super Admin screen."
                     )
                 ),
                 accentHex = "1E3A8A",

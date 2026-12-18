@@ -2612,6 +2612,12 @@ class SchoolViewModel(
         }
     }
 
+    fun saveUserPreferredZoomScale(zoomScale: Float) {
+        viewModelScope.launch {
+            repository.saveUserPreferredZoomScale(zoomScale)
+        }
+    }
+
     fun updateSuperAdminGovernanceSettings(
         defaultSchoolTheme: com.example.util.AppThemeOption? = null,
         superAdminNotificationsEnabled: Boolean? = null,

@@ -14,6 +14,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -93,6 +94,7 @@ import com.example.data.model.StaffCategory
 import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRecord
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.FullScreenZoomablePhotoDialog
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.RoyalIndigo
 import com.example.ui.theme.RoyalIndigoDark
@@ -578,6 +580,7 @@ fun OfficialStaffIdCardPreview(
     val cleanHi = schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI }
     val cleanEn = schoolNameEn.ifBlank { SCHOOL_FULL_NAME_EN }
     val cleanAddr = schoolAddress.ifBlank { SCHOOL_ADDRESS_HI }
+    var showFullScreenPhoto by remember(staff.id) { mutableStateOf(false) }
 
     val qrMatrix = remember(staff.id, staff.employeeCode, staff.fullName, cleanEn) {
         QrAttendanceHelper.encodeQrMatrix(StaffIdCardPdfHelper.buildStaffQrPayload(staff, cleanEn))
@@ -712,7 +715,9 @@ fun OfficialStaffIdCardPreview(
                         .padding(3.dp)
                         .border(2.dp, RoyalIndigoDark, RoundedCornerShape(11.dp))
                         .clip(RoundedCornerShape(11.dp))
-                        .background(Color.White),
+                        .background(Color.White)
+                        .clickable { showFullScreenPhoto = true }
+                        .testTag("staff_id_card_photo_zoom_btn"),
                     contentAlignment = Alignment.Center
                 ) {
                     StaffPhotoThumb(
@@ -917,6 +922,15 @@ fun OfficialStaffIdCardPreview(
                 )
             }
         }
+    }
+
+    if (showFullScreenPhoto) {
+        FullScreenZoomablePhotoDialog(
+            personName = staff.fullName,
+            subtitle = staff.designation.ifBlank { staff.staffRoleEnum.hindiLabel },
+            photoBase64 = photoBase64,
+            onDismiss = { showFullScreenPhoto = false }
+        )
     }
 }
 

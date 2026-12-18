@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Schedule
@@ -77,6 +78,7 @@ import com.example.ui.theme.EmeraldPresentContainer
 import com.example.ui.theme.OnEmeraldPresentContainer
 import com.example.ui.theme.OnSaffronContainer
 import com.example.ui.theme.SaffronContainer
+import com.example.util.TestLabRegistrationDetector
 import com.example.util.UnifiedTeacherRecord
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -110,7 +112,9 @@ fun NotificationsCenterScreen(
         expiryLabel: String,
         onDone: (Boolean) -> Unit
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    currentZoomLabel: String? = null,
+    onOpenZoomDialog: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -144,6 +148,18 @@ fun NotificationsCenterScreen(
                     }
                 },
                 actions = {
+                    if (onOpenZoomDialog != null) {
+                        IconButton(
+                            onClick = onOpenZoomDialog,
+                            modifier = Modifier.testTag("notifications_zoom_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FormatSize,
+                                contentDescription = "ऐप ज़ूम स्तर (${currentZoomLabel ?: "100%"}) / App Zoom",
+                                tint = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
                     if (notifications.any { !it.isReadBy(currentUserUid) }) {
                         TextButton(
                             onClick = onMarkAllRead,
@@ -272,6 +288,9 @@ fun NotificationsCenterScreen(
                         AccountStatus.REJECTED -> MaterialTheme.colorScheme.error
                         AccountStatus.INACTIVE -> Color(0xFF64748B)
                     }
+                    val isTestLabBot = remember(notif, matchedReg) {
+                        TestLabRegistrationDetector.isAutomatedTestLabNotification(notif, matchedReg)
+                    }
 
                     Card(
                         onClick = { onMarkRead(notif) },
@@ -291,61 +310,85 @@ fun NotificationsCenterScreen(
                             modifier = Modifier.padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            // Top metadata row: notification icon + status badge (+ Test Lab Bot tag) + delete button
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("notification_metadata_row_${notif.id}"),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
+                                FlowRow(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.NotificationsActive,
                                         contentDescription = null,
                                         tint = if (isUnread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .align(Alignment.CenterVertically)
                                     )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        text = notif.title.ifBlank { notif.typeEnum.englishLabel },
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
-                                        color = badgeColor.copy(alpha = 0.14f)
+                                        color = badgeColor.copy(alpha = 0.14f),
+                                        modifier = Modifier.align(Alignment.CenterVertically)
                                     ) {
                                         Text(
                                             text = statusEnum.englishLabel.uppercase(),
                                             color = badgeColor,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
-                                    if (notif.id.isNotBlank()) {
-                                        IconButton(
-                                            onClick = { onDeleteNotification(notif) },
+                                    if (isTestLabBot) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
                                             modifier = Modifier
-                                                .size(48.dp)
-                                                .testTag("delete_notification_${notif.id}")
+                                                .align(Alignment.CenterVertically)
+                                                .testTag("notification_test_lab_bot_badge_${notif.id}")
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Delete,
-                                                contentDescription = "नोटिफिकेशन हटाएं",
-                                                tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
-                                                modifier = Modifier.size(18.dp)
+                                            Text(
+                                                text = TestLabRegistrationDetector.TEST_LAB_BOT_TAG,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                             )
                                         }
                                     }
                                 }
+                                if (notif.id.isNotBlank()) {
+                                    IconButton(
+                                        onClick = { onDeleteNotification(notif) },
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .testTag("delete_notification_${notif.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "नोटिफिकेशन हटाएं",
+                                            tint = MaterialTheme.colorScheme.error.copy(alpha = 0.85f),
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                             }
+
+                            Text(
+                                text = notif.title.ifBlank { notif.typeEnum.englishLabel },
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("notification_title_${notif.id}")
+                            )
 
                             if (notif.applicantName.isNotBlank()) {
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {

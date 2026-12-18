@@ -115,6 +115,7 @@ import com.example.data.model.TimetableEntry
 import com.example.data.model.lessonPlanClassSortOrder
 import com.example.ui.components.EmptyStateCard
 import com.example.ui.components.TimetablePdfPreviewDialog
+import com.example.ui.components.ZoomableContainer
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
 import com.example.ui.theme.OnEmeraldPresentContainer
@@ -435,14 +436,19 @@ fun TimetableScreen(
     }
 
     val contentBody: @Composable (PaddingValues) -> Unit = { innerPadding ->
-        LazyColumn(
+        ZoomableContainer(
+            testTagPrefix = "timetable_zoom",
             modifier = modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .testTag("timetable_screen_list"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("timetable_screen_list"),
+                contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
             // 1. Gradient Hero Schedule Header with Live Period Pill
             item {
                 TimetableHeroBanner(
@@ -1040,7 +1046,8 @@ fun TimetableScreen(
                 }
             }
 
-            item { Spacer(Modifier.height(12.dp)) }
+            item { Spacer(Modifier.height(52.dp)) }
+        }
         }
     }
 

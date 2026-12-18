@@ -442,8 +442,8 @@ class TeacherAllocationAndTimetableVerificationTest {
                     language = lang
                 )
             )
-            assertEquals("Expected 27 slides for $lang", 27, slides.size)
-            assertEquals((1..27).toList(), slides.map { it.slideNumber })
+            assertEquals("Expected 30 slides for $lang", 30, slides.size)
+            assertEquals((1..30).toList(), slides.map { it.slideNumber })
 
             val allText = slides.joinToString("\n") {
                 "${it.title} ${it.subtitle} ${it.bulletPoints.joinToString(" ")} ${it.highlightStrip}"
@@ -456,6 +456,9 @@ class TeacherAllocationAndTimetableVerificationTest {
             assertTrue("Missing DPI Pre-Board 2026–27 coverage in $lang", allText.contains("Pre-Board", ignoreCase = true) || allText.contains("प्रीबोर्ड"))
             assertTrue("Missing Admit Card QR Scanner coverage in $lang", allText.contains("QR", ignoreCase = true))
             assertTrue("Missing Vico charts coverage in $lang", allText.contains("Vico", ignoreCase = true))
+            assertTrue("Missing App Zoom coverage in $lang", allText.contains("Zoom", ignoreCase = true) || allText.contains("ज़ूम"))
+            assertTrue("Missing Psychometric coverage in $lang", allText.contains("Psychometric", ignoreCase = true) || allText.contains("मनोवैज्ञानिक"))
+            assertTrue("Missing Vice Principal coverage in $lang", allText.contains("Vice Principal", ignoreCase = true) || allText.contains("उप-प्राचार्य"))
             assertTrue("Missing creator credit in $lang", allText.contains("Deelip Jaiswal", ignoreCase = true))
             val templateKeys = slides.map { it.screenshotTemplateKey }.toSet()
             assertTrue(AppPresentationScreenshotRenderer.KEY_TEACHER_ALLOCATION_TIMETABLE in templateKeys)
@@ -466,6 +469,9 @@ class TeacherAllocationAndTimetableVerificationTest {
             assertTrue(AppPresentationScreenshotRenderer.KEY_DPI_PREBOARD_TIMETABLE in templateKeys)
             assertTrue(AppPresentationScreenshotRenderer.KEY_ADMIT_CARD_QR_GATE in templateKeys)
             assertTrue(AppPresentationScreenshotRenderer.KEY_THEMES_VICO_SUPER_ADMIN in templateKeys)
+            assertTrue(AppPresentationScreenshotRenderer.KEY_VICE_PRINCIPAL_NOTIFICATIONS_TESTLAB in templateKeys)
+            assertTrue(AppPresentationScreenshotRenderer.KEY_PSYCHOMETRIC_COUNSELING_PTM in templateKeys)
+            assertTrue(AppPresentationScreenshotRenderer.KEY_APP_ZOOM_OFFLINE_REPORTS in templateKeys)
         }
     }
 

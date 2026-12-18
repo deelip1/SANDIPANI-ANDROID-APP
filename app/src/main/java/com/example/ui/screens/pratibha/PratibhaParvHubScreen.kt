@@ -72,6 +72,7 @@ import com.example.util.PratibhaPaperAiUiState
 import com.example.util.PratibhaParvAnalyticsEngine
 import com.example.util.TeacherClassAccessScope
 import com.example.util.UnifiedTeacherRecord
+import com.example.ui.components.ZoomableContainer
 
 enum class PratibhaParvTab(val labelHi: String, val icon: ImageVector, val testTag: String) {
     DASHBOARD("डैशबोर्ड", Icons.Default.Dashboard, "pp_tab_dashboard"),
@@ -366,19 +367,26 @@ fun PratibhaParvHubScreen(
 
             when (activeTab) {
                 PratibhaParvTab.DASHBOARD -> {
-                    PratibhaParvConsolidatedDashboardPanel(
-                        schoolNameHi = schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI },
-                        academicSession = academicSession,
-                        sheets = scopedSheets,
-                        allStudents = class3To8Students,
-                        remedialPlans = remedialPlans,
-                        onOpenSheetExam = { examId ->
-                            selectedExamId = examId
-                            activeTab = PratibhaParvTab.SUMMARY_SHEET2
-                        },
-                        onExportConsolidatedPdf = onSavePdfArtifact,
-                        onShowMessage = onShowMessage
-                    )
+                    ZoomableContainer(
+                        testTagPrefix = "pratibha_dashboard_zoom",
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        PratibhaParvConsolidatedDashboardPanel(
+                            schoolNameHi = schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI },
+                            academicSession = academicSession,
+                            sheets = scopedSheets,
+                            allStudents = class3To8Students,
+                            remedialPlans = remedialPlans,
+                            onOpenSheetExam = { examId ->
+                                selectedExamId = examId
+                                activeTab = PratibhaParvTab.SUMMARY_SHEET2
+                            },
+                            onExportConsolidatedPdf = onSavePdfArtifact,
+                            onShowMessage = onShowMessage
+                        )
+                    }
                 }
 
                 PratibhaParvTab.CONFIG -> {
@@ -451,58 +459,72 @@ fun PratibhaParvHubScreen(
                 }
 
                 PratibhaParvTab.SUMMARY_SHEET2 -> {
-                    PratibhaParvSummarySheet2Panel(
-                        exam = selectedExam,
-                        sheet = selectedSheet,
-                        analysis = selectedAnalysis,
-                        canEditNotes = canEditSelectedSheet || isPrincipalOrAdmin,
-                        isPrincipalOrAdmin = isPrincipalOrAdmin,
-                        actorName = actorName,
-                        isBusy = isBusy,
-                        onSaveTop10Notes = { updatedNotes ->
-                            selectedExam?.let { ex ->
-                                onSaveMarksSheet(
-                                    ex,
-                                    selectedSheet,
-                                    selectedSheet?.studentEntries.orEmpty(),
-                                    updatedNotes,
-                                    selectedSheet?.statusEnum ?: PratibhaParvSheetStatus.DRAFT,
-                                    "शीर्ष 10 प्रश्न कारण व सुधार योजना अपडेट",
-                                    null,
-                                    false
-                                )
+                    ZoomableContainer(
+                        testTagPrefix = "pratibha_summary2_zoom",
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        PratibhaParvSummarySheet2Panel(
+                            exam = selectedExam,
+                            sheet = selectedSheet,
+                            analysis = selectedAnalysis,
+                            canEditNotes = canEditSelectedSheet || isPrincipalOrAdmin,
+                            isPrincipalOrAdmin = isPrincipalOrAdmin,
+                            actorName = actorName,
+                            isBusy = isBusy,
+                            onSaveTop10Notes = { updatedNotes ->
+                                selectedExam?.let { ex ->
+                                    onSaveMarksSheet(
+                                        ex,
+                                        selectedSheet,
+                                        selectedSheet?.studentEntries.orEmpty(),
+                                        updatedNotes,
+                                        selectedSheet?.statusEnum ?: PratibhaParvSheetStatus.DRAFT,
+                                        "शीर्ष 10 प्रश्न कारण व सुधार योजना अपडेट",
+                                        null,
+                                        false
+                                    )
+                                }
+                            },
+                            onTransitionStatus = { newStatus, remarks ->
+                                selectedExam?.let { ex ->
+                                    onSaveMarksSheet(
+                                        ex,
+                                        selectedSheet,
+                                        selectedSheet?.studentEntries.orEmpty(),
+                                        selectedSheet?.top10Notes.orEmpty(),
+                                        newStatus,
+                                        "स्थिति परिवर्तन -> ${newStatus.labelHi} ($actorName)",
+                                        remarks,
+                                        false
+                                    )
+                                }
+                            },
+                            onCreateRemedialFromQuestion = { weakRow ->
+                                prefillRemedialRow = weakRow
+                                activeTab = PratibhaParvTab.REMEDIAL
                             }
-                        },
-                        onTransitionStatus = { newStatus, remarks ->
-                            selectedExam?.let { ex ->
-                                onSaveMarksSheet(
-                                    ex,
-                                    selectedSheet,
-                                    selectedSheet?.studentEntries.orEmpty(),
-                                    selectedSheet?.top10Notes.orEmpty(),
-                                    newStatus,
-                                    "स्थिति परिवर्तन -> ${newStatus.labelHi} ($actorName)",
-                                    remarks,
-                                    false
-                                )
-                            }
-                        },
-                        onCreateRemedialFromQuestion = { weakRow ->
-                            prefillRemedialRow = weakRow
-                            activeTab = PratibhaParvTab.REMEDIAL
-                        }
-                    )
+                        )
+                    }
                 }
 
                 PratibhaParvTab.SCHOOL_GRADE_SUMMARY -> {
-                    PratibhaParvSchoolGradeSummaryPanel(
-                        schoolNameHi = schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI },
-                        defaultHeadmasterName = if (isPrincipalOrAdmin) actorName else "",
-                        allStudents = allStudents,
-                        sheets = scopedSheets,
-                        onSavePdfArtifact = onSavePdfArtifact,
-                        onShowMessage = onShowMessage
-                    )
+                    ZoomableContainer(
+                        testTagPrefix = "pratibha_grade_summary_zoom",
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        PratibhaParvSchoolGradeSummaryPanel(
+                            schoolNameHi = schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI },
+                            defaultHeadmasterName = if (isPrincipalOrAdmin) actorName else "",
+                            allStudents = allStudents,
+                            sheets = scopedSheets,
+                            onSavePdfArtifact = onSavePdfArtifact,
+                            onShowMessage = onShowMessage
+                        )
+                    }
                 }
 
                 PratibhaParvTab.REMEDIAL -> {
@@ -522,18 +544,25 @@ fun PratibhaParvHubScreen(
                 }
 
                 PratibhaParvTab.REPORTS -> {
-                    PratibhaParvReportsAndExportsPanel(
-                        schoolNameHi = schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI },
-                        exam = selectedExam,
-                        sheet = selectedSheet,
-                        analysis = selectedAnalysis,
-                        remedialPlans = remedialPlans,
-                        onSavePdfArtifact = onSavePdfArtifact,
-                        onShowMessage = onShowMessage,
-                        allStudents = allStudents,
-                        allSheets = scopedSheets,
-                        defaultHeadmasterName = if (isPrincipalOrAdmin) actorName else ""
-                    )
+                    ZoomableContainer(
+                        testTagPrefix = "pratibha_reports_zoom",
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        PratibhaParvReportsAndExportsPanel(
+                            schoolNameHi = schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI },
+                            exam = selectedExam,
+                            sheet = selectedSheet,
+                            analysis = selectedAnalysis,
+                            remedialPlans = remedialPlans,
+                            onSavePdfArtifact = onSavePdfArtifact,
+                            onShowMessage = onShowMessage,
+                            allStudents = allStudents,
+                            allSheets = scopedSheets,
+                            defaultHeadmasterName = if (isPrincipalOrAdmin) actorName else ""
+                        )
+                    }
                 }
             }
         }

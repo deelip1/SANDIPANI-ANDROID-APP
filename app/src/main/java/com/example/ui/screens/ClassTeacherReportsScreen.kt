@@ -76,6 +76,7 @@ import com.example.data.model.Student
 import com.example.data.model.StudentPsychometricResult
 import com.example.data.model.TermExamMarkRecord
 import com.example.ui.components.PermissionLockedBanner
+import com.example.ui.components.ZoomableContainer
 import com.example.util.ClassSectionKey
 import com.example.util.ClassTeacherReportHelper
 import com.example.util.ClassTeacherReportSummary
@@ -368,11 +369,17 @@ fun ClassTeacherReportsScreen(
             }
 
             // Tab Content
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ZoomableContainer(
+                testTagPrefix = "class_teacher_reports_zoom",
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
             ) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 72.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 when (activeTab) {
                     ClassTeacherReportTab.ATTENDANCE -> {
                         item {
@@ -701,6 +708,7 @@ fun ClassTeacherReportsScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }

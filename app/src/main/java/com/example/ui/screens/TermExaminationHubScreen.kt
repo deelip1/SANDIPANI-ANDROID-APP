@@ -107,6 +107,7 @@ import com.example.ui.screens.mpbse.CcleUmangActivitiesPanel
 import com.example.ui.screens.mpbse.ExamTimetableGeneratorPanel
 import com.example.ui.screens.mpbse.MpbseMarksheetStudioPanel
 import com.example.ui.screens.mpbse.MpbseStreamsAndPolicyPanel
+import com.example.ui.components.ZoomableContainer
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
@@ -456,6 +457,11 @@ fun TermExaminationHubScreen(
             when (activeTab) {
                 0 -> {
                     // TAB 1: EXAM SCHEDULER FOR ALL 5 WINGS
+                    ZoomableContainer(
+                        testTagPrefix = "exam_scheduler_zoom",
+                        pillBottomPadding = 76.dp,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 88.dp),
@@ -599,6 +605,7 @@ fun TermExaminationHubScreen(
                                 }
                             }
                         }
+                    }
                     }
                 }
 

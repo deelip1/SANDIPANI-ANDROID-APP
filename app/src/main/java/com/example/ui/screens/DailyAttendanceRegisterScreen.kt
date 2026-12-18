@@ -79,6 +79,7 @@ import com.example.data.model.SchoolSettings
 import com.example.data.model.SchoolWing
 import com.example.data.model.Student
 import com.example.data.model.StudentEarlyDepartureRecord
+import com.example.ui.components.ZoomableContainer
 import com.example.util.DailyAttendanceRegisterEngine
 import com.example.util.DailyAttendanceRegisterExporter
 import com.example.util.ExportManager
@@ -224,13 +225,17 @@ fun DailyAttendanceRegisterScreen(
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }
     ) { innerPadding ->
-        LazyColumn(
+        ZoomableContainer(
+            testTagPrefix = "daily_register_zoom",
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(innerPadding)
         ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 72.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             // 1. Report View Mode & Filter Controls
             item {
                 Card(
@@ -642,6 +647,7 @@ fun DailyAttendanceRegisterScreen(
                         )
                     }
                 }
+            }
             }
         }
     }

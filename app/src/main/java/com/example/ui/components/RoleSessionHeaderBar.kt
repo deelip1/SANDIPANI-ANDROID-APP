@@ -4,13 +4,16 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -229,12 +232,14 @@ fun RoleSessionHeaderBar(
                         onClick = onReturnToAdminMode,
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.testTag("switch_to_admin_mode_chip")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("switch_to_admin_mode_chip")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Default.SwapHoriz,
@@ -250,131 +255,6 @@ fun RoleSessionHeaderBar(
                             )
                         }
                     }
-                } else if (isActualPrincipal && onOpenLiveRolePreview != null) {
-                    IconButton(
-                        onClick = onOpenLiveRolePreview,
-                        modifier = Modifier.testTag("header_live_role_preview_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Visibility,
-                            contentDescription = "लाइव रोल प्रीव्यू (Live Role Preview)",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-
-                if (onOpenAnnouncements != null) {
-                    IconButton(
-                        onClick = onOpenAnnouncements,
-                        modifier = Modifier.testTag("topbar_announcements_button")
-                    ) {
-                        BadgedBox(
-                            badge = {
-                                if (activeAlertsCount > 0) {
-                                    Badge(
-                                        containerColor = if (hasEmergencyAlert) {
-                                            MaterialTheme.colorScheme.error
-                                        } else {
-                                            MaterialTheme.colorScheme.primary
-                                        }
-                                    ) {
-                                        Text(
-                                            text = if (activeAlertsCount > 9) "9+" else activeAlertsCount.toString(),
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    }
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.NotificationsActive,
-                                contentDescription = "विद्यालय सूचना एवं आपातकालीन अलर्ट",
-                                tint = if (hasEmergencyAlert) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-
-                if (onOpenUserManual != null) {
-                    IconButton(
-                        onClick = onOpenUserManual,
-                        modifier = Modifier.testTag("topbar_user_manual_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
-                            contentDescription = "ऐप उपयोग गाइड (User Manual — हिन्दी & English)",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-
-                if (onOpenThemeDialog != null) {
-                    IconButton(
-                        onClick = onOpenThemeDialog,
-                        modifier = Modifier.testTag("topbar_theme_switcher_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Palette,
-                            contentDescription = "ऐप थीम बदलें (Switch App Theme)",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-
-                if (onOpenFontSizeDialog != null) {
-                    IconButton(
-                        onClick = onOpenFontSizeDialog,
-                        modifier = Modifier.testTag("topbar_font_size_button")
-                    ) {
-                        BadgedBox(
-                            badge = {
-                                if (!currentZoomLabel.isNullOrBlank()) {
-                                    Badge(
-                                        containerColor = MaterialTheme.colorScheme.secondary,
-                                        contentColor = MaterialTheme.colorScheme.onSecondary
-                                    ) {
-                                        Text(
-                                            text = currentZoomLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FormatSize,
-                                contentDescription = "ज़ूम / फ़ॉन्ट साइज़ बदलें (Zoom 80%–200%)",
-                                tint = MaterialTheme.colorScheme.secondary
-                            )
-                        }
-                    }
-                }
-
-                if (onOpenLocationTracker != null) {
-                    IconButton(
-                        onClick = onOpenLocationTracker,
-                        modifier = Modifier.testTag("topbar_location_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.LocationOn,
-                            contentDescription = "मोबाइल GPS लोकेशन ट्रैकर",
-                            tint = MaterialTheme.colorScheme.tertiary
-                        )
-                    }
-                }
-
-                if (onOpenAiChat != null) {
-                    IconButton(
-                        onClick = onOpenAiChat,
-                        modifier = Modifier.testTag("topbar_ai_chat_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AutoAwesome,
-                            contentDescription = "Gemini AI विद्यालय सहायक",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
                 }
 
                 IconButton(
@@ -386,6 +266,286 @@ fun RoleSessionHeaderBar(
                         contentDescription = "साइन आउट (Sign Out)",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+            }
+
+            // Row 2: Responsive scrollable quick-action bar (never clips on compact phones)
+            val hasSecondaryActions = onOpenFontSizeDialog != null ||
+                onOpenThemeDialog != null ||
+                onOpenAnnouncements != null ||
+                onOpenUserManual != null ||
+                onOpenLocationTracker != null ||
+                onOpenAiChat != null ||
+                (isActualPrincipal && !isPreviewingRole && onOpenLiveRolePreview != null)
+
+            if (hasSecondaryActions) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onOpenFontSizeDialog != null) {
+                        item(key = "zoom") {
+                            Surface(
+                                onClick = onOpenFontSizeDialog,
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.secondary.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("topbar_font_size_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.FormatSize,
+                                        contentDescription = "ज़ूम / फ़ॉन्ट साइज़ बदलें (Zoom 85%–150%)",
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "ज़ूम ${currentZoomLabel ?: "100%"}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (onOpenAnnouncements != null) {
+                        item(key = "announcements") {
+                            Surface(
+                                onClick = onOpenAnnouncements,
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (hasEmergencyAlert) {
+                                    MaterialTheme.colorScheme.errorContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("topbar_announcements_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (activeAlertsCount > 0) {
+                                                Badge(
+                                                    containerColor = if (hasEmergencyAlert) {
+                                                        MaterialTheme.colorScheme.error
+                                                    } else {
+                                                        MaterialTheme.colorScheme.primary
+                                                    }
+                                                ) {
+                                                    Text(
+                                                        text = if (activeAlertsCount > 9) "9+" else activeAlertsCount.toString(),
+                                                        style = MaterialTheme.typography.labelSmall
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.NotificationsActive,
+                                            contentDescription = "विद्यालय सूचना एवं आपातकालीन अलर्ट",
+                                            tint = if (hasEmergencyAlert) {
+                                                MaterialTheme.colorScheme.error
+                                            } else {
+                                                MaterialTheme.colorScheme.primary
+                                            },
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "सूचनाएँ",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (onOpenThemeDialog != null) {
+                        item(key = "theme") {
+                            Surface(
+                                onClick = onOpenThemeDialog,
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("topbar_theme_switcher_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Palette,
+                                        contentDescription = "ऐप थीम बदलें (Switch App Theme)",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "थीम",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (!isPreviewingRole && !previewTeacherMode && isActualPrincipal && onOpenLiveRolePreview != null) {
+                        item(key = "preview") {
+                            Surface(
+                                onClick = onOpenLiveRolePreview,
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("header_live_role_preview_btn")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Visibility,
+                                        contentDescription = "लाइव रोल प्रीव्यू (Live Role Preview)",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "प्रीव्यू",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (onOpenUserManual != null) {
+                        item(key = "manual") {
+                            Surface(
+                                onClick = onOpenUserManual,
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("topbar_user_manual_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.MenuBook,
+                                        contentDescription = "ऐप उपयोग गाइड (User Manual — हिन्दी & English)",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "गाइड",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (onOpenLocationTracker != null) {
+                        item(key = "location") {
+                            Surface(
+                                onClick = onOpenLocationTracker,
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("topbar_location_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.LocationOn,
+                                        contentDescription = "मोबाइल GPS लोकेशन ट्रैकर",
+                                        tint = MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "GPS",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (onOpenAiChat != null) {
+                        item(key = "ai") {
+                            Surface(
+                                onClick = onOpenAiChat,
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("topbar_ai_chat_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = "Gemini AI विद्यालय सहायक",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "AI सहायक",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

@@ -120,6 +120,7 @@ import com.example.ui.viewmodel.SchoolViewModel
 import com.example.util.AdvancedAttendanceAndPermissionHelper
 import com.example.ui.components.DirectWhatsAppComposerDialog
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.FullScreenZoomablePhotoDialog
 import com.example.ui.components.PermissionLockedBanner
 import com.example.ui.components.StudentAttendanceOverviewCard
 import com.example.ui.components.StudentAvatar
@@ -1639,6 +1640,7 @@ fun StudentDetailScreen(
     }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showUploadDialog by remember { mutableStateOf(false) }
+    var showFullScreenPhoto by remember(student.id) { mutableStateOf(false) }
     var previewDocument by remember { mutableStateOf<StudentDocument?>(null) }
     val allowedUploadDocTypes = remember(permissions.restrictedDocTypes, permissions.actingAsPrincipal) {
         DocumentType.entries.filter { permissions.canAccessDocType(it.name) }
@@ -1758,11 +1760,18 @@ fun StudentDetailScreen(
                             .padding(18.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        StudentAvatar(
-                            name = student.name,
-                            photoBase64 = student.photoBase64,
-                            size = 74.dp
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { showFullScreenPhoto = true }
+                                .testTag("detail_student_avatar_zoom_btn")
+                        ) {
+                            StudentAvatar(
+                                name = student.name,
+                                photoBase64 = student.photoBase64,
+                                size = 74.dp
+                            )
+                        }
                         Spacer(Modifier.width(14.dp))
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
@@ -2347,6 +2356,18 @@ fun StudentDetailScreen(
             dismissButton = {
                 TextButton(onClick = { previewDocument = null }) { Text("बंद करें") }
             }
+        )
+    }
+
+    if (showFullScreenPhoto) {
+        FullScreenZoomablePhotoDialog(
+            personName = student.name,
+            subtitle = buildString {
+                append("कक्षा ${student.className}-${student.section}")
+                if (student.rollNo.isNotBlank()) append(" • रोल नं. ${student.rollNo}")
+            },
+            photoBase64 = student.photoBase64.ifBlank { student.photoThumbnailBase64 },
+            onDismiss = { showFullScreenPhoto = false }
         )
     }
 }

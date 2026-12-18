@@ -73,6 +73,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.example.ui.components.ZoomableContainer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -446,19 +447,26 @@ fun PsychometricCounselingHubScreen(
                 }
 
                 when (activeTab) {
-                    CounselingHubTab.ANALYTICS -> AnalyticsAndEarlyWarningTab(
-                        analytics = analytics,
-                        languageMode = languageMode,
-                        canManagePrivateNotes = canManagePrivateNotes,
-                        canManagePtm = canManagePtm,
-                        onOpenReport = { viewingReport = it },
-                        onLogPrivateCase = { res ->
-                            editingCaseNote = null to studentsById[res.studentId]
-                        },
-                        onOpenPtm = { res ->
-                            studentsById[res.studentId]?.let { ptmDialogStudent = it }
-                        }
-                    )
+                    CounselingHubTab.ANALYTICS -> ZoomableContainer(
+                        testTagPrefix = "psychometric_analytics_zoom",
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        AnalyticsAndEarlyWarningTab(
+                            analytics = analytics,
+                            languageMode = languageMode,
+                            canManagePrivateNotes = canManagePrivateNotes,
+                            canManagePtm = canManagePtm,
+                            onOpenReport = { viewingReport = it },
+                            onLogPrivateCase = { res ->
+                                editingCaseNote = null to studentsById[res.studentId]
+                            },
+                            onOpenPtm = { res ->
+                                studentsById[res.studentId]?.let { ptmDialogStudent = it }
+                            }
+                        )
+                    }
 
                     CounselingHubTab.TESTS -> PsychometricTestsSelectionTab(
                         students = students,
@@ -484,32 +492,39 @@ fun PsychometricCounselingHubScreen(
                         onOpenBuilder = { showCustomTestDialog = true }
                     )
 
-                    CounselingHubTab.REPORTS -> ReportsAndSharingTab(
-                        results = results.filter {
-                            it.attemptStatus == "COMPLETED" &&
-                                (classFilter == "ALL" || it.className.equals(classFilter, ignoreCase = true)) &&
-                                (searchQuery.isBlank() ||
-                                    it.studentName.contains(searchQuery, ignoreCase = true) ||
-                                    it.top3RiasecCode.contains(searchQuery, ignoreCase = true) ||
-                                    it.recommendedStreams.any { s -> s.contains(searchQuery, ignoreCase = true) })
-                        },
-                        searchQuery = searchQuery,
-                        onSearchChange = { searchQuery = it },
-                        languageMode = languageMode,
-                        canPrintSharePdf = canPrintSharePdf,
-                        onOpenReport = { viewingReport = it },
-                        onQuickWhatsApp = { res ->
-                            val st = studentsById[res.studentId]
-                            val phone = st?.mobileNumber?.ifBlank { st.alternateMobile }
-                            val outcome = PsychometricPdfAndShareHelper.shareFormattedSummaryToParentWhatsApp(
-                                context = context,
-                                parentPhone = phone,
-                                result = res,
-                                languageMode = languageMode
-                            )
-                            handleWhatsAppOutcome(outcome, onShowMessage)
-                        }
-                    )
+                    CounselingHubTab.REPORTS -> ZoomableContainer(
+                        testTagPrefix = "psychometric_reports_zoom",
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) {
+                        ReportsAndSharingTab(
+                            results = results.filter {
+                                it.attemptStatus == "COMPLETED" &&
+                                    (classFilter == "ALL" || it.className.equals(classFilter, ignoreCase = true)) &&
+                                    (searchQuery.isBlank() ||
+                                        it.studentName.contains(searchQuery, ignoreCase = true) ||
+                                        it.top3RiasecCode.contains(searchQuery, ignoreCase = true) ||
+                                        it.recommendedStreams.any { s -> s.contains(searchQuery, ignoreCase = true) })
+                            },
+                            searchQuery = searchQuery,
+                            onSearchChange = { searchQuery = it },
+                            languageMode = languageMode,
+                            canPrintSharePdf = canPrintSharePdf,
+                            onOpenReport = { viewingReport = it },
+                            onQuickWhatsApp = { res ->
+                                val st = studentsById[res.studentId]
+                                val phone = st?.mobileNumber?.ifBlank { st.alternateMobile }
+                                val outcome = PsychometricPdfAndShareHelper.shareFormattedSummaryToParentWhatsApp(
+                                    context = context,
+                                    parentPhone = phone,
+                                    result = res,
+                                    languageMode = languageMode
+                                )
+                                handleWhatsAppOutcome(outcome, onShowMessage)
+                            }
+                        )
+                    }
 
                     CounselingHubTab.PRIVATE_CASES -> PrivateCaseNotesTab(
                         notes = privateCaseNotes.filter {

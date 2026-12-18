@@ -1447,6 +1447,53 @@ class SchoolRepository(
     }
 
     /**
+     * Persists the authenticated user's selected global Display Zoom (`preferredZoomScale`, 0.85..1.50)
+     * to both `users/{uid}` and `staff_profiles/{uid}` so it stays synchronized across devices.
+     */
+    suspend fun saveUserPreferredZoomScale(zoomScale: Float): Result<Unit> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
+        val clamped = com.example.util.DisplayZoomOption.clampScale(zoomScale).toDouble()
+        return try {
+            val payload = mapOf(
+                "preferredZoomScale" to clamped,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            var updatedAny = false
+            runCatching {
+                val userRef = db.collection("users").document(uid)
+                if (FirestoreCacheConfigurator.safeGetDocument(userRef)?.exists() == true) {
+                    FirestoreCacheConfigurator.awaitOfflineSafe(userRef.update(payload))
+                    updatedAny = true
+                }
+            }
+            runCatching {
+                val staffRef = db.collection("staff_profiles").document(uid)
+                if (FirestoreCacheConfigurator.safeGetDocument(staffRef)?.exists() == true) {
+                    FirestoreCacheConfigurator.awaitOfflineSafe(staffRef.update(payload))
+                    updatedAny = true
+                }
+            }
+            if (!updatedAny) {
+                runCatching {
+                    FirestoreCacheConfigurator.awaitOfflineSafe(
+                        db.collection("staff_profiles").document(uid).update(payload)
+                    )
+                }
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/$uid")
+            Result.failure(e)
+        }
+    }
+
+    /**
      * Enables ANY authenticated user role (Super Admin, Principal, Vice Principal, Wing In-charge,
      * Teacher, Staff, Student, Parent) to upload, update (with background removal), or remove
      * their own profile photo cleanly across `staff_profiles/{uid}` and `users/{uid}`.

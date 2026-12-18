@@ -65,6 +65,7 @@ import com.example.data.model.StudentPsychometricResult
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.util.PsychometricAssessmentEngine
+import com.example.ui.components.ZoomableContainer
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -122,13 +123,21 @@ fun PsychometricReportDetailDialog(
             }
         },
         text = {
-            Column(
+            ZoomableContainer(
+                testTagPrefix = "psychometric_detail_zoom",
+                pillBottomPadding = 6.dp,
+                pillEndPadding = 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = 500.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 44.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                 // Holland Code & Recommended MP Board Stream Banner
                 Surface(
                     shape = RoundedCornerShape(14.dp),
@@ -316,6 +325,7 @@ fun PsychometricReportDetailDialog(
                         Text("A4 PDF फ़ाइल सीधे शेयर करें (Share PDF File)")
                     }
                 }
+            }
             }
         },
         confirmButton = {

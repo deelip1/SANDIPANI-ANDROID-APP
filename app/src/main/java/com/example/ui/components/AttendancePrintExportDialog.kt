@@ -65,6 +65,7 @@ import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceStatus
 import com.example.data.model.SCHOOL_SECTIONS
 import com.example.data.model.Student
+import com.example.ui.components.ZoomableContainer
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.CrimsonAbsentContainer
 import com.example.ui.theme.EmeraldPresent
@@ -368,104 +369,109 @@ fun AttendancePrintExportDialog(
                         }
                     }
 
-                    // 4. Live Printable Register Preview Card
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                    // 4. Live Printable Register Preview Card (Zoomable)
+                    ZoomableContainer(
+                        testTagPrefix = "attendance_print_preview_zoom",
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        Card(
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = reportData.reportTitleHi,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = reportData.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Column(
+                                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 52.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                PreviewStatBadge(
-                                    label = "उपस्थित",
-                                    value = "${reportData.presentCount} (${String.format(Locale.US, "%.0f%%", reportData.presentPercent)})",
-                                    bg = EmeraldPresentContainer,
-                                    fg = OnEmeraldPresentContainer,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                PreviewStatBadge(
-                                    label = "अनुपस्थित",
-                                    value = "${reportData.absentCount}",
-                                    bg = CrimsonAbsentContainer,
-                                    fg = OnCrimsonAbsentContainer,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                PreviewStatBadge(
-                                    label = "अवकाश / अपूर्ण",
-                                    value = "${reportData.leaveCount} / ${reportData.notMarkedCount}",
-                                    bg = SaffronContainer,
-                                    fg = SaffronGold,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-
-                            if (reportData.rows.isNotEmpty()) {
-                                HorizontalDivider()
                                 Text(
-                                    text = "प्रिंट प्रीव्यू (प्रथम ${minOf(5, reportData.rows.size)} प्रविष्टियां):",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
+                                    text = reportData.reportTitleHi,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = reportData.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                reportData.rows.take(5).forEach { row ->
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "${row.serialNo}. [${row.className}-${row.section}] ${row.studentName} (Roll ${row.rollNo})",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        val statusColor = when (row.status) {
-                                            AttendanceStatus.PRESENT.name -> EmeraldPresent
-                                            AttendanceStatus.ABSENT.name -> CrimsonAbsent
-                                            AttendanceStatus.LEAVE.name -> SaffronGold
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
-                                        Text(
-                                            text = row.statusHindiLabel,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.Bold,
-                                            color = statusColor
-                                        )
-                                    }
-                                }
-                                if (reportData.rows.size > 5) {
-                                    Text(
-                                        text = "+ ${reportData.rows.size - 5} और प्रविष्टियां PDF / Print में शामिल हैं",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    PreviewStatBadge(
+                                        label = "उपस्थित",
+                                        value = "${reportData.presentCount} (${String.format(Locale.US, "%.0f%%", reportData.presentPercent)})",
+                                        bg = EmeraldPresentContainer,
+                                        fg = OnEmeraldPresentContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    PreviewStatBadge(
+                                        label = "अनुपस्थित",
+                                        value = "${reportData.absentCount}",
+                                        bg = CrimsonAbsentContainer,
+                                        fg = OnCrimsonAbsentContainer,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    PreviewStatBadge(
+                                        label = "अवकाश / अपूर्ण",
+                                        value = "${reportData.leaveCount} / ${reportData.notMarkedCount}",
+                                        bg = SaffronContainer,
+                                        fg = SaffronGold,
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
-                            } else {
-                                Text(
-                                    text = "चयनित फ़िल्टर के लिए कोई विद्यार्थी रिकॉर्ड नहीं मिला।",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = CrimsonAbsent
-                                )
+
+                                if (reportData.rows.isNotEmpty()) {
+                                    HorizontalDivider()
+                                    Text(
+                                        text = "प्रिंट प्रीव्यू (प्रथम ${minOf(5, reportData.rows.size)} प्रविष्टियां):",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    reportData.rows.take(5).forEach { row ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "${row.serialNo}. [${row.className}-${row.section}] ${row.studentName} (Roll ${row.rollNo})",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            val statusColor = when (row.status) {
+                                                AttendanceStatus.PRESENT.name -> EmeraldPresent
+                                                AttendanceStatus.ABSENT.name -> CrimsonAbsent
+                                                AttendanceStatus.LEAVE.name -> SaffronGold
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            Text(
+                                                text = row.statusHindiLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = statusColor
+                                            )
+                                        }
+                                    }
+                                    if (reportData.rows.size > 5) {
+                                        Text(
+                                            text = "+ ${reportData.rows.size - 5} और प्रविष्टियां PDF / Print में शामिल हैं",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                } else {
+                                    Text(
+                                        text = "चयनित फ़िल्टर के लिए कोई विद्यार्थी रिकॉर्ड नहीं मिला।",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = CrimsonAbsent
+                                    )
+                                }
                             }
                         }
                     }

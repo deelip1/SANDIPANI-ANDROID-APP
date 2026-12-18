@@ -232,66 +232,14 @@ fun AdminPanelScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Font Size Increase / Decrease Setting (available to all teachers, staff, and users)
+        // App Theme & Global App Zoom / Text Size (85%–150%) side-by-side for all roles
         item {
-            FontSizePreferenceCard(
+            com.example.ui.components.DisplaySettingsSideBySideCard(
+                themeOption = themeOption,
+                onOpenThemeDialog = onOpenThemeDialog,
                 currentOption = fontSizeOption,
                 onSelectOption = onSelectFontSize
             )
-        }
-
-        // 5-Theme Eye-Friendly Switcher Card (available to ALL logged-in users)
-        if (onOpenThemeDialog != null) {
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_theme_switcher_card"),
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Palette,
-                                    contentDescription = "ऐप थीम",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "ऐप थीम (App Theme)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "${themeOption.titleHi} (${themeOption.titleEn})",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        FilledTonalButton(
-                            onClick = onOpenThemeDialog,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("admin_open_theme_switcher_btn")
-                        ) {
-                            Text("बदलें")
-                        }
-                    }
-                }
-            }
         }
 
         if (isVerifiedSuperAdminOwner && onOpenOwnerSuperAdminConsole != null) {

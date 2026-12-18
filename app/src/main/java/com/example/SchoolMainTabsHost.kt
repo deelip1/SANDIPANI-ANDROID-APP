@@ -74,8 +74,8 @@ internal fun SchoolMainTabsHost(
                 onOpenAiChat = { nav.subScreen = SubScreen.AiChat },
                 onOpenLocationTracker = { nav.subScreen = SubScreen.LocationTracker },
                 onOpenFontSizeDialog = { nav.showFontSizeDialog = true },
-                currentZoomLabel = session.fontSizeOption.percentLabel.takeIf {
-                    session.fontSizeOption != AppFontSizeOption.DEFAULT
+                currentZoomLabel = com.example.util.DisplayZoomOption.fromScale(session.fontSizeOption.scaleFactor).let { z ->
+                    z.percentLabel.takeIf { z != com.example.util.DisplayZoomOption.DEFAULT }
                 },
                 activeAlertsCount = if (session.effectiveRole.isStudentOrParent) {
                     session.unreadFamilyNotificationCount
@@ -356,7 +356,11 @@ private fun RenderDashboardTab(
             } else null,
             onOpenPsychometricAssessment = if (session.permissions.canViewCounselingReports || session.permissions.canStudentTakePsychometricTest) {
                 { nav.subScreen = SubScreen.PsychometricCounselingHub(initialTab = 1, preselectedStudentId = session.verifiedLinkedStudentIds.firstOrNull()) }
-            } else null
+            } else null,
+            fontSizeOption = session.fontSizeOption,
+            onSelectFontSize = session.onSelectFontSize,
+            themeOption = session.themeOption,
+            onOpenThemeDialog = { nav.showThemeDialog = true }
         )
         return
     }
@@ -381,7 +385,11 @@ private fun RenderDashboardTab(
             } else null,
             onOpenPsychometricAssessment = if (session.permissions.canStudentTakePsychometricTest || session.permissions.canViewCounselingReports) {
                 { nav.subScreen = SubScreen.PsychometricCounselingHub(initialTab = 0, preselectedStudentId = session.verifiedLinkedStudentIds.firstOrNull()) }
-            } else null
+            } else null,
+            fontSizeOption = session.fontSizeOption,
+            onSelectFontSize = session.onSelectFontSize,
+            themeOption = session.themeOption,
+            onOpenThemeDialog = { nav.showThemeDialog = true }
         )
         return
     }
@@ -556,7 +564,11 @@ private fun RenderDashboardTab(
             onOpenProfilePhotoEditor = { nav.showProfilePhotoDialog = true },
             onOpenClassTeacherReports = if (session.permissions.canViewClassTeacherReports || session.permissions.actingAsPrincipal || session.isSuperAdmin) {
                 { nav.subScreen = SubScreen.ClassTeacherReports }
-            } else null
+            } else null,
+            fontSizeOption = session.fontSizeOption,
+            onSelectFontSize = session.onSelectFontSize,
+            themeOption = session.themeOption,
+            onOpenThemeDialog = { nav.showThemeDialog = true }
         )
     } else {
         DashboardScreen(
@@ -1104,7 +1116,11 @@ private fun RenderTransportTab(
                     boardingStatus = status,
                     markerName = session.sessionDisplayName
                 )
-            }
+            },
+            fontSizeOption = session.fontSizeOption,
+            onSelectFontSize = session.onSelectFontSize,
+            themeOption = session.themeOption,
+            onOpenThemeDialog = { nav.showThemeDialog = true }
         )
     } else {
         TransportManagementScreen(

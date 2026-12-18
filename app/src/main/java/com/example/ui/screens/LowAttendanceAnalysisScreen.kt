@@ -91,6 +91,7 @@ import com.example.data.model.StudentAttendanceAnalysisRow
 import com.example.data.model.StudentAttendanceNotice
 import com.example.data.model.StudentDayAttendanceState
 import com.example.data.model.StudentGender
+import com.example.ui.components.ZoomableContainer
 import com.example.util.LowAttendanceAnalyticsEngine
 import com.example.util.LowAttendanceExportHelper
 import java.util.Locale
@@ -226,15 +227,20 @@ fun LowAttendanceAnalysisScreen(
             )
         }
     ) { padding ->
-        LazyColumn(
+        ZoomableContainer(
+            testTagPrefix = "low_attendance_zoom",
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                .testTag("low_attendance_analysis_screen"),
-            contentPadding = PaddingValues(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+                    .testTag("low_attendance_analysis_screen"),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 72.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             if (isComputing || isBusy) {
                 item {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -611,6 +617,7 @@ fun LowAttendanceAnalysisScreen(
                         onOpenNoticeHistory = { onOpenNoticeManagement(row.student.id) }
                     )
                 }
+            }
             }
         }
     }

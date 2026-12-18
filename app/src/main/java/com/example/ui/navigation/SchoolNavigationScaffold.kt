@@ -106,28 +106,37 @@ fun SchoolNavigationScaffold(
             topBar = topBar,
             bottomBar = {
                 if (!useNavRail) {
-                    NavigationBar(
-                        tonalElevation = 4.dp,
-                        modifier = Modifier.testTag("school_bottom_nav_bar")
+                    val currentDensity = androidx.compose.ui.platform.LocalDensity.current
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(
+                            density = currentDensity.density,
+                            fontScale = currentDensity.fontScale.coerceIn(0.85f, 1.12f)
+                        )
                     ) {
-                        safeTabs.forEach { tab ->
-                            val tabLabel = resolveTabLabel(tab, actingAsPrincipal)
-                            val tabIcon = resolveTabIcon(tab, actingAsPrincipal)
-                            NavigationBarItem(
-                                selected = effectiveTab == tab,
-                                onClick = { onSelectTab(tab) },
-                                icon = { Icon(tabIcon, contentDescription = tabLabel) },
-                                label = {
-                                    Text(
-                                        text = tabLabel,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                modifier = Modifier.testTag(tab.testTag)
-                            )
+                        NavigationBar(
+                            tonalElevation = 4.dp,
+                            modifier = Modifier.testTag("school_bottom_nav_bar")
+                        ) {
+                            safeTabs.forEach { tab ->
+                                val tabLabel = resolveTabLabel(tab, actingAsPrincipal)
+                                val tabIcon = resolveTabIcon(tab, actingAsPrincipal)
+                                NavigationBarItem(
+                                    selected = effectiveTab == tab,
+                                    onClick = { onSelectTab(tab) },
+                                    icon = { Icon(tabIcon, contentDescription = tabLabel) },
+                                    label = {
+                                        Text(
+                                            text = tabLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    alwaysShowLabel = true,
+                                    modifier = Modifier.testTag(tab.testTag)
+                                )
+                            }
                         }
                     }
                 }
@@ -139,25 +148,34 @@ fun SchoolNavigationScaffold(
                     .padding(innerPadding)
             ) {
                 if (useNavRail) {
-                    NavigationRail(
-                        modifier = Modifier.testTag("school_navigation_rail")
+                    val currentDensity = androidx.compose.ui.platform.LocalDensity.current
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(
+                            density = currentDensity.density,
+                            fontScale = currentDensity.fontScale.coerceIn(0.85f, 1.18f)
+                        )
                     ) {
-                        safeTabs.forEach { tab ->
-                            val tabLabel = resolveTabLabel(tab, actingAsPrincipal)
-                            val tabIcon = resolveTabIcon(tab, actingAsPrincipal)
-                            NavigationRailItem(
-                                selected = effectiveTab == tab,
-                                onClick = { onSelectTab(tab) },
-                                icon = { Icon(tabIcon, contentDescription = tabLabel) },
-                                label = {
-                                    Text(
-                                        text = tabLabel,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                modifier = Modifier.testTag(tab.testTag)
-                            )
+                        NavigationRail(
+                            modifier = Modifier.testTag("school_navigation_rail")
+                        ) {
+                            safeTabs.forEach { tab ->
+                                val tabLabel = resolveTabLabel(tab, actingAsPrincipal)
+                                val tabIcon = resolveTabIcon(tab, actingAsPrincipal)
+                                NavigationRailItem(
+                                    selected = effectiveTab == tab,
+                                    onClick = { onSelectTab(tab) },
+                                    icon = { Icon(tabIcon, contentDescription = tabLabel) },
+                                    label = {
+                                        Text(
+                                            text = tabLabel,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    modifier = Modifier.testTag(tab.testTag)
+                                )
+                            }
                         }
                     }
                 }

@@ -64,6 +64,7 @@ data class UserAuthRoleProfile(
     val canMarkBusAttendance: Boolean = false,
     val linkedStudentIds: List<String> = emptyList(),
     val preferredTheme: String = "",
+    val preferredZoomScale: Double? = null,
     val photoBase64: String = "",
     val photoThumbnailBase64: String = "",
     val photoURL: String = "",

@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Class
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
@@ -75,6 +76,7 @@ import com.example.data.model.SCHOOL_FULL_NAME_EN
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.SCHOOL_SECTIONS
 import com.example.data.model.StaffRole
+import com.example.util.TestLabRegistrationDetector
 
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -113,7 +115,9 @@ fun TeacherSelfRegistrationScreen(
         onResult: (Boolean, String?) -> Unit
     ) -> Unit,
     onRefreshStatus: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    currentZoomLabel: String? = null,
+    onOpenZoomDialog: (() -> Unit)? = null
 ) {
     var fullName by remember(signedInDisplayName) { mutableStateOf(signedInDisplayName) }
     var email by remember(signedInEmail) { mutableStateOf(signedInEmail) }
@@ -156,6 +160,17 @@ fun TeacherSelfRegistrationScreen(
                     }
                 },
                 actions = {
+                    if (onOpenZoomDialog != null) {
+                        IconButton(
+                            onClick = onOpenZoomDialog,
+                            modifier = Modifier.testTag("registration_zoom_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FormatSize,
+                                contentDescription = "ऐप ज़ूम स्तर (${currentZoomLabel ?: "100%"}) / App Zoom"
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onSignOut,
                         modifier = Modifier.testTag("registration_sign_out_button")
@@ -720,6 +735,30 @@ fun TeacherSelfRegistrationScreen(
                                 }
                             }
 
+                            val isAutomatedTestLabUser = remember(email, fullName, designation) {
+                                TestLabRegistrationDetector.isAutomatedTestLabAccount(
+                                    email = email,
+                                    fullName = fullName,
+                                    designation = designation
+                                )
+                            }
+                            if (isAutomatedTestLabUser) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("test_lab_bot_registration_warning")
+                                ) {
+                                    Text(
+                                        text = "${TestLabRegistrationDetector.TEST_LAB_BOT_TAG}: ${TestLabRegistrationDetector.BLOCKED_REGISTRATION_MESSAGE}",
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            }
+
                             val displayedError = localError ?: errorMessage
                             if (!displayedError.isNullOrBlank()) {
                                 Surface(
@@ -738,6 +777,8 @@ fun TeacherSelfRegistrationScreen(
                             Button(
                                 onClick = {
                                     when {
+                                        isAutomatedTestLabUser ->
+                                            localError = TestLabRegistrationDetector.BLOCKED_REGISTRATION_MESSAGE
                                         fullName.trim().length < 2 ->
                                             localError = "कृपया पूरा नाम दर्ज करें। (Full name is required.)"
                                         email.trim().isBlank() || !email.contains("@") ->

@@ -25,6 +25,7 @@ import com.example.data.model.TeacherRegistration
 import com.example.util.ApprovalNotificationReconciler
 import com.example.util.PasswordSecurityHelper
 import com.example.util.RegistrationsSnapshotState
+import com.example.util.TestLabRegistrationDetector
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -288,6 +289,14 @@ class TeacherApprovalRepository(context: Context) {
             throw IllegalArgumentException(
                 "सुरक्षा नियम: पंजीयन ईमेल आपके लॉगिन ईमेल ($authEmail) से मेल खाना चाहिए।"
             )
+        }
+        if (TestLabRegistrationDetector.isAutomatedTestLabAccount(
+                email = cleanEmail,
+                fullName = cleanName,
+                designation = designation
+            )
+        ) {
+            throw IllegalArgumentException(TestLabRegistrationDetector.BLOCKED_REGISTRATION_MESSAGE)
         }
 
         val cleanMobile = mobileNumber.trim().replace(Regex("[^0-9+]"), "")

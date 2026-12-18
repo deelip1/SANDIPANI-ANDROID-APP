@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Cancel
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.HourglassTop
 import androidx.compose.material.icons.filled.HowToReg
 import androidx.compose.material.icons.filled.Refresh
@@ -32,6 +33,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -65,7 +67,9 @@ fun AccountStatusGateScreen(
     isBusy: Boolean,
     onRefreshStatus: () -> Unit,
     onReRegister: (() -> Unit)? = null,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    currentZoomLabel: String? = null,
+    onOpenZoomDialog: (() -> Unit)? = null
 ) {
     val isPending = status == AccountStatus.PENDING_APPROVAL
     val isRejected = status == AccountStatus.REJECTED
@@ -106,6 +110,20 @@ fun AccountStatusGateScreen(
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1
                         )
+                    }
+                },
+                actions = {
+                    if (onOpenZoomDialog != null) {
+                        IconButton(
+                            onClick = onOpenZoomDialog,
+                            modifier = Modifier.testTag("account_gate_zoom_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FormatSize,
+                                contentDescription = "ज़ूम स्तर बदलें (${currentZoomLabel ?: "100%"})",
+                                tint = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(

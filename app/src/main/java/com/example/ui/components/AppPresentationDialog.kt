@@ -220,7 +220,7 @@ fun AppPresentationDialog(
                                 modifier = Modifier.size(14.dp)
                             )
                             Text(
-                                text = "19 मॉड्यूल • ${slides.size} स्लाइड्स • केवल Super Admin • हिंदी व English",
+                                text = "22 मॉड्यूल • ${slides.size} स्लाइड्स • केवल Super Admin • हिंदी व English",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFFEF08A),
                                 maxLines = 1,
@@ -247,7 +247,7 @@ fun AppPresentationDialog(
                     item {
                         PresentationMetricPill(
                             icon = Icons.Default.AutoAwesome,
-                            value = "19 मॉड्यूल",
+                            value = "22 मॉड्यूल",
                             label = "${slides.size} स्लाइड्स",
                             accent = Color(0xFF1E3A8A)
                         )
@@ -477,7 +477,7 @@ fun AppPresentationDialog(
                                     when (idx) {
                                         0 -> "कवर"
                                         1 -> "कार्यचक्र"
-                                        2 -> "15 मॉड्यूल"
+                                        2 -> "22 मॉड्यूल"
                                         3 -> "उपस्थिति"
                                         4 -> "<70% नोटिस"
                                         5 -> "छात्र 360°"
@@ -492,8 +492,19 @@ fun AppPresentationDialog(
                                         14 -> "जन्मदिन"
                                         15 -> "नोटिस/AI"
                                         16 -> "रिपोर्ट्स"
-                                        17 -> "सुरक्षा RBAC"
-                                        else -> "लाभ/क्रेडिट"
+                                        17 -> "MPBSE 9–12"
+                                        18 -> "DPI प्रीबोर्ड"
+                                        19 -> "प्रवेश QR"
+                                        20 -> "5 थीम/Vico"
+                                        21 -> "उप-प्राचार्य/अलर्ट"
+                                        22 -> "मनोवैज्ञानिक/PTM"
+                                        23 -> "ज़ूम व ऑफ़लाइन"
+                                        24 -> "सुरक्षा RBAC"
+                                        25 -> "लाभ: प्रशासन"
+                                        26 -> "लाभ: शिक्षक"
+                                        27 -> "लाभ: छात्र"
+                                        28 -> "लाभ: अभिभावक"
+                                        else -> "क्रेडिट"
                                     }
                                 }
                                 Surface(

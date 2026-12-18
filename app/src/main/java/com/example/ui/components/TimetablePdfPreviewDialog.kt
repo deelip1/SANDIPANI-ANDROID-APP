@@ -192,48 +192,55 @@ fun TimetablePdfPreviewDialog(
 
                 HorizontalDivider()
 
-                // Rendered PDF Page Preview
+                // Rendered PDF Page Preview (pinch-to-zoom & double-tap enabled)
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFFF1F5F9)),
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Box(
+                    ZoomableContainer(
+                        testTagPrefix = "tt_pdf_zoom",
+                        pillBottomPadding = 8.dp,
+                        pillEndPadding = 8.dp,
                         modifier = Modifier
                             .fillMaxWidth()
                             .aspectRatio(842f / 595f)
-                            .background(Color.White),
-                        contentAlignment = Alignment.Center
+                            .background(Color.White)
                     ) {
-                        when {
-                            isLoading -> {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    CircularProgressIndicator()
+                        Box(
+                            modifier = Modifier.fillMaxSize(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            when {
+                                isLoading -> {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator()
+                                        Text(
+                                            text = "PDF पृष्ठ तैयार हो रहा है...",
+                                            style = MaterialTheme.typography.labelMedium
+                                        )
+                                    }
+                                }
+                                renderError != null -> {
                                     Text(
-                                        text = "PDF पृष्ठ तैयार हो रहा है...",
-                                        style = MaterialTheme.typography.labelMedium
+                                        text = renderError.orEmpty(),
+                                        color = MaterialTheme.colorScheme.error,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.padding(16.dp)
                                     )
                                 }
-                            }
-                            renderError != null -> {
-                                Text(
-                                    text = renderError.orEmpty(),
-                                    color = MaterialTheme.colorScheme.error,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(16.dp)
-                                )
-                            }
-                            renderedBitmap != null -> {
-                                Image(
-                                    bitmap = renderedBitmap!!.asImageBitmap(),
-                                    contentDescription = "Timetable PDF Page ${currentPageIndex + 1}",
-                                    contentScale = ContentScale.Fit,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                renderedBitmap != null -> {
+                                    Image(
+                                        bitmap = renderedBitmap!!.asImageBitmap(),
+                                        contentDescription = "Timetable PDF Page ${currentPageIndex + 1}",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                             }
                         }
                     }

@@ -94,6 +94,7 @@ import com.example.util.ExamTimetableAndAdmitCardEngine
 import com.example.util.ExamTimetableAndAdmitCardPdfGenerator
 import com.example.util.REPORT_EXPORT_DENIED_MESSAGE
 import com.example.util.ReportOutputAction
+import com.example.ui.components.ZoomableContainer
 import java.util.Locale
 
 /**
@@ -161,6 +162,10 @@ fun AdmitCardStudioPanel(
                 )
             }
         }
+        ZoomableContainer(
+            testTagPrefix = "student_admit_card_zoom",
+            modifier = Modifier.fillMaxSize()
+        ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().testTag("student_self_admit_card_view"),
             contentPadding = PaddingValues(14.dp),
@@ -238,6 +243,7 @@ fun AdmitCardStudioPanel(
                     }
                 }
             }
+        }
         }
         return
     }
@@ -324,6 +330,10 @@ fun AdmitCardStudioPanel(
         )
     }
 
+    ZoomableContainer(
+        testTagPrefix = "admit_card_studio_zoom",
+        modifier = Modifier.fillMaxSize()
+    ) {
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1028,6 +1038,7 @@ fun AdmitCardStudioPanel(
             }
         }
     }
+    }
 
     // --- OFFICIAL WHITE-PAPER ADMIT CARD PREVIEW DIALOG ---
     previewCard?.let { card ->
@@ -1036,13 +1047,22 @@ fun AdmitCardStudioPanel(
             modifier = Modifier.testTag("admit_card_preview_dialog"),
             title = { Text("प्रवेश पत्र पूर्वावलोकन (Admit Card Preview)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) },
             text = {
-                Column(
+                ZoomableContainer(
+                    testTagPrefix = "admit_preview_dialog_zoom",
+                    pillBottomPadding = 6.dp,
+                    pillEndPadding = 6.dp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 480.dp)
-                        .verticalScroll(rememberScrollState())
                 ) {
-                    AdmitCardWhitePaperPreview(card = card, mpbsePolicy = mpbsePolicy, admitPolicy = admitPolicy)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(bottom = 44.dp)
+                    ) {
+                        AdmitCardWhitePaperPreview(card = card, mpbsePolicy = mpbsePolicy, admitPolicy = admitPolicy)
+                    }
                 }
             },
             confirmButton = {

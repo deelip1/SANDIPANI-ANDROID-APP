@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,7 +48,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,6 +68,7 @@ import com.example.data.model.EduPortalStatus
 import com.example.data.model.Student
 import com.example.data.model.StudentGender
 import com.example.data.model.UdiseStatus
+import com.example.ui.components.FullScreenZoomablePhotoDialog
 import com.example.ui.components.StudentAvatar
 import com.example.ui.theme.AmberLeave
 import com.example.ui.theme.CrimsonAbsent
@@ -93,6 +98,7 @@ fun StudentDirectoryProfileContent(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    var showFullScreenPhoto by remember(student.id) { mutableStateOf(false) }
     val attendanceSummary = remember(student.id, attendanceRecords) {
         StudentAttendanceAnalyticsHelper.computeProfileSummary(student.id, attendanceRecords)
     }
@@ -148,12 +154,19 @@ fun StudentDirectoryProfileContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        StudentAvatar(
-                            name = student.name,
-                            photoBase64 = student.photoBase64,
-                            thumbnailBase64 = student.photoThumbnailBase64,
-                            size = 68.dp
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { showFullScreenPhoto = true }
+                                .testTag("directory_student_avatar_zoom_btn")
+                        ) {
+                            StudentAvatar(
+                                name = student.name,
+                                photoBase64 = student.photoBase64,
+                                thumbnailBase64 = student.photoThumbnailBase64,
+                                size = 68.dp
+                            )
+                        }
                         Column(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -470,6 +483,18 @@ fun StudentDirectoryProfileContent(
         }
 
         Spacer(Modifier.height(16.dp))
+    }
+
+    if (showFullScreenPhoto) {
+        FullScreenZoomablePhotoDialog(
+            personName = student.name,
+            subtitle = buildString {
+                append("${StudentDirectoryFilterHelper.formatGradeLabel(student.className)}-${student.section.ifBlank { "A" }}")
+                if (student.rollNo.isNotBlank()) append(" • रोल नं. ${student.rollNo}")
+            },
+            photoBase64 = student.photoBase64.ifBlank { student.photoThumbnailBase64 },
+            onDismiss = { showFullScreenPhoto = false }
+        )
     }
 }
 

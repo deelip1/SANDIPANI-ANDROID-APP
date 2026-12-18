@@ -1,6 +1,9 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -17,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material.icons.filled.ZoomOut
@@ -37,12 +41,133 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.util.AppFontSizeOption
+import com.example.util.AppThemeOption
+import com.example.util.DisplayZoomOption
 
 /**
- * Reusable global Zoom In / Zoom Out / Reset (80%–200%) controls card displayed in Settings / Profile.
- * Automatically persists independently per authenticated user account.
+ * Combined Display Preferences section showing Theme Switcher and
+ * "App Zoom / Text Size (ज़ूम स्तर)" (`85%`, `100% Default`, `115%`, `130%`, `150%`)
+ * right beside each other for Profile & Dashboard Display Settings for all user roles.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DisplaySettingsSideBySideCard(
+    themeOption: AppThemeOption,
+    onOpenThemeDialog: (() -> Unit)?,
+    currentOption: AppFontSizeOption,
+    onSelectOption: (AppFontSizeOption) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeZoom = DisplayZoomOption.fromScale(currentOption.scaleFactor)
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val showSideBySide = maxWidth >= 560.dp && onOpenThemeDialog != null
+        if (showSideBySide) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                if (onOpenThemeDialog != null) {
+                    ThemeSwitcherSummaryCard(
+                        themeOption = themeOption,
+                        onOpenThemeDialog = onOpenThemeDialog,
+                        modifier = Modifier.weight(0.9f)
+                    )
+                }
+                FontSizePreferenceCard(
+                    currentOption = currentOption,
+                    onSelectOption = onSelectOption,
+                    modifier = Modifier.weight(1.3f)
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (onOpenThemeDialog != null) {
+                    ThemeSwitcherSummaryCard(
+                        themeOption = themeOption,
+                        onOpenThemeDialog = onOpenThemeDialog
+                    )
+                }
+                FontSizePreferenceCard(
+                    currentOption = currentOption,
+                    onSelectOption = onSelectOption
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun ThemeSwitcherSummaryCard(
+    themeOption: AppThemeOption,
+    onOpenThemeDialog: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("admin_theme_switcher_card"),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Palette,
+                        contentDescription = "ऐप थीम",
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "ऐप थीम (App Theme)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${themeOption.titleHi} (${themeOption.titleEn})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            FilledTonalButton(
+                onClick = onOpenThemeDialog,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("admin_open_theme_switcher_btn")
+            ) {
+                Text("बदलें", maxLines = 1)
+            }
+        }
+    }
+}
+
+/**
+ * Reusable App Zoom / Text Size (ज़ूम स्तर) selector (`85%`, `100% Default`, `115%`, `130%`, `150%`)
+ * displayed in Profile / Display Settings for all users.
+ * Persists locally per account and syncs `preferredZoomScale` to Firestore.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -51,6 +176,7 @@ fun FontSizePreferenceCard(
     onSelectOption: (AppFontSizeOption) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val activeZoom = DisplayZoomOption.fromScale(currentOption.scaleFactor)
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -82,24 +208,25 @@ fun FontSizePreferenceCard(
                     )
                     Column {
                         Text(
-                            text = "ज़ूम एवं फ़ॉन्ट आकार (Zoom & Text Size)",
+                            text = "App Zoom / Text Size (ज़ूम स्तर)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "80% से 200% • आपके खाते के लिए सभी स्क्रीन पर सहेजा जाता है",
+                            text = "85% से 150% • सभी स्क्रीन व प्रोफ़ाइल में स्वतः सिंक (Print/PDF सदैव 100%)",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
+                Spacer(Modifier.width(8.dp))
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.primaryContainer
                 ) {
                     Text(
-                        text = currentOption.percentLabel,
+                        text = activeZoom.percentLabel,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -108,17 +235,17 @@ fun FontSizePreferenceCard(
                 }
             }
 
-            // Primary Zoom Out (−) and Zoom In (+) Buttons
+            // Zoom Out (-) and Zoom In (+) Buttons
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
-                    onClick = { onSelectOption(currentOption.decreased()) },
-                    enabled = currentOption.canDecrease,
+                    onClick = { onSelectOption(activeZoom.decreased().toLegacyFontOption()) },
+                    enabled = activeZoom.canDecrease,
                     shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -127,17 +254,17 @@ fun FontSizePreferenceCard(
                     Icon(
                         imageVector = Icons.Default.ZoomOut,
                         contentDescription = "ज़ूम आउट (छोटा करें)",
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("ज़ूम आउट (−)")
+                    Text("छोटा (−)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 FilledTonalButton(
-                    onClick = { onSelectOption(currentOption.increased()) },
-                    enabled = currentOption.canIncrease,
+                    onClick = { onSelectOption(activeZoom.increased().toLegacyFontOption()) },
+                    enabled = activeZoom.canIncrease,
                     shape = RoundedCornerShape(14.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -146,26 +273,34 @@ fun FontSizePreferenceCard(
                     Icon(
                         imageVector = Icons.Default.ZoomIn,
                         contentDescription = "ज़ूम इन (बड़ा करें)",
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("ज़ूम इन (+)")
+                    Text("बड़ा (+)", maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 
-            // All 8 Direct Zoom Preset Chips (80% - 200%)
+            // 5 Exact Display Zoom Presets: 85%, 100% Default, 115%, 130%, 150%
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                AppFontSizeOption.entries.forEach { option ->
+                DisplayZoomOption.entries.forEach { preset ->
+                    val selected = activeZoom == preset
                     FilterChip(
-                        selected = currentOption == option,
-                        onClick = { onSelectOption(option) },
-                        label = { Text(option.percentLabel, fontWeight = if (currentOption == option) FontWeight.Bold else FontWeight.Medium) },
+                        selected = selected,
+                        onClick = { onSelectOption(preset.toLegacyFontOption()) },
+                        label = {
+                            Text(
+                                text = preset.displayLabelEn,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
-                            .testTag("font_size_chip_${option.name}")
+                            .heightIn(min = 48.dp)
+                            .testTag("font_size_chip_${preset.name}")
                     )
                 }
             }
@@ -174,6 +309,7 @@ fun FontSizePreferenceCard(
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -181,22 +317,22 @@ fun FontSizePreferenceCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
-                        text = "प्रीव्यू (${currentOption.percentLabel}): कक्षा 8-A • आरव शर्मा — उपस्थित (92.5%)",
+                        text = "प्रीव्यू (${activeZoom.displayLabelEn}): कक्षा 8-A • आरव शर्मा — उपस्थित (92.5%)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "सभी डैशबोर्ड, दक्षता अंक प्रविष्टि, परिवहन सूची व उपस्थिति स्क्रीन इसी आकार में दिखेंगी।",
+                        text = "सभी स्क्रीन इसी ज़ूम पर दिखेंगी, जबकि A4 प्रिंट व PDF सदैव मानक 100% रहेंगे।",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            if (currentOption != AppFontSizeOption.DEFAULT) {
+            if (activeZoom != DisplayZoomOption.DEFAULT) {
                 TextButton(
-                    onClick = { onSelectOption(AppFontSizeOption.DEFAULT) },
+                    onClick = { onSelectOption(DisplayZoomOption.DEFAULT.toLegacyFontOption()) },
                     modifier = Modifier
                         .align(Alignment.End)
                         .heightIn(min = 48.dp)
@@ -204,7 +340,7 @@ fun FontSizePreferenceCard(
                 ) {
                     Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("रीसेट करें (100% डिफ़ॉल्ट)")
+                    Text("रीसेट करें (100% Default)")
                 }
             }
         }
@@ -212,9 +348,8 @@ fun FontSizePreferenceCard(
 }
 
 /**
- * Quick-access Global Zoom dialog opened from the top header bar on any screen so every user
- * can immediately Zoom In (+), Zoom Out (−), pick any preset (80%–200%), or Reset to 100%.
- * Scrollable internally so it never clips even at 200% zoom on compact mobile displays.
+ * Quick-access Global App Zoom / Text Size (ज़ूम स्तर) dialog opened from the top header bar
+ * so any user can pick `85%`, `100% Default`, `115%`, `130%`, `150%` or step `−`/`+`.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -223,6 +358,7 @@ fun FontSizeQuickDialog(
     onSelectOption: (AppFontSizeOption) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val activeZoom = DisplayZoomOption.fromScale(currentOption.scaleFactor)
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
@@ -234,7 +370,7 @@ fun FontSizeQuickDialog(
         },
         title = {
             Text(
-                text = "ज़ूम नियंत्रण (Zoom: ${currentOption.percentLabel})",
+                text = "App Zoom / Text Size (${activeZoom.percentLabel})",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
@@ -247,7 +383,7 @@ fun FontSizeQuickDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "वर्तमान स्तर: ${currentOption.percentLabel} • ${currentOption.hindiLabel}",
+                    text = "ज़ूम स्तर: ${activeZoom.displayLabelHi}",
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary
@@ -258,8 +394,8 @@ fun FontSizeQuickDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { onSelectOption(currentOption.decreased()) },
-                        enabled = currentOption.canDecrease,
+                        onClick = { onSelectOption(activeZoom.decreased().toLegacyFontOption()) },
+                        enabled = activeZoom.canDecrease,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -271,8 +407,8 @@ fun FontSizeQuickDialog(
                         Text("−")
                     }
                     Button(
-                        onClick = { onSelectOption(currentOption.increased()) },
-                        enabled = currentOption.canIncrease,
+                        onClick = { onSelectOption(activeZoom.increased().toLegacyFontOption()) },
+                        enabled = activeZoom.canIncrease,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -289,12 +425,14 @@ fun FontSizeQuickDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    AppFontSizeOption.entries.forEach { option ->
+                    DisplayZoomOption.entries.forEach { preset ->
                         FilterChip(
-                            selected = currentOption == option,
-                            onClick = { onSelectOption(option) },
-                            label = { Text(option.percentLabel) },
-                            modifier = Modifier.testTag("dialog_font_chip_${option.name}")
+                            selected = activeZoom == preset,
+                            onClick = { onSelectOption(preset.toLegacyFontOption()) },
+                            label = { Text(preset.displayLabelEn, maxLines = 1, softWrap = false) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("dialog_font_chip_${preset.name}")
                         )
                     }
                 }
@@ -313,7 +451,7 @@ fun FontSizeQuickDialog(
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Text(
-                            text = "यह ज़ूम स्तर आपके लॉगिन खाते के लिए स्वतः सहेजा जाएगा।",
+                            text = "यह ज़ूम स्तर आपके खाते में सहेजा जाएगा (प्रिंट/PDF सदैव 100% रहेंगे)।",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -322,9 +460,9 @@ fun FontSizeQuickDialog(
             }
         },
         dismissButton = {
-            if (currentOption != AppFontSizeOption.DEFAULT) {
+            if (activeZoom != DisplayZoomOption.DEFAULT) {
                 TextButton(
-                    onClick = { onSelectOption(AppFontSizeOption.DEFAULT) },
+                    onClick = { onSelectOption(DisplayZoomOption.DEFAULT.toLegacyFontOption()) },
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("dialog_font_reset_medium_btn")

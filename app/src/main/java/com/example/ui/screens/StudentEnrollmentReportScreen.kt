@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.EffectivePermissions
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.Student
+import com.example.ui.components.ZoomableContainer
 import com.example.util.ClassEnrollmentGroup
 import com.example.util.ExportManager
 import com.example.util.ExportedArtifact
@@ -214,14 +215,19 @@ fun StudentEnrollmentReportScreen(
             )
         }
     ) { innerPadding ->
-        LazyColumn(
+        ZoomableContainer(
+            testTagPrefix = "enrollment_report_zoom",
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .testTag("enrollment_report_lazy_column"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("enrollment_report_lazy_column"),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 72.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
             // 1. Hero KPI Banner + Gender Proportion Bar
             item {
                 EnrollmentSummaryHeroCard(summary = summary)
@@ -446,6 +452,7 @@ fun StudentEnrollmentReportScreen(
             }
 
             item { Spacer(Modifier.height(16.dp)) }
+            }
         }
     }
 }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,6 +80,7 @@ import com.example.data.model.SCHOOL_FULL_NAME_EN
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.Student
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.FullScreenZoomablePhotoDialog
 import com.example.ui.components.StudentAvatar
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.RoyalIndigo
@@ -546,6 +548,7 @@ fun OfficialStudentIdCardPreview(
     academicSession: String,
     modifier: Modifier = Modifier
 ) {
+    var showFullScreenPhoto by remember(student.id) { mutableStateOf(false) }
     val barcodeValue = remember(student) { BarcodeGenerator.buildStudentBarcodeValue(student) }
     val barcodeModules = remember(barcodeValue) { BarcodeGenerator.encodeCode128B(barcodeValue) }
     val qrPayload = remember(student) { QrAttendanceHelper.buildStudentQrPayload(student) }
@@ -649,7 +652,10 @@ fun OfficialStudentIdCardPreview(
                     Box(
                         modifier = Modifier
                             .border(2.dp, RoyalIndigo, RoundedCornerShape(12.dp))
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { showFullScreenPhoto = true }
                             .padding(3.dp)
+                            .testTag("student_id_card_photo_zoom_btn")
                     ) {
                         StudentAvatar(
                             name = student.name,
@@ -841,6 +847,18 @@ fun OfficialStudentIdCardPreview(
                 }
             }
         }
+    }
+
+    if (showFullScreenPhoto) {
+        FullScreenZoomablePhotoDialog(
+            personName = student.name,
+            subtitle = buildString {
+                append("कक्षा ${student.className}-${student.section}")
+                if (student.rollNo.isNotBlank()) append(" • रोल नं. ${student.rollNo}")
+            },
+            photoBase64 = student.photoBase64.ifBlank { student.photoThumbnailBase64 },
+            onDismiss = { showFullScreenPhoto = false }
+        )
     }
 }
 

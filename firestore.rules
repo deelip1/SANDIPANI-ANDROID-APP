@@ -949,7 +949,7 @@ service cloud.firestore {
                'designation', 'assignedClass', 'assignedSection',
                'classTeacherClass', 'classTeacherSection', 'assignedBusRoutes',
                'dateOfBirth', 'mobileNumber', 'photoBase64', 'photoThumbnailBase64',
-               'photoURL', 'preferredTheme',
+               'photoURL', 'preferredTheme', 'preferredZoomScale',
                'accountStatus', 'employeeId', 'assignedClasses', 'assignedSections',
                'class_ids', 'section_ids',
                'assignedSubjects', 'responsibilities', 'canMarkAttendance', 'canAccessStudents',
@@ -961,6 +961,7 @@ service cloud.firestore {
              isNonEmptyStr(data.displayName, 1, 100) &&
              isValidRole(data.role) &&
              isOptStr(data, 'photoBase64', 350000) &&
+             (!('preferredZoomScale' in data) || data.preferredZoomScale == null || (data.preferredZoomScale is number && data.preferredZoomScale >= 0.7 && data.preferredZoomScale <= 2.0)) &&
              (!('accountStatus' in data) || isValidAccountStatus(data.accountStatus)) &&
              hasTs(data);
     }
@@ -974,9 +975,10 @@ service cloud.firestore {
                'assignedBusRouteIds', 'assignedBusRouteNos',
                'canMarkClassAttendance', 'canMarkBusAttendance',
                'linkedStudentIds',
-               'preferredTheme', 'photoBase64', 'photoThumbnailBase64', 'photoURL',
+               'preferredTheme', 'preferredZoomScale', 'photoBase64', 'photoThumbnailBase64', 'photoURL',
                'updatedByUid', 'createdAt', 'updatedAt'
              ]) &&
+             (!('preferredZoomScale' in data) || data.preferredZoomScale == null || (data.preferredZoomScale is number && data.preferredZoomScale >= 0.7 && data.preferredZoomScale <= 2.0)) &&
              isValidId(data.uid) &&
              isValidId(data.ownerId) &&
              isStr(data.email, 150) &&
@@ -1241,7 +1243,7 @@ service cloud.firestore {
                    incoming().canMarkClassAttendance == existing().canMarkClassAttendance &&
                    incoming().canMarkBusAttendance == existing().canMarkBusAttendance &&
                    incoming().diff(existing()).affectedKeys().hasOnly([
-                     'displayName', 'preferredTheme', 'photoBase64', 'photoThumbnailBase64', 'photoURL', 'updatedAt'
+                     'displayName', 'preferredTheme', 'preferredZoomScale', 'photoBase64', 'photoThumbnailBase64', 'photoURL', 'updatedAt'
                    ]))
                );
       }
@@ -1306,7 +1308,7 @@ service cloud.firestore {
                      'staffUniqueId', 'displayName', 'designation', 'assignedClass', 'assignedSection',
                      'classTeacherClass', 'classTeacherSection', 'assignedBusRoutes',
                      'dateOfBirth', 'mobileNumber', 'photoBase64', 'photoThumbnailBase64',
-                     'photoURL', 'preferredTheme', 'role', 'ownerId',
+                     'photoURL', 'preferredTheme', 'preferredZoomScale', 'role', 'ownerId',
                      'accountStatus', 'employeeId', 'assignedClasses', 'assignedSections',
                      'class_ids', 'section_ids',
                      'assignedSubjects', 'responsibilities', 'canMarkAttendance', 'canAccessStudents',
@@ -1319,7 +1321,7 @@ service cloud.firestore {
                    incoming().diff(existing()).affectedKeys().hasOnly([
                      'staffUniqueId', 'displayName', 'designation',
                      'dateOfBirth', 'mobileNumber', 'photoBase64', 'photoThumbnailBase64',
-                     'photoURL', 'preferredTheme', 'updatedAt'
+                     'photoURL', 'preferredTheme', 'preferredZoomScale', 'updatedAt'
                    ]))
                );
       }

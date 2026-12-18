@@ -121,6 +121,7 @@ import com.example.util.ExamTimetableAndAdmitCardPdfGenerator
 import com.example.util.IstDateTimeHelper
 import com.example.util.REPORT_EXPORT_DENIED_MESSAGE
 import com.example.util.ReportOutputAction
+import com.example.ui.components.ZoomableContainer
 import java.util.Locale
 
 /**
@@ -195,13 +196,18 @@ fun ExamTimetableGeneratorPanel(
         ).joinToString(" • ").ifBlank { "सभी विंग (All Wings)" }
     }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("exam_timetable_generator_panel"),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 84.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ZoomableContainer(
+        testTagPrefix = "exam_timetable_gen_zoom",
+        pillBottomPadding = 76.dp,
+        modifier = Modifier.fillMaxSize()
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("exam_timetable_generator_panel"),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 120.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
         // 1. Official Banner & Action Bar
         item(key = "tt_gen_header") {
             Card(
@@ -803,6 +809,7 @@ fun ExamTimetableGeneratorPanel(
                     AnimatedDpiInstructionsCard(modifier = Modifier.animateItem())
                 }
             }
+        }
         }
     }
 

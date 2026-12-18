@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DirectionsBus
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
@@ -132,7 +134,12 @@ fun BusCrewDashboardScreen(
         reason: String,
         onSuccess: () -> Unit
     ) -> Unit = { _, _, _, _, _, _ -> },
-    onMarkApprovedCrossRoute: (BusCrossRouteRequest, BusBoardingStatus) -> Unit = { _, _ -> }
+    onMarkApprovedCrossRoute: (BusCrossRouteRequest, BusBoardingStatus) -> Unit = { _, _ -> },
+    fontSizeOption: com.example.util.AppFontSizeOption = com.example.util.AppFontSizeOption.DEFAULT,
+    onSelectFontSize: (com.example.util.AppFontSizeOption) -> Unit = {},
+    themeOption: com.example.util.AppThemeOption = com.example.util.AppThemeOption.CLASSIC_LIGHT,
+    onOpenThemeDialog: (() -> Unit)? = null,
+    onOpenZoomDialog: (() -> Unit)? = null
 ) {
     val todayIso = remember { IstDateTimeHelper.todayIsoIst() }
     var selectedDateIso by remember { mutableStateOf(todayIso) }
@@ -176,6 +183,17 @@ fun BusCrewDashboardScreen(
                     }
                 },
                 actions = {
+                    if (onOpenZoomDialog != null) {
+                        IconButton(
+                            onClick = onOpenZoomDialog,
+                            modifier = Modifier.testTag("bus_crew_zoom_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FormatSize,
+                                contentDescription = "ऐप ज़ूम स्तर (${com.example.util.DisplayZoomOption.fromScale(fontSizeOption.scaleFactor).percentLabel}) / App Zoom"
+                            )
+                        }
+                    }
                     IconButton(
                         onClick = onSignOut,
                         modifier = Modifier.testTag("bus_crew_logout_button")
@@ -342,7 +360,16 @@ fun BusCrewDashboardScreen(
 
                     BusCrewTab.NOTIFICATIONS -> BusCrewNotificationsPane(notifications)
 
-                    BusCrewTab.PROFILE -> BusCrewProfilePane(staffProfile, effectiveRole, activeRoute, onSignOut)
+                    BusCrewTab.PROFILE -> BusCrewProfilePane(
+                        profile = staffProfile,
+                        role = effectiveRole,
+                        route = activeRoute,
+                        fontSizeOption = fontSizeOption,
+                        onSelectFontSize = onSelectFontSize,
+                        themeOption = themeOption,
+                        onOpenThemeDialog = onOpenThemeDialog,
+                        onSignOut = onSignOut
+                    )
                 }
             }
         }
@@ -902,37 +929,52 @@ private fun BusCrewProfilePane(
     profile: StaffProfile?,
     role: StaffRole,
     route: BusRoute,
+    fontSizeOption: com.example.util.AppFontSizeOption,
+    onSelectFontSize: (com.example.util.AppFontSizeOption) -> Unit,
+    themeOption: com.example.util.AppThemeOption,
+    onOpenThemeDialog: (() -> Unit)?,
     onSignOut: () -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Card(shape = RoundedCornerShape(16.dp)) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.width(8.dp))
-                    Text(profile?.displayName ?: "Bus Staff", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        item {
+            Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Person, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(8.dp))
+                        Text(profile?.displayName ?: "Bus Staff", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Text("भूमिका: ${role.hindiLabel}")
+                    Text("स्टाफ आईडी: ${profile?.resolvedUniqueId ?: "-"}")
+                    Text("मोबाइल: ${profile?.mobileNumber?.ifBlank { "-" } ?: "-"}")
+                    Text("आवंटित बस: ${route.busNumber} (${route.routeNo} — ${route.routeName})")
+                    Text("बस प्रभारी शिक्षक: ${route.inchargeTeachersSummary}", style = MaterialTheme.typography.bodySmall)
                 }
-                Text("भूमिका: ${role.hindiLabel}")
-                Text("स्टाफ आईडी: ${profile?.resolvedUniqueId ?: "-"}")
-                Text("मोबाइल: ${profile?.mobileNumber?.ifBlank { "-" } ?: "-"}")
-                Text("आवंटित बस: ${route.busNumber} (${route.routeNo} — ${route.routeName})")
-                Text("बस प्रभारी शिक्षक: ${route.inchargeTeachersSummary}", style = MaterialTheme.typography.bodySmall)
             }
         }
-        Button(
-            onClick = onSignOut,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-        ) {
-            Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("लॉगआउट (Sign Out)")
+        item {
+            com.example.ui.components.DisplaySettingsSideBySideCard(
+                themeOption = themeOption,
+                onOpenThemeDialog = onOpenThemeDialog,
+                currentOption = fontSizeOption,
+                onSelectOption = onSelectFontSize
+            )
+        }
+        item {
+            Button(
+                onClick = onSignOut,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("लॉगआउट (Sign Out)")
+            }
         }
     }
 }

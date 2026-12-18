@@ -59,6 +59,7 @@ import com.example.data.repository.StaffRecordDeduplicator
 import com.example.data.repository.TeacherApprovalRepository
 import com.example.ui.navigation.AppStartupRecoveryScaffold
 import com.example.ui.navigation.MainTab
+import com.example.ui.components.FontSizeQuickDialog
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ExportFormat
 import com.example.ui.theme.SandipaniSchoolTheme
@@ -164,9 +165,15 @@ fun AppContent(
     }
 
     val zoomUserId = currentUser?.uid
-    val storedFontSizeOption by remember(appContext, zoomUserId) {
-        FontScalePreferenceStore.observeFontSize(appContext, zoomUserId)
-    }.collectAsStateWithLifecycle(initialValue = AppFontSizeOption.DEFAULT)
+    val initialZoomScale = remember(appContext, zoomUserId) {
+        FontScalePreferenceStore.getSavedZoomScaleSync(appContext, zoomUserId)
+    }
+    val storedZoomScale by remember(appContext, zoomUserId) {
+        FontScalePreferenceStore.observeZoomScale(appContext, zoomUserId)
+    }.collectAsStateWithLifecycle(initialValue = initialZoomScale)
+    val storedFontSizeOption = remember(storedZoomScale) {
+        com.example.util.DisplayZoomOption.fromScale(storedZoomScale).toLegacyFontOption()
+    }
 
     val storedThemeOption by remember(appContext, zoomUserId) {
         ThemePreferenceStore.observeTheme(appContext, zoomUserId)
@@ -184,18 +191,22 @@ fun AppContent(
     )
 
     val effectiveFontSizeOption = overrideFontSizeOption ?: storedFontSizeOption
+    val effectiveScaleMultiplier = overrideFontSizeOption?.scaleFactor
+        ?: com.example.util.DisplayZoomOption.clampScale(storedZoomScale)
     val handleSelectFontSize: (AppFontSizeOption) -> Unit = { newOption ->
         if (onOverrideSelectFontSize != null) {
             onOverrideSelectFontSize(newOption)
         } else {
+            val mappedScale = com.example.util.DisplayZoomOption.fromScale(newOption.scaleFactor).scaleFactor
+            FontScalePreferenceStore.saveZoomScaleLocalSync(appContext, mappedScale, zoomUserId)
             prefScope.launch {
-                FontScalePreferenceStore.saveFontSize(appContext, newOption, zoomUserId)
+                FontScalePreferenceStore.saveZoomScale(appContext, mappedScale, zoomUserId)
             }
         }
     }
 
     SandipaniSchoolTheme(
-        fontScaleMultiplier = effectiveFontSizeOption.scaleFactor,
+        fontScaleMultiplier = effectiveScaleMultiplier,
         themeOption = storedThemeOption
     ) {
         if (firebaseAuth == null) {
@@ -208,6 +219,10 @@ fun AppContent(
 
         var requestedLoginPortal by remember { mutableStateOf(LoginPortalChoice.ADMIN_PRINCIPAL) }
         var pendingCredentials by remember { mutableStateOf<PendingPortalCredentials?>(null) }
+        var showAuthZoomDialog by remember { mutableStateOf(false) }
+        val activeZoomLabel = remember(effectiveScaleMultiplier) {
+            com.example.util.DisplayZoomOption.fromScale(effectiveScaleMultiplier).percentLabel
+        }
 
         val user = currentUser
         if (user == null) {
@@ -215,9 +230,19 @@ fun AppContent(
                 onAuthSuccess = { portal, creds ->
                     requestedLoginPortal = portal
                     pendingCredentials = creds
+                    showAuthZoomDialog = false
                     currentUser = runCatching { firebaseAuth.currentUser }.getOrNull()
-                }
+                },
+                currentZoomLabel = activeZoomLabel,
+                onOpenZoomDialog = { showAuthZoomDialog = true }
             )
+            if (showAuthZoomDialog) {
+                FontSizeQuickDialog(
+                    currentOption = effectiveFontSizeOption,
+                    onSelectOption = handleSelectFontSize,
+                    onDismiss = { showAuthZoomDialog = false }
+                )
+            }
         } else {
             val uid = user.uid
             key(uid) {
@@ -421,10 +446,11 @@ private fun AuthenticatedSchoolApp(
 
     ObserveWorkspaceSideEffects(session = session, nav = nav)
 
-    if (SchoolAccessGateHost(session = session, nav = nav)) return
-    if (SchoolSubScreenHost(session = session, nav = nav)) return
+    val inGate = SchoolAccessGateHost(session = session, nav = nav)
+    if (!inGate && !SchoolSubScreenHost(session = session, nav = nav)) {
+        SchoolMainTabsHost(session = session, nav = nav)
+    }
     SchoolDialogsHost(session = session, nav = nav)
-    SchoolMainTabsHost(session = session, nav = nav)
 }
 
 private class SafExportLaunchers(
@@ -1013,7 +1039,11 @@ private fun collectSchoolWorkspaceSession(
         currentUserId = currentUserId,
         authUser = authUser,
         fontSizeOption = fontSizeOption,
-        onSelectFontSize = onSelectFontSize,
+        onSelectFontSize = { chosen ->
+            onSelectFontSize(chosen)
+            val exactScale = com.example.util.DisplayZoomOption.fromScale(chosen.scaleFactor).scaleFactor
+            viewModel.saveUserPreferredZoomScale(exactScale)
+        },
         onSignedOut = onSignedOut,
         performSignOut = {
             scope.launch { runCatching { offlineCacheRepo.recordSignOut() } }
@@ -1622,10 +1652,12 @@ private fun ObserveWorkspaceSideEffects(
         session.attendanceViewModel.selectDate(session.selectedDateIso)
     }
 
-    // Sync remote user preferredTheme & school defaultTheme into zero-flicker local store
+    // Sync remote user preferredTheme, preferredZoomScale & school defaultTheme into zero-flicker local store
     LaunchedEffect(
         session.currentUserId,
         session.staffProfile?.preferredTheme,
+        session.staffProfile?.preferredZoomScale,
+        session.workspaceAccessState,
         session.settings.defaultSchoolTheme
     ) {
         val remoteSchoolDefault = session.settings.defaultSchoolTheme
@@ -1641,6 +1673,14 @@ private fun ObserveWorkspaceSideEffects(
             userId = session.currentUserId,
             remotePreferredThemeKey = remoteUserTheme,
             remoteSchoolDefaultKey = remoteSchoolDefault
+        )
+        val remoteZoom = session.staffProfile?.preferredZoomScale
+            ?: (session.workspaceAccessState as? com.example.data.model.WorkspaceAccessState.Approved)
+                ?.profile?.preferredZoomScale
+        FontScalePreferenceStore.syncFromRemoteZoomScale(
+            context = session.context.applicationContext,
+            userId = session.currentUserId,
+            remoteZoomScale = remoteZoom
         )
     }
 

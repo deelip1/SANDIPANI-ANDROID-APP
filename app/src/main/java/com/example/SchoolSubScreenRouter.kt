@@ -354,7 +354,9 @@ private fun renderAdminAndStaffSubScreens(
                         notifyUsers = notifyUsers
                     )
                 },
-                onBack = { nav.subScreen = SubScreen.None }
+                onBack = { nav.subScreen = SubScreen.None },
+                currentZoomLabel = com.example.util.DisplayZoomOption.fromScale(session.fontSizeOption.scaleFactor).percentLabel,
+                onOpenZoomDialog = { nav.showFontSizeDialog = true }
             )
             return true
         }
@@ -1656,7 +1658,9 @@ private fun renderApprovalAndOpsSubScreens(
                         onDone = onDone
                     )
                 },
-                onBack = { nav.subScreen = SubScreen.None }
+                onBack = { nav.subScreen = SubScreen.None },
+                currentZoomLabel = com.example.util.DisplayZoomOption.fromScale(session.fontSizeOption.scaleFactor).percentLabel,
+                onOpenZoomDialog = { nav.showFontSizeDialog = true }
             )
             RenderPendingCredentialsDispatchDialog(session, clipboardManager)
             return true

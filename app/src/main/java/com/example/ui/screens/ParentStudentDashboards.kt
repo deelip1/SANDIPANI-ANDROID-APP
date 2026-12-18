@@ -114,6 +114,10 @@ fun ParentDashboardScreen(
     onOpenProfilePhotoEditor: (() -> Unit)? = null,
     onOpenAdmitCard: (() -> Unit)? = null,
     onOpenPsychometricAssessment: (() -> Unit)? = null,
+    fontSizeOption: com.example.util.AppFontSizeOption = com.example.util.AppFontSizeOption.DEFAULT,
+    onSelectFontSize: (com.example.util.AppFontSizeOption) -> Unit = {},
+    themeOption: com.example.util.AppThemeOption = com.example.util.AppThemeOption.CLASSIC_LIGHT,
+    onOpenThemeDialog: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     FamilyPortalContent(
@@ -135,6 +139,10 @@ fun ParentDashboardScreen(
         onOpenProfilePhotoEditor = onOpenProfilePhotoEditor,
         onOpenAdmitCard = onOpenAdmitCard,
         onOpenPsychometricAssessment = onOpenPsychometricAssessment,
+        fontSizeOption = fontSizeOption,
+        onSelectFontSize = onSelectFontSize,
+        themeOption = themeOption,
+        onOpenThemeDialog = onOpenThemeDialog,
         modifier = modifier.testTag("parent_dashboard_screen")
     )
 }
@@ -164,6 +172,10 @@ fun StudentDashboardScreen(
     onOpenProfilePhotoEditor: (() -> Unit)? = null,
     onOpenAdmitCard: (() -> Unit)? = null,
     onOpenPsychometricAssessment: (() -> Unit)? = null,
+    fontSizeOption: com.example.util.AppFontSizeOption = com.example.util.AppFontSizeOption.DEFAULT,
+    onSelectFontSize: (com.example.util.AppFontSizeOption) -> Unit = {},
+    themeOption: com.example.util.AppThemeOption = com.example.util.AppThemeOption.CLASSIC_LIGHT,
+    onOpenThemeDialog: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     FamilyPortalContent(
@@ -185,6 +197,10 @@ fun StudentDashboardScreen(
         onOpenProfilePhotoEditor = onOpenProfilePhotoEditor,
         onOpenAdmitCard = onOpenAdmitCard,
         onOpenPsychometricAssessment = onOpenPsychometricAssessment,
+        fontSizeOption = fontSizeOption,
+        onSelectFontSize = onSelectFontSize,
+        themeOption = themeOption,
+        onOpenThemeDialog = onOpenThemeDialog,
         modifier = modifier.testTag("student_dashboard_screen")
     )
 }
@@ -209,6 +225,10 @@ private fun FamilyPortalContent(
     onOpenProfilePhotoEditor: (() -> Unit)? = null,
     onOpenAdmitCard: (() -> Unit)? = null,
     onOpenPsychometricAssessment: (() -> Unit)? = null,
+    fontSizeOption: com.example.util.AppFontSizeOption = com.example.util.AppFontSizeOption.DEFAULT,
+    onSelectFontSize: (com.example.util.AppFontSizeOption) -> Unit = {},
+    themeOption: com.example.util.AppThemeOption = com.example.util.AppThemeOption.CLASSIC_LIGHT,
+    onOpenThemeDialog: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     var selectedStudentIndex by remember { mutableIntStateOf(0) }
@@ -395,6 +415,16 @@ private fun FamilyPortalContent(
                         }
                     }
                 }
+            }
+
+            // Display Preferences (Theme & App Zoom / Text Size 85%-150%) for Students & Parents
+            item {
+                com.example.ui.components.DisplaySettingsSideBySideCard(
+                    themeOption = themeOption,
+                    onOpenThemeDialog = onOpenThemeDialog,
+                    currentOption = fontSizeOption,
+                    onSelectOption = onSelectFontSize
+                )
             }
 
             // 2. Empty Link Notice (when Principal has not yet linked verified student IDs)

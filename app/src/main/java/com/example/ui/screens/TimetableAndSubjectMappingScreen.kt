@@ -78,6 +78,7 @@ import com.example.data.model.TimetableEntry
 import com.example.ui.components.AutoPrepareTimetableFromMappingsCard
 import com.example.ui.components.DailyTeacherArrangementTab
 import com.example.ui.components.EmptyStateCard
+import com.example.ui.components.ZoomableContainer
 import com.example.ui.theme.AmberLeave
 import com.example.ui.theme.AmberLeaveContainer
 import com.example.ui.theme.CrimsonAbsent
@@ -251,18 +252,25 @@ fun TimetableAndSubjectMappingScreen(
                     onGenerateTimetableFromMappings = onGenerateTimetableFromMappings,
                     onOpenArrangementsTab = { selectedTab = 2 }
                 )
-                1 -> SchoolTimetableTab(
-                    classes = effectiveClasses,
-                    sections = effectiveSections,
-                    teacherCandidates = teacherCandidates,
-                    mappings = mappings,
-                    timetableEntries = timetableEntries,
-                    currentTeacherUniqueId = currentTeacherUniqueId,
-                    isPrincipalOrAdmin = isPrincipalOrAdmin,
-                    isBusy = isBusy,
-                    onSaveSlot = onSaveTimetableSlot,
-                    onDeleteSlot = onDeleteTimetableSlot
-                )
+                1 -> ZoomableContainer(
+                    testTagPrefix = "mapping_timetable_zoom",
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    SchoolTimetableTab(
+                        classes = effectiveClasses,
+                        sections = effectiveSections,
+                        teacherCandidates = teacherCandidates,
+                        mappings = mappings,
+                        timetableEntries = timetableEntries,
+                        currentTeacherUniqueId = currentTeacherUniqueId,
+                        isPrincipalOrAdmin = isPrincipalOrAdmin,
+                        isBusy = isBusy,
+                        onSaveSlot = onSaveTimetableSlot,
+                        onDeleteSlot = onDeleteTimetableSlot
+                    )
+                }
                 else -> DailyTeacherArrangementTab(
                     initialDateIso = selectedDateIso,
                     approvedTeachers = approvedTeachers,

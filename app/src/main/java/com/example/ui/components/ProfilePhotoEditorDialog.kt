@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -107,6 +108,7 @@ fun ProfilePhotoEditorDialog(
     var isEncodingForSave by remember { mutableStateOf(false) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var statusNote by remember { mutableStateOf<String?>(null) }
+    var showFullScreenPhoto by remember { mutableStateOf(false) }
 
     // Seed initial bytes from existing photo so user can remove background on their existing photo too!
     LaunchedEffect(existingPhotoBase64) {
@@ -225,12 +227,22 @@ fun ProfilePhotoEditorDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                val hasPreviewPhoto = previewBitmap != null || existingPhotoBase64.isNotBlank()
                 // Live Circular & Clean Portrait Preview (with checkerboard behind transparent cutouts)
                 Box(
                     modifier = Modifier
                         .size(164.dp)
                         .clip(CircleShape)
-                        .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape),
+                        .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), CircleShape)
+                        .then(
+                            if (hasPreviewPhoto) {
+                                Modifier
+                                    .clickable { showFullScreenPhoto = true }
+                                    .testTag("profile_photo_zoom_trigger")
+                            } else {
+                                Modifier
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     if (removeBgEnabled && selectedBackdrop == PortraitBackdrop.TRANSPARENT) {
@@ -290,6 +302,17 @@ fun ProfilePhotoEditorDialog(
                                 color = Color.White
                             )
                         }
+                    }
+                }
+
+                if (hasPreviewPhoto) {
+                    TextButton(
+                        onClick = { showFullScreenPhoto = true },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("profile_photo_fullscreen_zoom_btn")
+                    ) {
+                        Text("फुल-स्क्रीन ज़ूम देखें (Pinch-to-Zoom)")
                     }
                 }
 
@@ -536,6 +559,27 @@ fun ProfilePhotoEditorDialog(
             }
         }
     )
+
+    if (showFullScreenPhoto) {
+        val fullScreenBase64 = remember(previewBitmap, existingPhotoBase64) {
+            val bmp = previewBitmap
+            if (bmp != null) {
+                runCatching {
+                    val out = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                    Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                }.getOrDefault(existingPhotoBase64)
+            } else {
+                existingPhotoBase64
+            }
+        }
+        FullScreenZoomablePhotoDialog(
+            personName = personName,
+            subtitle = personSubtitle,
+            photoBase64 = fullScreenBase64,
+            onDismiss = { showFullScreenPhoto = false }
+        )
+    }
 }
 
 @Composable

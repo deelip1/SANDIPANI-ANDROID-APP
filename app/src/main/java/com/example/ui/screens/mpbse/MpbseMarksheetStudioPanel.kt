@@ -58,6 +58,7 @@ import com.example.util.DynamicRbacEngine
 import com.example.util.MpbseMarksheetPdfGenerator
 import com.example.util.MpbseResultCalculationEngine
 import com.example.util.ReportOutputAction
+import com.example.ui.components.ZoomableContainer
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -117,11 +118,15 @@ fun MpbseMarksheetStudioPanel(
     val canApprove = permissions.canApproveExamResults || permissions.isSuperAdminOwner
     val canPrintPdf = DynamicRbacEngine.authorizeMpbseMarksheetOutput(permissions, ReportOutputAction.EXPORT_PDF).isSuccess
 
+    ZoomableContainer(
+        testTagPrefix = "mpbse_marksheet_studio_zoom",
+        modifier = Modifier.fillMaxWidth()
+    ) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
-            .padding(12.dp),
+            .padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 52.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         // Filter Card
@@ -347,6 +352,7 @@ fun MpbseMarksheetStudioPanel(
         }
         Spacer(Modifier.height(24.dp))
     }
+    }
 
     previewCard?.let { card ->
         MarksheetPreviewDialog(
@@ -375,16 +381,24 @@ private fun MarksheetPreviewDialog(
         onDismissRequest = onDismiss,
         title = { Text("MP Board अंकसूची पूर्वावलोकन") },
         text = {
-            // Pure white print-preview surface for crisp ink-friendly verification
-            Column(
+            // Pure white print-preview surface for crisp ink-friendly verification (zoomable)
+            ZoomableContainer(
+                testTagPrefix = "mpbse_marksheet_preview_zoom",
+                pillBottomPadding = 6.dp,
+                pillEndPadding = 6.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(Color.White, RoundedCornerShape(8.dp))
-                    .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
-                    .verticalScroll(rememberScrollState())
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .heightIn(max = 460.dp)
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.White, RoundedCornerShape(8.dp))
+                        .border(1.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 10.dp, end = 10.dp, top = 10.dp, bottom = 44.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                 Text(
                     "स्कूल शिक्षा विभाग, मध्यप्रदेश शासन",
                     style = MaterialTheme.typography.labelSmall,
@@ -430,6 +444,7 @@ private fun MarksheetPreviewDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = Color(0xFF334155)
                 )
+                }
             }
         },
         confirmButton = {

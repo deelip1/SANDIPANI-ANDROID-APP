@@ -35,7 +35,7 @@ class AppPresentationAndBusAttendanceTest {
                 language = lang
             )
             val slides = AppPresentationPptxGenerator.buildSlides(ctx)
-            assertEquals("Expected 27 slides for $lang", 27, slides.size)
+            assertEquals("Expected 30 slides for $lang", 30, slides.size)
 
             // Workflow slide must have 8 visual workflow steps
             val workflowSlide = slides[1]
@@ -43,9 +43,9 @@ class AppPresentationAndBusAttendanceTest {
 
             // Module slides must attach screenshots (template or drawable), sub-modules, and per-module workflow steps
             val slidesWithVisuals = slides.count { it.moduleDrawableRes != null || it.screenshotTemplateKey.isNotBlank() }
-            assertTrue("Expected >= 16 slides with attached module screenshots", slidesWithVisuals >= 16)
-            assertTrue("Expected >= 14 slides with sub-modules", slides.count { it.subModules.isNotEmpty() } >= 14)
-            assertTrue("Expected >= 14 slides with per-module workflows", slides.count { it.moduleWorkflowSteps.isNotEmpty() } >= 14)
+            assertTrue("Expected >= 19 slides with attached module screenshots", slidesWithVisuals >= 19)
+            assertTrue("Expected >= 17 slides with sub-modules", slides.count { it.subModules.isNotEmpty() } >= 17)
+            assertTrue("Expected >= 17 slides with per-module workflows", slides.count { it.moduleWorkflowSteps.isNotEmpty() } >= 17)
 
             // Creator credit & new features verification
             val combinedText = slides.joinToString("\n") {
@@ -64,6 +64,9 @@ class AppPresentationAndBusAttendanceTest {
             assertTrue("Must cover QR Admit Card Scanner", combinedText.contains("QR", ignoreCase = true))
             assertTrue("Must cover Vico charts", combinedText.contains("Vico", ignoreCase = true))
             assertTrue("Must cover 5 themes", combinedText.contains("Theme", ignoreCase = true) || combinedText.contains("थीम"))
+            assertTrue("Must cover Vice Principal governance", combinedText.contains("Vice Principal", ignoreCase = true) || combinedText.contains("उप-प्राचार्य"))
+            assertTrue("Must cover Psychometric Counseling", combinedText.contains("Psychometric", ignoreCase = true) || combinedText.contains("मनोवैज्ञानिक"))
+            assertTrue("Must cover App Zoom", combinedText.contains("Zoom", ignoreCase = true) || combinedText.contains("ज़ूम"))
         }
     }
 

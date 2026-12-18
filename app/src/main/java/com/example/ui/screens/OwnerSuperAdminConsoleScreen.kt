@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
@@ -173,7 +174,9 @@ fun OwnerSuperAdminConsoleScreen(
         newStatus: PrincipalAppointmentStatus,
         remarks: String,
         notifyUsers: Boolean
-    ) -> Unit)? = null
+    ) -> Unit)? = null,
+    currentZoomLabel: String? = null,
+    onOpenZoomDialog: (() -> Unit)? = null
 ) {
     BackHandler { onBack() }
 
@@ -320,6 +323,18 @@ fun OwnerSuperAdminConsoleScreen(
                     }
                 },
                 actions = {
+                    if (onOpenZoomDialog != null) {
+                        IconButton(
+                            onClick = onOpenZoomDialog,
+                            modifier = Modifier.testTag("owner_console_zoom_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FormatSize,
+                                contentDescription = "ऐप ज़ूम स्तर (${currentZoomLabel ?: "100%"}) / App Zoom",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
                     if (onOpenAppPresentation != null) {
                         IconButton(
                             onClick = onOpenAppPresentation,
@@ -537,7 +552,7 @@ fun OwnerSuperAdminConsoleScreen(
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                     Text(
-                                        text = "27 स्लाइड्स • MPBSE 9–12, DPI Pre-Board 2026–27, QR Admit Card, Psychometric Counseling & PTM, Vico Charts व 5 Themes",
+                                        text = "30 स्लाइड्स • 22 मॉड्यूल: MPBSE 9–12, DPI Pre-Board, QR Admit Card, उप-प्राचार्य/नोटिस, Psychometric & PTM, App Zoom (85–150%) व Offline Sync",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                                         maxLines = 2,

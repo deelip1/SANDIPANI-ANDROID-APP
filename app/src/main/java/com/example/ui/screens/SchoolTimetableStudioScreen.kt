@@ -106,6 +106,7 @@ import com.example.ui.components.RosterTeacherItem
 import com.example.ui.components.TeacherProxyAdvisor
 import com.example.ui.components.TimetablePdfPreviewDialog
 import com.example.ui.components.WingTimetableSelectorCard
+import com.example.ui.components.ZoomableContainer
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.SaffronGold
@@ -670,9 +671,15 @@ fun SchoolTimetableStudioScreen(
                     }
                 }
             } else if (selectedTab == 0 || !isPrincipalOrAdmin) {
+                ZoomableContainer(
+                    testTagPrefix = "tt_studio_grid_zoom",
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(14.dp),
+                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 72.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     // Conflict health banner + Export buttons
@@ -1468,6 +1475,7 @@ fun SchoolTimetableStudioScreen(
                         }
                     }
                     } // end else (non-MASTER_GRID)
+                }
                 }
             } else if (selectedTab == 2) {
                 // TAB 2: Live Teacher Attendance & Auto-Flagged 0-Clash Proxy Arrangements

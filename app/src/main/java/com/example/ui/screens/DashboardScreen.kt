@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.School
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -210,6 +211,7 @@ fun DashboardScreen(
     pendingAttendanceApprovalsCount: Int = 0,
     onOpenAttendanceApproval: () -> Unit = {},
     onOpenOwnerSuperAdminConsole: (() -> Unit)? = null,
+    onOpenDatabaseMigration: (() -> Unit)? = null,
     pendingRubricReviewsCount: Int = 0,
     onOpenRubricHub: (Int) -> Unit = {}
 ) {
@@ -281,7 +283,7 @@ fun DashboardScreen(
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
                                 Text(
-                                    text = "प्राचार्य नियुक्ति • डायनामिक रोल व रिपोर्ट अनुमति मैट्रिक्स • ऑडिट लॉग",
+                                    text = "प्राचार्य नियुक्ति • अनुमति मैट्रिक्स • डेटाबेस बैकअप (.json) • Hostinger MySQL स्विच",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                                 )
@@ -295,6 +297,27 @@ fun DashboardScreen(
                                 .testTag("dashboard_open_owner_console_btn")
                         ) {
                             Text("Super Admin Console: Principal & Permission Matrix")
+                        }
+                        if (onOpenDatabaseMigration != null) {
+                            FilledTonalButton(
+                                onClick = onOpenDatabaseMigration,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("dashboard_open_db_migration_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Storage,
+                                    contentDescription = "Database Backup and MySQL Switch",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "डेटाबेस बैकअप व MySQL स्विच (.json)",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }

@@ -251,7 +251,7 @@ object CommunicationAndLocationHelper {
      */
     fun isValidWhatsAppGroupLink(rawUrl: String): Boolean {
         val trimmed = rawUrl.trim()
-        return trimmed.startsWith("https://chat.whatsapp.com/", ignoreCase = true) &&
+        return ExternalUrlGuard.isSafeWhatsAppGroupUrl(trimmed) &&
             trimmed.length > "https://chat.whatsapp.com/".length + 5
     }
 

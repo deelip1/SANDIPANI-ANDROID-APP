@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -49,6 +50,7 @@ class AcademicManagementViewModel(
 ) : ViewModel() {
 
     private val _workspaceOwnerId = MutableStateFlow(currentUserId)
+    private val _isAdminOrPrincipal = MutableStateFlow(false)
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
@@ -56,10 +58,16 @@ class AcademicManagementViewModel(
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
-    fun bindWorkspaceOwner(ownerId: String) {
+    fun bindWorkspaceOwner(
+        ownerId: String,
+        isAdminOrPrincipal: Boolean = _isAdminOrPrincipal.value
+    ) {
         val clean = ownerId.trim()
         if (clean.isNotBlank() && _workspaceOwnerId.value != clean) {
             _workspaceOwnerId.value = clean
+        }
+        if (_isAdminOrPrincipal.value != isAdminOrPrincipal) {
+            _isAdminOrPrincipal.value = isAdminOrPrincipal
         }
     }
 
@@ -95,7 +103,7 @@ class AcademicManagementViewModel(
                 repository.observeClassTeacherAssignments(currentUserId, ownerId)
             }
             .catch { emit(emptyList()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val attendanceDelegations: StateFlow<List<AttendanceDelegation>> =
@@ -104,7 +112,7 @@ class AcademicManagementViewModel(
                 repository.observeAttendanceDelegations(currentUserId, ownerId)
             }
             .catch { emit(emptyList()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val teacherSubjectMappings: StateFlow<List<TeacherSubjectMapping>> =
@@ -113,7 +121,7 @@ class AcademicManagementViewModel(
                 repository.observeTeacherSubjectMappings(currentUserId, ownerId)
             }
             .catch { emit(emptyList()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val timetableEntries: StateFlow<List<TimetableEntry>> =
@@ -122,7 +130,7 @@ class AcademicManagementViewModel(
                 repository.observeTimetableEntries(currentUserId, ownerId)
             }
             .catch { emit(emptyList()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val teacherArrangements: StateFlow<List<TeacherArrangement>> =
@@ -131,7 +139,7 @@ class AcademicManagementViewModel(
                 repository.observeTeacherArrangements(currentUserId, ownerId)
             }
             .catch { emit(emptyList()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val timetableConfig: StateFlow<TimetableConfig> =
@@ -140,20 +148,26 @@ class AcademicManagementViewModel(
                 repository.observeTimetableConfig(ownerId)
             }
             .catch { emit(TimetableConfig()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), TimetableConfig())
+            .stateIn(viewModelScope, SharingStarted.Lazily, TimetableConfig())
 
     private val _lastAttendanceSyncMillis = MutableStateFlow(System.currentTimeMillis())
     val lastAttendanceSyncMillis: StateFlow<Long> = _lastAttendanceSyncMillis.asStateFlow()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val dailyTeacherAttendance: StateFlow<List<DailyTeacherAttendanceRecord>> =
-        _workspaceOwnerId
-            .flatMapLatest { ownerId ->
-                repository.observeDailyTeacherAttendance(currentUserId, ownerId)
+        combine(_workspaceOwnerId, _isAdminOrPrincipal) { ownerId, isAdmin ->
+            ownerId to isAdmin
+        }
+            .flatMapLatest { (ownerId, isAdmin) ->
+                repository.observeDailyTeacherAttendance(
+                    userId = currentUserId,
+                    ownerId = ownerId,
+                    isAdminOrPrincipal = isAdmin
+                )
             }
             .onEach { _lastAttendanceSyncMillis.value = System.currentTimeMillis() }
             .catch { emit(emptyList()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     fun assignClassTeacher(
         ownerId: String,

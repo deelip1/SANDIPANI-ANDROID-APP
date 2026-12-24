@@ -285,6 +285,14 @@ object ExamTimetableAndAdmitCardPdfGenerator {
         canvas.drawText("प्राचार्य हस्ताक्षर एवं मुहर (Principal)", pageW - 117.5f, sigY + 11f, txt)
 
         canvas.drawText("पृष्ठ $pageNum  •  SVBP SANDIPANI HSS SHAJAPUR • सूचना पटल प्रति (Notice Board Copy)", pageW / 2f, pageH - 18f, muted)
+        DocumentVerificationHelper.drawCanvasWatermarkFooter(
+            canvas = canvas,
+            pageWidth = pageW.toFloat(),
+            baselineY = pageH - 7f,
+            scale = 0.85f,
+            documentType = "Exam Timetable / Duty Plan (P$pageNum)",
+            audit = ExportAuditContext(documentScope = "ExamTimetable|Page_$pageNum")
+        )
     }
 
     // =========================================================================
@@ -419,6 +427,17 @@ object ExamTimetableAndAdmitCardPdfGenerator {
         canvas.drawText("पर्यवेक्षक के हस्ताक्षर (Invigilator Sign)", 52f, A4_PORTRAIT_H - 25f, leftBold)
         canvas.drawLine(A4_PORTRAIT_W - 210f, A4_PORTRAIT_H - 36f, A4_PORTRAIT_W - 36f, A4_PORTRAIT_H - 36f, sigLine)
         canvas.drawText("केन्द्राध्यक्ष / प्राचार्य (Principal Sign)", A4_PORTRAIT_W - 196f, A4_PORTRAIT_H - 25f, leftBold)
+        DocumentVerificationHelper.drawCanvasWatermarkFooter(
+            canvas = canvas,
+            pageWidth = A4_PORTRAIT_W.toFloat(),
+            baselineY = A4_PORTRAIT_H - 8f,
+            scale = 0.85f,
+            documentType = "Room Seating (${sheet.roomNo})",
+            audit = ExportAuditContext(
+                documentScope = "RoomSeating|${sheet.roomNo}|${sheet.termType.name}|P$partIndex",
+                academicSession = policy.academicSession
+            )
+        )
     }
 
     // =========================================================================
@@ -696,6 +715,17 @@ object ExamTimetableAndAdmitCardPdfGenerator {
             canvas.drawLine(sx1, sigLineY, sx2, sigLineY, sigLineP)
             canvas.drawText(label, (sx1 + sx2) / 2f, sigLineY + 9f, sigTxt)
         }
+        DocumentVerificationHelper.drawCanvasWatermarkFooter(
+            canvas = canvas,
+            pageWidth = A4_PORTRAIT_W.toFloat(),
+            baselineY = bottomY - 2.5f,
+            scale = 0.7f,
+            documentType = "Admit Card (${card.record.examRollNo})",
+            audit = ExportAuditContext(
+                documentScope = "AdmitCard|${card.student.id}|${card.record.examRollNo}",
+                academicSession = mpbsePolicy.academicSession
+            )
+        )
     }
 
     private fun drawFullPageAdmitCard(
@@ -920,6 +950,17 @@ object ExamTimetableAndAdmitCardPdfGenerator {
             canvas.drawLine(sx1, sigLineY, sx2, sigLineY, sigLineP)
             canvas.drawText(label, (sx1 + sx2) / 2f, sigLineY + 12f, sigTxt)
         }
+        DocumentVerificationHelper.drawCanvasWatermarkFooter(
+            canvas = canvas,
+            pageWidth = A4_PORTRAIT_W.toFloat(),
+            baselineY = bottomY - 6f,
+            scale = 0.85f,
+            documentType = "Admit Card (${card.record.examRollNo})",
+            audit = ExportAuditContext(
+                documentScope = "AdmitCard|${card.student.id}|${card.record.examRollNo}",
+                academicSession = mpbsePolicy.academicSession
+            )
+        )
     }
 
     // =========================================================================
@@ -1206,6 +1247,17 @@ object ExamTimetableAndAdmitCardPdfGenerator {
         canvas.drawText(DpiPreBoard2026Preset.SIGNATORY_NAME_HI, A4_PORTRAIT_W - marginX - 95f, sigBaseY, sigCenter)
         canvas.drawText("अपर संचालक", A4_PORTRAIT_W - marginX - 95f, sigBaseY + 11f, Paint(centerNorm).apply { textSize = 8.0f })
         canvas.drawText("लोक शिक्षण म.प्र.", A4_PORTRAIT_W - marginX - 95f, sigBaseY + 21f, Paint(centerNorm).apply { textSize = 8.0f })
+        DocumentVerificationHelper.drawCanvasWatermarkFooter(
+            canvas = canvas,
+            pageWidth = A4_PORTRAIT_W.toFloat(),
+            baselineY = A4_PORTRAIT_H - 12f,
+            scale = 0.85f,
+            documentType = "DPI MP Pre-Board Schedule",
+            audit = ExportAuditContext(
+                documentScope = "DPI_PreBoard|${mpbsePolicy.academicSession}",
+                academicSession = mpbsePolicy.academicSession
+            )
+        )
     }
 
     // =========================================================================

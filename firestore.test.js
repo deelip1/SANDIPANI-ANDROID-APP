@@ -4281,10 +4281,19 @@ test("29. Pratibha Parv 2026 (/pratibha_parv_exams, /pratibha_parv_los, /pratibh
     updatedAt: now,
   };
   await assertSucceeds(principalDb.collection("pratibha_parv_exams").doc(examId).set(examPayload));
-  // Teacher cannot create exams
-  await assertFails(
+  // Assigned teacher can create exam for assigned section (6-A), NOT unassigned section (7-B)
+  await assertSucceeds(
     assignedTeacherDb.collection("pratibha_parv_exams").doc(`${OWNER_UID}_pp2026_6_a_teacher`).set({
       ...examPayload,
+      createdByUid: assignedTeacherUid,
+      updatedByUid: assignedTeacherUid,
+    })
+  );
+  await assertFails(
+    assignedTeacherDb.collection("pratibha_parv_exams").doc(`${OWNER_UID}_pp2026_7_b_teacher`).set({
+      ...examPayload,
+      className: "7",
+      section: "B",
       createdByUid: assignedTeacherUid,
       updatedByUid: assignedTeacherUid,
     })
@@ -7028,6 +7037,20 @@ test("MP Board / RSKMP Rubric Assessment, LO Security, Principal Review & Wing I
         "teacher@svbp.edu": "TEACHER",
       },
     });
+    await adminDb.collection("users").doc(TEACHER_UID).set(
+      validUserRolePayload(TEACHER_UID, "TEACHER", now, {
+        ownerId: SUPER_UID,
+        email: "teacher@svbp.edu",
+        displayName: "Sunita Sharma",
+        isClassTeacher: true,
+        classTeacherClass: "6",
+        classTeacherSection: "A",
+        assignedClasses: ["6"],
+        assignedSections: ["A"],
+        assignedClassSections: ["6_A"],
+        updatedByUid: SUPER_UID,
+      })
+    );
   });
 
   const ownerDb = testEnv.authenticatedContext(SUPER_UID, {
@@ -8521,4 +8544,1624 @@ test("T43: Existing legacy students, teachers/staff, and bus/transport records r
   await assertFails(outsiderDb.collection("transport_attendance").where("ownerId", "==", SCHOOL_OWNER_UID).get());
   await assertFails(outsiderDb.collection("bus_live_locations").where("ownerId", "==", SCHOOL_OWNER_UID).get());
 });
+
+test("T44: Per-user permission overrides, immutable audit logs, Super Admin protection, ALL_CLASSES_SUBJECTS, and DENY enforcement", async () => {
+  const now = new Date(Date.now() - 4000);
+  const SCHOOL_OWNER_UID = OWNER_UID;
+  const SUPER_UID = "t44_super_uid";
+  const TEACHER_A = "t44_teacher_a";
+  const TEACHER_B = "t44_teacher_b";
+  const DELEGATE_UID = "t44_delegate_uid";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(SCHOOL_OWNER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      authorizedUids: [SCHOOL_OWNER_UID, SUPER_UID, TEACHER_A, TEACHER_B, DELEGATE_UID],
+      authorizedEmails: [
+        "principal@school.in",
+        "jaiswaldilip8@gmail.com",
+        "ta44@school.in",
+        "tb44@school.in",
+        "del44@school.in",
+      ],
+      roleByUid: {
+        [SCHOOL_OWNER_UID]: "PRINCIPAL",
+        [SUPER_UID]: "SUPER_ADMIN",
+        [TEACHER_A]: "TEACHER",
+        [TEACHER_B]: "TEACHER",
+        [DELEGATE_UID]: "VICE_PRINCIPAL",
+      },
+    });
+    await db.collection("users").doc(TEACHER_A).set(
+      validUserRolePayload(TEACHER_A, "TEACHER", now, {
+        email: "ta44@school.in",
+        displayName: "Teacher Alpha",
+        assignedClasses: ["7"],
+        assignedSections: ["A"],
+        assignedClassSections: ["7_A"],
+        updatedByUid: SCHOOL_OWNER_UID,
+      })
+    );
+    await db.collection("users").doc(TEACHER_B).set(
+      validUserRolePayload(TEACHER_B, "TEACHER", now, {
+        email: "tb44@school.in",
+        displayName: "Teacher Beta",
+        assignedClasses: ["7"],
+        assignedSections: ["B"],
+        assignedClassSections: ["7_B"],
+        updatedByUid: SCHOOL_OWNER_UID,
+      })
+    );
+    await db.collection("users").doc(DELEGATE_UID).set(
+      validUserRolePayload(DELEGATE_UID, "VICE_PRINCIPAL", now, {
+        email: "del44@school.in",
+        displayName: "Delegated VP",
+        updatedByUid: SCHOOL_OWNER_UID,
+      })
+    );
+    await db.collection("students").doc("t44_stu_10c").set({
+      ownerId: SCHOOL_OWNER_UID,
+      authorizedUids: [SCHOOL_OWNER_UID],
+      name: "Rohan 10C",
+      gender: "MALE",
+      category: "GEN",
+      className: "10",
+      section: "C",
+      updatedByUid: SCHOOL_OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("user_permissions").doc(DELEGATE_UID).set({
+      ownerId: SCHOOL_OWNER_UID,
+      userId: DELEGATE_UID,
+      userEmail: "del44@school.in",
+      userName: "Delegated VP",
+      userRole: "VICE_PRINCIPAL",
+      userDesignation: "Vice Principal",
+      staffUniqueId: "VP-44",
+      modules: { user_permissions: { view: "ALLOW", manage: "ALLOW" } },
+      dataScope: "INHERIT",
+      note: "Delegated permission manager",
+      expiresAtMillis: 0,
+      updatedByUid: SCHOOL_OWNER_UID,
+      updatedByName: "Principal",
+      updatedByRole: "PRINCIPAL",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const principalDb = testEnv.authenticatedContext(SCHOOL_OWNER_UID, { email: "principal@school.in", email_verified: true }).firestore();
+  const teacherADb = testEnv.authenticatedContext(TEACHER_A, { email: "ta44@school.in", email_verified: true }).firestore();
+  const delegateDb = testEnv.authenticatedContext(DELEGATE_UID, { email: "del44@school.in", email_verified: true }).firestore();
+
+  // Teacher Alpha initially CANNOT read Class 10-C student
+  await assertFails(
+    teacherADb.collection("students")
+      .where("ownerId", "==", SCHOOL_OWNER_UID)
+      .where("className", "==", "10")
+      .where("section", "==", "C")
+      .get()
+  );
+
+  // Non-admin Teacher Alpha CANNOT write /user_permissions or /permission_audit_logs
+  await assertFails(
+    teacherADb.collection("user_permissions").doc(TEACHER_A).set({
+      ownerId: SCHOOL_OWNER_UID,
+      userId: TEACHER_A,
+      userEmail: "ta44@school.in",
+      userName: "Teacher Alpha",
+      userRole: "TEACHER",
+      modules: { user_permissions: { manage: "ALLOW" } },
+      dataScope: "ALL_CLASSES_SUBJECTS",
+      note: "Self escalation attempt",
+      expiresAtMillis: 0,
+      updatedByUid: TEACHER_A,
+      updatedByName: "Teacher Alpha",
+      updatedByRole: "TEACHER",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Principal saves override granting Teacher Alpha ALL_CLASSES_SUBJECTS + term_exams edit, while DENYING dakshata edit
+  await assertSucceeds(
+    principalDb.collection("user_permissions").doc(TEACHER_A).set({
+      ownerId: SCHOOL_OWNER_UID,
+      userId: TEACHER_A,
+      userEmail: "ta44@school.in",
+      userName: "Teacher Alpha",
+      userRole: "TEACHER",
+      userDesignation: "TGT",
+      staffUniqueId: "TCH-44A",
+      modules: {
+        term_exams: { edit: "ALLOW", export: "ALLOW" },
+        dakshata: { edit: "DENY" },
+      },
+      dataScope: "ALL_CLASSES_SUBJECTS",
+      note: "Cross-class exam duty with Dakshata edit paused",
+      expiresAtMillis: 0,
+      updatedByUid: SCHOOL_OWNER_UID,
+      updatedByName: "Principal",
+      updatedByRole: "PRINCIPAL",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const auditRef = principalDb.collection("permission_audit_logs").doc("t44_audit_1");
+  await assertSucceeds(
+    auditRef.set({
+      ownerId: SCHOOL_OWNER_UID,
+      targetUserId: TEACHER_A,
+      targetUserName: "Teacher Alpha",
+      targetUserEmail: "ta44@school.in",
+      targetUserRole: "TEACHER",
+      actionType: "OVERRIDE_SAVED",
+      actionSummary: "Granted ALL_CLASSES_SUBJECTS + term_exams.edit; denied dakshata.edit",
+      previousModulesJson: "{}",
+      newModulesJson: '{"term_exams":{"edit":"ALLOW"},"dakshata":{"edit":"DENY"}}',
+      previousDataScope: "INHERIT",
+      newDataScope: "ALL_CLASSES_SUBJECTS",
+      reasonNote: "Term duty",
+      expiresAtMillis: 0,
+      actorUid: SCHOOL_OWNER_UID,
+      actorName: "Principal",
+      actorRole: "PRINCIPAL",
+      timestampMillis: Date.now(),
+      createdAt: now,
+    })
+  );
+  // Audit log is strictly immutable even for Principal
+  await assertFails(auditRef.update({ reasonNote: "Tamper" }));
+  await assertFails(auditRef.delete());
+
+  // Teacher Alpha can read own permission override AND now read Class 10-C student via ALL_CLASSES_SUBJECTS
+  await assertSucceeds(teacherADb.collection("user_permissions").doc(TEACHER_A).get());
+  const crossSnap = await assertSucceeds(
+    teacherADb.collection("students")
+      .where("ownerId", "==", SCHOOL_OWNER_UID)
+      .where("className", "==", "10")
+      .where("section", "==", "C")
+      .get()
+  );
+  if (crossSnap.size !== 1) {
+    throw new Error(`Expected Teacher Alpha with ALL_CLASSES_SUBJECTS to see 1 student in 10-C, got ${crossSnap.size}`);
+  }
+
+  // Teacher Alpha's dakshata.edit DENY blocks writing dakshata_marks_sheets
+  await assertFails(
+    teacherADb.collection("dakshata_marks_sheets").doc("t44_denied_sheet").set({
+      ownerId: SCHOOL_OWNER_UID,
+      academicSession: "2026-27",
+      examId: "exam_1",
+      examName: "Unit Test 1",
+      examType: "UNIT_TEST",
+      className: "7",
+      section: "A",
+      subjectName: "Maths",
+      maxMarks: 20,
+      passingMarks: 7,
+      status: "DRAFT",
+      entries: {},
+      auditHistory: [],
+      updatedByUid: TEACHER_A,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Delegated VP can manage Teacher Beta's permissions, CANNOT self-edit own doc, CANNOT modify protected Super Admin
+  await assertSucceeds(
+    delegateDb.collection("user_permissions").doc(TEACHER_B).set({
+      ownerId: SCHOOL_OWNER_UID,
+      userId: TEACHER_B,
+      userEmail: "tb44@school.in",
+      userName: "Teacher Beta",
+      userRole: "TEACHER",
+      modules: { pratibha_parv: { view: "ALLOW", edit: "ALLOW" } },
+      dataScope: "ASSIGNED_ONLY",
+      note: "Granted by delegate VP",
+      expiresAtMillis: 0,
+      updatedByUid: DELEGATE_UID,
+      updatedByName: "Delegated VP",
+      updatedByRole: "VICE_PRINCIPAL",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    delegateDb.collection("user_permissions").doc(DELEGATE_UID).update({
+      dataScope: "ALL_CLASSES_SUBJECTS",
+      updatedByUid: DELEGATE_UID,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    principalDb.collection("user_permissions").doc(SUPER_UID).set({
+      ownerId: SCHOOL_OWNER_UID,
+      userId: SUPER_UID,
+      userEmail: "jaiswaldilip8@gmail.com",
+      userName: "Deelip Jaiswal",
+      userRole: "SUPER_ADMIN",
+      modules: { students: { view: "DENY" } },
+      dataScope: "ASSIGNED_ONLY",
+      note: "Attempted Super Admin downgrade",
+      expiresAtMillis: 0,
+      updatedByUid: SCHOOL_OWNER_UID,
+      updatedByName: "Principal",
+      updatedByRole: "PRINCIPAL",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("T45: Multi-section subject teacher access and cross-section copy/import audit metadata across exam modules", async () => {
+  const now = new Date(Date.now() - 4000);
+  const SCHOOL_OWNER_UID = OWNER_UID;
+  const MULTI_TEACHER = "t45_multi_sec_teacher";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(SCHOOL_OWNER_UID).set({
+      ...validSchoolSettingsPayload(now),
+      authorizedUids: [SCHOOL_OWNER_UID, MULTI_TEACHER],
+      authorizedEmails: ["principal@school.in", "multi45@school.in"],
+      roleByUid: {
+        [SCHOOL_OWNER_UID]: "PRINCIPAL",
+        [MULTI_TEACHER]: "TEACHER",
+      },
+    });
+    await db.collection("users").doc(MULTI_TEACHER).set(
+      validUserRolePayload(MULTI_TEACHER, "TEACHER", now, {
+        email: "multi45@school.in",
+        displayName: "Sunita Maths",
+        isClassTeacher: true,
+        classTeacherClass: "7",
+        classTeacherSection: "A",
+        assignedClasses: ["7"],
+        assignedSections: ["A", "B"],
+        assignedClassSections: ["7_A", "7_B"],
+        updatedByUid: SCHOOL_OWNER_UID,
+      })
+    );
+    await db.collection("user_permissions").doc(MULTI_TEACHER).set({
+      ownerId: SCHOOL_OWNER_UID,
+      userId: MULTI_TEACHER,
+      userEmail: "multi45@school.in",
+      userName: "Sunita Maths",
+      userRole: "TEACHER",
+      modules: { term_exams: { edit: "ALLOW" } },
+      dataScope: "ASSIGNED_ONLY",
+      note: "Can configure multi-section term schedules for assigned classes",
+      expiresAtMillis: 0,
+      updatedByUid: SCHOOL_OWNER_UID,
+      updatedByName: "Principal",
+      updatedByRole: "PRINCIPAL",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const teacherDb = testEnv.authenticatedContext(MULTI_TEACHER, { email: "multi45@school.in", email_verified: true }).firestore();
+
+  // 1. Copy Pratibha Parv exam setup from 7-A into 7-B with audit metadata
+  await assertSucceeds(
+    teacherDb.collection("pratibha_parv_exams").doc("t45_pp_7b").set({
+      ownerId: SCHOOL_OWNER_UID,
+      academicSession: "2026-27",
+      examYear: 2026,
+      examName: "Pratibha Parv 2026",
+      className: "7",
+      section: "B",
+      subjectName: "Maths",
+      examDateIso: "2026-12-18",
+      teacherUid: MULTI_TEACHER,
+      teacherName: "Sunita Maths",
+      allowDecimalMarks: false,
+      totalEnrolledCount: 35,
+      totalPresentCount: 0,
+      totalAbsentCount: 0,
+      status: "CONFIGURED",
+      totalMaxMarks: 50,
+      questions: [{ questionNumber: 1, maxMarks: 10, loCode: "M701" }],
+      gradeBands: [{ grade: "A", minPercent: 75 }],
+      copiedFromSectionId: "t45_pp_7a",
+      copiedByUid: MULTI_TEACHER,
+      copiedByName: "Sunita Maths",
+      copiedAt: now,
+      createdByUid: MULTI_TEACHER,
+      updatedByUid: MULTI_TEACHER,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Edit Pratibha Parv draft marks sheet in 7-B, but DENIED for unassigned 7-C
+  await assertSucceeds(
+    teacherDb.collection("pratibha_parv_sheets").doc("t45_pp_sheet_7b").set({
+      ownerId: SCHOOL_OWNER_UID,
+      examId: "t45_pp_7b",
+      academicSession: "2026-27",
+      examYear: 2026,
+      examName: "Pratibha Parv 2026",
+      className: "7",
+      section: "B",
+      subjectName: "Maths",
+      teacherUid: MULTI_TEACHER,
+      allowDecimalMarks: false,
+      status: "DRAFT",
+      totalMaxMarks: 50,
+      questionsSnapshot: [{ questionNumber: 1, maxMarks: 10, loCode: "M701" }],
+      gradeBandsSnapshot: [{ grade: "A", minPercent: 75 }],
+      studentEntries: {},
+      top10Notes: {},
+      auditLogs: [],
+      copiedFromSectionId: "t45_pp_7a",
+      copiedByUid: MULTI_TEACHER,
+      copiedByName: "Sunita Maths",
+      copiedAt: now,
+      updatedByUid: MULTI_TEACHER,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    teacherDb.collection("pratibha_parv_sheets").doc("t45_pp_sheet_7c").set({
+      ownerId: SCHOOL_OWNER_UID,
+      examId: "t45_pp_7c",
+      academicSession: "2026-27",
+      examYear: 2026,
+      examName: "Pratibha Parv 2026",
+      className: "7",
+      section: "C",
+      subjectName: "Maths",
+      teacherUid: MULTI_TEACHER,
+      allowDecimalMarks: false,
+      status: "DRAFT",
+      totalMaxMarks: 50,
+      questionsSnapshot: [{ questionNumber: 1, maxMarks: 10, loCode: "M701" }],
+      gradeBandsSnapshot: [{ grade: "A", minPercent: 75 }],
+      studentEntries: {},
+      top10Notes: {},
+      auditLogs: [],
+      updatedByUid: MULTI_TEACHER,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 3. Copy Dakshata exam setup into 7-B with audit metadata
+  await assertSucceeds(
+    teacherDb.collection("dakshata_exams").doc("t45_dak_7b").set({
+      ownerId: SCHOOL_OWNER_UID,
+      academicSession: "2026-27",
+      examName: "Unit Test 1",
+      examType: "UNIT_TEST",
+      unitTestNumber: 1,
+      className: "7",
+      section: "B",
+      subjectName: "Maths",
+      maxMarks: 25,
+      passingMarks: 9,
+      status: "ACTIVE",
+      copiedFromSectionId: "t45_dak_7a",
+      copiedByUid: MULTI_TEACHER,
+      copiedByName: "Sunita Maths",
+      copiedAt: now,
+      createdByUid: MULTI_TEACHER,
+      createdByName: "Sunita Maths",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 4. Copy Competency written test & Rubric evaluation into 7-B, plus Term schedule into 7-B
+  await assertSucceeds(
+    teacherDb.collection("competency_written_tests").doc("t45_comp_7b").set({
+      ownerId: SCHOOL_OWNER_UID,
+      academicSession: "2026-27",
+      assessmentPeriod: "Q1",
+      testName: "Quarterly Competency Check",
+      className: "7",
+      section: "B",
+      subjectName: "Maths",
+      assessmentDateIso: "2026-12-19",
+      maxMarks: 20,
+      teacherUid: MULTI_TEACHER,
+      teacherName: "Sunita Maths",
+      questions: [{ qNo: 1, maxMarks: 10 }],
+      studentScores: {},
+      reviewStatus: "DRAFT",
+      auditLogs: [],
+      copiedFromSectionId: "t45_comp_7a",
+      copiedByUid: MULTI_TEACHER,
+      copiedByName: "Sunita Maths",
+      copiedAt: now,
+      createdByUid: MULTI_TEACHER,
+      updatedByUid: MULTI_TEACHER,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    teacherDb.collection("student_rubric_evaluations").doc("t45_rub_7b").set({
+      ownerId: SCHOOL_OWNER_UID,
+      authorizedUids: [SCHOOL_OWNER_UID, MULTI_TEACHER],
+      academicYear: "2026-27",
+      wing: "MIDDLE",
+      className: "7",
+      section: "B",
+      subject: "Maths",
+      assessmentType: "FA1",
+      rubricId: "rub_1",
+      rubricTitle: "FA1 Rubric",
+      maxTotalMarks: 20,
+      status: "DRAFT",
+      teacherUid: MULTI_TEACHER,
+      teacherName: "Sunita Maths",
+      evaluatedCount: 0,
+      totalStudentsCount: 35,
+      studentRows: [],
+      copiedFromSectionId: "t45_rub_7a",
+      copiedByUid: MULTI_TEACHER,
+      copiedByName: "Sunita Maths",
+      copiedAt: now,
+      updatedByUid: MULTI_TEACHER,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    teacherDb.collection("term_exam_schedules").doc("t45_term_7b").set({
+      ownerId: SCHOOL_OWNER_UID,
+      academicSession: "2026-27",
+      termType: "QUARTERLY",
+      wing: "MIDDLE",
+      className: "7",
+      section: "B",
+      subjectName: "Maths",
+      examDateIso: "2026-12-22",
+      maxMarks: 100,
+      passingMarks: 33,
+      copiedFromSectionId: "t45_term_7a",
+      copiedByUid: MULTI_TEACHER,
+      copiedByName: "Sunita Maths",
+      copiedAt: now,
+      createdByUid: MULTI_TEACHER,
+      updatedByUid: MULTI_TEACHER,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  // Term schedule copy into unassigned 7-C is DENIED
+  await assertFails(
+    teacherDb.collection("term_exam_schedules").doc("t45_term_7c").set({
+      ownerId: SCHOOL_OWNER_UID,
+      academicSession: "2026-27",
+      termType: "QUARTERLY",
+      wing: "MIDDLE",
+      className: "7",
+      section: "C",
+      subjectName: "Maths",
+      examDateIso: "2026-12-22",
+      maxMarks: 100,
+      passingMarks: 33,
+      createdByUid: MULTI_TEACHER,
+      updatedByUid: MULTI_TEACHER,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("T46: pratibha_parv_snapshots Principal/Admin create & delete, Teacher read-only via ownerId query, and Outsider denied", async () => {
+  const now = new Date(Date.now() - 5000);
+  const TEACHER_UID = "t46_teacher_1";
+  const OUTSIDER_UID = "t46_outsider_1";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const base = validSchoolSettingsPayload(now);
+    await db.collection("school_settings").doc(OWNER_UID).set({
+      ...base,
+      authorizedUids: [...base.authorizedUids, TEACHER_UID],
+      roleByUid: {
+        ...base.roleByUid,
+        [TEACHER_UID]: "TEACHER",
+      },
+    });
+    await db.collection("users").doc(TEACHER_UID).set(
+      validUserRolePayload(TEACHER_UID, "TEACHER", now, {
+        email: "t46_teacher@school.in",
+        displayName: "T46 Teacher",
+      })
+    );
+  });
+
+  const principalDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID, { email: "t46_teacher@school.in", email_verified: true }).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const snap2Id = `${OWNER_UID}_t46_p2`;
+  const snap3Id = `${OWNER_UID}_t46_p3`;
+  const basePayload = {
+    ownerId: OWNER_UID,
+    reportType: "prapatra_2",
+    academicSession: "2026-27",
+    scopeLabel: "समस्त शाला (कक्षा 6–8)",
+    className: "ALL",
+    sectionName: "ALL",
+    subjectName: "",
+    examId: "",
+    tableA: [{ className: "6", enrolled: 40, appeared: 38, absent: 2 }],
+    tableB: [{ className: "6", subject: "हिन्दी", appeared: 38 }],
+    reconciled: true,
+    reconciliationSummary: "प्रपत्र-1 से पूर्णतः मिलान",
+    savedByUid: OWNER_UID,
+    savedByName: "Principal",
+    note: "Verified submission",
+    savedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await assertSucceeds(principalDb.collection("pratibha_parv_snapshots").doc(snap2Id).set(basePayload));
+  await assertSucceeds(
+    principalDb.collection("pratibha_parv_snapshots").doc(snap3Id).set({
+      ...basePayload,
+      reportType: "prapatra_3",
+      scopeLabel: "कक्षा 6-A • हिन्दी",
+      className: "6",
+      sectionName: "A",
+      subjectName: "हिन्दी",
+      examId: "exam_6_a_hi",
+    })
+  );
+
+  // Matches Kotlin query: db.collection("pratibha_parv_snapshots").whereEqualTo("ownerId", ownerId)
+  await assertSucceeds(teacherDb.collection("pratibha_parv_snapshots").where("ownerId", "==", OWNER_UID).get());
+  await assertSucceeds(teacherDb.collection("pratibha_parv_snapshots").doc(snap2Id).get());
+
+  // Teacher cannot create/overwrite/delete snapshots
+  await assertFails(
+    teacherDb.collection("pratibha_parv_snapshots").doc(`${OWNER_UID}_t46_teacher`).set({
+      ...basePayload,
+      savedByUid: TEACHER_UID,
+    })
+  );
+  await assertFails(teacherDb.collection("pratibha_parv_snapshots").doc(snap2Id).delete());
+
+  // Future timestamp rejected
+  await assertFails(
+    principalDb.collection("pratibha_parv_snapshots").doc(`${OWNER_UID}_t46_future`).set({
+      ...basePayload,
+      savedAt: new Date(Date.now() + 60000),
+    })
+  );
+
+  // Unauthenticated and outsiders denied
+  await assertFails(unauthDb.collection("pratibha_parv_snapshots").where("ownerId", "==", OWNER_UID).get());
+  await assertFails(outsiderDb.collection("pratibha_parv_snapshots").doc(snap2Id).get());
+  await assertFails(outsiderDb.collection("pratibha_parv_snapshots").where("ownerId", "==", OWNER_UID).get());
+
+  // Principal can delete
+  await assertSucceeds(principalDb.collection("pratibha_parv_snapshots").doc(snap2Id).delete());
+  await assertSucceeds(principalDb.collection("pratibha_parv_snapshots").doc(snap3Id).delete());
+});
+
+test("T47: immutable security_audit_logs & new anti-fraud audit actions (append-only, admin-read, no spoof)", async () => {
+  const now = new Date(Date.now() - 5000);
+  const TEACHER_UID = "t47_teacher_1";
+  const OUTSIDER_UID = "t47_outsider_1";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const base = validSchoolSettingsPayload(now);
+    await db.collection("school_settings").doc(OWNER_UID).set({
+      ...base,
+      authorizedUids: [...base.authorizedUids, TEACHER_UID],
+      roleByUid: {
+        ...base.roleByUid,
+        [TEACHER_UID]: "TEACHER",
+      },
+    });
+    await db.collection("users").doc(TEACHER_UID).set(
+      validUserRolePayload(TEACHER_UID, "TEACHER", now, {
+        email: "t47_teacher@school.in",
+        displayName: "T47 Teacher",
+      })
+    );
+  });
+
+  const adminDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID, { email: "t47_teacher@school.in", email_verified: true }).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  const makeEntry = (actorUid, actorRole, action) => ({
+    ownerId: OWNER_UID,
+    action,
+    actorUid,
+    actorName: actorRole === "TEACHER" ? "T47 Teacher" : "Owner Admin",
+    actorRole,
+    targetUid: "doc_7b_hindi",
+    targetName: "Class 7-B Hindi",
+    targetEmail: "",
+    details: "Diagnostic audit event",
+    timestampMillis: Date.now(),
+    createdAt: now,
+  });
+
+  // Approved teacher can log all 4 new security audit actions into both collections
+  for (const action of [
+    "SECURITY_EXPORT_BULK",
+    "MARKSHEET_UNLOCKED",
+    "APPCHECK_VERIFICATION_FAILED",
+    "AI_PRIVACY_REDACTED",
+  ]) {
+    const docId = `t47_${action.toLowerCase()}`;
+    await assertSucceeds(teacherDb.collection("audit_logs").doc(docId).set(makeEntry(TEACHER_UID, "TEACHER", action)));
+    await assertSucceeds(teacherDb.collection("security_audit_logs").doc(docId).set(makeEntry(TEACHER_UID, "TEACHER", action)));
+  }
+
+  // Admin can read security_audit_logs; teacher, outsider, and unauth cannot
+  await assertSucceeds(adminDb.collection("security_audit_logs").doc("t47_ai_privacy_redacted").get());
+  await assertFails(teacherDb.collection("security_audit_logs").doc("t47_ai_privacy_redacted").get());
+  await assertFails(outsiderDb.collection("security_audit_logs").doc("t47_ai_privacy_redacted").get());
+  await assertFails(unauthDb.collection("security_audit_logs").doc("t47_ai_privacy_redacted").get());
+
+  // Spoofed actorUid and outsider create denied
+  await assertFails(
+    teacherDb.collection("security_audit_logs").doc("t47_spoof").set(makeEntry(OWNER_UID, "PRINCIPAL", "MARKSHEET_UNLOCKED"))
+  );
+  await assertFails(
+    outsiderDb.collection("security_audit_logs").doc("t47_out").set(makeEntry(OUTSIDER_UID, "TEACHER", "APPCHECK_VERIFICATION_FAILED"))
+  );
+
+  // Strictly immutable: even Admin cannot update or delete audit logs
+  await assertFails(adminDb.collection("security_audit_logs").doc("t47_marksheet_unlocked").update({ details: "tampered" }));
+  await assertFails(adminDb.collection("security_audit_logs").doc("t47_marksheet_unlocked").delete());
+  await assertFails(adminDb.collection("audit_logs").doc("t47_marksheet_unlocked").update({ details: "tampered" }));
+  await assertFails(adminDb.collection("audit_logs").doc("t47_marksheet_unlocked").delete());
+});
+
+test("T48: pratibha_parv_exams copy/merge preserves audit metadata, delete honors pratibha_parv.delete override, and lowercase role casing works", async () => {
+  const now = new Date(Date.now() - 10000);
+  const later = new Date(Date.now() - 2000);
+  const LOWER_PRINCIPAL_UID = "t48_lower_principal";
+  const DEL_TEACHER_UID = "t48_del_teacher";
+  const NORMAL_TEACHER_UID = "t48_normal_teacher";
+  const SUPER_ADMIN_UID = "t48_super_admin";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const base = validSchoolSettingsPayload(now);
+    await db.collection("school_settings").doc(OWNER_UID).set({
+      ...base,
+      authorizedUids: [...base.authorizedUids, LOWER_PRINCIPAL_UID, DEL_TEACHER_UID, NORMAL_TEACHER_UID, SUPER_ADMIN_UID],
+      roleByUid: {
+        ...base.roleByUid,
+        [LOWER_PRINCIPAL_UID]: "principal",
+        [DEL_TEACHER_UID]: "TEACHER",
+        [NORMAL_TEACHER_UID]: "TEACHER",
+        [SUPER_ADMIN_UID]: "SUPER_ADMIN",
+      },
+    });
+    await db.collection("users").doc(LOWER_PRINCIPAL_UID).set(
+      validUserRolePayload(LOWER_PRINCIPAL_UID, "principal", now, {
+        email: "t48_principal@school.in",
+        displayName: "Lowercase Principal",
+      })
+    );
+    await db.collection("users").doc(DEL_TEACHER_UID).set(
+      validUserRolePayload(DEL_TEACHER_UID, "TEACHER", now, {
+        email: "t48_del@school.in",
+        displayName: "Delete Override Teacher",
+      })
+    );
+    await db.collection("users").doc(NORMAL_TEACHER_UID).set(
+      validUserRolePayload(NORMAL_TEACHER_UID, "TEACHER", now, {
+        email: "t48_norm@school.in",
+        displayName: "Normal Teacher",
+      })
+    );
+    await db.collection("users").doc(SUPER_ADMIN_UID).set(
+      validUserRolePayload(SUPER_ADMIN_UID, "SUPER_ADMIN", now, {
+        email: "t48_sa@school.in",
+        displayName: "Super Admin",
+      })
+    );
+    await db.collection("user_permissions").doc(DEL_TEACHER_UID).set({
+      ownerId: OWNER_UID,
+      uid: DEL_TEACHER_UID,
+      email: "t48_del@school.in",
+      role: "TEACHER",
+      dataScope: "ALL_CLASSES_SUBJECTS",
+      modules: {
+        pratibha_parv: { view: "ALLOW", create: "ALLOW", edit: "ALLOW", delete: "ALLOW", export: "ALLOW", approve: "DENY" },
+      },
+      expiresAtMillis: 0,
+      updatedByUid: OWNER_UID,
+      updatedByName: "Principal",
+      updatedAtMillis: Date.now() - 5000,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const lowerPrincipalDb = testEnv.authenticatedContext(LOWER_PRINCIPAL_UID, { email: "t48_principal@school.in", email_verified: true }).firestore();
+  const delTeacherDb = testEnv.authenticatedContext(DEL_TEACHER_UID, { email: "t48_del@school.in", email_verified: true }).firestore();
+  const normalTeacherDb = testEnv.authenticatedContext(NORMAL_TEACHER_UID, { email: "t48_norm@school.in", email_verified: true }).firestore();
+  const superAdminDb = testEnv.authenticatedContext(SUPER_ADMIN_UID, { email: "t48_sa@school.in", email_verified: true }).firestore();
+
+  const examId = `${OWNER_UID}_t48_7E_science`;
+  const examPayload = {
+    ownerId: OWNER_UID,
+    academicSession: "2026-27",
+    examName: "प्रतिभा पर्व (अर्धवार्षिक परीक्षा) (2026)",
+    className: "7",
+    section: "E",
+    subjectName: "विज्ञान (Science)",
+    totalMaxMarks: 60,
+    questions: [{ questionNumber: 1, maxMarks: 1, loCode: "SCI701", loDescriptionHi: "LO1", loDescriptionEn: "LO1" }],
+    status: "CONFIGURED",
+    teacherUid: DEL_TEACHER_UID,
+    teacherName: "MUKESH BAMNIYA",
+    createdByUid: LOWER_PRINCIPAL_UID,
+    updatedByUid: LOWER_PRINCIPAL_UID,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Lowercase 'principal' role can create exam
+  await assertSucceeds(lowerPrincipalDb.collection("pratibha_parv_exams").doc(examId).set(examPayload));
+
+  // Merge update preserving createdAt / createdByUid (matches copyExamSetupToTargetsBatch)
+  await assertSucceeds(
+    delTeacherDb.collection("pratibha_parv_exams").doc(examId).set(
+      {
+        questions: [{ questionNumber: 1, maxMarks: 2, loCode: "SCI701", loDescriptionHi: "LO1", loDescriptionEn: "LO1" }],
+        totalMaxMarks: 2,
+        updatedByUid: DEL_TEACHER_UID,
+        updatedAt: later,
+      },
+      { merge: true }
+    )
+  );
+
+  // Overwriting immutable createdByUid is still denied
+  await assertFails(
+    delTeacherDb.collection("pratibha_parv_exams").doc(examId).update({
+      createdByUid: DEL_TEACHER_UID,
+      updatedByUid: DEL_TEACHER_UID,
+      updatedAt: later,
+    })
+  );
+
+  // Normal teacher without delete override CANNOT archive or hard delete
+  await assertFails(
+    normalTeacherDb.collection("pratibha_parv_exams").doc(examId).update({
+      isDeleted: true,
+      deletedAt: Date.now(),
+      deletedByUid: NORMAL_TEACHER_UID,
+      deletedByName: "Normal Teacher",
+      deleteReason: "Unauthorized",
+      updatedByUid: NORMAL_TEACHER_UID,
+      updatedAt: later,
+    })
+  );
+  await assertFails(normalTeacherDb.collection("pratibha_parv_exams").doc(examId).delete());
+
+  // Teacher WITH pratibha_parv.delete override CAN soft-archive and restore, CANNOT hard delete
+  await assertSucceeds(
+    delTeacherDb.collection("pratibha_parv_exams").doc(examId).update({
+      isDeleted: true,
+      deletedAt: Date.now(),
+      deletedByUid: DEL_TEACHER_UID,
+      deletedByName: "Delete Override Teacher",
+      deleteReason: "Duplicate setup",
+      updatedByUid: DEL_TEACHER_UID,
+      updatedAt: later,
+    })
+  );
+  await assertSucceeds(
+    delTeacherDb.collection("pratibha_parv_exams").doc(examId).update({
+      isDeleted: false,
+      restoredAt: Date.now(),
+      restoredByUid: DEL_TEACHER_UID,
+      updatedByUid: DEL_TEACHER_UID,
+      updatedAt: later,
+    })
+  );
+  await assertFails(delTeacherDb.collection("pratibha_parv_exams").doc(examId).delete());
+  await assertFails(lowerPrincipalDb.collection("pratibha_parv_exams").doc(examId).delete());
+
+  // ONLY Super Admin CAN permanently delete exam document
+  await assertSucceeds(superAdminDb.collection("pratibha_parv_exams").doc(examId).delete());
+});
+
+test("T49: dakshata_competencies approved member read, admin write, teacher write denied", async () => {
+  const now = new Date(Date.now() - 5000);
+  const TEACHER_UID = "t49_teacher_1";
+  const OUTSIDER_UID = "t49_outsider_1";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const base = validSchoolSettingsPayload(now);
+    await db.collection("school_settings").doc(OWNER_UID).set({
+      ...base,
+      authorizedUids: [...base.authorizedUids, TEACHER_UID],
+      roleByUid: {
+        ...base.roleByUid,
+        [TEACHER_UID]: "TEACHER",
+      },
+    });
+    await db.collection("users").doc(TEACHER_UID).set(
+      validUserRolePayload(TEACHER_UID, "TEACHER", now, {
+        email: "t49_teacher@school.in",
+        displayName: "T49 Teacher",
+      })
+    );
+  });
+
+  const adminDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const teacherDb = testEnv.authenticatedContext(TEACHER_UID, { email: "t49_teacher@school.in", email_verified: true }).firestore();
+  const outsiderDb = testEnv.authenticatedContext(OUTSIDER_UID).firestore();
+
+  const compPayload = {
+    ownerId: OWNER_UID,
+    className: "7",
+    subjectName: "Maths",
+    code: "M701",
+    titleEn: "Compares fractions",
+    titleHi: "भिन्नों की तुलना करता है",
+    active: true,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await assertSucceeds(adminDb.collection("dakshata_competencies").doc("comp_m701").set(compPayload));
+  await assertSucceeds(teacherDb.collection("dakshata_competencies").doc("comp_m701").get());
+  await assertFails(teacherDb.collection("dakshata_competencies").doc("comp_m702").set({ ...compPayload, code: "M702" }));
+  await assertFails(outsiderDb.collection("dakshata_competencies").doc("comp_m701").get());
+});
+
+test("T50: Central DB loading regressions (legacy docs, null role map, list queries, dot-ID student get, attendance_notices < 1000 exprs)", async () => {
+  const now = new Date(Date.now() - 5000);
+  const LEGACY_TCH = "t50_legacy_tch";
+  const NULL_MAP_TCH = "t50_null_map_tch";
+  const STAFF_EMAIL = "t50_staff@school.edu";
+  const STAFF_UID = "t50_staff_uid";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const base = validSchoolSettingsPayload(now);
+    await db.collection("school_settings").doc(OWNER_UID).set({
+      ...base,
+      authorizedUids: [...base.authorizedUids, LEGACY_TCH, NULL_MAP_TCH, STAFF_UID],
+      authorizedEmails: [STAFF_EMAIL],
+      roleByUid: {
+        ...base.roleByUid,
+        [LEGACY_TCH]: "TEACHER",
+        [NULL_MAP_TCH]: null,
+        [STAFF_UID]: "TEACHER",
+      },
+      roleByEmail: {
+        [STAFF_EMAIL]: null,
+      },
+    });
+    // Legacy user doc missing ownerId and accountStatus
+    await db.collection("users").doc(LEGACY_TCH).set({
+      uid: LEGACY_TCH,
+      displayName: "Legacy Teacher",
+      role: "TEACHER",
+      isClassTeacher: true,
+      classTeacherClass: "7",
+      classTeacherSection: "A",
+      assignedClassSections: ["7_A"],
+    });
+    // Partial staff profile missing ownerId
+    await db.collection("staff_profiles").doc(LEGACY_TCH).set({
+      userId: LEGACY_TCH,
+      displayName: "Legacy Teacher",
+      role: "TEACHER",
+    });
+    // Valid user doc for NULL_MAP_TCH
+    await db.collection("users").doc(NULL_MAP_TCH).set(
+      validUserRolePayload(NULL_MAP_TCH, "TEACHER", now, {
+        email: "t50_null@school.edu",
+        isClassTeacher: true,
+        classTeacherClass: "7",
+        classTeacherSection: "A",
+        assignedClassSections: ["7_A"],
+      })
+    );
+    // Student with legacy dot-containing doc ID
+    await db.collection("students").doc("stu.dot.50").set({
+      ownerId: OWNER_UID,
+      authorizedUids: [OWNER_UID],
+      name: "Dot ID Student",
+      className: "7",
+      section: "A",
+      gender: "MALE",
+      category: "OBC",
+      updatedByUid: OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // staff_records doc for email lookup
+    await db.collection("staff_records").doc("sr_t50").set({
+      ownerId: OWNER_UID,
+      employeeCode: "EMP-50",
+      fullName: "T50 Staff",
+      email: STAFF_EMAIL,
+      role: "TEACHER",
+      status: "ACTIVE",
+      updatedByUid: OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // registered_users doc for email lookup
+    await db.collection("registered_users").doc("TCH-50").set({
+      userId: "TCH-50",
+      ownerId: OWNER_UID,
+      fullName: "T50 Staff",
+      email: STAFF_EMAIL,
+      mobileNumber: "9826000050",
+      role: "TEACHER",
+      designation: "Teacher",
+      assignedClass: "7",
+      assignedSection: "A",
+      busRouteNo: "",
+      passwordSalt: "0123456789abcdef0123456789abcdef",
+      passwordHash: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      linkedAuthUid: "",
+      active: true,
+      createdByUid: OWNER_UID,
+      createdByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    });
+    // adminCfgCol documents
+    await db.collection("timetable_configs").doc(OWNER_UID).set({
+      ownerId: OWNER_UID,
+      workingDays: ["MONDAY"],
+      periodsPerDay: 6,
+      periodDurationMinutes: 40,
+      published: true,
+      updatedByUid: OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("dakshata_exam_configs").doc(OWNER_UID).set({
+      ownerId: OWNER_UID,
+      competencyScaleMode: "LEVEL_1_4",
+      subjects: ["Hindi"],
+      gradeBands: [],
+      updatedByUid: OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // attendance_notices doc for class 7-A
+    await db.collection("attendance_notices").doc("notice_t50").set({
+      ownerId: OWNER_UID,
+      studentId: "stu_t50",
+      className: "7",
+      section: "A",
+      status: "GENERATED",
+      generatedByUid: OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const bootstrapDb = testEnv.authenticatedContext("boot_uid", {
+    email: "jaiswaldilip8@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const legacyTchDb = testEnv.authenticatedContext(LEGACY_TCH, {
+    email: "t50_legacy@school.edu",
+    email_verified: true,
+  }).firestore();
+  const nullMapTchDb = testEnv.authenticatedContext(NULL_MAP_TCH, {
+    email: "t50_null@school.edu",
+    email_verified: true,
+  }).firestore();
+  const staffEmailDb = testEnv.authenticatedContext(STAFF_UID, {
+    email: STAFF_EMAIL,
+    email_verified: true,
+  }).firestore();
+  const outsiderDb = testEnv.authenticatedContext("t50_outsider", {
+    email: "outsider50@gmail.com",
+    email_verified: true,
+  }).firestore();
+
+  // 1. Legacy user/staff docs missing ownerId/accountStatus do not crash authorized member reads
+  await assertSucceeds(legacyTchDb.collection("staff_profiles").doc(LEGACY_TCH).get());
+  await assertSucceeds(legacyTchDb.collection("attendance_records").where("ownerId", "==", OWNER_UID).get());
+  await assertSucceeds(legacyTchDb.collection("school_settings").where("authorizedUids", "array-contains", LEGACY_TCH).get());
+
+  // 2. Null roleByUid/roleByEmail values do not throw Null value error
+  await assertSucceeds(
+    nullMapTchDb.collection("students").where("ownerId", "==", OWNER_UID).where("className", "==", "7").where("section", "==", "A").get()
+  );
+  await assertSucceeds(nullMapTchDb.collection("attendance_records").where("ownerId", "==", OWNER_UID).get());
+
+  // 3. school_settings, staff_records, registered_users discovery queries succeed for matching user and fail for outsider
+  await assertSucceeds(staffEmailDb.collection("school_settings").where("authorizedEmails", "array-contains", STAFF_EMAIL).get());
+  await assertSucceeds(staffEmailDb.collection("staff_records").where("email", "==", STAFF_EMAIL).limit(1).get());
+  await assertSucceeds(staffEmailDb.collection("registered_users").where("email", "==", STAFF_EMAIL).limit(1).get());
+  await assertFails(outsiderDb.collection("staff_records").where("email", "==", STAFF_EMAIL).limit(1).get());
+  await assertFails(outsiderDb.collection("registered_users").where("email", "==", STAFF_EMAIL).limit(1).get());
+
+  // 4. Legacy dot-ID student get works for bootstrap admin, fails for outsider
+  await assertSucceeds(bootstrapDb.collection("students").doc("stu.dot.50").get());
+  await assertFails(outsiderDb.collection("students").doc("stu.dot.50").get());
+
+  // 5. adminCfgCol list query by ownerId succeeds for bootstrap & approved member, fails for outsider
+  await assertSucceeds(bootstrapDb.collection("timetable_configs").where("ownerId", "==", OWNER_UID).get());
+  await assertSucceeds(legacyTchDb.collection("dakshata_exam_configs").where("ownerId", "==", OWNER_UID).get());
+  await assertFails(outsiderDb.collection("timetable_configs").where("ownerId", "==", OWNER_UID).get());
+
+  // 6. attendance_notices list query for assigned teacher succeeds without hitting 1000-expression cap
+  await assertSucceeds(
+    nullMapTchDb
+      .collection("attendance_notices")
+      .where("ownerId", "==", OWNER_UID)
+      .where("className", "==", "7")
+      .where("section", "==", "A")
+      .get()
+  );
+  await assertFails(outsiderDb.collection("attendance_notices").where("ownerId", "==", OWNER_UID).get());
+});
+
+test("T51: Privacy tightening (location, staff PII, teacher att, mod logs, exam/marks, user notifs) and get-only split media collections", async () => {
+  const now = new Date(Date.now() - 5000);
+  const T51_OWNER = "t51_owner";
+  const T51_TEACHER = "t51_teacher";
+  const T51_TEACHER2 = "t51_teacher2";
+  const T51_PARENT = "t51_parent";
+  const T51_BUS = "t51_bus";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(T51_OWNER).set({
+      ...validSchoolSettingsPayload(now),
+      ownerId: T51_OWNER,
+      authorizedUids: [T51_OWNER, T51_TEACHER, T51_TEACHER2, T51_PARENT, T51_BUS],
+      roleByUid: {
+        [T51_OWNER]: "PRINCIPAL",
+        [T51_TEACHER]: "TEACHER",
+        [T51_TEACHER2]: "TEACHER",
+        [T51_PARENT]: "PARENT",
+        [T51_BUS]: "DRIVER",
+      },
+      authorizedEmails: ["jaiswaldilip8@gmail.com", "t51_t1@school.in", "t51_t2@school.in", "t51_p@school.in", "t51_bus@school.in"],
+      roleByEmail: {
+        "t51_t1@school.in": "TEACHER",
+        "t51_t2@school.in": "TEACHER",
+        "t51_p@school.in": "PARENT",
+        "t51_bus@school.in": "DRIVER",
+      },
+      teacherCanAddStudent: true,
+      teacherCanEditBasicInfo: true,
+      teacherCanViewDocuments: true,
+      teacherCanUploadDocuments: true,
+      studentCanViewDocuments: true,
+    });
+    await db.collection("users").doc(T51_TEACHER).set(
+      validUserRolePayload(T51_TEACHER, "TEACHER", now, {
+        ownerId: T51_OWNER,
+        email: "t51_t1@school.in",
+        assignedClassSections: ["7_A"],
+        assignedClasses: ["7"],
+        assignedSections: ["A"],
+      })
+    );
+    await db.collection("users").doc(T51_TEACHER2).set(
+      validUserRolePayload(T51_TEACHER2, "TEACHER", now, {
+        ownerId: T51_OWNER,
+        email: "t51_t2@school.in",
+        assignedClassSections: ["7_B"],
+        assignedClasses: ["7"],
+        assignedSections: ["B"],
+      })
+    );
+    await db.collection("users").doc(T51_PARENT).set(
+      validUserRolePayload(T51_PARENT, "PARENT", now, {
+        ownerId: T51_OWNER,
+        email: "t51_p@school.in",
+        linkedStudentIds: ["stu_t51_1"],
+        isClassTeacher: false,
+        canMarkClassAttendance: false,
+        assignedClassSections: [],
+        assignedClasses: [],
+        assignedSections: [],
+      })
+    );
+    await db.collection("users").doc(T51_BUS).set(
+      validUserRolePayload(T51_BUS, "DRIVER", now, {
+        ownerId: T51_OWNER,
+        email: "t51_bus@school.in",
+        isClassTeacher: false,
+        canMarkClassAttendance: false,
+        assignedClassSections: [],
+        assignedClasses: [],
+        assignedSections: [],
+      })
+    );
+    await db.collection("students").doc("stu_t51_1").set({
+      ownerId: T51_OWNER,
+      authorizedUids: [T51_OWNER, T51_TEACHER],
+      scholarNo: "5101",
+      rollNo: "1",
+      name: "Aarav Sharma",
+      fatherName: "Rajesh Sharma",
+      motherName: "Sunita Sharma",
+      dateOfBirth: "2014-05-10",
+      gender: "MALE",
+      category: "GEN",
+      className: "7",
+      section: "A",
+      updatedByUid: T51_OWNER,
+      updatedByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("staff_profiles").doc(T51_TEACHER).set({
+      userId: T51_TEACHER,
+      ownerId: T51_OWNER,
+      displayName: "T51 Teacher 1",
+      email: "t51_t1@school.in",
+      role: "TEACHER",
+      accountStatus: "APPROVED",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("staff_records").doc("staff_t51_1").set({
+      ownerId: T51_OWNER,
+      employeeCode: "EMP51",
+      fullName: "T51 Teacher 1",
+      role: "TEACHER",
+      status: "ACTIVE",
+      email: "t51_t1@school.in",
+      updatedByUid: T51_OWNER,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("location_checkins").doc("loc_t51_1").set({
+      ownerId: T51_OWNER,
+      authorizedUids: [T51_OWNER, T51_TEACHER],
+      userId: T51_TEACHER,
+      subjectName: "T51 Teacher 1",
+      subjectRole: "TEACHER",
+      className: "7",
+      section: "A",
+      latitude: 23.4,
+      longitude: 76.2,
+      accuracyMeters: 12,
+      addressNote: "Campus",
+      capturedAtMillis: Date.now() - 2000,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("staff_daily_attendance").doc("sda_t51_1").set({
+      ownerId: T51_OWNER,
+      authorizedUids: [T51_OWNER, T51_TEACHER],
+      dateIso: "2026-12-20",
+      teacherKey: "EMP51",
+      teacherUserId: "EMP51",
+      teacherAuthUid: T51_TEACHER,
+      teacherName: "T51 Teacher 1",
+      status: "ABSENT",
+      remark: "Medical Leave",
+      markedByUid: T51_OWNER,
+      markedByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("attendance_modification_logs").doc("mod_t51_1").set({
+      ownerId: T51_OWNER,
+      attendanceType: "CLASS",
+      recordId: "rec_1",
+      dateIso: "2026-12-20",
+      className: "7",
+      section: "A",
+      busNumber: "",
+      routeNo: "",
+      attendanceEvent: "CLASS_DAILY",
+      previousStatusSummary: "P:10",
+      newStatusSummary: "P:11",
+      previousEntriesSnapshot: {},
+      newEntriesSnapshot: {},
+      modifiedByUid: T51_OWNER,
+      modifiedByName: "Principal",
+      modifiedByRole: "PRINCIPAL",
+      reason: "Correction",
+      modifiedAtMillis: Date.now() - 1000,
+      createdAt: now,
+    });
+    await db.collection("term_exam_marks").doc("tm_t51_1").set({
+      ownerId: T51_OWNER,
+      scheduleId: "sch_1",
+      studentId: "stu_t51_1",
+      maxMarks: 100,
+      obtainedMarks: 88,
+      absent: false,
+      passed: true,
+      grade: "A+",
+      enteredByUid: T51_TEACHER,
+      createdByUid: T51_TEACHER,
+      updatedByUid: T51_TEACHER,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("exam_admit_cards").doc("ac_t51_1").set({
+      ownerId: T51_OWNER,
+      studentId: "stu_t51_1",
+      className: "7",
+      section: "A",
+      updatedByUid: T51_OWNER,
+      createdByUid: T51_OWNER,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("exam_admit_cards").doc("ac_t51_other").set({
+      ownerId: T51_OWNER,
+      studentId: "stu_other_child",
+      className: "7",
+      section: "A",
+      updatedByUid: T51_OWNER,
+      createdByUid: T51_OWNER,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("app_notifications").doc("notif_t51_private_t2").set({
+      ownerId: T51_OWNER,
+      targetAudience: "USER",
+      targetUid: T51_TEACHER2,
+      applicantUid: "",
+      type: "GENERAL_NOTICE",
+      title: "Private Note",
+      message: "Private",
+      actorUid: T51_OWNER,
+      actorName: "Principal",
+      readByUids: [],
+      isRead: false,
+      createdAtMillis: Date.now() - 1000,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("app_notifications").doc("notif_t51_staff").set({
+      ownerId: T51_OWNER,
+      targetAudience: "APPROVED_STAFF",
+      targetUid: "",
+      applicantUid: "",
+      type: "GENERAL_NOTICE",
+      title: "Staff Meeting",
+      message: "1 PM",
+      actorUid: T51_OWNER,
+      actorName: "Principal",
+      readByUids: [],
+      isRead: false,
+      createdAtMillis: Date.now() - 1000,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("student_documents").doc("sdoc_t51_1").set({
+      ownerId: T51_OWNER,
+      authorizedUids: [T51_OWNER, T51_TEACHER],
+      studentId: "stu_t51_1",
+      studentName: "Aarav",
+      docType: "BIRTH_CERTIFICATE",
+      title: "Birth Cert",
+      fileName: "bc.jpg",
+      mimeType: "image/jpeg",
+      fileSizeBytes: 1234,
+      contentBase64: "",
+      uploadedByUid: T51_OWNER,
+      uploadedByName: "Principal",
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("student_document_blobs").doc("sdoc_t51_1").set({
+      ownerId: T51_OWNER,
+      authorizedUids: [T51_OWNER, T51_TEACHER],
+      studentId: "stu_t51_1",
+      docType: "BIRTH_CERTIFICATE",
+      contentBase64: "AAAA",
+      uploadedByUid: T51_OWNER,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("student_media").doc("stu_t51_1").set({
+      ownerId: T51_OWNER,
+      authorizedUids: [T51_OWNER, T51_TEACHER],
+      studentId: "stu_t51_1",
+      className: "7",
+      section: "A",
+      photoBase64: "BBBB",
+      parentsPhotoBase64: "CCCC",
+      updatedByUid: T51_OWNER,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("staff_media").doc("staff_t51_1").set({
+      ownerId: T51_OWNER,
+      staffId: "staff_t51_1",
+      email: "t51_t1@school.in",
+      photoBase64: "DDDD",
+      updatedByUid: T51_OWNER,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const ownerDb = testEnv.authenticatedContext(T51_OWNER, { email: "t51_p0@school.in", email_verified: true }).firestore();
+  const t1Db = testEnv.authenticatedContext(T51_TEACHER, { email: "t51_t1@school.in", email_verified: true }).firestore();
+  const t2Db = testEnv.authenticatedContext(T51_TEACHER2, { email: "t51_t2@school.in", email_verified: true }).firestore();
+  const parentDb = testEnv.authenticatedContext(T51_PARENT, { email: "t51_p@school.in", email_verified: true }).firestore();
+  const busDb = testEnv.authenticatedContext(T51_BUS, { email: "t51_bus@school.in", email_verified: true }).firestore();
+
+  // location_checkins: owner + self only; teacher2 denied
+  await assertSucceeds(ownerDb.collection("location_checkins").where("ownerId", "==", T51_OWNER).get());
+  await assertSucceeds(t1Db.collection("location_checkins").where("ownerId", "==", T51_OWNER).where("userId", "==", T51_TEACHER).get());
+  await assertFails(t2Db.collection("location_checkins").doc("loc_t51_1").get());
+  await assertFails(t2Db.collection("location_checkins").where("ownerId", "==", T51_OWNER).get());
+
+  // staff_daily_attendance: owner + self only; teacher2 and parent denied
+  await assertSucceeds(ownerDb.collection("staff_daily_attendance").where("ownerId", "==", T51_OWNER).get());
+  await assertSucceeds(t1Db.collection("staff_daily_attendance").where("ownerId", "==", T51_OWNER).where("teacherAuthUid", "==", T51_TEACHER).get());
+  await assertFails(t2Db.collection("staff_daily_attendance").doc("sda_t51_1").get());
+  await assertFails(parentDb.collection("staff_daily_attendance").doc("sda_t51_1").get());
+
+  // staff_profiles & staff_records: parents cannot read staff PII; teacher1 can
+  await assertSucceeds(t1Db.collection("staff_records").doc("staff_t51_1").get());
+  await assertFails(parentDb.collection("staff_records").doc("staff_t51_1").get());
+  await assertFails(parentDb.collection("staff_profiles").doc(T51_TEACHER).get());
+
+  // attendance_modification_logs & term_exam_marks: parents & drivers denied; academic staff allowed
+  await assertSucceeds(t1Db.collection("attendance_modification_logs").doc("mod_t51_1").get());
+  await assertFails(parentDb.collection("attendance_modification_logs").doc("mod_t51_1").get());
+  await assertFails(busDb.collection("attendance_modification_logs").doc("mod_t51_1").get());
+  await assertSucceeds(t1Db.collection("term_exam_marks").doc("tm_t51_1").get());
+  await assertFails(parentDb.collection("term_exam_marks").doc("tm_t51_1").get());
+
+  // exam_admit_cards: parent can read linked child card only, never classmate card
+  await assertSucceeds(parentDb.collection("exam_admit_cards").doc("ac_t51_1").get());
+  await assertFails(parentDb.collection("exam_admit_cards").doc("ac_t51_other").get());
+
+  // app_notifications: owner cannot read private USER notification without applicantUid; parent cannot read APPROVED_STAFF
+  await assertFails(ownerDb.collection("app_notifications").doc("notif_t51_private_t2").get());
+  await assertSucceeds(t2Db.collection("app_notifications").doc("notif_t51_private_t2").get());
+  await assertFails(parentDb.collection("app_notifications").doc("notif_t51_staff").get());
+
+  // Split media collections: get succeeds for authorized users, list is NEVER allowed
+  await assertSucceeds(t1Db.collection("student_document_blobs").doc("sdoc_t51_1").get());
+  await assertSucceeds(parentDb.collection("student_document_blobs").doc("sdoc_t51_1").get());
+  await assertFails(ownerDb.collection("student_document_blobs").where("ownerId", "==", T51_OWNER).get());
+  await assertSucceeds(t1Db.collection("student_media").doc("stu_t51_1").get());
+  await assertSucceeds(parentDb.collection("student_media").doc("stu_t51_1").get());
+  await assertFails(t2Db.collection("student_media").doc("stu_t51_1").get());
+  await assertFails(ownerDb.collection("student_media").where("ownerId", "==", T51_OWNER).get());
+  await assertSucceeds(t1Db.collection("staff_media").doc("staff_t51_1").get());
+  await assertFails(parentDb.collection("staff_media").doc("staff_t51_1").get());
+  await assertFails(ownerDb.collection("staff_media").where("ownerId", "==", T51_OWNER).get());
+});
+
+test("T52: Exam soft-archive, restore, Super-Admin-only hard delete & audit_logs lifecycle across all exam modules", async () => {
+  const now = new Date(Date.now() - 10000);
+  const later = new Date(Date.now() - 2000);
+  const T52_OWNER = "t52_owner_principal";
+  const T52_SA = "t52_super_admin";
+  const T52_ADMIN = "t52_lower_admin";
+  const T52_DEL_TEACHER = "t52_del_teacher";
+  const T52_PLAIN_TEACHER = "t52_plain_teacher";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(T52_OWNER).set({
+      ...validSchoolSettingsPayload(now),
+      ownerId: T52_OWNER,
+      authorizedUids: [T52_OWNER, T52_SA, T52_ADMIN, T52_DEL_TEACHER, T52_PLAIN_TEACHER],
+      authorizedEmails: ["t52_p@school.in", "t52_sa@school.in", "t52_adm@school.in", "t52_dt@school.in", "t52_pt@school.in"],
+      roleByUid: {
+        [T52_OWNER]: "PRINCIPAL",
+        [T52_SA]: "super_admin",
+        [T52_ADMIN]: "admin",
+        [T52_DEL_TEACHER]: "TEACHER",
+        [T52_PLAIN_TEACHER]: "TEACHER",
+      },
+      roleByEmail: {
+        "t52_p@school.in": "PRINCIPAL",
+        "t52_sa@school.in": "super_admin",
+        "t52_adm@school.in": "admin",
+        "t52_dt@school.in": "TEACHER",
+        "t52_pt@school.in": "TEACHER",
+      },
+    });
+    for (const [uid, role, email] of [
+      [T52_OWNER, "PRINCIPAL", "t52_p@school.in"],
+      [T52_SA, "super_admin", "t52_sa@school.in"],
+      [T52_ADMIN, "admin", "t52_adm@school.in"],
+      [T52_DEL_TEACHER, "TEACHER", "t52_dt@school.in"],
+      [T52_PLAIN_TEACHER, "TEACHER", "t52_pt@school.in"],
+    ]) {
+      await db.collection("users").doc(uid).set(
+        validUserRolePayload(uid, role, now, {
+          ownerId: T52_OWNER,
+          email,
+          isOwner: uid === T52_SA,
+          isSuperAdmin: uid === T52_SA,
+        })
+      );
+    }
+    await db.collection("user_permissions").doc(T52_DEL_TEACHER).set({
+      ownerId: T52_OWNER,
+      uid: T52_DEL_TEACHER,
+      email: "t52_dt@school.in",
+      role: "TEACHER",
+      dataScope: "ASSIGNED_ONLY",
+      modules: {
+        term_exams: { view: "ALLOW", delete: "ALLOW" },
+        mp_board_9_12: { view: "ALLOW", delete: "ALLOW" },
+        dakshata: { view: "ALLOW", delete: "ALLOW" },
+        competency: { view: "ALLOW", delete: "ALLOW" },
+        rubrics: { view: "ALLOW", delete: "ALLOW" },
+      },
+      expiresAtMillis: 0,
+      updatedByUid: T52_SA,
+      updatedByName: "Super Admin",
+      updatedAtMillis: Date.now() - 5000,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await db.collection("term_exam_schedules").doc("t52_term_1").set({
+      ownerId: T52_OWNER,
+      academicSession: "2026-27",
+      termType: "PRE_BOARD",
+      wing: "HIGH_SCHOOL",
+      className: "10",
+      section: "A",
+      subjectName: "Mathematics",
+      examDateIso: "2026-12-10",
+      maxMarks: 80,
+      passingMarks: 27,
+      isDeleted: false,
+      createdByUid: T52_ADMIN,
+      updatedByUid: T52_ADMIN,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("dakshata_exams").doc("t52_dak_1").set({
+      ownerId: T52_OWNER,
+      academicSession: "2026-27",
+      examName: "Unit Test 1",
+      examType: "UNIT_TEST",
+      className: "6",
+      section: "A",
+      subjectName: "Hindi",
+      maxMarks: 20,
+      passingMarks: 7,
+      status: "MARKS_ENTRY",
+      isDeleted: false,
+      createdByUid: T52_ADMIN,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("competency_written_tests").doc("t52_wt_1").set({
+      ownerId: T52_OWNER,
+      academicSession: "2026-27",
+      assessmentDateIso: "2026-12-12",
+      testName: "Decimal Test",
+      className: "7",
+      section: "A",
+      subjectName: "Mathematics",
+      maxMarks: 25,
+      teacherUid: T52_ADMIN,
+      questions: [{ questionNumber: 1, maxMarks: 25 }],
+      studentScores: {},
+      reviewStatus: "DRAFT",
+      auditLogs: [],
+      isDeleted: false,
+      createdByUid: T52_ADMIN,
+      updatedByUid: T52_ADMIN,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("assessment_rubrics").doc("t52_rub_1").set({
+      ownerId: T52_OWNER,
+      authorizedUids: [T52_OWNER, T52_SA, T52_ADMIN],
+      titleEn: "Science Lab Rubric",
+      titleHi: "विज्ञान रूब्रिक",
+      className: "8",
+      subject: "Science",
+      assessmentType: "FA1",
+      maxTotalMarks: 20,
+      criteria: [{ id: "c1", title: "Observation", maxMarks: 20 }],
+      active: true,
+      isDeleted: false,
+      createdByUid: T52_ADMIN,
+      updatedByUid: T52_ADMIN,
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+
+  const saDb = testEnv.authenticatedContext(T52_SA, { email: "t52_sa@school.in", email_verified: true }).firestore();
+  const adminDb = testEnv.authenticatedContext(T52_ADMIN, { email: "t52_adm@school.in", email_verified: true }).firestore();
+  const principalDb = testEnv.authenticatedContext(T52_OWNER, { email: "t52_p@school.in", email_verified: true }).firestore();
+  const delTeacherDb = testEnv.authenticatedContext(T52_DEL_TEACHER, { email: "t52_dt@school.in", email_verified: true }).firestore();
+  const plainTeacherDb = testEnv.authenticatedContext(T52_PLAIN_TEACHER, { email: "t52_pt@school.in", email_verified: true }).firestore();
+
+  const softArchiveFor = (uid, name) => ({
+    isDeleted: true,
+    deletedAt: Date.now(),
+    deletedByUid: uid,
+    deletedByName: name,
+    deleteReason: "Cleanup",
+    updatedByUid: uid,
+    updatedAt: later,
+  });
+  const restoreFor = (uid) => ({
+    isDeleted: false,
+    restoredAt: Date.now(),
+    restoredByUid: uid,
+    updatedByUid: uid,
+    updatedAt: later,
+  });
+
+  for (const [col, docId] of [
+    ["term_exam_schedules", "t52_term_1"],
+    ["dakshata_exams", "t52_dak_1"],
+    ["competency_written_tests", "t52_wt_1"],
+    ["assessment_rubrics", "t52_rub_1"],
+  ]) {
+    // Plain teacher without delete permission CANNOT archive or restore
+    await assertFails(plainTeacherDb.collection(col).doc(docId).update(softArchiveFor(T52_PLAIN_TEACHER, "Plain")));
+
+    // Teacher WITH module delete ALLOW CAN archive & restore
+    await assertSucceeds(delTeacherDb.collection(col).doc(docId).update(softArchiveFor(T52_DEL_TEACHER, "DelTeacher")));
+    await assertSucceeds(delTeacherDb.collection(col).doc(docId).update(restoreFor(T52_DEL_TEACHER)));
+
+    // Lowercase admin & principal CAN archive & restore
+    await assertSucceeds(adminDb.collection(col).doc(docId).update(softArchiveFor(T52_ADMIN, "Admin")));
+    await assertSucceeds(principalDb.collection(col).doc(docId).update(restoreFor(T52_OWNER)));
+
+    // Permanent hard delete DENIED for plainTeacher, delTeacher, admin, and principal
+    await assertFails(plainTeacherDb.collection(col).doc(docId).delete());
+    await assertFails(delTeacherDb.collection(col).doc(docId).delete());
+    await assertFails(adminDb.collection(col).doc(docId).delete());
+    await assertFails(principalDb.collection(col).doc(docId).delete());
+
+    // Super Admin ONLY succeeds on permanent hard delete
+    await assertSucceeds(saDb.collection(col).doc(docId).delete());
+  }
+
+  // Immutable audit_logs allows EXAM_ARCHIVED, EXAM_RESTORED, EXAM_PERMANENTLY_DELETED for authorized staff
+  for (const action of ["EXAM_ARCHIVED", "EXAM_RESTORED", "EXAM_PERMANENTLY_DELETED"]) {
+    await assertSucceeds(
+      delTeacherDb.collection("audit_logs").doc(`t52_log_${action}`).set({
+        ownerId: T52_OWNER,
+        action,
+        actorUid: T52_DEL_TEACHER,
+        actorName: "DelTeacher",
+        actorRole: "TEACHER",
+        targetUid: "t52_term_1",
+        targetName: "Pre-Board Math",
+        targetEmail: "",
+        details: `Mode=${action}`,
+        timestampMillis: Date.now(),
+        createdAt: later,
+      })
+    );
+  }
+});
+
+
 

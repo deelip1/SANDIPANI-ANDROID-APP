@@ -53,6 +53,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
 import com.example.data.model.PRATIBHA_PARV_CLASSES
 import com.example.data.model.PRATIBHA_PARV_DEFAULT_SUBJECTS_BY_CLASS
 import com.example.data.model.PratibhaParvExam
@@ -60,12 +63,20 @@ import com.example.data.model.PratibhaParvExamStatus
 import com.example.data.model.PratibhaParvGradeBand
 import com.example.data.model.PratibhaParvLearningOutcome
 import com.example.data.model.PratibhaParvQuestionItem
+import com.example.data.model.PratibhaParvSheet
 import com.example.data.model.Student
 import com.example.data.model.formatPratibhaNumber
+import com.example.ui.components.ArchivedExamDisplayRow
+import com.example.ui.components.ArchivedExamsSectionCard
+import com.example.ui.components.SectionSetupCopyDialog
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.RoyalIndigo
 import com.example.ui.theme.RoyalIndigoContainer
+import com.example.util.ExamSectionCopyEngine
+import com.example.util.ResolvedExamAccess
+import com.example.util.SectionCopyDirection
+import com.example.util.SectionCopyMode
 import com.example.util.UnifiedTeacherRecord
 
 /**
@@ -86,10 +97,46 @@ fun PratibhaParvExamAndQuestionPaperPanel(
     onSaveExam: (PratibhaParvExam) -> Unit,
     onDeleteExam: (String) -> Unit,
     onOpenMarksForExam: (String) -> Unit,
-    onOpenAiPaperScannerForExam: (String) -> Unit
+    onOpenAiPaperScannerForExam: (String) -> Unit,
+    resolvedAccess: ResolvedExamAccess? = null,
+    allSheets: List<PratibhaParvSheet> = emptyList(),
+    onCopyExamSetup: (
+        activeExam: PratibhaParvExam,
+        targetOrSourceSections: List<String>,
+        mode: SectionCopyMode,
+        direction: SectionCopyDirection,
+        onCompleted: () -> Unit
+    ) -> Unit = { _, _, _, _, _ -> },
+    pendingImportExamId: String? = null,
+    onConsumePendingImport: () -> Unit = {},
+    pendingEditExamId: String? = null,
+    onConsumePendingEdit: () -> Unit = {},
+    canDeleteExam: Boolean = isPrincipalOrAdmin,
+    archivedExams: List<PratibhaParvExam> = emptyList(),
+    onRequestDeleteExam: (PratibhaParvExam) -> Unit = { onDeleteExam(it.id) },
+    onRestoreExam: (PratibhaParvExam) -> Unit = {},
+    onRequestPermanentDeleteExam: (PratibhaParvExam) -> Unit = {}
 ) {
     var editingExam by remember { mutableStateOf<PratibhaParvExam?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
+    var copyDialogState by remember { mutableStateOf<Triple<PratibhaParvExam, SectionCopyDirection, String?>?>(null) }
+
+    androidx.compose.runtime.LaunchedEffect(pendingImportExamId, exams) {
+        if (!pendingImportExamId.isNullOrBlank()) {
+            exams.firstOrNull { it.id == pendingImportExamId }?.let { target ->
+                copyDialogState = Triple(target, SectionCopyDirection.PULL_IMPORT_FROM_SECTION, null)
+            }
+            onConsumePendingImport()
+        }
+    }
+    androidx.compose.runtime.LaunchedEffect(pendingEditExamId, exams) {
+        if (!pendingEditExamId.isNullOrBlank()) {
+            exams.firstOrNull { it.id == pendingEditExamId }?.let { target ->
+                editingExam = target
+            }
+            onConsumePendingEdit()
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -157,7 +204,7 @@ fun PratibhaParvExamAndQuestionPaperPanel(
                     it.className.trim().equals(exam.className.trim(), ignoreCase = true) &&
                         it.section.trim().equals(exam.section.trim(), ignoreCase = true)
                 }
-                val mappedLoCount = exam.effectiveQuestions.count { it.loCode.isNotBlank() || it.loDescriptionHi.isNotBlank() }
+                val mappedLoCount = exam.effectiveQuestions.count { it.hasMappedLo }
 
                 Card(
                     onClick = { onSelectExam(exam.id) },
@@ -217,6 +264,81 @@ fun PratibhaParvExamAndQuestionPaperPanel(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
+                        val canEditThisExamSetup = isPrincipalOrAdmin ||
+                            (resolvedAccess?.canEditMarksOrSetup(exam.className, exam.section, exam.subjectName) == true)
+                        val normalizedAllSections = remember(sections, allStudents, exam.className) {
+                            (sections + allStudents.filter {
+                                it.className.trim().equals(exam.className.trim(), ignoreCase = true)
+                            }.map { it.section.ifBlank { "A" } })
+                                .map { it.trim().ifBlank { "A" }.uppercase() }
+                                .distinct()
+                                .sorted()
+                        }
+                        val teacherAllowedSecsForSub = remember(resolvedAccess, exam, normalizedAllSections) {
+                            if (resolvedAccess == null || resolvedAccess.hasSchoolWideAccess) {
+                                normalizedAllSections
+                            } else {
+                                resolvedAccess.sectionsForClassAndSubject(exam.className, exam.subjectName)
+                            }
+                        }
+
+                        // Subtle one-click hint chip when this section has 0 mapped LOs while another
+                        // section of the same Class + Subject already has mapped LOs (e.g. 7-A -> 7-D).
+                        val donorExamWithLos = remember(exam, exams, mappedLoCount) {
+                            if (mappedLoCount > 0) null
+                            else exams.filter { other ->
+                                other.id != exam.id &&
+                                    other.examYear == exam.examYear &&
+                                    ExamSectionCopyEngine.academicSessionsMatch(other.academicSession, exam.academicSession) &&
+                                    other.className.trim().equals(exam.className.trim(), ignoreCase = true) &&
+                                    !other.section.trim().equals(exam.section.trim(), ignoreCase = true) &&
+                                    com.example.util.ExamTeacherAccessResolver.subjectsMatch(other.subjectName, exam.subjectName) &&
+                                    other.effectiveQuestions.any { it.hasMappedLo }
+                            }.maxByOrNull { donor ->
+                                donor.effectiveQuestions.count { it.hasMappedLo }
+                            }
+                        }
+                        if (donorExamWithLos != null && canEditThisExamSetup &&
+                            (exam.statusEnum != PratibhaParvExamStatus.LOCKED || isSuperAdmin)
+                        ) {
+                            val donorLoCount = donorExamWithLos.effectiveQuestions.count { it.hasMappedLo }
+                            Surface(
+                                onClick = {
+                                    copyDialogState = Triple(
+                                        exam,
+                                        SectionCopyDirection.PULL_IMPORT_FROM_SECTION,
+                                        donorExamWithLos.section.trim().uppercase()
+                                    )
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = RoyalIndigoContainer.copy(alpha = 0.7f),
+                                border = BorderStroke(1.dp, RoyalIndigo.copy(alpha = 0.35f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("pratibha_lo_hint_chip_${exam.className}_${exam.section}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.ContentCopy,
+                                        contentDescription = null,
+                                        tint = RoyalIndigo,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        "${donorExamWithLos.className}-${donorExamWithLos.section} से LO उपलब्ध ($donorLoCount/${donorExamWithLos.effectiveQuestions.size}) — कॉपी करें",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = RoyalIndigo
+                                    )
+                                }
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -231,7 +353,7 @@ fun PratibhaParvExamAndQuestionPaperPanel(
                             ) {
                                 Text("अंक पत्रक खोलें", style = MaterialTheme.typography.labelMedium)
                             }
-                            if (isPrincipalOrAdmin && (exam.statusEnum != PratibhaParvExamStatus.LOCKED || isSuperAdmin)) {
+                            if (canEditThisExamSetup && (exam.statusEnum != PratibhaParvExamStatus.LOCKED || isSuperAdmin)) {
                                 OutlinedButton(
                                     onClick = { editingExam = exam },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
@@ -241,7 +363,7 @@ fun PratibhaParvExamAndQuestionPaperPanel(
                                     Text("प्रश्नपत्र / LO", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
-                            if (exam.statusEnum != PratibhaParvExamStatus.LOCKED || isSuperAdmin) {
+                            if (canEditThisExamSetup && (exam.statusEnum != PratibhaParvExamStatus.LOCKED || isSuperAdmin)) {
                                 OutlinedButton(
                                     onClick = {
                                         onSelectExam(exam.id)
@@ -254,14 +376,75 @@ fun PratibhaParvExamAndQuestionPaperPanel(
                                     Text("AI स्कैन", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
-                            if (isPrincipalOrAdmin && (exam.statusEnum != PratibhaParvExamStatus.LOCKED || isSuperAdmin)) {
-                                IconButton(onClick = { onDeleteExam(exam.id) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "हटाएँ", tint = CrimsonAbsent)
+                            if (canDeleteExam && (exam.statusEnum != PratibhaParvExamStatus.LOCKED || isSuperAdmin)) {
+                                IconButton(
+                                    onClick = { onRequestDeleteExam(exam) },
+                                    modifier = Modifier.testTag("pratibha_delete_exam_${exam.id}")
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "परीक्षा हटाएँ / आर्काइव करें", tint = CrimsonAbsent)
+                                }
+                            }
+                        }
+
+                        if (canEditThisExamSetup && teacherAllowedSecsForSub.size >= 2 &&
+                            (exam.statusEnum != PratibhaParvExamStatus.LOCKED || isSuperAdmin)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { copyDialogState = Triple(exam, SectionCopyDirection.PUSH_COPY_TO_OTHERS, null) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("pratibha_copy_sections_btn_${exam.className}_${exam.section}"),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = "अन्य सेक्शनों में कॉपी करें", modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("अन्य सेक्शन में कॉपी", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { copyDialogState = Triple(exam, SectionCopyDirection.PULL_IMPORT_FROM_SECTION, null) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("pratibha_import_section_btn_${exam.className}_${exam.section}"),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = "अन्य सेक्शन से इम्पोर्ट करें", modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("अन्य सेक्शन से इम्पोर्ट", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                 }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        if (archivedExams.isNotEmpty() && canDeleteExam) {
+            item(key = "archived_pratibha_exams_section") {
+                val archivedRows = remember(archivedExams) {
+                    archivedExams.map { ex ->
+                        ArchivedExamDisplayRow(
+                            item = ex,
+                            id = ex.id,
+                            title = "कक्षा ${ex.className}-${ex.section} • ${ex.subjectName}",
+                            subtitle = "${ex.examName} (${ex.examYear}) • प्रश्न ${ex.effectiveQuestions.size}",
+                            deletedByName = ex.deletedByName,
+                            deleteReason = ex.deleteReason
+                        )
+                    }
+                }
+                ArchivedExamsSectionCard(
+                    archivedItems = archivedRows,
+                    canRestore = canDeleteExam,
+                    isSuperAdmin = isSuperAdmin,
+                    onRestore = onRestoreExam,
+                    onRequestPermanentDelete = onRequestPermanentDeleteExam
+                )
             }
         }
     }
@@ -302,6 +485,52 @@ fun PratibhaParvExamAndQuestionPaperPanel(
                 onSaveExam(it)
                 editingExam = null
             }
+        )
+    }
+
+    copyDialogState?.let { (sourceExam, direction, preferredSec) ->
+        val classSections = remember(sections, allStudents, sourceExam) {
+            (sections + allStudents.filter {
+                it.className.trim().equals(sourceExam.className.trim(), ignoreCase = true)
+            }.map { it.section.ifBlank { "A" } })
+                .map { it.trim().ifBlank { "A" }.uppercase() }
+                .distinct()
+                .sorted()
+        }
+        val allowedSet = remember(resolvedAccess, sourceExam, direction) {
+            if (direction == SectionCopyDirection.PULL_IMPORT_FROM_SECTION ||
+                resolvedAccess == null ||
+                resolvedAccess.hasSchoolWideAccess
+            ) {
+                null
+            } else {
+                resolvedAccess.sectionsForClassAndSubject(sourceExam.className, sourceExam.subjectName).toSet()
+            }
+        }
+        val candidates = remember(sourceExam, classSections, exams, allSheets, direction, allowedSet) {
+            ExamSectionCopyEngine.buildPratibhaCopyCandidates(
+                sourceExam = sourceExam,
+                availableSections = classSections,
+                allExams = exams,
+                allSheets = allSheets,
+                direction = direction,
+                allowedTargetSections = allowedSet
+            )
+        }
+        SectionSetupCopyDialog(
+            visible = true,
+            direction = direction,
+            contextHeaderLabel = "प्रतिभा पर्व (${sourceExam.academicSession}) • कक्षा ${sourceExam.className} • ${sourceExam.subjectName}",
+            activeSectionLabel = "कक्षा ${sourceExam.className}-${sourceExam.section}",
+            sourceSetupSummaryText = "${sourceExam.effectiveQuestions.size} प्रश्न • ${sourceExam.effectiveQuestions.count { it.hasMappedLo }} LO मैप • पूर्णांक ${formatPratibhaNumber(sourceExam.computedMaxMarks)}",
+            candidates = candidates,
+            preferredSection = preferredSec,
+            onConfirm = { chosenSections, mode ->
+                onCopyExamSetup(sourceExam, chosenSections, mode, direction) {
+                    copyDialogState = null
+                }
+            },
+            onDismiss = { copyDialogState = null }
         )
     }
 }

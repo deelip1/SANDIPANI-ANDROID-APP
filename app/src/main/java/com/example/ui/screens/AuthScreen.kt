@@ -218,6 +218,13 @@ fun AuthScreenContent(
 ) {
     val accentCircleColor = SaffronGold.copy(alpha = 0.14f)
     val glowCircleColor = Color.White.copy(alpha = 0.08f)
+    var showPrivacyCharter by remember { mutableStateOf(false) }
+
+    if (showPrivacyCharter) {
+        com.example.ui.components.PrivacyCharterDialog(
+            onDismiss = { showPrivacyCharter = false }
+        )
+    }
 
     Box(
         modifier = modifier
@@ -612,6 +619,27 @@ fun AuthScreenContent(
                         textAlign = TextAlign.Center,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    androidx.compose.material3.TextButton(
+                        onClick = { showPrivacyCharter = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("auth_privacy_charter_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VerifiedUser,
+                            contentDescription = "Privacy Charter",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "डेटा गोपनीयता चार्टर / Privacy Charter (DPDP Act 2023)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         }

@@ -158,7 +158,9 @@ fun PsychometricCounselingHubScreen(
     onShowMessage: (String) -> Unit,
     onBack: () -> Unit,
     initialTab: Int = 0,
-    preselectedStudentId: String? = null
+    preselectedStudentId: String? = null,
+    teacherAccessScope: com.example.util.TeacherClassAccessScope = com.example.util.TeacherClassAccessScope.UNRESTRICTED,
+    resolvedAcademicDataScope: com.example.data.model.AcademicDataScopeOverride? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -176,6 +178,20 @@ fun PsychometricCounselingHubScreen(
     val canManagePrivateNotes = isSuperAdminAccess || (!isFamilyUser && permissions.canManagePrivateCounselingNotes)
     val canManagePtm = isSuperAdminAccess || (!isFamilyUser && permissions.canManagePtmTracker)
     val canPrintSharePdf = isSuperAdminAccess || permissions.canPrintShareCounselingPdf
+    val canWhatsAppStudent: (Student) -> Boolean = remember(
+        permissions,
+        teacherAccessScope,
+        resolvedAcademicDataScope
+    ) {
+        { stu ->
+            com.example.util.StudentWhatsAppHelper.canTeacherContactStudentViaWhatsApp(
+                student = stu,
+                permissions = permissions,
+                teacherClassAccessScope = teacherAccessScope,
+                resolvedAcademicDataScope = resolvedAcademicDataScope
+            )
+        }
+    }
 
     val availableTabs = remember(isFamilyUser, canManagePrivateNotes, canManagePtm) {
         buildList {
@@ -514,7 +530,8 @@ fun PsychometricCounselingHubScreen(
                             onOpenReport = { viewingReport = it },
                             onQuickWhatsApp = { res ->
                                 val st = studentsById[res.studentId]
-                                val phone = st?.mobileNumber?.ifBlank { st.alternateMobile }
+                                val phone = st?.let { com.example.util.StudentWhatsAppHelper.resolveNormalizedStudentWhatsAppPhone(it) }
+                                    ?: st?.mobileNumber?.ifBlank { st.alternateMobile }
                                 val outcome = PsychometricPdfAndShareHelper.shareFormattedSummaryToParentWhatsApp(
                                     context = context,
                                     parentPhone = phone,
@@ -556,7 +573,10 @@ fun PsychometricCounselingHubScreen(
                         searchQuery = searchQuery,
                         onSearchChange = { searchQuery = it },
                         languageMode = languageMode,
-                        onOpenPtmForStudent = { ptmDialogStudent = it }
+                        onOpenPtmForStudent = { ptmDialogStudent = it },
+                        canWhatsAppStudent = canWhatsAppStudent,
+                        schoolNameHi = schoolNameHi,
+                        onShowMessage = onShowMessage
                     )
                 }
             }
@@ -1244,7 +1264,10 @@ private fun PtmCounselingTrackerTab(
     searchQuery: String,
     onSearchChange: (String) -> Unit,
     languageMode: CounselingLanguageMode,
-    onOpenPtmForStudent: (Student) -> Unit
+    onOpenPtmForStudent: (Student) -> Unit,
+    canWhatsAppStudent: (Student) -> Boolean = { false },
+    schoolNameHi: String = com.example.data.model.SCHOOL_FULL_NAME_HI,
+    onShowMessage: (String) -> Unit = {}
 ) {
     val recordsForDate = remember(ptmRecords, ptmDateIso) {
         ptmRecords.filter { it.ptmDateIso == ptmDateIso }.associateBy { it.studentId }
@@ -1332,8 +1355,20 @@ private fun PtmCounselingTrackerTab(
                             )
                         }
                     }
-                    FilledTonalButton(onClick = { onOpenPtmForStudent(st) }) {
-                        Text(if (ptm != null) "Update" else "PTM Card")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        com.example.ui.components.StudentWhatsAppIconButton(
+                            student = st,
+                            visible = canWhatsAppStudent(st),
+                            schoolNameHi = schoolNameHi,
+                            onShowMessage = onShowMessage,
+                            compact = true
+                        )
+                        FilledTonalButton(onClick = { onOpenPtmForStudent(st) }) {
+                            Text(if (ptm != null) "Update" else "PTM Card")
+                        }
                     }
                 }
             }

@@ -58,6 +58,8 @@ import com.example.data.model.LearningOutcomeDoc
 import com.example.data.model.MpBoardAssessmentType
 import com.example.data.model.MpBoardGradeBand
 import com.example.data.model.RubricCriterion
+import com.example.ui.components.ArchivedExamDisplayRow
+import com.example.ui.components.ArchivedExamsSectionCard
 import com.example.data.model.SchoolSettings
 import com.example.data.model.Student
 import com.example.data.model.StudentRubricEvaluationDoc
@@ -84,20 +86,40 @@ fun RubricReportsTab(
     onSharePdfArtifact: (ExportedArtifact) -> Unit,
     onShareCsvArtifact: (ExportedArtifact) -> Unit,
     onShowMessage: (String) -> Unit,
-    onLogDeniedExport: (actionLabel: String, reportTitle: String) -> Unit
+    onLogDeniedExport: (actionLabel: String, reportTitle: String) -> Unit,
+    resolvedAccess: com.example.util.ResolvedExamAccess? = null
 ) {
     val context = LocalContext.current
-    val analytics = remember(evaluationSheets, learningOutcomes) {
-        MpBoardRubricEngine.computeSchoolAnalytics(evaluationSheets, learningOutcomes)
+
+    val distinctSections = remember(evaluationSheets, students) {
+        (evaluationSheets.map { it.section.trim().ifBlank { "A" }.uppercase() } +
+            students.map { it.section.trim().ifBlank { "A" }.uppercase() })
+            .distinct()
+            .sorted()
+    }
+    var selectedSectionScope by remember(distinctSections) {
+        mutableStateOf(if (distinctSections.size >= 2) "ALL_MY_SECTIONS" else distinctSections.firstOrNull() ?: "ALL_MY_SECTIONS")
+    }
+    val scopedStudents = remember(students, selectedSectionScope) {
+        if (selectedSectionScope == "ALL_MY_SECTIONS") students
+        else students.filter { it.section.trim().ifBlank { "A" }.equals(selectedSectionScope, ignoreCase = true) }
+    }
+    val scopedSheets = remember(evaluationSheets, selectedSectionScope) {
+        if (selectedSectionScope == "ALL_MY_SECTIONS") evaluationSheets
+        else evaluationSheets.filter { it.section.trim().ifBlank { "A" }.equals(selectedSectionScope, ignoreCase = true) }
     }
 
-    var selectedStudentId by remember(students) { mutableStateOf(students.firstOrNull()?.id.orEmpty()) }
-    var selectedSheetId by remember(evaluationSheets) { mutableStateOf(evaluationSheets.firstOrNull()?.id.orEmpty()) }
-    val selectedStudent = remember(students, selectedStudentId) {
-        students.firstOrNull { it.id == selectedStudentId } ?: students.firstOrNull()
+    val analytics = remember(scopedSheets, learningOutcomes) {
+        MpBoardRubricEngine.computeSchoolAnalytics(scopedSheets, learningOutcomes)
     }
-    val selectedSheet = remember(evaluationSheets, selectedSheetId) {
-        evaluationSheets.firstOrNull { it.id == selectedSheetId } ?: evaluationSheets.firstOrNull()
+
+    var selectedStudentId by remember(scopedStudents) { mutableStateOf(scopedStudents.firstOrNull()?.id.orEmpty()) }
+    var selectedSheetId by remember(scopedSheets) { mutableStateOf(scopedSheets.firstOrNull()?.id.orEmpty()) }
+    val selectedStudent = remember(scopedStudents, selectedStudentId) {
+        scopedStudents.firstOrNull { it.id == selectedStudentId } ?: scopedStudents.firstOrNull()
+    }
+    val selectedSheet = remember(scopedSheets, selectedSheetId) {
+        scopedSheets.firstOrNull { it.id == selectedSheetId } ?: scopedSheets.firstOrNull()
     }
 
     fun guardAndRun(action: ReportOutputAction, title: String, block: () -> Unit) {
@@ -121,6 +143,45 @@ fun RubricReportsTab(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (distinctSections.size >= 2) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "रिपोर्ट सेक्शन दायरा (Report Section Scope)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item {
+                                FilterChip(
+                                    selected = selectedSectionScope == "ALL_MY_SECTIONS",
+                                    onClick = { selectedSectionScope = "ALL_MY_SECTIONS" },
+                                    label = {
+                                        Text(
+                                            if (resolvedAccess?.hasSchoolWideAccess == true) "सभी सेक्शन (${distinctSections.size})"
+                                            else "सभी मेरे सेक्शन (${distinctSections.size})"
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("rubric_reports_all_my_sections_chip")
+                                )
+                            }
+                            items(distinctSections) { sec ->
+                                FilterChip(
+                                    selected = selectedSectionScope == sec,
+                                    onClick = { selectedSectionScope = sec },
+                                    label = { Text("सेक्शन $sec") }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 1. Individual Student Holistic Progress & Rubric Report Card (A4 Portrait)
         item {
             Card(
@@ -135,7 +196,7 @@ fun RubricReportsTab(
                         fontWeight = FontWeight.Bold
                     )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(students.take(40), key = { it.id }) { st ->
+                        items(scopedStudents.take(40), key = { it.id }) { st ->
                             FilterChip(
                                 selected = selectedStudent?.id == st.id,
                                 onClick = { selectedStudentId = st.id },
@@ -145,11 +206,11 @@ fun RubricReportsTab(
                     }
 
                     if (selectedStudent != null) {
-                        val card = remember(selectedStudent, evaluationSheets, attendanceRecords, settings) {
+                        val card = remember(selectedStudent, scopedSheets, attendanceRecords, settings) {
                             MpBoardRubricEngine.buildStudentHolisticCard(
                                 student = selectedStudent,
                                 academicYear = settings.academicSession.ifBlank { "2026-27" },
-                                sheets = evaluationSheets,
+                                sheets = scopedSheets,
                                 attendanceRecords = attendanceRecords,
                                 gradingBands = settings.parsedMpBoardGradingBands
                             )
@@ -227,11 +288,11 @@ fun RubricReportsTab(
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
                     )
-                    if (evaluationSheets.isEmpty()) {
+                    if (scopedSheets.isEmpty()) {
                         Text("अभी तक कोई रुब्रिक मूल्यांकन शीट उपलब्ध नहीं है।", style = MaterialTheme.typography.bodySmall)
                     } else {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(evaluationSheets, key = { it.id }) { sheet ->
+                            items(scopedSheets, key = { it.id }) { sheet ->
                                 FilterChip(
                                     selected = selectedSheet?.id == sheet.id,
                                     onClick = { selectedSheetId = sheet.id },
@@ -356,7 +417,13 @@ fun RubricBuilderAndLoLibraryTab(
     onSaveLo: (LearningOutcomeDoc) -> Unit,
     onDeleteLo: (String) -> Unit,
     onSaveRubric: (AssessmentRubricDoc) -> Unit,
-    onSaveGradingBands: (List<MpBoardGradeBand>) -> Unit
+    onSaveGradingBands: (List<MpBoardGradeBand>) -> Unit,
+    canDeleteRubrics: Boolean = permissions.canCreateEditRubrics || permissions.isSuperAdminOwner,
+    isSuperAdmin: Boolean = permissions.isSuperAdminOwner,
+    archivedRubrics: List<AssessmentRubricDoc> = emptyList(),
+    onRequestDeleteRubric: (AssessmentRubricDoc) -> Unit = {},
+    onRestoreRubric: (AssessmentRubricDoc) -> Unit = {},
+    onRequestPermanentDeleteRubric: (AssessmentRubricDoc) -> Unit = {}
 ) {
     var showAddLoDialog by remember { mutableStateOf(false) }
     var showAddRubricDialog by remember { mutableStateOf(false) }
@@ -458,23 +525,64 @@ fun RubricBuilderAndLoLibraryTab(
                             }
                         }
                     }
-                    rubrics.take(10).forEach { r ->
+                    rubrics.take(20).forEach { r ->
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(r.titleHi.ifBlank { r.titleEn }, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                                Text(
-                                    text = "कक्षा ${r.className} · ${r.subject} · ${r.parsedCriteria.size} मानदंड · पूर्णांक ${r.maxTotalMarks} · LOs: ${r.mappedLoCodes.joinToString(", ")}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(r.titleHi.ifBlank { r.titleEn }, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        text = "कक्षा ${r.className} · ${r.subject} · ${r.parsedCriteria.size} मानदंड · पूर्णांक ${r.maxTotalMarks} · LOs: ${r.mappedLoCodes.joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (!r.isBuiltInSample && canDeleteRubrics) {
+                                    IconButton(
+                                        onClick = { onRequestDeleteRubric(r) },
+                                        modifier = Modifier.testTag("rubric_delete_${r.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "रुब्रिक हटाएँ / आर्काइव करें",
+                                            tint = Color(0xFFDC2626)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        if (archivedRubrics.isNotEmpty() && canDeleteRubrics) {
+            item(key = "archived_rubrics_section") {
+                val rows = remember(archivedRubrics) {
+                    archivedRubrics.map { r ->
+                        ArchivedExamDisplayRow(
+                            item = r,
+                            id = r.id,
+                            title = r.titleHi.ifBlank { r.titleEn },
+                            subtitle = "कक्षा ${r.className} · ${r.subject} · पूर्णांक ${r.maxTotalMarks}",
+                            deletedByName = r.deletedByName,
+                            deleteReason = r.deleteReason
+                        )
+                    }
+                }
+                ArchivedExamsSectionCard(
+                    archivedItems = rows,
+                    canRestore = canDeleteRubrics,
+                    isSuperAdmin = isSuperAdmin,
+                    onRestore = onRestoreRubric,
+                    onRequestPermanentDelete = onRequestPermanentDeleteRubric
+                )
             }
         }
 

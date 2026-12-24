@@ -53,6 +53,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AcademicDataScopeOverride
+import com.example.data.model.AppModuleKey
+import com.example.data.model.ClassTeacherAssignment
+import com.example.data.model.EffectivePermissions
 import com.example.data.model.FLN_CLASSES
 import com.example.data.model.FlnAiAssessmentMaterial
 import com.example.data.model.FlnAssessmentPeriod
@@ -66,9 +70,19 @@ import com.example.data.model.FlnSubject
 import com.example.data.model.FlnSupportRecord
 import com.example.data.model.FlnSupportRecordType
 import com.example.data.model.FlnSupportStatus
+import com.example.data.model.SchoolSettings
+import com.example.data.model.StaffProfile
+import com.example.data.model.StaffRole
 import com.example.data.model.Student
 import com.example.data.model.TeacherPermissionGrant
-import com.example.ui.viewmodel.FlnAccessHelper
+import com.example.data.model.TeacherSubjectMapping
+import com.example.data.model.UserPermissionOverrideDoc
+import com.example.ui.components.ExamClassSubjectSectionBar
+import com.example.ui.components.ExamSectionTabItem
+import com.example.ui.components.TeacherZeroExamAllocationsEmptyCard
+import com.example.ui.components.UnsavedExamMarksConfirmationDialog
+import com.example.util.ExamClassSubjectGroup
+import com.example.util.ExamTeacherAccessResolver
 import com.example.util.ExportedArtifact
 import com.example.util.FlnAiUiState
 import com.example.util.FlnAnalyticsEngine
@@ -78,6 +92,7 @@ import com.example.util.FlnOriginalHeaderMetadata
 import com.example.util.FlnPdfAndExcelExporter
 import com.example.util.FlnRemedialPlanRequest
 import com.example.util.TeacherClassAccessScope
+import com.example.util.TeacherIdentitySnapshot
 
 /**
  * Main Menu: "FLN – बुनियादी साक्षरता एवं संख्यात्मक ज्ञान" (Classes 1–5)
@@ -133,7 +148,16 @@ fun FlnHubScreen(
     onSaveClass45Framework: (className: String, subject: FlnSubject, titleHi: String, cols: List<FlnCompetencyColumn>) -> Unit,
     onSaveArtifactPdf: (ExportedArtifact) -> Unit,
     onSaveArtifactExcel: (ExportedArtifact) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    effectiveRole: StaffRole = if (isPrincipalOrAdmin) StaffRole.PRINCIPAL else StaffRole.TEACHER,
+    currentTeacherIdentity: TeacherIdentitySnapshot = TeacherIdentitySnapshot(authUid = currentUid),
+    teacherSubjectMappings: List<TeacherSubjectMapping> = emptyList(),
+    classTeacherAssignments: List<ClassTeacherAssignment> = emptyList(),
+    ownUserPermissionOverride: UserPermissionOverrideDoc? = null,
+    staffProfile: StaffProfile? = null,
+    resolvedAcademicDataScope: AcademicDataScopeOverride? = null,
+    schoolSettings: SchoolSettings = SchoolSettings(),
+    effectivePermissions: EffectivePermissions = EffectivePermissions.from(SchoolSettings(), effectiveRole)
 ) {
     BackHandler { onBack() }
 
@@ -146,30 +170,85 @@ fun FlnHubScreen(
         }
     }
 
-    val allowedClasses = remember(isPrincipalOrAdmin, teacherAccessScope, ownPermissionGrant) {
-        FlnAccessHelper.allowedClasses(isPrincipalOrAdmin, teacherAccessScope, ownPermissionGrant)
-            .ifEmpty { if (isPrincipalOrAdmin) FLN_CLASSES else emptyList() }
+    val resolvedAccess = remember(
+        effectiveRole, effectivePermissions, schoolSettings, currentTeacherIdentity,
+        teacherSubjectMappings, classTeacherAssignments, teacherAccessScope,
+        ownUserPermissionOverride, staffProfile, resolvedAcademicDataScope, isPrincipalOrAdmin
+    ) {
+        ExamTeacherAccessResolver.resolve(
+            module = AppModuleKey.FLN,
+            effectiveRole = effectiveRole,
+            permissions = effectivePermissions.copy(actingAsPrincipal = effectivePermissions.actingAsPrincipal || isPrincipalOrAdmin),
+            settings = schoolSettings,
+            identity = currentTeacherIdentity,
+            teacherSubjectMappings = teacherSubjectMappings,
+            classTeacherAssignments = classTeacherAssignments,
+            teacherClassAccessScope = teacherAccessScope,
+            ownOverride = ownUserPermissionOverride,
+            staffProfile = staffProfile,
+            resolvedAcademicDataScope = resolvedAcademicDataScope,
+            allowedClassesFilter = FLN_CLASSES.toSet()
+        )
+    }
+    val hasSchoolWideFlnAccess = resolvedAccess.hasSchoolWideAccess || ownPermissionGrant?.globalMarkAttendance == true
+
+    val allowedClasses = remember(hasSchoolWideFlnAccess, resolvedAccess) {
+        if (hasSchoolWideFlnAccess) {
+            FLN_CLASSES
+        } else {
+            val fromAlloc = resolvedAccess.allocations.map { it.className.filter { ch -> ch.isDigit() } }
+            val fromHomeroom = resolvedAccess.homeroomSections.map { it.normalizedClass.filter { ch -> ch.isDigit() } }
+            (fromAlloc + fromHomeroom)
+                .filter { it in FLN_CLASSES }
+                .distinct()
+                .sortedBy { it.toIntOrNull() ?: 99 }
+        }
     }
 
     var selectedClass by remember(allowedClasses) {
         mutableStateOf(allowedClasses.firstOrNull() ?: "1")
     }
+    var selectedSubject by remember { mutableStateOf(FlnSubject.HINDI) }
+    var selectedPeriod by remember { mutableStateOf(FlnAssessmentPeriod.BASELINE.name) }
+    var activeTab by remember { mutableIntStateOf(0) }
+    var pendingRemedialGap by remember { mutableStateOf<FlnLearningGapItem?>(null) }
+
     val classStudentsAll = remember(allStudents, selectedClass) {
         FlnAnalyticsEngine.filterFlnStudents(allStudents, selectedClass)
     }
     val availableSections = remember(classStudentsAll) {
         classStudentsAll.map { it.section.ifBlank { "A" } }.distinct().sorted().ifEmpty { listOf("A") }
     }
-    val allowedSections = remember(isPrincipalOrAdmin, selectedClass, availableSections, teacherAccessScope, ownPermissionGrant) {
-        FlnAccessHelper.allowedSectionsForClass(isPrincipalOrAdmin, selectedClass, availableSections, teacherAccessScope, ownPermissionGrant)
+    val allowedSections = remember(hasSchoolWideFlnAccess, selectedClass, selectedSubject, availableSections, resolvedAccess) {
+        if (hasSchoolWideFlnAccess) {
+            availableSections
+        } else {
+            val bySubj = resolvedAccess.sectionsForClassAndSubject(selectedClass, selectedSubject.name)
+            val byClass = resolvedAccess.sectionsForClass(selectedClass)
+            (bySubj + byClass).distinct().sorted().ifEmpty { emptyList() }
+        }
     }
-    var selectedSection by remember(selectedClass, allowedSections) {
-        mutableStateOf(if (isPrincipalOrAdmin && allowedSections.size > 1) "ALL" else allowedSections.firstOrNull() ?: "A")
+    var selectedSection by remember(selectedClass, allowedSections, hasSchoolWideFlnAccess) {
+        mutableStateOf(
+            if (hasSchoolWideFlnAccess && allowedSections.size > 1) "ALL"
+            else allowedSections.firstOrNull() ?: "A"
+        )
     }
-    var selectedSubject by remember { mutableStateOf(FlnSubject.HINDI) }
-    var selectedPeriod by remember { mutableStateOf(FlnAssessmentPeriod.BASELINE.name) }
-    var activeTab by remember { mutableIntStateOf(0) }
-    var pendingRemedialGap by remember { mutableStateOf<FlnLearningGapItem?>(null) }
+
+    // Dirty/unsaved state guard for Individual Editor switching
+    var hasUnsavedIndividualChanges by remember { mutableStateOf(false) }
+    var flushUnsavedIndividualLambda by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingSwitchLabel by remember { mutableStateOf("") }
+    var pendingSwitchAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun requestSafeSwitch(targetLabel: String, action: () -> Unit) {
+        if (activeTab == 1 && hasUnsavedIndividualChanges) {
+            pendingSwitchLabel = targetLabel
+            pendingSwitchAction = action
+        } else {
+            action()
+        }
+    }
 
     val schoolMeta = remember(frameworks) { frameworks.firstOrNull { it.className == "SCHOOL_META" } }
     val activeDateDdMmYyyy = remember { FlnDateClock.todayDdMmYyyy() }
@@ -177,13 +256,19 @@ fun FlnHubScreen(
     val activeWeek = schoolMeta?.defaultWeek.orEmpty()
     val activeDay = schoolMeta?.defaultDay.orEmpty()
 
-    val scopedStudents = remember(allStudents, selectedClass, selectedSection) {
-        FlnAnalyticsEngine.filterFlnStudents(allStudents, selectedClass, selectedSection)
+    val scopedStudents = remember(allStudents, selectedClass, selectedSection, allowedSections, hasSchoolWideFlnAccess) {
+        val base = FlnAnalyticsEngine.filterFlnStudents(allStudents, selectedClass, selectedSection)
+        if (hasSchoolWideFlnAccess || selectedSection != "ALL") base
+        else base.filter { it.section.trim().ifBlank { "A" }.uppercase() in allowedSections.map { s -> s.uppercase() } }
     }
-    val allFlnStudents = remember(allStudents, allowedClasses, isPrincipalOrAdmin) {
+    val allFlnStudents = remember(allStudents, allowedClasses, hasSchoolWideFlnAccess, resolvedAccess) {
         val base = FlnAnalyticsEngine.filterFlnStudents(allStudents)
-        if (isPrincipalOrAdmin) base
-        else base.filter { FlnAnalyticsEngine.normalizeClassDigit(it.className) in allowedClasses }
+        if (hasSchoolWideFlnAccess) base
+        else base.filter { stu ->
+            val cls = FlnAnalyticsEngine.normalizeClassDigit(stu.className)
+            val sec = stu.section.trim().ifBlank { "A" }
+            cls in allowedClasses && resolvedAccess.canViewEntry(cls, sec)
+        }
     }
 
     val activeTemplate = remember(selectedClass, selectedSubject, frameworks) {
@@ -192,16 +277,46 @@ fun FlnHubScreen(
     val registerRows = remember(scopedStudents, assessments, activeTemplate, selectedPeriod) {
         FlnAnalyticsEngine.buildRegisterRows(scopedStudents, assessments, activeTemplate, selectedPeriod)
     }
-    val canEditActiveClass = remember(isPrincipalOrAdmin, selectedClass, selectedSection, selectedSubject, teacherAccessScope, assignedSubjectsForTeacher, ownPermissionGrant) {
-        if (isPrincipalOrAdmin) true
-        else FlnAccessHelper.canAssessStudent(
-            isPrincipalOrAdmin = false,
+    val canEditActiveClass = remember(hasSchoolWideFlnAccess, selectedClass, selectedSection, selectedSubject, allowedSections, resolvedAccess) {
+        if (hasSchoolWideFlnAccess) true
+        else if (selectedSection == "ALL") {
+            allowedSections.any { sec ->
+                resolvedAccess.canEditMarksOrSetup(selectedClass, sec, selectedSubject.name) ||
+                    resolvedAccess.isHomeroomClassTeacher(selectedClass, sec)
+            }
+        } else {
+            resolvedAccess.canEditMarksOrSetup(selectedClass, selectedSection, selectedSubject.name) ||
+                resolvedAccess.isHomeroomClassTeacher(selectedClass, selectedSection)
+        }
+    }
+
+    // Build section tab pills with live assessed/total progress counts
+    val sectionTabItems = remember(allowedSections, allStudents, assessments, selectedClass, selectedSubject, selectedPeriod) {
+        allowedSections.map { sec ->
+            val secStudents = FlnAnalyticsEngine.filterFlnStudents(allStudents, selectedClass, sec)
+            val secIds = secStudents.map { it.id }.toSet()
+            val assessedCount = assessments.count { rec ->
+                rec.studentId in secIds &&
+                    rec.assessmentPeriod.equals(selectedPeriod, ignoreCase = true) &&
+                    rec.subjectEnum == selectedSubject &&
+                    rec.assessed
+            }
+            ExamSectionTabItem(
+                section = sec,
+                enteredCount = assessedCount,
+                totalCount = secStudents.size,
+                statusLabel = if (secStudents.isNotEmpty() && assessedCount >= secStudents.size) "COMPLETED" else "DRAFT",
+                isLocked = false
+            )
+        }
+    }
+    val activeGroupForBar = remember(selectedClass, selectedSubject, allowedSections) {
+        ExamClassSubjectGroup(
             className = selectedClass,
-            section = if (selectedSection == "ALL") allowedSections.firstOrNull().orEmpty() else selectedSection,
-            subject = selectedSubject,
-            teacherAccessScope = teacherAccessScope,
-            assignedSubjectNames = assignedSubjectsForTeacher,
-            ownPermissionGrant = ownPermissionGrant
+            subjectName = selectedSubject.labelHi,
+            canonicalSubjectKey = selectedSubject.name,
+            sections = allowedSections,
+            isAssignedViaMapping = !hasSchoolWideFlnAccess
         )
     }
 
@@ -316,26 +431,21 @@ fun FlnHubScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (allowedClasses.isEmpty()) {
-                Card(
-                    modifier = Modifier.padding(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
-                ) {
-                    Text(
-                        "आपको वर्तमान में कक्षा 1 से 5 में कोई कक्षा/अनुभाग आवंटित नहीं है। FLN आकलन एक्सेस के लिए कृपया संस्था प्रधान / एडमिन से संपर्क करें।",
-                        modifier = Modifier.padding(16.dp),
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                }
+            if (!hasSchoolWideFlnAccess && allowedClasses.isEmpty()) {
+                TeacherZeroExamAllocationsEmptyCard(
+                    moduleTitleHi = "FLN (कक्षा 1–5) आकलन",
+                    teacherName = currentUserName,
+                    onBack = onBack
+                )
                 return@Scaffold
             }
 
-            // Global Compact Filter Bar (Class 1–5, Section, Subject Hindi/Math, Assessment Period)
+            // Global Compact Filter Bar (Class 1–5, Subject Hindi/Math, Period, + Multi-Section Progress Pills)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -344,17 +454,10 @@ fun FlnHubScreen(
                     allowedClasses.forEach { cls ->
                         FilterChip(
                             selected = selectedClass == cls,
-                            onClick = { selectedClass = cls },
+                            onClick = { requestSafeSwitch("कक्षा $cls") { selectedClass = cls } },
                             label = { Text("कक्षा $cls") },
                             modifier = Modifier.testTag("fln_class_$cls")
                         )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    if (isPrincipalOrAdmin && allowedSections.size > 1) {
-                        FilterChip(selected = selectedSection == "ALL", onClick = { selectedSection = "ALL" }, label = { Text("सभी अनुभाग") })
-                    }
-                    allowedSections.forEach { sec ->
-                        FilterChip(selected = selectedSection == sec, onClick = { selectedSection = sec }, label = { Text("अनुभाग $sec") })
                     }
                 }
                 Row(
@@ -364,7 +467,7 @@ fun FlnHubScreen(
                     FlnSubject.entries.forEach { subj ->
                         FilterChip(
                             selected = selectedSubject == subj,
-                            onClick = { selectedSubject = subj },
+                            onClick = { requestSafeSwitch(subj.labelHi) { selectedSubject = subj } },
                             label = { Text("${subj.labelHi} (${subj.codePrefix}$selectedClass)") },
                             modifier = Modifier.testTag("fln_subject_${subj.name}")
                         )
@@ -373,10 +476,29 @@ fun FlnHubScreen(
                     FlnAssessmentPeriod.entries.forEach { p ->
                         FilterChip(
                             selected = selectedPeriod == p.name,
-                            onClick = { selectedPeriod = p.name },
+                            onClick = { requestSafeSwitch(p.labelHi) { selectedPeriod = p.name } },
                             label = { Text(p.labelHi.substringBefore(" (")) }
                         )
                     }
+                }
+
+                if (sectionTabItems.isNotEmpty()) {
+                    ExamClassSubjectSectionBar(
+                        groups = emptyList(),
+                        selectedGroup = activeGroupForBar,
+                        onSelectGroup = {},
+                        sectionTabs = sectionTabItems,
+                        selectedSection = selectedSection,
+                        isCombinedAllSectionsSelected = selectedSection == "ALL",
+                        showCombinedOption = allowedSections.size >= 2,
+                        onSelectSection = { sec ->
+                            requestSafeSwitch("कक्षा $selectedClass-$sec") { selectedSection = sec }
+                        },
+                        onSelectCombinedAllSections = {
+                            requestSafeSwitch("सभी मेरे सेक्शन") { selectedSection = "ALL" }
+                        },
+                        headerTitleHi = "कक्षा $selectedClass • ${selectedSubject.labelHi} • अनुभाग प्रगति"
+                    )
                 }
             }
 
@@ -426,6 +548,19 @@ fun FlnHubScreen(
                                     selectedPeriod, activeDateDdMmYyyy, activeWeek, activeDay, activeMonthHi,
                                     row.student, selectedSubject, lvl, ev, rem, guide, nextDt, row.assessment
                                 )
+                            },
+                            canEditStudentRow = { stu ->
+                                if (hasSchoolWideFlnAccess) true
+                                else {
+                                    val stuCls = FlnAnalyticsEngine.normalizeClassDigit(stu.className).ifBlank { selectedClass }
+                                    val stuSec = stu.section.trim().ifBlank { "A" }
+                                    resolvedAccess.canEditMarksOrSetup(stuCls, stuSec, selectedSubject.name) ||
+                                        resolvedAccess.isHomeroomClassTeacher(stuCls, stuSec)
+                                }
+                            },
+                            onDirtyStateChanged = { dirty, flush ->
+                                hasUnsavedIndividualChanges = dirty
+                                flushUnsavedIndividualLambda = flush
                             }
                         )
                         2 -> FlnOriginalReportsAndPreviewPanel(
@@ -433,6 +568,12 @@ fun FlnHubScreen(
                             rows = registerRows,
                             headerMeta = headerMeta,
                             periodLabel = periodLabel,
+                            allowedClasses = allowedClasses,
+                            scopeSummaryLabel = if (selectedSection == "ALL") {
+                                "संयुक्त अनुभाग दृश्य: कक्षा $selectedClass (${allowedSections.joinToString(", ")}) • ${registerRows.size} विद्यार्थी"
+                            } else {
+                                "चयनित अनुभाग: कक्षा $selectedClass-$selectedSection • ${registerRows.size} विद्यार्थी"
+                            },
                             onSelectQuickTemplate = { cls, subj ->
                                 if (cls in allowedClasses) {
                                     selectedClass = cls
@@ -576,7 +717,7 @@ fun FlnHubScreen(
                             onDeleteReminder = onDeleteSupportRecord
                         )
                         8 -> FlnSettingsAndFrameworkPanel(
-                            isPrincipalOrAdmin = isPrincipalOrAdmin,
+                            isPrincipalOrAdmin = hasSchoolWideFlnAccess,
                             savedFrameworks = frameworks,
                             onSaveSchoolMeta = onSaveSchoolMeta,
                             onSaveClass45Framework = onSaveClass45Framework
@@ -587,4 +728,23 @@ fun FlnHubScreen(
             }
         }
     }
+
+    UnsavedExamMarksConfirmationDialog(
+        visible = pendingSwitchAction != null,
+        pendingTargetLabel = pendingSwitchLabel,
+        onSaveAndSwitch = {
+            flushUnsavedIndividualLambda?.invoke()
+            hasUnsavedIndividualChanges = false
+            val action = pendingSwitchAction
+            pendingSwitchAction = null
+            action?.invoke()
+        },
+        onDiscardAndSwitch = {
+            hasUnsavedIndividualChanges = false
+            val action = pendingSwitchAction
+            pendingSwitchAction = null
+            action?.invoke()
+        },
+        onDismiss = { pendingSwitchAction = null }
+    )
 }

@@ -473,6 +473,17 @@ object MpbseMarksheetPdfGenerator {
         canvas.drawText("Class Teacher", sigX1, sigLineY + 21f, centerNormal)
         canvas.drawText("Exam In-charge", sigX2, sigLineY + 21f, centerNormal)
         canvas.drawText("Principal Signature & Seal", sigX3, sigLineY + 21f, centerNormal)
+
+        DocumentVerificationHelper.drawCanvasWatermarkFooter(
+            canvas = canvas,
+            pageWidth = A4_WIDTH.toFloat(),
+            baselineY = A4_HEIGHT - 12f,
+            documentType = "MPBSE Marksheet (${stu.className}-${stu.section} • ${stu.rollNo})",
+            audit = ExportAuditContext(
+                documentScope = "Marksheet|${stu.id}|${policy.academicSession}",
+                academicSession = policy.academicSession
+            )
+        )
     }
 
     private fun drawLabelValue(
@@ -675,6 +686,16 @@ object MpbseMarksheetPdfGenerator {
                     32f,
                     A4_HEIGHT - 28f,
                     cellPaint
+                )
+                DocumentVerificationHelper.drawCanvasWatermarkFooter(
+                    canvas = canvas,
+                    pageWidth = A4_WIDTH.toFloat(),
+                    baselineY = A4_HEIGHT - 12f,
+                    documentType = "UMANG/CCLE Sankul Report",
+                    audit = ExportAuditContext(
+                        documentScope = "UMANG_CCLE|${policy.academicSession}",
+                        academicSession = policy.academicSession
+                    )
                 )
                 pdf.finishPage(page)
             }

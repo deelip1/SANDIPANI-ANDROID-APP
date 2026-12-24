@@ -45,7 +45,7 @@ class CommunicationViewModel(
             else repository.observeClassWhatsAppGroups(ownerId, currentUserId)
         }.stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
+            started = SharingStarted.Lazily,
             initialValue = emptyList()
         )
 
@@ -55,7 +55,7 @@ class CommunicationViewModel(
             else repository.observeSchoolAnnouncements(ownerId, currentUserId)
         }.stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5_000),
+            started = SharingStarted.Lazily,
             initialValue = emptyList()
         )
 

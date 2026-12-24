@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.util.Log
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.FlnAssessmentRecord
@@ -11,12 +12,10 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.snapshots
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 
 /**
  * Firestore repository for the complete AI-Powered FLN Module (Classes 1–5):
@@ -36,57 +35,101 @@ class FlnRepository(
             ?: throw IllegalStateException("कृपया जारी रखने के लिए Google खाते से साइन इन करें।")
 
     fun observeFrameworks(ownerId: String): Flow<List<FlnFrameworkConfig>> {
-        if (ownerId.isBlank()) return flowOf(emptyList())
-        return frameworksCol.whereEqualTo("ownerId", ownerId).snapshots()
-            .map { snap ->
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_FRAMEWORKS:$cleanOwner",
+            collectionGroup = COL_FRAMEWORKS,
+            queryProvider = { frameworksCol.whereEqualTo("ownerId", cleanOwner) },
+            mapper = { snap ->
                 snap.documents.mapNotNull { doc ->
                     runCatching {
                         doc.toObject(FlnFrameworkConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                             ?.copy(id = doc.id)
                     }.onFailure { err -> Log.w(TAG, "Skipping malformed fln_framework ${doc.id}", err) }.getOrNull()
                 }
-            }
-            .catch { err ->
-                if (err is CancellationException) throw err
-                Log.e(TAG, "Error observing fln_frameworks", err)
-                emit(emptyList())
-            }
+            },
+            onError = { err -> Log.e(TAG, "Error observing fln_frameworks", err) }
+        )
     }
 
     fun observeAssessments(ownerId: String): Flow<List<FlnAssessmentRecord>> {
-        if (ownerId.isBlank()) return flowOf(emptyList())
-        return assessmentsCol.whereEqualTo("ownerId", ownerId).snapshots()
-            .map { snap ->
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_ASSESSMENTS:$cleanOwner",
+            collectionGroup = COL_ASSESSMENTS,
+            queryProvider = {
+                assessmentsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(150)
+            },
+            mapper = { snap ->
                 snap.documents.mapNotNull { doc ->
                     runCatching {
                         doc.toObject(FlnAssessmentRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                             ?.copy(id = doc.id)
                     }.onFailure { err -> Log.w(TAG, "Skipping malformed fln_assessment ${doc.id}", err) }.getOrNull()
                 }
-            }
-            .catch { err ->
-                if (err is CancellationException) throw err
-                Log.e(TAG, "Error observing fln_assessments", err)
-                emit(emptyList())
-            }
+            },
+            onError = { err -> Log.e(TAG, "Error observing fln_assessments", err) }
+        )
+    }
+
+    suspend fun loadAssessmentsPage(
+        ownerId: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 80
+    ): FirestoreCachedQueryStore.FirestorePageResult<FlnAssessmentRecord> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) {
+            return FirestoreCachedQueryStore.FirestorePageResult(emptyList(), null, false)
+        }
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "${COL_ASSESSMENTS}_page:$cleanOwner",
+            collectionGroup = COL_ASSESSMENTS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                assessmentsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(FlnAssessmentRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.copy(id = doc.id)
+                    }.getOrNull()
+                }
+            },
+            onError = { err -> Log.e(TAG, "Error paginating fln_assessments", err) }
+        )
     }
 
     fun observeSupportRecords(ownerId: String): Flow<List<FlnSupportRecord>> {
-        if (ownerId.isBlank()) return flowOf(emptyList())
-        return supportCol.whereEqualTo("ownerId", ownerId).snapshots()
-            .map { snap ->
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_SUPPORT:$cleanOwner",
+            collectionGroup = COL_SUPPORT,
+            queryProvider = {
+                supportCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(100)
+            },
+            mapper = { snap ->
                 snap.documents.mapNotNull { doc ->
                     runCatching {
                         doc.toObject(FlnSupportRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                             ?.copy(id = doc.id)
                     }.onFailure { err -> Log.w(TAG, "Skipping malformed fln_support_record ${doc.id}", err) }.getOrNull()
                 }.sortedByDescending { it.updatedAt?.seconds ?: 0L }
-            }
-            .catch { err ->
-                if (err is CancellationException) throw err
-                Log.e(TAG, "Error observing fln_support_records", err)
-                emit(emptyList())
-            }
+            },
+            onError = { err -> Log.e(TAG, "Error observing fln_support_records", err) }
+        )
     }
 
     suspend fun saveFramework(ownerId: String, config: FlnFrameworkConfig): Result<String> {
@@ -103,6 +146,7 @@ class FlnRepository(
                 existingCreatedByUid = if (existing?.exists() == true) existing.getString("createdByUid") else null
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COL_FRAMEWORKS)
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
@@ -157,6 +201,7 @@ class FlnRepository(
                 existingCreatedByUid = if (existing?.exists() == true) existing.getString("createdByUid") else null
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COL_ASSESSMENTS)
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
@@ -179,6 +224,7 @@ class FlnRepository(
                 existingCreatedByUid = if (existing?.exists() == true) existing.getString("createdByUid") else null
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COL_SUPPORT)
             Result.success(docRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -193,6 +239,7 @@ class FlnRepository(
         return try {
             requireUid()
             FirestoreCacheConfigurator.awaitOfflineSafe(supportCol.document(recordId).delete())
+            FirestoreCachedQueryStore.invalidateCollection(COL_SUPPORT)
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce

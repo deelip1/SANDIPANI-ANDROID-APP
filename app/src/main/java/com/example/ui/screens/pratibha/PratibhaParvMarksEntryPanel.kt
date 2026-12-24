@@ -126,7 +126,10 @@ fun PratibhaParvMarksEntryPanel(
         summary: String,
         silentAutoSave: Boolean
     ) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    onDirtyStateChanged: (Boolean, () -> Unit) -> Unit = { _, _ -> },
+    canWhatsAppStudent: (Student) -> Boolean = { false },
+    schoolNameHi: String = com.example.data.model.SCHOOL_FULL_NAME_HI
 ) {
     if (exam == null) {
         Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -303,6 +306,12 @@ fun PratibhaParvMarksEntryPanel(
         )
         dirtyForAutoSave = false
         lastAutoSavedLabel = "सहेजा गया ✓"
+    }
+
+    LaunchedEffect(exam.id, dirtyForAutoSave, editableNow, localEntries) {
+        onDirtyStateChanged(dirtyForAutoSave && editableNow) {
+            triggerSaveDraft(silent = false)
+        }
     }
 
     val focusManager = LocalFocusManager.current
@@ -573,6 +582,14 @@ fun PratibhaParvMarksEntryPanel(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            com.example.ui.components.StudentWhatsAppIconButton(
+                                student = currentStudent,
+                                visible = canWhatsAppStudent(currentStudent),
+                                schoolNameHi = schoolNameHi,
+                                onShowMessage = onShowMessage,
+                                compact = true
+                            )
+                            Spacer(Modifier.width(4.dp))
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (currentRow.isAbsent) CrimsonAbsent.copy(alpha = 0.14f) else EmeraldPresentContainer
@@ -815,7 +832,7 @@ fun PratibhaParvMarksEntryPanel(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     HeaderCell("क्र.", 34.dp)
-                    HeaderCell("विद्यार्थी का नाम", 136.dp)
+                    HeaderCell("विद्यार्थी का नाम", 172.dp)
                     HeaderCell("AB", 36.dp)
                     questions.forEach { q ->
                         HeaderCell("प्र.${q.questionNumber}\n(${formatPratibhaNumber(q.maxMarks)})", 48.dp)
@@ -850,9 +867,22 @@ fun PratibhaParvMarksEntryPanel(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("${row.serialNumber}", modifier = Modifier.width(34.dp), textAlign = TextAlign.Center, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    Column(modifier = Modifier.width(136.dp).padding(horizontal = 4.dp)) {
-                        Text(row.studentName, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(row.rollNo.ifBlank { "—" }, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                    Row(
+                        modifier = Modifier.width(172.dp).padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(row.studentName, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(row.rollNo.ifBlank { "—" }, fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                        com.example.ui.components.StudentWhatsAppIconButton(
+                            student = studentObj,
+                            visible = canWhatsAppStudent(studentObj),
+                            schoolNameHi = schoolNameHi,
+                            onShowMessage = onShowMessage,
+                            compact = true,
+                            testTagOverride = "pratibha_table_whatsapp_${studentObj.id}"
+                        )
                     }
                     Box(modifier = Modifier.width(36.dp), contentAlignment = Alignment.Center) {
                         Checkbox(
@@ -982,6 +1012,22 @@ fun PratibhaParvMarksEntryPanel(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    val pickerStu = rosterStudents.firstOrNull { it.id == stRow.studentId }
+                                        ?: Student(
+                                            id = stRow.studentId,
+                                            name = stRow.studentName,
+                                            rollNo = stRow.rollNo,
+                                            className = exam.className,
+                                            section = exam.section
+                                        )
+                                    com.example.ui.components.StudentWhatsAppIconButton(
+                                        student = pickerStu,
+                                        visible = canWhatsAppStudent(pickerStu),
+                                        schoolNameHi = schoolNameHi,
+                                        onShowMessage = onShowMessage,
+                                        compact = true,
+                                        testTagOverride = "pratibha_picker_whatsapp_${stRow.studentId}"
+                                    )
                                     if (stRow.isComplete) {
                                         Icon(Icons.Default.CheckCircle, contentDescription = null, tint = EmeraldPresent, modifier = Modifier.size(18.dp))
                                     }

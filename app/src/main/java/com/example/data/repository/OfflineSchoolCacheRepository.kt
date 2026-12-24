@@ -37,7 +37,9 @@ class OfflineSchoolCacheRepository(
     private val studentDao: StudentDao,
     private val teacherDao: TeacherDao,
     private val subjectDao: SubjectDao,
-    private val userDao: UserDao? = null
+    private val userDao: UserDao? = null,
+    private val database: AppDatabase? = null,
+    private val appContext: Context? = null
 ) {
     private val userLocalRepository: UserLocalRepository? = userDao?.let { UserLocalRepository(it) }
 
@@ -45,10 +47,18 @@ class OfflineSchoolCacheRepository(
         studentDao = database.studentDao(),
         teacherDao = database.teacherDao(),
         subjectDao = database.subjectDao(),
-        userDao = database.userDao()
+        userDao = database.userDao(),
+        database = database
     )
 
-    constructor(context: Context) : this(AppDatabase.getInstance(context))
+    constructor(context: Context) : this(
+        studentDao = AppDatabase.getInstance(context).studentDao(),
+        teacherDao = AppDatabase.getInstance(context).teacherDao(),
+        subjectDao = AppDatabase.getInstance(context).subjectDao(),
+        userDao = AppDatabase.getInstance(context).userDao(),
+        database = AppDatabase.getInstance(context),
+        appContext = context.applicationContext
+    )
 
     // --- Combined Pending Sync Counters ---
 
@@ -320,5 +330,24 @@ class OfflineSchoolCacheRepository(
 
     suspend fun getCachedApprovedRegistration(authUid: String): TeacherRegistration? {
         return userLocalRepository?.getCachedApprovedRegistration(authUid)
+    }
+
+    /**
+     * Clears local Room SQLite cached tables and temporary export/camera scan files on shared devices.
+     * Cloud records in Firestore remain completely untouched.
+     */
+    suspend fun clearAllLocalCaches(context: Context? = appContext) = withContext(Dispatchers.IO) {
+        runCatching { database?.clearAllTables() }
+        val targetCtx = context ?: appContext
+        if (targetCtx != null) {
+            listOf("exports", "camera_scans").forEach { dirName ->
+                runCatching {
+                    val dir = java.io.File(targetCtx.cacheDir, dirName)
+                    if (dir.exists()) {
+                        dir.listFiles()?.forEach { child -> child.deleteRecursively() }
+                    }
+                }
+            }
+        }
     }
 }

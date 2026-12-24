@@ -3,6 +3,7 @@ package com.example.data.model
 import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import java.util.Locale
 
 val COMPETENCY_CLASSES: List<String> = listOf("1", "2", "3", "4", "5", "6", "7", "8")
@@ -251,6 +252,15 @@ data class CompetencyMasterItem(
     val sortOrder: Int = 0,
     val createdByUid: String = "",
     val updatedByUid: String = "",
+    @get:PropertyName("isDeleted")
+    @PropertyName("isDeleted")
+    val isDeleted: Boolean = false,
+    val deletedAt: Long = 0L,
+    val deletedByUid: String = "",
+    val deletedByName: String = "",
+    val deleteReason: String = "",
+    val restoredAt: Long = 0L,
+    val restoredByUid: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
@@ -393,6 +403,19 @@ data class CompetencyWrittenTest(
     val auditLogs: List<CompetencyAuditEntry> = emptyList(),
     val createdByUid: String = "",
     val updatedByUid: String = "",
+    val copiedFromSectionId: String = "",
+    val copiedByUid: String = "",
+    val copiedByName: String = "",
+    val copiedAt: Timestamp? = null,
+    @get:PropertyName("isDeleted")
+    @PropertyName("isDeleted")
+    val isDeleted: Boolean = false,
+    val deletedAt: Long = 0L,
+    val deletedByUid: String = "",
+    val deletedByName: String = "",
+    val deleteReason: String = "",
+    val restoredAt: Long = 0L,
+    val restoredByUid: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
@@ -455,6 +478,15 @@ data class CompetencyAssessmentSchedule(
     val active: Boolean = true,
     val createdByUid: String = "",
     val updatedByUid: String = "",
+    @get:PropertyName("isDeleted")
+    @PropertyName("isDeleted")
+    val isDeleted: Boolean = false,
+    val deletedAt: Long = 0L,
+    val deletedByUid: String = "",
+    val deletedByName: String = "",
+    val deleteReason: String = "",
+    val restoredAt: Long = 0L,
+    val restoredByUid: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {

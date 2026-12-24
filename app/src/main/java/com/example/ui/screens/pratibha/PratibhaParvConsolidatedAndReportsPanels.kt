@@ -94,7 +94,10 @@ fun PratibhaParvConsolidatedDashboardPanel(
     remedialPlans: List<PratibhaParvRemedialPlan>,
     onOpenSheetExam: (String) -> Unit,
     onExportConsolidatedPdf: (ExportedArtifact) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    multiSectionHighlightClass: String = "",
+    multiSectionHighlightSubject: String = "",
+    multiSectionCombinedSections: List<String> = emptyList()
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -104,18 +107,31 @@ fun PratibhaParvConsolidatedDashboardPanel(
     var filterSubject by remember { mutableStateOf("") }
     var filterTeacher by remember { mutableStateOf("") }
     var filterStatus by remember { mutableStateOf("") }
+    var combinedOnlyMode by remember { mutableStateOf(false) }
 
     val availableSections = remember(sheets) { sheets.map { it.section }.filter { it.isNotBlank() }.distinct().sorted() }
     val availableSubjects = remember(sheets) { sheets.map { it.subjectName }.filter { it.isNotBlank() }.distinct().sorted() }
     val availableTeachers = remember(sheets) { sheets.map { it.teacherName }.filter { it.isNotBlank() }.distinct().sorted() }
 
-    val filteredSheets = remember(sheets, filterClass, filterSection, filterSubject, filterTeacher, filterStatus) {
-        sheets.filter { s ->
-            (filterClass.isBlank() || s.className.equals(filterClass, ignoreCase = true)) &&
-                (filterSection.isBlank() || s.section.equals(filterSection, ignoreCase = true)) &&
-                (filterSubject.isBlank() || s.subjectName.equals(filterSubject, ignoreCase = true)) &&
-                (filterTeacher.isBlank() || s.teacherName.equals(filterTeacher, ignoreCase = true)) &&
-                (filterStatus.isBlank() || s.status.equals(filterStatus, ignoreCase = true))
+    val filteredSheets = remember(
+        sheets, filterClass, filterSection, filterSubject, filterTeacher, filterStatus,
+        combinedOnlyMode, multiSectionHighlightClass, multiSectionHighlightSubject, multiSectionCombinedSections
+    ) {
+        if (combinedOnlyMode && multiSectionCombinedSections.size >= 2) {
+            val secSet = multiSectionCombinedSections.map { it.trim().uppercase() }.toSet()
+            sheets.filter { s ->
+                s.className.trim().equals(multiSectionHighlightClass.trim(), ignoreCase = true) &&
+                    com.example.util.ExamTeacherAccessResolver.subjectsMatch(s.subjectName, multiSectionHighlightSubject) &&
+                    s.section.trim().ifBlank { "A" }.uppercase() in secSet
+            }
+        } else {
+            sheets.filter { s ->
+                (filterClass.isBlank() || s.className.equals(filterClass, ignoreCase = true)) &&
+                    (filterSection.isBlank() || s.section.equals(filterSection, ignoreCase = true)) &&
+                    (filterSubject.isBlank() || s.subjectName.equals(filterSubject, ignoreCase = true)) &&
+                    (filterTeacher.isBlank() || s.teacherName.equals(filterTeacher, ignoreCase = true)) &&
+                    (filterStatus.isBlank() || s.status.equals(filterStatus, ignoreCase = true))
+            }
         }
     }
 
@@ -181,11 +197,34 @@ fun PratibhaParvConsolidatedDashboardPanel(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("फ़िल्टर (कक्षा 3–8, सेक्शन, विषय, स्थिति)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (multiSectionCombinedSections.size >= 2) {
+                        item {
+                            FilterChip(
+                                selected = combinedOnlyMode,
+                                onClick = { combinedOnlyMode = !combinedOnlyMode },
+                                label = {
+                                    Text(
+                                        "सभी मेरे सेक्शन (${multiSectionHighlightClass}-${multiSectionCombinedSections.joinToString("/")})",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                modifier = Modifier.testTag("pratibha_dashboard_combined_sections_chip")
+                            )
+                        }
+                    }
                     item {
-                        FilterChip(selected = filterClass.isBlank(), onClick = { filterClass = "" }, label = { Text("सभी कक्षाएँ") })
+                        FilterChip(
+                            selected = !combinedOnlyMode && filterClass.isBlank(),
+                            onClick = { combinedOnlyMode = false; filterClass = "" },
+                            label = { Text("सभी कक्षाएँ") }
+                        )
                     }
                     items(PRATIBHA_PARV_CLASSES) { cls ->
-                        FilterChip(selected = filterClass == cls, onClick = { filterClass = if (filterClass == cls) "" else cls }, label = { Text("कक्षा $cls") })
+                        FilterChip(
+                            selected = !combinedOnlyMode && filterClass == cls,
+                            onClick = { combinedOnlyMode = false; filterClass = if (filterClass == cls) "" else cls },
+                            label = { Text("कक्षा $cls") }
+                        )
                     }
                 }
                 if (availableSections.isNotEmpty() || availableSubjects.isNotEmpty()) {
@@ -317,7 +356,12 @@ fun PratibhaParvReportsAndExportsPanel(
     onShowMessage: (String) -> Unit,
     allStudents: List<Student> = emptyList(),
     allSheets: List<PratibhaParvSheet> = emptyList(),
-    defaultHeadmasterName: String = ""
+    defaultHeadmasterName: String = "",
+    combinedMultiSectionMode: Boolean = false,
+    combinedSections: List<String> = emptyList(),
+    onOpenPrapatra1: (() -> Unit)? = null,
+    onOpenPrapatra2: (() -> Unit)? = null,
+    onOpenPrapatra3: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -404,6 +448,58 @@ fun PratibhaParvReportsAndExportsPanel(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (onOpenPrapatra1 != null) {
+            item(key = "prapatra1_shortcut_card") {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFDF8EE)),
+                    border = BorderStroke(1.2.dp, SaffronGold.copy(alpha = 0.7f))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "शैक्षिक मूल्यांकन प्रपत्र-1, 2 एवं 3 (कक्षा 6–8 आधिकारिक पैक)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color(0xFF78350F)
+                        )
+                        Text(
+                            "प्रपत्र-1 (विद्यार्थीवार 6 विषय), प्रपत्र-2 (कक्षावार व विषयवार ग्रेड सारांश — प्रपत्र-1 से लाइव संकलित), तथा प्रपत्र-3 (प्रश्नवार एवं LO विश्लेषण) प्रिंट, PDF व Excel फॉर्मूला एक्सपोर्ट।",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onOpenPrapatra1,
+                            colors = ButtonDefaults.buttonColors(containerColor = SaffronGold, contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth().testTag("pratibha_reports_open_prapatra1_btn")
+                        ) {
+                            Icon(Icons.Default.TableChart, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("प्रपत्र-1 खोलें (A3 प्रिंट / PDF / Excel)", fontWeight = FontWeight.Bold)
+                        }
+                        if (onOpenPrapatra2 != null || onOpenPrapatra3 != null) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (onOpenPrapatra2 != null) {
+                                    OutlinedButton(
+                                        onClick = onOpenPrapatra2,
+                                        modifier = Modifier.weight(1f).testTag("pratibha_reports_open_prapatra2_btn")
+                                    ) {
+                                        Text("प्रपत्र-2 (सारांश)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                                if (onOpenPrapatra3 != null) {
+                                    OutlinedButton(
+                                        onClick = onOpenPrapatra3,
+                                        modifier = Modifier.weight(1f).testTag("pratibha_reports_open_prapatra3_btn")
+                                    ) {
+                                        Text("प्रपत्र-3 (प्रश्न/LO)", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // 0. Uploaded Official Principal Grade Summary & Cumulative Grade Summary Formats (Classes 4–8)
         item(key = "headmaster_official_uploaded_formats") {
             Card(
@@ -484,6 +580,67 @@ fun PratibhaParvReportsAndExportsPanel(
                             Icon(Icons.Default.Print, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("संचयी सारांश", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (combinedMultiSectionMode && combinedSections.size >= 2 && exam != null) {
+            item(key = "combined_multi_section_report_card") {
+                val secSet = combinedSections.map { it.trim().uppercase() }.toSet()
+                val matchingCombinedSheets = remember(allSheets, exam, secSet) {
+                    allSheets.filter { s ->
+                        s.className.trim().equals(exam.className.trim(), ignoreCase = true) &&
+                            com.example.util.ExamTeacherAccessResolver.subjectsMatch(s.subjectName, exam.subjectName) &&
+                            s.section.trim().ifBlank { "A" }.uppercase() in secSet
+                    }
+                }
+                val combinedDash = remember(matchingCombinedSheets, allStudents, remedialPlans) {
+                    PratibhaParvAnalyticsEngine.buildConsolidatedDashboard(matchingCombinedSheets, allStudents, remedialPlans)
+                }
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            "संयुक्त मल्टी-सेक्शन रिपोर्ट • कक्षा ${exam.className} (${combinedSections.joinToString(", ")}) • ${exam.subjectName}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            "कुल पत्रक: ${combinedDash.totalSheets} • मूल्यांकित: ${combinedDash.totalAppearedComplete}/${combinedDash.totalStudentsRegistered} • औसत: ${formatPratibhaNumber(combinedDash.averageMarks)} (${String.format(Locale.US, "%.1f", combinedDash.averagePercentage)}%)",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Button(
+                            onClick = {
+                                if (isGenerating) return@Button
+                                scope.launch {
+                                    isGenerating = true
+                                    val res = withContext(Dispatchers.Default) {
+                                        PratibhaParvPdfExporter.generateConsolidatedSchoolPdf(
+                                            context = context,
+                                            schoolNameHi = schoolNameHi,
+                                            academicSession = exam.academicSession,
+                                            dashboard = combinedDash,
+                                            remedialPlans = remedialPlans
+                                        )
+                                    }
+                                    isGenerating = false
+                                    res.onSuccess { onSavePdfArtifact(it) }
+                                        .onFailure { onShowMessage("संयुक्त सेक्शन PDF त्रुटि: ${it.localizedMessage}") }
+                                }
+                            },
+                            enabled = !isGenerating,
+                            modifier = Modifier.fillMaxWidth().testTag("pratibha_combined_sections_pdf_btn")
+                        ) {
+                            Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("मेरे सभी सेक्शन संयुक्त PDF डाउनलोड करें (${combinedSections.size})")
                         }
                     }
                 }

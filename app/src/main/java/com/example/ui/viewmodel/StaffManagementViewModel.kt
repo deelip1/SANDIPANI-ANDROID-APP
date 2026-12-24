@@ -58,11 +58,11 @@ class StaffManagementViewModel(
             else repository.observeStaffRecordsWithDuplicateCount(ownerId)
                 .catch { emit(emptyList<StaffRecord>() to 0) }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList<StaffRecord>() to 0)
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList<StaffRecord>() to 0)
 
     val duplicateStaffCount: StateFlow<Int> = cloudStaffWithDuplicates
         .combine(flowOf(Unit)) { pair, _ -> pair.second }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), 0)
+        .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     val staffRecords: StateFlow<List<StaffRecord>> = _centralOwnerId
         .flatMapLatest { ownerId ->
@@ -81,7 +81,7 @@ class StaffManagementViewModel(
                 mergeCloudAndPendingOfflineTeachers(base, pendingLocal)
             }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     fun bindCentralOwnerId(ownerId: String) {
         val clean = ownerId.trim()

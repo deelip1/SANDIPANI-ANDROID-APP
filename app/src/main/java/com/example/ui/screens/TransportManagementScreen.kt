@@ -113,6 +113,7 @@ import java.util.Locale
 
 private enum class TransportSubTab(val label: String, val tag: String) {
     ATTENDANCE("बस उपस्थिति", "transport_tab_attendance"),
+    BUS_REPORTS("बस रिपोर्ट", "transport_tab_bus_reports"),
     ASSIGN_STUDENTS("छात्र रूट", "transport_tab_assign"),
     ROUTES_MASTER("बस व प्रभारी", "transport_tab_routes"),
     CLASSES_MASTER("कक्षा व सेक्शन", "transport_tab_classes")
@@ -165,14 +166,20 @@ fun TransportManagementScreen(
     modifier: Modifier = Modifier,
     onOpenAdminBusRoutes: (() -> Unit)? = null,
     onOpenBusRouteMap: (() -> Unit)? = null,
-    onOpenTransportationImport: (() -> Unit)? = null
+    onOpenTransportationImport: (() -> Unit)? = null,
+    scopedStudents: List<Student> = students,
+    teacherAccessScope: com.example.util.TeacherClassAccessScope? = null,
+    resolvedAcademicDataScope: com.example.data.model.AcademicDataScopeOverride = com.example.data.model.AcademicDataScopeOverride.ASSIGNED_ONLY
 ) {
     val context = LocalContext.current
     val schoolName = settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI }
 
-    val availableTabs = remember(permissions.canManageBusRoutes, permissions.canAssignStudentRoutes) {
+    val availableTabs = remember(permissions.canManageBusRoutes, permissions.canAssignStudentRoutes, effectiveRole, permissions.isStudentOrParent) {
         buildList {
             add(TransportSubTab.ATTENDANCE)
+            if (!effectiveRole.isStudentOrParent && !permissions.isStudentOrParent) {
+                add(TransportSubTab.BUS_REPORTS)
+            }
             if (permissions.canAssignStudentRoutes) add(TransportSubTab.ASSIGN_STUDENTS)
             if (permissions.canManageBusRoutes) {
                 add(TransportSubTab.ROUTES_MASTER)
@@ -478,6 +485,30 @@ fun TransportManagementScreen(
                 onOpenAdminBusRoutes = onOpenAdminBusRoutes,
                 onOpenTransportationImport = onOpenTransportationImport
             )
+
+            TransportSubTab.BUS_REPORTS -> {
+                val matchedStaff = remember(staffProfiles, currentUserId) {
+                    staffProfiles.firstOrNull { (it.userId.ifBlank { it.id }) == currentUserId }
+                }
+                BusReportsScreen(
+                    schoolName = schoolName,
+                    dateIso = dateIso,
+                    currentUserId = currentUserId,
+                    currentUserName = matchedStaff?.displayName.orEmpty().ifBlank { effectiveRole.hindiLabel },
+                    effectiveRole = effectiveRole,
+                    staffProfile = matchedStaff,
+                    permissions = permissions,
+                    allStudents = students,
+                    scopedStudents = scopedStudents,
+                    accessibleRoutes = routes,
+                    teacherAccessScope = teacherAccessScope,
+                    resolvedAcademicDataScope = resolvedAcademicDataScope,
+                    initialTab = 0,
+                    showTopBar = false,
+                    onShowMessage = onShowMessage,
+                    onBack = { selectedTabIndex = 0 }
+                )
+            }
 
             TransportSubTab.CLASSES_MASTER -> ClassesAndSectionsMasterTabContent(
                 classes = settings.effectiveClasses,

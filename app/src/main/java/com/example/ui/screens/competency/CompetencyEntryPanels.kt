@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -20,6 +21,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -28,6 +32,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -47,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ActivityAssessmentType
 import com.example.data.model.CompetencyAchievementLevel
@@ -64,11 +70,22 @@ import com.example.data.model.StudentCompetencyAssessment
 import com.example.data.model.WrittenAssessmentType
 import com.example.data.model.WrittenTestQuestionDef
 import com.example.data.model.WrittenTestStudentScore
+import com.example.ui.components.ArchivedExamDisplayRow
+import com.example.ui.components.ArchivedExamsSectionCard
+import com.example.ui.components.ExamClassSubjectSectionBar
+import com.example.ui.components.ExamSectionTabItem
+import com.example.ui.components.SectionSetupCopyDialog
+import com.example.ui.components.UnsavedExamMarksConfirmationDialog
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.RoyalIndigo
 import com.example.ui.theme.SaffronGold
 import com.example.util.CompetencyAssessmentAnalyticsEngine
+import com.example.util.ExamSectionCopyEngine
+import com.example.util.ExamTeacherAccessResolver
+import com.example.util.ResolvedExamAccess
+import com.example.util.SectionCopyDirection
+import com.example.util.SectionCopyMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -90,27 +107,67 @@ private val LANGUAGE_SUBMETRICS: Map<CompetencyAssessmentMode, List<String>> = m
 @Composable
 internal fun OralLanguageActivityEntryPanel(
     modeFamily: String, // "ORAL", "LANGUAGE", "ACTIVITY"
+    hasSchoolWideAccess: Boolean,
+    resolvedAccess: ResolvedExamAccess,
     allowedClasses: List<String>,
     allowedSubjects: List<String>,
     allStudents: List<Student>,
     masterItems: List<CompetencyMasterItem>,
+    existingAssessments: List<StudentCompetencyAssessment>,
     actorUid: String,
     actorName: String,
     onSaveAssessment: (StudentCompetencyAssessment, Boolean) -> Unit,
-    onShowMessage: (String) -> Unit
+    onShowMessage: (String) -> Unit,
+    canWhatsAppStudent: (Student) -> Boolean = { false },
+    schoolNameHi: String = com.example.data.model.SCHOOL_FULL_NAME_HI
 ) {
     val todayIso = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
-    var selectedClass by remember(allowedClasses) { mutableStateOf(allowedClasses.firstOrNull() ?: "6") }
-    val sections = remember(allStudents, selectedClass) {
-        allStudents.filter { it.className.trim() == selectedClass }.map { it.section.trim() }.filter { it.isNotBlank() }.distinct().sorted().ifEmpty { listOf("A") }
+    val allKnownSections = remember(allStudents) {
+        (allStudents.map { it.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT) } + listOf("A", "B", "C"))
+            .distinct().sorted()
     }
-    var selectedSection by remember(selectedClass, sections) { mutableStateOf(sections.firstOrNull() ?: "A") }
-    var selectedSubject by remember(allowedSubjects) {
+    val defaultSubjectsByClass = remember(allowedClasses, allowedSubjects) {
+        allowedClasses.associateWith { allowedSubjects }
+    }
+    val groupedClassSubjects = remember(resolvedAccess, defaultSubjectsByClass, allowedClasses, allKnownSections, modeFamily, allowedSubjects) {
+        val raw = resolvedAccess.buildGroupedClassSubjects(
+            defaultSubjectsByClass = defaultSubjectsByClass,
+            availableAllClasses = allowedClasses,
+            availableSections = allKnownSections
+        )
+        if (modeFamily == "LANGUAGE") {
+            raw.filter { grp -> allowedSubjects.any { ExamTeacherAccessResolver.subjectsMatch(grp.subjectName, it) } }
+                .ifEmpty { raw }
+        } else raw
+    }
+
+    var selectedClass by remember(allowedClasses, groupedClassSubjects) {
+        mutableStateOf(groupedClassSubjects.firstOrNull()?.className ?: allowedClasses.firstOrNull() ?: "6")
+    }
+    var selectedSubject by remember(allowedSubjects, groupedClassSubjects) {
         mutableStateOf(
-            if (modeFamily == "LANGUAGE") allowedSubjects.firstOrNull { it.equals("English", true) || it.equals("Hindi", true) } ?: "English"
-            else allowedSubjects.firstOrNull() ?: "English"
+            groupedClassSubjects.firstOrNull()?.subjectName ?: if (modeFamily == "LANGUAGE") {
+                allowedSubjects.firstOrNull { it.equals("English", true) || it.equals("Hindi", true) } ?: "English"
+            } else {
+                allowedSubjects.firstOrNull() ?: "English"
+            }
         )
     }
+    val selectedGroup = remember(groupedClassSubjects, selectedClass, selectedSubject) {
+        groupedClassSubjects.firstOrNull {
+            it.className.equals(selectedClass, true) &&
+                ExamTeacherAccessResolver.subjectsMatch(it.subjectName, selectedSubject)
+        } ?: groupedClassSubjects.firstOrNull()
+    }
+    val sections = remember(allStudents, selectedClass, selectedSubject, hasSchoolWideAccess, resolvedAccess) {
+        val fromStudents = allStudents.filter { it.className.trim().equals(selectedClass, true) }
+            .map { it.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT) }.distinct().sorted()
+        val base = fromStudents.ifEmpty { listOf("A") }
+        if (hasSchoolWideAccess) base
+        else resolvedAccess.sectionsForClassAndSubject(selectedClass, selectedSubject)
+            .ifEmpty { resolvedAccess.sectionsForClass(selectedClass).ifEmpty { base } }
+    }
+    var selectedSection by remember(selectedClass, sections) { mutableStateOf(sections.firstOrNull() ?: "A") }
 
     val modeOptions = remember(modeFamily) {
         when (modeFamily) {
@@ -242,12 +299,91 @@ internal fun OralLanguageActivityEntryPanel(
         onSaveAssessment(record, status == CompetencyReviewStatus.DRAFT)
     }
 
+    var pendingSwitchLabel by remember { mutableStateOf("") }
+    var pendingSwitchAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val hasUnsavedDraft = competencyLevels.values.any { it.isAssessed } ||
+        langSubLevels.values.any { it.isAssessed } ||
+        bulkLevels.values.any { it.isAssessed }
+
+    fun requestContextSwitch(label: String, action: () -> Unit) {
+        if (hasUnsavedDraft) {
+            pendingSwitchLabel = label
+            pendingSwitchAction = action
+        } else {
+            action()
+        }
+    }
+
+    val sectionTabs = remember(sections, allStudents, existingAssessments, selectedClass, selectedSubject, modeFamily) {
+        sections.map { sec ->
+            val rosterCount = allStudents.count {
+                it.className.trim().equals(selectedClass, true) &&
+                    it.section.trim().ifBlank { "A" }.equals(sec, true)
+            }
+            val assessedStudentIds = existingAssessments.filter { a ->
+                a.className.trim().equals(selectedClass, true) &&
+                    a.section.trim().ifBlank { "A" }.equals(sec, true) &&
+                    ExamTeacherAccessResolver.subjectsMatch(a.subjectName, selectedSubject) &&
+                    when (modeFamily) {
+                        "ORAL" -> a.modeEnum == CompetencyAssessmentMode.ORAL
+                        "LANGUAGE" -> a.modeEnum in setOf(
+                            CompetencyAssessmentMode.READING,
+                            CompetencyAssessmentMode.LISTENING,
+                            CompetencyAssessmentMode.SPEAKING,
+                            CompetencyAssessmentMode.COMPREHENSION,
+                            CompetencyAssessmentMode.WRITING
+                        )
+                        else -> a.modeEnum == CompetencyAssessmentMode.ACTIVITY_PRACTICAL
+                    }
+            }.map { it.studentId }.distinct().size
+            ExamSectionTabItem(
+                section = sec,
+                enteredCount = assessedStudentIds.coerceAtMost(rosterCount.coerceAtLeast(assessedStudentIds)),
+                totalCount = rosterCount,
+                statusLabel = "ACTIVE",
+                isLocked = false
+            )
+        }
+    }
+
+    val canEditCurrentSlot = hasSchoolWideAccess ||
+        resolvedAccess.canEditMarksOrSetup(selectedClass, selectedSection, selectedSubject)
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Header & Class/Section/Subject/Mode Selection
+        if (groupedClassSubjects.isNotEmpty()) {
+            item {
+                ExamClassSubjectSectionBar(
+                    groups = groupedClassSubjects,
+                    selectedGroup = selectedGroup,
+                    onSelectGroup = { grp ->
+                        requestContextSwitch(grp.displayTitle) {
+                            selectedClass = grp.className
+                            selectedSubject = grp.subjectName
+                            selectedSection = grp.sections.firstOrNull() ?: "A"
+                            pageIndex = 0
+                        }
+                    },
+                    sectionTabs = sectionTabs,
+                    selectedSection = selectedSection,
+                    onSelectSection = { targetSec ->
+                        if (!targetSec.equals(selectedSection, true)) {
+                            requestContextSwitch("कक्षा $selectedClass-$targetSec") {
+                                selectedSection = targetSec
+                                pageIndex = 0
+                            }
+                        }
+                    },
+                    headerTitleHi = "कक्षा • विषय व सेक्शन चयन (Multi-Section)"
+                )
+            }
+        }
+
+        // Header & Mode Selection
         item {
             Card(shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, RoyalIndigo.copy(alpha = 0.35f))) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -257,25 +393,36 @@ internal fun OralLanguageActivityEntryPanel(
                         else -> "गतिविधि एवं प्रयोगात्मक दक्षता मूल्यांकन"
                     }
                     Text(heading, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = RoyalIndigo)
+                    if (!canEditCurrentSlot) {
+                        Text(
+                            "यह कक्षा-विषय केवल रीड-ओनली है (कक्षा शिक्षक अवलोकन)।",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = CrimsonAbsent
+                        )
+                    }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = !isBulkMode, onClick = { isBulkMode = false }, label = { Text("व्यक्तिगत विद्यार्थी") })
                         FilterChip(selected = isBulkMode, onClick = { isBulkMode = true }, label = { Text("संपूर्ण कक्षा (Bulk)") })
                     }
 
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(allowedClasses) { c ->
-                            FilterChip(selected = selectedClass == c, onClick = { selectedClass = c; pageIndex = 0 }, label = { Text("कक्षा $c") })
-                        }
+                    val classSubjects = remember(selectedClass, hasSchoolWideAccess, resolvedAccess, allowedSubjects) {
+                        if (hasSchoolWideAccess) allowedSubjects
+                        else resolvedAccess.subjectsForClass(selectedClass, allowedSubjects).ifEmpty { allowedSubjects }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(sections) { s ->
-                            FilterChip(selected = selectedSection == s, onClick = { selectedSection = s; pageIndex = 0 }, label = { Text("सेक्शन $s") })
-                        }
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(allowedSubjects) { sub ->
-                            FilterChip(selected = selectedSubject == sub, onClick = { selectedSubject = sub }, label = { Text(sub) })
+                        items(classSubjects) { sub ->
+                            FilterChip(
+                                selected = selectedSubject == sub,
+                                onClick = {
+                                    if (!sub.equals(selectedSubject, true)) {
+                                        requestContextSwitch("कक्षा $selectedClass-$selectedSection ($sub)") {
+                                            selectedSubject = sub
+                                        }
+                                    }
+                                },
+                                label = { Text(sub) }
+                            )
                         }
                     }
 
@@ -379,13 +526,46 @@ internal fun OralLanguageActivityEntryPanel(
         if (!isBulkMode) {
             // Individual Student Selector + Multi-Competency Rubric Grid
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(pagedStudents, key = { it.id }) { stu ->
-                        FilterChip(
-                            selected = activeStudent?.id == stu.id,
-                            onClick = { selectedStudentId = stu.id },
-                            label = { Text("${stu.rollNo.ifBlank { "•" }} ${stu.name}") }
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(pagedStudents, key = { it.id }) { stu ->
+                            FilterChip(
+                                selected = activeStudent?.id == stu.id,
+                                onClick = { selectedStudentId = stu.id },
+                                label = { Text("${stu.rollNo.ifBlank { "•" }} ${stu.name}") }
+                            )
+                        }
+                    }
+                    if (activeStudent != null && canWhatsAppStudent(activeStudent)) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${activeStudent.rollNo.ifBlank { "•" }} — ${activeStudent.name}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                com.example.ui.components.StudentWhatsAppIconButton(
+                                    student = activeStudent,
+                                    visible = true,
+                                    schoolNameHi = schoolNameHi,
+                                    onShowMessage = onShowMessage,
+                                    compact = true
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -519,7 +699,26 @@ internal fun OralLanguageActivityEntryPanel(
                 val lvl = bulkLevels[stu.id] ?: CompetencyAchievementLevel.NOT_ASSESSED
                 Card(shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("${stu.rollNo.ifBlank { "•" }} — ${stu.name}", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "${stu.rollNo.ifBlank { "•" }} — ${stu.name}",
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            com.example.ui.components.StudentWhatsAppIconButton(
+                                student = stu,
+                                visible = canWhatsAppStudent(stu),
+                                schoolNameHi = schoolNameHi,
+                                onShowMessage = onShowMessage,
+                                compact = true,
+                                testTagOverride = "comp_bulk_whatsapp_${stu.id}"
+                            )
+                        }
                         RubricLevelChipRow(selected = lvl, onSelect = { bulkLevels[stu.id] = it })
                     }
                 }
@@ -595,14 +794,40 @@ internal fun OralLanguageActivityEntryPanel(
             }
         }
     }
+
+    UnsavedExamMarksConfirmationDialog(
+        visible = pendingSwitchAction != null,
+        pendingTargetLabel = pendingSwitchLabel,
+        onSaveAndSwitch = {
+            if (!isBulkMode && activeStudent != null && canEditCurrentSlot) {
+                buildAndSaveSingle(CompetencyReviewStatus.DRAFT)
+            }
+            competencyLevels.clear()
+            langSubLevels.clear()
+            bulkLevels.clear()
+            pendingSwitchAction?.invoke()
+            pendingSwitchAction = null
+        },
+        onDiscardAndSwitch = {
+            competencyLevels.clear()
+            langSubLevels.clear()
+            bulkLevels.clear()
+            pendingSwitchAction?.invoke()
+            pendingSwitchAction = null
+        },
+        onDismiss = { pendingSwitchAction = null }
+    )
 }
 
 /**
  * Written Test Module (लिखित दक्षता मूल्यांकन):
- * 13 Written Types, Test Configuration Dialog, Question-wise Competency Mapping & Spreadsheet Marks Grid.
+ * 13 Written Types, Test Configuration Dialog, Question-wise Competency Mapping & Spreadsheet Marks Grid,
+ * plus Multi-Section Pill Navigation & Cross-Section Copy/Import Setup.
  */
 @Composable
 internal fun WrittenTestAssessmentPanel(
+    hasSchoolWideAccess: Boolean,
+    resolvedAccess: ResolvedExamAccess,
     allowedClasses: List<String>,
     allowedSubjects: List<String>,
     allStudents: List<Student>,
@@ -610,13 +835,87 @@ internal fun WrittenTestAssessmentPanel(
     writtenTests: List<CompetencyWrittenTest>,
     actorUid: String,
     actorName: String,
-    onSaveWrittenTest: (CompetencyWrittenTest, Boolean) -> Unit
+    onSaveWrittenTest: (CompetencyWrittenTest, Boolean) -> Unit,
+    onCopyWrittenTestSetup: (
+        activeTest: CompetencyWrittenTest,
+        targetOrSourceSections: List<String>,
+        mode: SectionCopyMode,
+        direction: SectionCopyDirection,
+        allTests: List<CompetencyWrittenTest>,
+        onCompleted: () -> Unit
+    ) -> Unit,
+    canDeleteExam: Boolean = hasSchoolWideAccess,
+    isSuperAdmin: Boolean = false,
+    archivedWrittenTests: List<CompetencyWrittenTest> = emptyList(),
+    onRequestDeleteWrittenTest: (CompetencyWrittenTest) -> Unit = {},
+    onRestoreWrittenTest: (CompetencyWrittenTest) -> Unit = {},
+    onRequestPermanentDeleteWrittenTest: (CompetencyWrittenTest) -> Unit = {},
+    canWhatsAppStudent: (Student) -> Boolean = { false },
+    schoolNameHi: String = com.example.data.model.SCHOOL_FULL_NAME_HI,
+    onShowMessage: (String) -> Unit = {}
 ) {
     val todayIso = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
-    var selectedTestId by remember(writtenTests) { mutableStateOf(writtenTests.firstOrNull()?.id.orEmpty()) }
-    var showNewTestDialog by remember { mutableStateOf(false) }
+    val allKnownSections = remember(allStudents) {
+        (allStudents.map { it.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT) } + listOf("A", "B", "C"))
+            .distinct().sorted()
+    }
+    val defaultSubjectsByClass = remember(allowedClasses, allowedSubjects) {
+        allowedClasses.associateWith { allowedSubjects }
+    }
+    val groupedClassSubjects = remember(resolvedAccess, defaultSubjectsByClass, allowedClasses, allKnownSections) {
+        resolvedAccess.buildGroupedClassSubjects(
+            defaultSubjectsByClass = defaultSubjectsByClass,
+            availableAllClasses = allowedClasses,
+            availableSections = allKnownSections
+        )
+    }
 
-    val activeTest = writtenTests.firstOrNull { it.id == selectedTestId } ?: writtenTests.firstOrNull()
+    var selectedClass by remember(allowedClasses, groupedClassSubjects) {
+        mutableStateOf(groupedClassSubjects.firstOrNull()?.className ?: writtenTests.firstOrNull()?.className ?: allowedClasses.firstOrNull() ?: "6")
+    }
+    var selectedSubject by remember(allowedSubjects, groupedClassSubjects) {
+        mutableStateOf(groupedClassSubjects.firstOrNull()?.subjectName ?: writtenTests.firstOrNull()?.subjectName ?: allowedSubjects.firstOrNull() ?: "Mathematics")
+    }
+    val selectedGroup = remember(groupedClassSubjects, selectedClass, selectedSubject) {
+        groupedClassSubjects.firstOrNull {
+            it.className.equals(selectedClass, true) &&
+                ExamTeacherAccessResolver.subjectsMatch(it.subjectName, selectedSubject)
+        } ?: groupedClassSubjects.firstOrNull()
+    }
+    val availableSections = remember(allStudents, selectedClass, selectedSubject, hasSchoolWideAccess, resolvedAccess) {
+        val fromStudents = allStudents.filter { it.className.trim().equals(selectedClass, true) }
+            .map { it.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT) }.distinct().sorted()
+        val base = fromStudents.ifEmpty { listOf("A") }
+        if (hasSchoolWideAccess) base
+        else resolvedAccess.sectionsForClassAndSubject(selectedClass, selectedSubject)
+            .ifEmpty { resolvedAccess.sectionsForClass(selectedClass).ifEmpty { base } }
+    }
+    var selectedSection by remember(selectedClass, availableSections) {
+        mutableStateOf(availableSections.firstOrNull() ?: "A")
+    }
+
+    val matchingTestsForSelection = remember(writtenTests, selectedClass, selectedSection, selectedSubject) {
+        val exact = writtenTests.filter {
+            it.className.trim().equals(selectedClass, true) &&
+                it.section.trim().ifBlank { "A" }.equals(selectedSection, true) &&
+                ExamTeacherAccessResolver.subjectsMatch(it.subjectName, selectedSubject)
+        }
+        exact.ifEmpty {
+            writtenTests.filter {
+                it.className.trim().equals(selectedClass, true) &&
+                    it.section.trim().ifBlank { "A" }.equals(selectedSection, true)
+            }
+        }
+    }
+    var selectedTestId by remember(matchingTestsForSelection) {
+        mutableStateOf(matchingTestsForSelection.firstOrNull()?.id.orEmpty())
+    }
+    var showNewTestDialog by remember { mutableStateOf(false) }
+    var showCopyDialog by remember { mutableStateOf(false) }
+    var copyDirection by remember { mutableStateOf(SectionCopyDirection.PUSH_COPY_TO_OTHERS) }
+
+    val activeTest = matchingTestsForSelection.firstOrNull { it.id == selectedTestId }
+        ?: matchingTestsForSelection.firstOrNull()
     val testStudents = remember(allStudents, activeTest) {
         if (activeTest == null) emptyList()
         else allStudents.filter {
@@ -638,11 +937,98 @@ internal fun WrittenTestAssessmentPanel(
         }
     }
 
+    var isMarksDirty by remember(activeTest?.id) { mutableStateOf(false) }
+    var pendingSwitchLabel by remember { mutableStateOf("") }
+    var pendingSwitchAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun requestSwitch(label: String, action: () -> Unit) {
+        if (isMarksDirty && activeTest != null) {
+            pendingSwitchLabel = label
+            pendingSwitchAction = action
+        } else {
+            action()
+        }
+    }
+
+    fun persistCurrentWrittenDraft(asDraft: Boolean) {
+        val test = activeTest ?: return
+        val finalScores = mutableMapOf<String, WrittenTestStudentScore>()
+        testStudents.forEach { stu ->
+            val ab = draftAbsent[stu.id] ?: false
+            val parsed = draftMarks[stu.id].orEmpty().mapNotNull { (k, v) -> v.toDoubleOrNull()?.let { k to it } }.toMap()
+            if (ab || parsed.isNotEmpty()) {
+                finalScores[stu.id] = CompetencyAssessmentAnalyticsEngine.computeWrittenStudentScore(
+                    student = stu,
+                    questions = test.questions,
+                    questionMarks = parsed,
+                    absent = ab,
+                    observation = ""
+                )
+            }
+        }
+        onSaveWrittenTest(
+            test.copy(
+                studentScores = finalScores,
+                reviewStatus = if (asDraft) CompetencyReviewStatus.DRAFT.name else CompetencyReviewStatus.SUBMITTED.name
+            ),
+            asDraft
+        )
+        isMarksDirty = false
+    }
+
+    val sectionTabs = remember(availableSections, allStudents, writtenTests, selectedClass, selectedSubject, selectedTestId) {
+        availableSections.map { sec ->
+            val rosterCount = allStudents.count {
+                it.className.trim().equals(selectedClass, true) &&
+                    it.section.trim().ifBlank { "A" }.equals(sec, true)
+            }
+            val secTest = writtenTests.firstOrNull {
+                it.className.trim().equals(selectedClass, true) &&
+                    it.section.trim().ifBlank { "A" }.equals(sec, true) &&
+                    ExamTeacherAccessResolver.subjectsMatch(it.subjectName, selectedSubject)
+            }
+            val entered = secTest?.studentScores?.size ?: 0
+            ExamSectionTabItem(
+                section = sec,
+                enteredCount = entered,
+                totalCount = rosterCount,
+                statusLabel = secTest?.reviewStatus ?: "DRAFT",
+                isLocked = secTest?.reviewStatus == CompetencyReviewStatus.APPROVED.name
+            )
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (groupedClassSubjects.isNotEmpty()) {
+            item {
+                ExamClassSubjectSectionBar(
+                    groups = groupedClassSubjects,
+                    selectedGroup = selectedGroup,
+                    onSelectGroup = { grp ->
+                        requestSwitch(grp.displayTitle) {
+                            selectedClass = grp.className
+                            selectedSubject = grp.subjectName
+                            selectedSection = grp.sections.firstOrNull() ?: "A"
+                        }
+                    },
+                    sectionTabs = sectionTabs,
+                    selectedSection = selectedSection,
+                    onSelectSection = { targetSec ->
+                        if (!targetSec.equals(selectedSection, true)) {
+                            requestSwitch("कक्षा $selectedClass-$targetSec") {
+                                selectedSection = targetSec
+                            }
+                        }
+                    },
+                    headerTitleHi = "लिखित परीक्षा • कक्षा व सेक्शन चयन (Multi-Section)"
+                )
+            }
+        }
+
         item {
             Card(shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, RoyalIndigo.copy(alpha = 0.35f))) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -654,14 +1040,18 @@ internal fun WrittenTestAssessmentPanel(
                             Text("नया टेस्ट")
                         }
                     }
-                    if (writtenTests.isEmpty()) {
-                        Text("अभी कोई लिखित परीक्षा निर्मित नहीं है। ऊपर 'नया टेस्ट' बटन से विषयगत लिखित परीक्षा बनाएँ।", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (matchingTestsForSelection.isEmpty()) {
+                        Text("कक्षा $selectedClass-$selectedSection ($selectedSubject) के लिए कोई लिखित परीक्षा निर्मित नहीं है। ऊपर 'नया टेस्ट' बनाएँ या दूसरे सेक्शन से इम्पोर्ट करें।", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(writtenTests, key = { it.id }) { wt ->
+                            items(matchingTestsForSelection, key = { it.id }) { wt ->
                                 FilterChip(
                                     selected = activeTest?.id == wt.id,
-                                    onClick = { selectedTestId = wt.id },
+                                    onClick = {
+                                        if (wt.id != selectedTestId) {
+                                            requestSwitch(wt.testName) { selectedTestId = wt.id }
+                                        }
+                                    },
                                     label = { Text("${wt.testName} (${wt.className}-${wt.section})") }
                                 )
                             }
@@ -672,11 +1062,70 @@ internal fun WrittenTestAssessmentPanel(
         }
 
         if (activeTest != null) {
+            val canEditSetup = hasSchoolWideAccess ||
+                resolvedAccess.canEditMarksOrSetup(activeTest.className, activeTest.section, activeTest.subjectName)
             item {
                 Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = RoyalIndigo.copy(alpha = 0.06f))) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("${activeTest.testName} • कक्षा ${activeTest.className}-${activeTest.section} • ${activeTest.subjectName}", fontWeight = FontWeight.Bold)
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "${activeTest.testName} • कक्षा ${activeTest.className}-${activeTest.section} • ${activeTest.subjectName}",
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (canDeleteExam) {
+                                IconButton(
+                                    onClick = { onRequestDeleteWrittenTest(activeTest) },
+                                    modifier = Modifier.testTag("comp_delete_written_test_${activeTest.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "लिखित परीक्षा हटाएँ / आर्काइव करें",
+                                        tint = CrimsonAbsent
+                                    )
+                                }
+                            }
+                        }
                         Text("दिनांक: ${activeTest.assessmentDateIso} | पूर्णांक: ${activeTest.maxMarks} | प्रश्न: ${activeTest.questions.size} | समय: ${activeTest.timeAllowedMinutes} मिनट", style = MaterialTheme.typography.bodySmall)
+                        if (canEditSetup && availableSections.size >= 2) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        copyDirection = SectionCopyDirection.PUSH_COPY_TO_OTHERS
+                                        showCopyDialog = true
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("comp_written_copy_to_sections_btn")
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("अन्य सेक्शन में कॉपी", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        copyDirection = SectionCopyDirection.PULL_IMPORT_FROM_SECTION
+                                        showCopyDialog = true
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("comp_written_import_from_section_btn")
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("सेक्शन से इम्पोर्ट", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -703,9 +1152,16 @@ internal fun WrittenTestAssessmentPanel(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            com.example.ui.components.StudentWhatsAppIconButton(
+                                student = stu,
+                                visible = canWhatsAppStudent(stu),
+                                schoolNameHi = schoolNameHi,
+                                onShowMessage = onShowMessage,
+                                compact = true
+                            )
                             LevelPillBadge(previewScore.levelEnum)
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(checked = isAb, onCheckedChange = { draftAbsent[stu.id] = it })
+                                Checkbox(checked = isAb, onCheckedChange = { draftAbsent[stu.id] = it; isMarksDirty = true })
                                 Text("AB", style = MaterialTheme.typography.labelSmall)
                             }
                         }
@@ -719,6 +1175,7 @@ internal fun WrittenTestAssessmentPanel(
                                             val updated = stuQMap.toMutableMap()
                                             updated[qKey] = txt
                                             draftMarks[stu.id] = updated
+                                            isMarksDirty = true
                                         },
                                         label = { Text("Q${q.questionNumber} (${q.maxMarks.toInt()})") },
                                         singleLine = true,
@@ -734,29 +1191,7 @@ internal fun WrittenTestAssessmentPanel(
 
             item {
                 Button(
-                    onClick = {
-                        val finalScores = mutableMapOf<String, WrittenTestStudentScore>()
-                        testStudents.forEach { stu ->
-                            val ab = draftAbsent[stu.id] ?: false
-                            val parsed = draftMarks[stu.id].orEmpty().mapNotNull { (k, v) -> v.toDoubleOrNull()?.let { k to it } }.toMap()
-                            if (ab || parsed.isNotEmpty()) {
-                                finalScores[stu.id] = CompetencyAssessmentAnalyticsEngine.computeWrittenStudentScore(
-                                    student = stu,
-                                    questions = activeTest.questions,
-                                    questionMarks = parsed,
-                                    absent = ab,
-                                    observation = ""
-                                )
-                            }
-                        }
-                        onSaveWrittenTest(
-                            activeTest.copy(
-                                studentScores = finalScores,
-                                reviewStatus = CompetencyReviewStatus.SUBMITTED.name
-                            ),
-                            false
-                        )
-                    },
+                    onClick = { persistCurrentWrittenDraft(asDraft = false) },
                     modifier = Modifier.fillMaxWidth().testTag("comp_save_written_marks_btn")
                 ) {
                     Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -765,18 +1200,51 @@ internal fun WrittenTestAssessmentPanel(
                 }
             }
         }
+
+        if (archivedWrittenTests.isNotEmpty() && canDeleteExam) {
+            item(key = "archived_written_tests_section") {
+                val archivedRows = remember(archivedWrittenTests) {
+                    archivedWrittenTests.map { wt ->
+                        ArchivedExamDisplayRow(
+                            item = wt,
+                            id = wt.id,
+                            title = "${wt.testName} • कक्षा ${wt.className}-${wt.section}",
+                            subtitle = "${wt.subjectName} • पूर्णांक ${wt.maxMarks.toInt()} • ${wt.assessmentDateIso}",
+                            deletedByName = wt.deletedByName,
+                            deleteReason = wt.deleteReason
+                        )
+                    }
+                }
+                ArchivedExamsSectionCard(
+                    archivedItems = archivedRows,
+                    canRestore = canDeleteExam,
+                    isSuperAdmin = isSuperAdmin,
+                    onRestore = onRestoreWrittenTest,
+                    onRequestPermanentDelete = onRequestPermanentDeleteWrittenTest
+                )
+            }
+        }
     }
 
     if (showNewTestDialog) {
         var testName by remember { mutableStateOf("") }
-        var cls by remember { mutableStateOf(allowedClasses.firstOrNull() ?: "6") }
-        var sec by remember { mutableStateOf("A") }
-        var sub by remember { mutableStateOf(allowedSubjects.firstOrNull() ?: "Mathematics") }
+        var cls by remember { mutableStateOf(selectedClass.ifBlank { allowedClasses.firstOrNull() ?: "6" }) }
+        var sec by remember { mutableStateOf(selectedSection.ifBlank { "A" }) }
+        var sub by remember { mutableStateOf(selectedSubject.ifBlank { allowedSubjects.firstOrNull() ?: "Mathematics" }) }
         var dateIso by remember { mutableStateOf(todayIso) }
         var writtenType by remember { mutableStateOf(WrittenAssessmentType.SHORT_ANSWER) }
         var qCountText by remember { mutableStateOf("5") }
         var marksPerQText by remember { mutableStateOf("4") }
         var timeText by remember { mutableStateOf("40") }
+
+        val dialogSubjects = remember(cls, hasSchoolWideAccess, resolvedAccess, allowedSubjects) {
+            if (hasSchoolWideAccess) allowedSubjects
+            else resolvedAccess.subjectsForClass(cls, allowedSubjects).ifEmpty { allowedSubjects }
+        }
+        val dialogSections = remember(cls, sub, hasSchoolWideAccess, resolvedAccess, availableSections) {
+            if (hasSchoolWideAccess) availableSections
+            else resolvedAccess.sectionsForClassAndSubject(cls, sub).ifEmpty { availableSections }
+        }
 
         AlertDialog(
             onDismissRequest = { showNewTestDialog = false },
@@ -784,11 +1252,21 @@ internal fun WrittenTestAssessmentPanel(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = testName, onValueChange = { testName = it }, label = { Text("परीक्षा का नाम (जैसे इकाई कार्यपत्रक-1)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = cls, onValueChange = { cls = it }, label = { Text("कक्षा (1-8)") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = sec, onValueChange = { sec = it }, label = { Text("सेक्शन") }, singleLine = true, modifier = Modifier.weight(1f))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(allowedClasses) { c ->
+                            FilterChip(selected = cls == c, onClick = { cls = c }, label = { Text("कक्षा $c") })
+                        }
                     }
-                    OutlinedTextField(value = sub, onValueChange = { sub = it }, label = { Text("विषय") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(dialogSections) { s ->
+                            FilterChip(selected = sec == s, onClick = { sec = s }, label = { Text("Sec $s") })
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        items(dialogSubjects) { s ->
+                            FilterChip(selected = sub == s, onClick = { sub = s }, label = { Text(s) })
+                        }
+                    }
                     OutlinedTextField(value = dateIso, onValueChange = { dateIso = it }, label = { Text("दिनांक (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = qCountText, onValueChange = { qCountText = it }, label = { Text("प्रश्न संख्या") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
@@ -845,6 +1323,50 @@ internal fun WrittenTestAssessmentPanel(
                 ) { Text("बनाएँ") }
             },
             dismissButton = { TextButton(onClick = { showNewTestDialog = false }) { Text("रद्द करें") } }
+        )
+    }
+
+    UnsavedExamMarksConfirmationDialog(
+        visible = pendingSwitchAction != null,
+        pendingTargetLabel = pendingSwitchLabel,
+        onSaveAndSwitch = {
+            persistCurrentWrittenDraft(asDraft = true)
+            pendingSwitchAction?.invoke()
+            pendingSwitchAction = null
+        },
+        onDiscardAndSwitch = {
+            isMarksDirty = false
+            pendingSwitchAction?.invoke()
+            pendingSwitchAction = null
+        },
+        onDismiss = { pendingSwitchAction = null }
+    )
+
+    if (showCopyDialog && activeTest != null) {
+        val allowedTargets = if (hasSchoolWideAccess) null
+        else resolvedAccess.sectionsForClassAndSubject(activeTest.className, activeTest.subjectName).toSet()
+        val candidates = remember(activeTest, availableSections, writtenTests, copyDirection, allowedTargets) {
+            ExamSectionCopyEngine.buildCompetencyWrittenCopyCandidates(
+                sourceTest = activeTest,
+                availableSections = availableSections,
+                allTests = writtenTests,
+                direction = copyDirection,
+                allowedTargetSections = allowedTargets
+            )
+        }
+        SectionSetupCopyDialog(
+            visible = true,
+            direction = copyDirection,
+            contextHeaderLabel = "${activeTest.testName} • कक्षा ${activeTest.className} • ${activeTest.subjectName}",
+            activeSectionLabel = "कक्षा ${activeTest.className}-${activeTest.section}",
+            sourceSetupSummaryText = "${activeTest.questions.size} प्रश्न • पूर्णांक ${activeTest.maxMarks.toInt()} • समय ${activeTest.timeAllowedMinutes} मि.",
+            candidates = candidates,
+            onConfirm = { sections, mode ->
+                onCopyWrittenTestSetup(activeTest, sections, mode, copyDirection, writtenTests) {
+                    showCopyDialog = false
+                }
+            },
+            onDismiss = { showCopyDialog = false }
         )
     }
 }

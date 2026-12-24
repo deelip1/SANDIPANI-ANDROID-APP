@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,7 +33,9 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Slideshow
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -41,6 +44,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -60,12 +64,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,11 +93,14 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+const val OWNER_CONSOLE_DATABASE_TAB_INDEX = 4
+
 private enum class OwnerConsoleTab(val labelHi: String, val labelEn: String) {
     PRINCIPAL_MGMT("प्राचार्य नियुक्ति", "Principal Management"),
     VICE_PRINCIPAL_MGMT("उप-प्राचार्य नियुक्ति", "Vice Principal"),
     ROLE_MATRIX("रोल अनुमति मैट्रिक्स", "Role Matrix"),
     USER_OVERRIDES("यूज़र ओवरराइड", "User Overrides"),
+    DATABASE_MIGRATION("डेटाबेस बैकअप व MySQL स्विच", "Backup & MySQL Switch"),
     AUDIT_TRAIL("ऑडिट लॉग", "Audit Trail")
 }
 
@@ -176,7 +185,9 @@ fun OwnerSuperAdminConsoleScreen(
         notifyUsers: Boolean
     ) -> Unit)? = null,
     currentZoomLabel: String? = null,
-    onOpenZoomDialog: (() -> Unit)? = null
+    onOpenZoomDialog: (() -> Unit)? = null,
+    actorName: String = OWNER_ROLE_DISPLAY,
+    initialTabIndex: Int = 0
 ) {
     BackHandler { onBack() }
 
@@ -233,10 +244,17 @@ fun OwnerSuperAdminConsoleScreen(
         return
     }
 
-    var selectedTabIndex by remember { mutableIntStateOf(0) }
+    var selectedTabIndex by remember(initialTabIndex) {
+        mutableIntStateOf(initialTabIndex.coerceIn(0, OwnerConsoleTab.entries.lastIndex))
+    }
     var focusedMatrixRole by remember { mutableStateOf(StaffRole.PRINCIPAL) }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val consoleContext = LocalContext.current
+    val dataProviderState by com.example.data.migration.DatabaseProviderManager.state.collectAsState()
+    androidx.compose.runtime.LaunchedEffect(consoleContext) {
+        com.example.data.migration.DatabaseProviderManager.init(consoleContext)
+    }
     var isSavingMatrix by remember { mutableStateOf(false) }
     var matrixErrorBanner by remember { mutableStateOf<String?>(null) }
 
@@ -261,6 +279,13 @@ fun OwnerSuperAdminConsoleScreen(
     var matrixBroadcastAll by remember { mutableStateOf(false) }
     var userOverrideNotifyTarget by remember(settings.superAdminNotificationsEnabled) {
         mutableStateOf(settings.superAdminNotificationsEnabled)
+    }
+    var showPrivacyCharter by remember { mutableStateOf(false) }
+
+    if (showPrivacyCharter) {
+        com.example.ui.components.PrivacyCharterDialog(
+            onDismiss = { showPrivacyCharter = false }
+        )
     }
 
     val performFastMatrixSave: (String, Boolean, Boolean, List<String>) -> Unit = { summary, notifyUsers, broadcastAll, affectedUids ->
@@ -323,6 +348,26 @@ fun OwnerSuperAdminConsoleScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { selectedTabIndex = OWNER_CONSOLE_DATABASE_TAB_INDEX },
+                        modifier = Modifier.testTag("owner_console_open_db_top_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Storage,
+                            contentDescription = "डेटाबेस बैकअप व MySQL स्विच",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
+                    IconButton(
+                        onClick = { showPrivacyCharter = true },
+                        modifier = Modifier.testTag("owner_console_privacy_charter_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VerifiedUser,
+                            contentDescription = "डेटा गोपनीयता चार्टर / Privacy Charter",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                     if (onOpenZoomDialog != null) {
                         IconButton(
                             onClick = onOpenZoomDialog,
@@ -396,6 +441,60 @@ fun OwnerSuperAdminConsoleScreen(
                         )
                         TextButton(onClick = { matrixErrorBanner = null }) {
                             Text("बंद करें", color = MaterialTheme.colorScheme.onErrorContainer)
+                        }
+                    }
+                }
+            }
+            // Active MySQL / Degraded API Warning Banner with permanent 1-Click Rollback to Firebase
+            if (dataProviderState.activeMode == com.example.data.migration.DataProviderMode.MYSQL || dataProviderState.isApiDegraded) {
+                Surface(
+                    color = if (dataProviderState.isApiDegraded) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("owner_mysql_banner_with_rollback")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (dataProviderState.isApiDegraded) {
+                                "Hostinger MySQL API अनुपलब्ध: ${dataProviderState.degradedReasonHi.ifBlank { "नेटवर्क / 5xx त्रुटि" }}"
+                            } else {
+                                "सक्रिय डेटाबेस: Hostinger MySQL API (Zero-Downtime Rollback उपलब्ध)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (dataProviderState.isApiDegraded) {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            } else {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                com.example.data.migration.DatabaseProviderManager.rollbackToFirebase(
+                                    actorName = actorName,
+                                    nowIso = com.example.data.migration.HostingerApiClient.nowIsoUtc()
+                                )
+                                scope.launch {
+                                    snackbarHostState.showSnackbar("Firebase Firestore पर सफलतापूर्वक Rollback किया गया।")
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("owner_header_rollback_firebase_btn")
+                        ) {
+                            Text("Rollback", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -552,7 +651,7 @@ fun OwnerSuperAdminConsoleScreen(
                                         color = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                     Text(
-                                        text = "30 स्लाइड्स • 22 मॉड्यूल: MPBSE 9–12, DPI Pre-Board, QR Admit Card, उप-प्राचार्य/नोटिस, Psychometric & PTM, App Zoom (85–150%) व Offline Sync",
+                                        text = "33 स्लाइड्स • 22 मॉड्यूल: एंटी-फ्रॉड व सुरक्षा ऑडिट, DPDP 2023 गोपनीयता, MPBSE 9–12, DPI Pre-Board, QR Admit Card, App Zoom (85–150%) व Offline Sync",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
                                         maxLines = 2,
@@ -572,6 +671,32 @@ fun OwnerSuperAdminConsoleScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    // 1-Tap Direct Jump to Database Backup (.json) & Hostinger MySQL Switch
+                    if (selectedTabIndex != OWNER_CONSOLE_DATABASE_TAB_INDEX) {
+                        FilledTonalButton(
+                            onClick = { selectedTabIndex = OWNER_CONSOLE_DATABASE_TAB_INDEX },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("owner_console_open_db_header_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Storage,
+                                contentDescription = "डेटाबेस बैकअप व MySQL स्विच",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "डेटाबेस बैकअप (.json) व MySQL स्विच खोलें",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -715,6 +840,14 @@ fun OwnerSuperAdminConsoleScreen(
                             false,
                             listOfNotNull(targetUid.takeIf { it.isNotBlank() })
                         )
+                    }
+                )
+
+                OwnerConsoleTab.DATABASE_MIGRATION -> DatabaseMigrationTab(
+                    ownerId = settings.ownerId,
+                    actorName = actorName,
+                    onShowMessage = { msg ->
+                        scope.launch { snackbarHostState.showSnackbar(msg) }
                     }
                 )
 
@@ -1801,9 +1934,21 @@ private fun GovernanceAuditTrailTab(auditLogs: List<AuditLog>) {
                     log.actionEnum == AuditLogAction.ATTENDANCE_RETURNED ||
                     log.actionEnum == AuditLogAction.ATTENDANCE_REJECTED
                 "SECURITY" -> log.actionEnum == AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT ||
-                    log.actionEnum == AuditLogAction.REPORT_EXPORT_DENIED
+                    log.actionEnum == AuditLogAction.REPORT_EXPORT_DENIED ||
+                    log.actionEnum == AuditLogAction.SECURITY_EXPORT_BULK ||
+                    log.actionEnum == AuditLogAction.MARKSHEET_UNLOCKED ||
+                    log.actionEnum == AuditLogAction.APPCHECK_VERIFICATION_FAILED ||
+                    log.actionEnum == AuditLogAction.AI_PRIVACY_REDACTED
                 else -> true
             }
+        }
+    }
+    val securityAlertCount = remember(auditLogs) {
+        auditLogs.count {
+            it.actionEnum == AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT ||
+                it.actionEnum == AuditLogAction.REPORT_EXPORT_DENIED ||
+                it.actionEnum == AuditLogAction.APPCHECK_VERIFICATION_FAILED ||
+                it.actionEnum == AuditLogAction.MARKSHEET_UNLOCKED
         }
     }
 
@@ -1812,6 +1957,43 @@ private fun GovernanceAuditTrailTab(auditLogs: List<AuditLog>) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (securityAlertCount > 0) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_security_alert_summary_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Security,
+                            contentDescription = "Security Alerts",
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "सुरक्षा एवं एंटी-फ्रॉड अलर्ट: $securityAlertCount सक्रिय घटनाएँ",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = "अनाधिकृत प्रयास, रिपोर्ट अवरोध, App Check त्रुटियाँ या मार्कशीट अनलॉक रिकॉर्ड।",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+            }
+        }
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val options = listOf(
@@ -1819,7 +2001,7 @@ private fun GovernanceAuditTrailTab(auditLogs: List<AuditLog>) {
                     "PRINCIPAL" to "प्राचार्य/भूमिका",
                     "PERMS" to "अनुमति बदलाव",
                     "ATTENDANCE" to "उपस्थिति अनुमोदन",
-                    "SECURITY" to "सुरक्षा अवरोध"
+                    "SECURITY" to "सुरक्षा अवरोध ($securityAlertCount)"
                 )
                 items(options, key = { it.first }) { (key, label) ->
                     FilterChip(
@@ -1848,7 +2030,11 @@ private fun GovernanceAuditTrailTab(auditLogs: List<AuditLog>) {
             items(filteredLogs.take(100), key = { it.id.ifBlank { "${it.action}_${it.timestampMillis}_${it.targetUid}" } }) { log ->
                 val tsMillis = log.createdAt?.toDate()?.time ?: log.timestampMillis
                 val isSecurityAlert = log.actionEnum == AuditLogAction.UNAUTHORIZED_ACCESS_ATTEMPT ||
-                    log.actionEnum == AuditLogAction.REPORT_EXPORT_DENIED
+                    log.actionEnum == AuditLogAction.REPORT_EXPORT_DENIED ||
+                    log.actionEnum == AuditLogAction.SECURITY_EXPORT_BULK ||
+                    log.actionEnum == AuditLogAction.MARKSHEET_UNLOCKED ||
+                    log.actionEnum == AuditLogAction.APPCHECK_VERIFICATION_FAILED ||
+                    log.actionEnum == AuditLogAction.AI_PRIVACY_REDACTED
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = if (isSecurityAlert) {

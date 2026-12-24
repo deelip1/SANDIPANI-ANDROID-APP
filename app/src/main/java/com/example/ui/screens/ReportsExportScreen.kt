@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PictureAsPdf
@@ -113,6 +114,9 @@ fun ReportsExportScreen(
     onDownloadPdf: ((com.example.util.ExportedArtifact) -> Unit)? = null,
     onDownloadCsv: ((com.example.util.ExportedArtifact) -> Unit)? = null,
     onOpenClassTeacherReports: (() -> Unit)? = null,
+    onOpenBusReports: (() -> Unit)? = null,
+    busRoutesCount: Int = 0,
+    busStudentsCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     var activeTab by remember { mutableStateOf(ReportsSectionTab.EXPORT_CENTER) }
@@ -227,6 +231,9 @@ fun ReportsExportScreen(
                     onDownloadPdf = onDownloadPdf,
                     onDownloadCsv = onDownloadCsv,
                     onOpenClassTeacherReports = onOpenClassTeacherReports,
+                    onOpenBusReports = onOpenBusReports,
+                    busRoutesCount = busRoutesCount,
+                    busStudentsCount = busStudentsCount,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -265,6 +272,9 @@ private fun ExportCenterContent(
     onDownloadPdf: ((com.example.util.ExportedArtifact) -> Unit)? = null,
     onDownloadCsv: ((com.example.util.ExportedArtifact) -> Unit)? = null,
     onOpenClassTeacherReports: (() -> Unit)? = null,
+    onOpenBusReports: (() -> Unit)? = null,
+    busRoutesCount: Int = 0,
+    busStudentsCount: Int = 0,
     modifier: Modifier = Modifier
 ) {
     ZoomableContainer(
@@ -364,6 +374,43 @@ private fun ExportCenterContent(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text("कक्षा शिक्षक रिपोर्ट खोलें (Class Teacher Reports)")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (onOpenBusReports != null && !permissions.isStudentOrParent) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SectionHeader(
+                            title = "स्कूल बस रिपोर्ट एवं PDF (Bus Reports)",
+                            subtitle = "रूट-वार व कक्षा-वार विद्यार्थी सूची • पिकअप स्टॉप, मोबाइल मास्क प्राइवेसी टॉग्ल • A4 PDF प्रीव्यू, डाउनलोड, प्रिंट व कॉल/WhatsApp ($busRoutesCount रूट • $busStudentsCount बस विद्यार्थी)"
+                        )
+                        Button(
+                            onClick = onOpenBusReports,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("reports_open_bus_reports_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DirectionsBus,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("स्कूल बस रिपोर्ट खोलें (Open Bus Reports)")
                         }
                     }
                 }

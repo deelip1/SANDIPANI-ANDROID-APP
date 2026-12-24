@@ -12,17 +12,32 @@ import com.example.data.model.PratibhaParvRemedialPlan
 import com.example.data.model.PratibhaParvRemedialStatus
 import com.example.data.model.PratibhaParvSheet
 import com.example.data.model.PratibhaParvSheetStatus
+import com.example.data.model.PratibhaParvSnapshot
 import com.example.data.model.PratibhaParvStudentEntry
 import com.example.data.model.buildStablePratibhaSheetId
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
+import com.google.firebase.firestore.Source
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
+import com.example.data.firestore.WriteSyncOutcome
+import com.example.util.ExamSectionCopyEngine
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
+
+data class PratibhaBatchCopyResult(
+    val updatedExams: List<PratibhaParvExam>,
+    val updatedSheets: List<PratibhaParvSheet>,
+    val writeOutcome: WriteSyncOutcome,
+    val verifiedExamCount: Int
+)
 
 /**
  * Firestore repository for Pratibha Parv 2026 Examination, Question Paper Configuration,
@@ -40,6 +55,36 @@ class PratibhaParvRepository(
         const val COL_LOS = "pratibha_parv_los"
         const val COL_SHEETS = "pratibha_parv_sheets"
         const val COL_REMEDIAL = "pratibha_parv_remedial"
+        const val COL_SNAPSHOTS = "pratibha_parv_snapshots"
+
+        fun formatPermissionAwareError(
+            operation: String,
+            collection: String,
+            err: Throwable?,
+            fallback: String,
+            isWriteOperation: Boolean = true,
+            isAdminActor: Boolean = false
+        ): String? {
+            val raw = err?.message.orEmpty()
+            val isPermDenied = raw.contains("PERMISSION_DENIED", ignoreCase = true) ||
+                raw.contains("Missing or insufficient permissions", ignoreCase = true) ||
+                (err is com.google.firebase.firestore.FirebaseFirestoreException &&
+                    err.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED)
+            if (isPermDenied) {
+                if (isAdminActor) {
+                    Log.w(
+                        TAG,
+                        "Admin diagnostic [PERMISSION_DENIED] op=$operation col=$collection — check published firestore.rules and users/{uid} role/override document."
+                    )
+                }
+                return if (isAdminActor) {
+                    "अनुमति अस्वीकृत ($collection • $operation) — कृपया सुनिश्चित करें कि नवीनतम firestore.rules प्रकाशित हैं और users/{uid} भूमिका/ओवरराइड सही है।"
+                } else {
+                    "अनुमति अस्वीकृत ($collection • $operation) — भूमिका या अनुमत सेक्शन से बाहर। कृपया Admin/Principal से संपर्क करें।"
+                }
+            }
+            return FirestoreCacheConfigurator.formatOfflineSafeError(err, fallback, isWriteOperation = isWriteOperation)
+        }
     }
 
     private fun requireUid(): String =
@@ -54,22 +99,24 @@ class PratibhaParvRepository(
         )
     }
 
-    // --- REAL-TIME OBSERVERS ---
+    // --- SESSION-CACHED OBSERVERS (WRITE-INVALIDATED) ---
 
-    fun observeExams(ownerId: String): Flow<List<PratibhaParvExam>> = callbackFlow {
+    fun observeExams(ownerId: String): Flow<List<PratibhaParvExam>> {
         if (ownerId.isBlank() || auth.currentUser?.uid.isNullOrBlank()) {
-            trySend(emptyList())
-            close()
-            return@callbackFlow
+            return flowOf(emptyList())
         }
-        val reg = db.collection(COL_EXAMS)
-            .whereEqualTo("ownerId", ownerId)
-            .addSnapshotListener { snap, err ->
-                if (err != null) {
-                    logFirestoreError("list", COL_EXAMS, err)
-                    return@addSnapshotListener
-                }
-                val items = snap?.documents.orEmpty().mapNotNull { doc ->
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_EXAMS:${ownerId.trim()}",
+            collectionGroup = COL_EXAMS,
+            queryProvider = {
+                db.collection(COL_EXAMS)
+                    .whereEqualTo("ownerId", ownerId)
+                    .orderBy("examYear", Query.Direction.DESCENDING)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(100)
+            },
+            mapper = { snap ->
+                snap.documents.mapNotNull { doc ->
                     runCatching { parseExam(doc) }.getOrNull()
                 }.sortedWith(
                     compareByDescending<PratibhaParvExam> { it.examYear }
@@ -77,25 +124,21 @@ class PratibhaParvRepository(
                         .thenBy { it.section }
                         .thenBy { it.subjectName }
                 )
-                trySend(items)
-            }
-        awaitClose { reg.remove() }
+            },
+            onError = { logFirestoreError("list", COL_EXAMS, it) }
+        )
     }
 
-    fun observeLearningOutcomes(ownerId: String): Flow<List<PratibhaParvLearningOutcome>> = callbackFlow {
+    fun observeLearningOutcomes(ownerId: String): Flow<List<PratibhaParvLearningOutcome>> {
         if (ownerId.isBlank() || auth.currentUser?.uid.isNullOrBlank()) {
-            trySend(emptyList())
-            close()
-            return@callbackFlow
+            return flowOf(emptyList())
         }
-        val reg = db.collection(COL_LOS)
-            .whereEqualTo("ownerId", ownerId)
-            .addSnapshotListener { snap, err ->
-                if (err != null) {
-                    logFirestoreError("list", COL_LOS, err)
-                    return@addSnapshotListener
-                }
-                val items = snap?.documents.orEmpty().mapNotNull { doc ->
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_LOS:${ownerId.trim()}",
+            collectionGroup = COL_LOS,
+            queryProvider = { db.collection(COL_LOS).whereEqualTo("ownerId", ownerId) },
+            mapper = { snap ->
+                snap.documents.mapNotNull { doc ->
                     runCatching {
                         doc.toObject(
                             PratibhaParvLearningOutcome::class.java,
@@ -107,25 +150,27 @@ class PratibhaParvRepository(
                         .thenBy { it.subjectName }
                         .thenBy { it.loCode }
                 )
-                trySend(items)
-            }
-        awaitClose { reg.remove() }
+            },
+            onError = { logFirestoreError("list", COL_LOS, it) }
+        )
     }
 
-    fun observeSheets(ownerId: String): Flow<List<PratibhaParvSheet>> = callbackFlow {
+    fun observeSheets(ownerId: String): Flow<List<PratibhaParvSheet>> {
         if (ownerId.isBlank() || auth.currentUser?.uid.isNullOrBlank()) {
-            trySend(emptyList())
-            close()
-            return@callbackFlow
+            return flowOf(emptyList())
         }
-        val reg = db.collection(COL_SHEETS)
-            .whereEqualTo("ownerId", ownerId)
-            .addSnapshotListener { snap, err ->
-                if (err != null) {
-                    logFirestoreError("list", COL_SHEETS, err)
-                    return@addSnapshotListener
-                }
-                val items = snap?.documents.orEmpty().mapNotNull { doc ->
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_SHEETS:${ownerId.trim()}",
+            collectionGroup = COL_SHEETS,
+            queryProvider = {
+                db.collection(COL_SHEETS)
+                    .whereEqualTo("ownerId", ownerId)
+                    .orderBy("examYear", Query.Direction.DESCENDING)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(100)
+            },
+            mapper = { snap ->
+                snap.documents.mapNotNull { doc ->
                     runCatching { parseSheet(doc) }.getOrNull()
                 }.sortedWith(
                     compareByDescending<PratibhaParvSheet> { it.examYear }
@@ -133,25 +178,46 @@ class PratibhaParvRepository(
                         .thenBy { it.section }
                         .thenBy { it.subjectName }
                 )
-                trySend(items)
-            }
-        awaitClose { reg.remove() }
+            },
+            onError = { logFirestoreError("list", COL_SHEETS, it) }
+        )
     }
 
-    fun observeRemedialPlans(ownerId: String): Flow<List<PratibhaParvRemedialPlan>> = callbackFlow {
-        if (ownerId.isBlank() || auth.currentUser?.uid.isNullOrBlank()) {
-            trySend(emptyList())
-            close()
-            return@callbackFlow
+    suspend fun loadSheetsPage(
+        ownerId: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 80
+    ): FirestoreCachedQueryStore.FirestorePageResult<PratibhaParvSheet> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank() || auth.currentUser?.uid.isNullOrBlank()) {
+            return FirestoreCachedQueryStore.FirestorePageResult(emptyList(), null, false)
         }
-        val reg = db.collection(COL_REMEDIAL)
-            .whereEqualTo("ownerId", ownerId)
-            .addSnapshotListener { snap, err ->
-                if (err != null) {
-                    logFirestoreError("list", COL_REMEDIAL, err)
-                    return@addSnapshotListener
-                }
-                val items = snap?.documents.orEmpty().mapNotNull { doc ->
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "${COL_SHEETS}_page:$cleanOwner",
+            collectionGroup = COL_SHEETS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                db.collection(COL_SHEETS)
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("examYear", Query.Direction.DESCENDING)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs -> docs.mapNotNull { doc -> runCatching { parseSheet(doc) }.getOrNull() } },
+            onError = { logFirestoreError("paginate", COL_SHEETS, it) }
+        )
+    }
+
+    fun observeRemedialPlans(ownerId: String): Flow<List<PratibhaParvRemedialPlan>> {
+        if (ownerId.isBlank() || auth.currentUser?.uid.isNullOrBlank()) {
+            return flowOf(emptyList())
+        }
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_REMEDIAL:${ownerId.trim()}",
+            collectionGroup = COL_REMEDIAL,
+            queryProvider = { db.collection(COL_REMEDIAL).whereEqualTo("ownerId", ownerId) },
+            mapper = { snap ->
+                snap.documents.mapNotNull { doc ->
                     runCatching {
                         doc.toObject(
                             PratibhaParvRemedialPlan::class.java,
@@ -164,26 +230,50 @@ class PratibhaParvRepository(
                         .thenBy { it.subjectName }
                         .thenBy { it.questionNumber }
                 )
-                trySend(items)
-            }
-        awaitClose { reg.remove() }
+            },
+            onError = { logFirestoreError("list", COL_REMEDIAL, it) }
+        )
+    }
+
+    fun observeSnapshots(ownerId: String): Flow<List<PratibhaParvSnapshot>> {
+        if (ownerId.isBlank() || auth.currentUser?.uid.isNullOrBlank()) {
+            return flowOf(emptyList())
+        }
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_SNAPSHOTS:${ownerId.trim()}",
+            collectionGroup = COL_SNAPSHOTS,
+            queryProvider = {
+                db.collection(COL_SNAPSHOTS)
+                    .whereEqualTo("ownerId", ownerId)
+                    .orderBy("savedAt", Query.Direction.DESCENDING)
+                    .limit(40)
+            },
+            mapper = { snap ->
+                snap.documents.mapNotNull { doc ->
+                    runCatching { parseSnapshot(doc) }.getOrNull()
+                }.sortedByDescending { it.savedAt?.toDate()?.time ?: 0L }
+            },
+            onError = { logFirestoreError("list", COL_SNAPSHOTS, it) }
+        )
     }
 
     // --- EXAM & QUESTION PAPER CONFIGURATION ---
 
     suspend fun saveExam(ownerId: String, exam: PratibhaParvExam): Result<String> {
         val docId = exam.id.ifBlank {
-            val cleanSub = exam.subjectName.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(24)
-                .ifBlank { exam.subjectName.hashCode().toUInt().toString(16) }
-            "pp_exam_${exam.examYear}_c${exam.className}_${exam.section}_${cleanSub}".take(100)
+            ExamSectionCopyEngine.buildCopiedPratibhaExamId(
+                examYear = exam.examYear,
+                className = exam.className,
+                targetSection = exam.section,
+                subjectName = exam.subjectName
+            ).take(100)
         }
         val path = "$COL_EXAMS/$docId"
         return try {
             val uid = requireUid()
             val ref = db.collection(COL_EXAMS).document(docId)
             val existing = FirestoreCacheConfigurator.safeGetDocument(ref)
-            val createdAtVal: Any = existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
-            val createdByVal: String = existing?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid
+            val isExistingDoc = existing?.exists() == true
             val cleanQuestions = exam.effectiveQuestions
                 .distinctBy { it.questionNumber }
                 .sortedBy { it.questionNumber }
@@ -191,7 +281,6 @@ class PratibhaParvRepository(
             val cleanBands = exam.effectiveGradeBands
 
             val payload = hashMapOf<String, Any>(
-                "ownerId" to ownerId,
                 "academicSession" to exam.academicSession.trim().ifBlank { "2026-27" },
                 "examYear" to exam.examYear.coerceIn(2020, 2100),
                 "examName" to exam.examName.trim().ifBlank { "प्रतिभा पर्व (अर्धवार्षिक परीक्षा)" }.take(160),
@@ -209,12 +298,17 @@ class PratibhaParvRepository(
                 "totalMaxMarks" to totalMax,
                 "questions" to cleanQuestions.map { it.toMap() },
                 "gradeBands" to cleanBands.map { it.toMap() },
-                "createdByUid" to createdByVal,
+                "isDeleted" to exam.isDeleted,
                 "updatedByUid" to uid,
-                "createdAt" to createdAtVal,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
+            if (!isExistingDoc) {
+                payload["ownerId"] = ownerId
+                payload["createdByUid"] = uid
+                payload["createdAt"] = FieldValue.serverTimestamp()
+            }
+            FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload, SetOptions.merge()))
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAMS)
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
@@ -224,16 +318,329 @@ class PratibhaParvRepository(
         }
     }
 
-    suspend fun deleteExam(examId: String): Result<Unit> {
+    suspend fun countMarksForExam(
+        ownerId: String,
+        examId: String,
+        cachedSheets: List<PratibhaParvSheet>
+    ): Pair<Int, Boolean> {
+        val cleanOwner = ownerId.trim()
+        val cleanId = examId.trim()
+        val localCount = cachedSheets
+            .filter { it.examId == cleanId }
+            .sumOf { sheet ->
+                sheet.studentEntries.values.count { entry ->
+                    entry.absent || entry.questionMarks.values.any { v -> v.trim().isNotBlank() }
+                }
+            }
+        val serverSheetCount = if (cleanOwner.isNotBlank() && cleanId.isNotBlank()) {
+            FirestoreCacheConfigurator.safeCountFromServer(
+                db.collection(COL_SHEETS)
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .whereEqualTo("examId", cleanId)
+            )
+        } else null
+        val resolved = when {
+            localCount > 0 -> localCount
+            (serverSheetCount ?: 0L) > 0L -> serverSheetCount!!.toInt().coerceAtLeast(1)
+            else -> 0
+        }
+        return resolved to (serverSheetCount != null)
+    }
+
+    suspend fun archiveExam(
+        ownerId: String,
+        examId: String,
+        examTitle: String,
+        actorName: String,
+        actorRole: String,
+        reason: String
+    ): Result<Unit> {
         val path = "$COL_EXAMS/$examId"
         return try {
-            requireUid()
+            val uid = requireUid()
+            val payload = ExamArchiveAuditHelper.buildSoftArchivePayload(uid, actorName, reason)
+            FirestoreCacheConfigurator.awaitOfflineSafe(db.collection(COL_EXAMS).document(examId).update(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAMS)
+            ExamArchiveAuditHelper.logExamLifecycleAudit(
+                db = db,
+                ownerId = ownerId,
+                action = com.example.data.model.AuditLogAction.EXAM_ARCHIVED,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = actorRole,
+                targetId = examId,
+                targetTitle = examTitle,
+                details = "Module=PRATIBHA_PARV; Mode=SOFT_ARCHIVE; Reason=${reason.trim().ifBlank { "Archived by authorized staff" }}"
+            )
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logFirestoreError("archive", path, e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun restoreExam(
+        ownerId: String,
+        examId: String,
+        examTitle: String,
+        actorName: String,
+        actorRole: String
+    ): Result<Unit> {
+        val path = "$COL_EXAMS/$examId"
+        return try {
+            val uid = requireUid()
+            val payload = ExamArchiveAuditHelper.buildRestorePayload(uid)
+            FirestoreCacheConfigurator.awaitOfflineSafe(db.collection(COL_EXAMS).document(examId).update(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAMS)
+            ExamArchiveAuditHelper.logExamLifecycleAudit(
+                db = db,
+                ownerId = ownerId,
+                action = com.example.data.model.AuditLogAction.EXAM_RESTORED,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = actorRole,
+                targetId = examId,
+                targetTitle = examTitle,
+                details = "Module=PRATIBHA_PARV; Mode=RESTORED"
+            )
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logFirestoreError("restore", path, e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun permanentDeleteExam(
+        ownerId: String,
+        examId: String,
+        examTitle: String,
+        actorName: String,
+        actorRole: String,
+        reason: String = ""
+    ): Result<Unit> {
+        val path = "$COL_EXAMS/$examId"
+        return try {
+            val uid = requireUid()
             FirestoreCacheConfigurator.awaitOfflineSafe(db.collection(COL_EXAMS).document(examId).delete())
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAMS)
+            ExamArchiveAuditHelper.logExamLifecycleAudit(
+                db = db,
+                ownerId = ownerId,
+                action = com.example.data.model.AuditLogAction.EXAM_PERMANENTLY_DELETED,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = actorRole,
+                targetId = examId,
+                targetTitle = examTitle,
+                details = "Module=PRATIBHA_PARV; Mode=PERMANENT_DELETE; Reason=${reason.trim().ifBlank { "Super Admin confirmed DELETE" }}"
+            )
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             logFirestoreError("delete", path, e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteExam(examId: String): Result<Unit> {
+        val path = "$COL_EXAMS/$examId"
+        return try {
+            requireUid()
+            FirestoreCacheConfigurator.awaitOfflineSafe(db.collection(COL_EXAMS).document(examId).delete())
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAMS)
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logFirestoreError("delete", path, e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun copyExamSetupToTargetsBatch(
+        ownerId: String,
+        targetExams: List<PratibhaParvExam>,
+        syncedDraftSheets: List<PratibhaParvSheet>,
+        copiedFromSectionId: String,
+        actorName: String,
+        existingExamIds: Set<String> = emptySet()
+    ): Result<PratibhaBatchCopyResult> {
+        if (targetExams.isEmpty() && syncedDraftSheets.isEmpty()) {
+            return Result.success(
+                PratibhaBatchCopyResult(
+                    updatedExams = emptyList(),
+                    updatedSheets = emptyList(),
+                    writeOutcome = WriteSyncOutcome.SYNCED_ONLINE,
+                    verifiedExamCount = 0
+                )
+            )
+        }
+        return try {
+            val uid = requireUid()
+            val cleanOwner = ownerId.trim()
+            val writes = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+            val committedExamPairs = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, PratibhaParvExam>>()
+            val committedSheets = mutableListOf<PratibhaParvSheet>()
+
+            targetExams.forEach { exam ->
+                val docId = exam.id.ifBlank {
+                    ExamSectionCopyEngine.buildCopiedPratibhaExamId(
+                        examYear = exam.examYear,
+                        className = exam.className,
+                        targetSection = exam.section,
+                        subjectName = exam.subjectName
+                    ).take(100)
+                }
+                val ref = db.collection(COL_EXAMS).document(docId)
+                val existingSnap = FirestoreCacheConfigurator.safeGetDocument(ref)
+                val isExisting = (existingSnap?.exists() == true) || docId in existingExamIds || exam.createdAt != null
+                val cleanQs = exam.effectiveQuestions.distinctBy { it.questionNumber }.sortedBy { it.questionNumber }
+                val totalMax = cleanQs.sumOf { it.maxMarks }.coerceAtLeast(1.0)
+                val payload = hashMapOf<String, Any>(
+                    "academicSession" to exam.academicSession.trim().ifBlank { "2026-27" },
+                    "examYear" to exam.examYear.coerceIn(2020, 2100),
+                    "examName" to exam.examName.trim().ifBlank { "प्रतिभा पर्व (अर्धवार्षिक परीक्षा)" }.take(160),
+                    "className" to exam.className.trim(),
+                    "section" to exam.section.trim().uppercase(),
+                    "subjectName" to exam.subjectName.trim().take(100),
+                    "examDateIso" to exam.examDateIso.trim().take(20),
+                    "teacherUid" to exam.teacherUid.ifBlank { uid }.take(128),
+                    "teacherName" to exam.teacherName.ifBlank { actorName }.take(120),
+                    "allowDecimalMarks" to exam.allowDecimalMarks,
+                    "status" to PratibhaParvExamStatus.safeValueOf(exam.status).name,
+                    "totalMaxMarks" to totalMax,
+                    "questions" to cleanQs.map { it.toMap() },
+                    "gradeBands" to exam.effectiveGradeBands.map { it.toMap() },
+                    "updatedByUid" to uid,
+                    "copiedFromSectionId" to copiedFromSectionId.take(120),
+                    "copiedByUid" to uid,
+                    "copiedByName" to actorName.trim().take(120),
+                    "copiedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                // Preserve immutable audit fields (ownerId, createdByUid, createdAt) on existing docs
+                // so Firestore's isAuditMetaValid() always succeeds during SetOptions.merge().
+                if (!isExisting) {
+                    payload["ownerId"] = cleanOwner
+                    payload["createdByUid"] = uid
+                    payload["createdAt"] = FieldValue.serverTimestamp()
+                }
+                writes += ref to payload
+                committedExamPairs += ref to exam.copy(
+                    id = docId,
+                    ownerId = exam.ownerId.ifBlank { cleanOwner },
+                    totalMaxMarks = totalMax,
+                    questions = cleanQs
+                )
+            }
+
+            syncedDraftSheets.forEach { sheet ->
+                if (sheet.id.isBlank()) return@forEach
+                val sheetRef = db.collection(COL_SHEETS).document(sheet.id)
+                val existingSheetSnap = FirestoreCacheConfigurator.safeGetDocument(sheetRef)
+                val liveStatus = existingSheetSnap?.takeIf { it.exists() }?.getString("status")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: sheet.status
+                val isEditable = liveStatus in setOf(
+                    PratibhaParvSheetStatus.DRAFT.name,
+                    PratibhaParvSheetStatus.RETURNED.name
+                )
+                val existsKnown = (existingSheetSnap?.exists() == true) || sheet.createdAt != null
+                if (!existsKnown || !isEditable) return@forEach
+
+                val cleanQs = sheet.effectiveQuestions.distinctBy { it.questionNumber }.sortedBy { it.questionNumber }
+                val totalMax = cleanQs.sumOf { it.maxMarks }.coerceAtLeast(1.0)
+                // Strictly merge only setup snapshot fields — NEVER touch studentEntries or top10Notes!
+                val sheetPatch = hashMapOf<String, Any>(
+                    "examId" to sheet.examId,
+                    "allowDecimalMarks" to sheet.allowDecimalMarks,
+                    "totalMaxMarks" to totalMax,
+                    "questionsSnapshot" to cleanQs.map { it.toMap() },
+                    "gradeBandsSnapshot" to sheet.effectiveGradeBands.map { it.toMap() },
+                    "updatedByUid" to uid,
+                    "copiedFromSectionId" to copiedFromSectionId.take(120),
+                    "copiedByUid" to uid,
+                    "copiedByName" to actorName.trim().take(120),
+                    "copiedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                writes += sheetRef to sheetPatch
+                committedSheets += sheet.copy(totalMaxMarks = totalMax, questionsSnapshot = cleanQs)
+            }
+
+            var finalOutcome = if (FirestoreCacheConfigurator.isOnlineNow()) {
+                WriteSyncOutcome.SYNCED_ONLINE
+            } else {
+                WriteSyncOutcome.QUEUED_OFFLINE
+            }
+            writes.chunked(380).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (ref, payload) ->
+                    batch.set(ref, payload, SetOptions.merge())
+                }
+                val chunkOutcome = FirestoreCacheConfigurator.awaitOfflineSafeResult(
+                    batch.commit(),
+                    onlineTimeoutMs = 15_000L
+                )
+                if (chunkOutcome == WriteSyncOutcome.QUEUED_OFFLINE) {
+                    finalOutcome = WriteSyncOutcome.QUEUED_OFFLINE
+                }
+            }
+
+            // Post-write readback verification when online & not in quota cooldown
+            var verifiedExamCount = committedExamPairs.size
+            val verifiedExams = if (finalOutcome == WriteSyncOutcome.SYNCED_ONLINE &&
+                !FirestoreCacheConfigurator.isQuotaCooldownActive()
+            ) {
+                verifiedExamCount = 0
+                committedExamPairs.map { (ref, fallbackExam) ->
+                    val snap = runCatching {
+                        withTimeout(5_000L) { ref.get(Source.DEFAULT).await() }
+                    }.getOrNull()
+                    if (snap != null && snap.exists()) {
+                        val parsed = runCatching { parseExam(snap) }.getOrNull()
+                        if (parsed != null) {
+                            val expectedMapped = fallbackExam.effectiveQuestions.count { it.hasMappedLo }
+                            val actualMapped = parsed.effectiveQuestions.count { it.hasMappedLo }
+                            if (expectedMapped > 0 && actualMapped == 0) {
+                                throw IllegalStateException(
+                                    "Firestore सत्यापन विफल: ${fallbackExam.className}-${fallbackExam.section} में LO डेटा सर्वर पर सहेजा नहीं जा सका।"
+                                )
+                            }
+                            verifiedExamCount++
+                            parsed
+                        } else {
+                            fallbackExam
+                        }
+                    } else {
+                        fallbackExam
+                    }
+                }
+            } else {
+                committedExamPairs.map { it.second }
+            }
+
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAMS)
+            if (committedSheets.isNotEmpty()) {
+                FirestoreCachedQueryStore.invalidateCollection(COL_SHEETS)
+            }
+            Result.success(
+                PratibhaBatchCopyResult(
+                    updatedExams = verifiedExams,
+                    updatedSheets = committedSheets,
+                    writeOutcome = finalOutcome,
+                    verifiedExamCount = verifiedExamCount
+                )
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logFirestoreError("batch_copy", COL_EXAMS, e)
             Result.failure(e)
         }
     }
@@ -250,23 +657,25 @@ class PratibhaParvRepository(
             val uid = requireUid()
             val ref = db.collection(COL_LOS).document(docId)
             val existing = FirestoreCacheConfigurator.safeGetDocument(ref)
-            val createdAtVal: Any = existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
-            val createdByVal: String = existing?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid
+            val isExistingDoc = existing?.exists() == true
 
             val payload = hashMapOf<String, Any>(
-                "ownerId" to ownerId,
                 "className" to lo.className.trim(),
                 "subjectName" to lo.subjectName.trim().take(100),
                 "loCode" to lo.loCode.trim().take(40),
                 "descriptionHi" to lo.descriptionHi.trim().take(400),
                 "descriptionEn" to lo.descriptionEn.trim().take(400),
                 "active" to lo.active,
-                "createdByUid" to createdByVal,
                 "updatedByUid" to uid,
-                "createdAt" to createdAtVal,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
+            if (!isExistingDoc) {
+                payload["ownerId"] = ownerId
+                payload["createdByUid"] = uid
+                payload["createdAt"] = FieldValue.serverTimestamp()
+            }
+            FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload, SetOptions.merge()))
+            FirestoreCachedQueryStore.invalidateCollection(COL_LOS)
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
@@ -281,6 +690,7 @@ class PratibhaParvRepository(
         return try {
             requireUid()
             FirestoreCacheConfigurator.awaitOfflineSafe(db.collection(COL_LOS).document(loId).delete())
+            FirestoreCachedQueryStore.invalidateCollection(COL_LOS)
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -304,31 +714,48 @@ class PratibhaParvRepository(
     ): Result<Map<String, String>> {
         if (los.isEmpty()) return Result.success(emptyMap())
         return try {
-            requireUid()
+            val uid = requireUid()
             val resolved = com.example.util.PratibhaParvPaperAiAnalyzer.resolveLosForUpsert(los, existingLos)
+            val existingIds = existingLos.mapNotNull { it.id.takeIf(String::isNotBlank) }.toSet()
             val savedMap = linkedMapOf<String, String>()
-            var firstFailure: Throwable? = null
+            val writes = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, HashMap<String, Any>>>()
 
             for (item in resolved) {
                 val normCode = com.example.util.PratibhaParvPaperAiAnalyzer.normalizeLoCode(item.loCode)
+                val cleanCode = normCode.replace(Regex("[^A-Za-z0-9_-]"), "_").take(32).ifBlank { "lo" }
+                val subTag = item.subjectName.trim().lowercase().hashCode().toUInt().toString(16).take(6)
                 val stableId = item.id.ifBlank {
-                    val cleanCode = normCode.replace(Regex("[^A-Za-z0-9_-]"), "_").take(32).ifBlank { "lo" }
-                    val subTag = item.subjectName.trim().lowercase().hashCode().toUInt().toString(16).take(6)
                     "pplo_c${item.className.trim()}_${cleanCode}_$subTag".take(100)
                 }
-                val res = saveLearningOutcome(ownerId, item.copy(id = stableId, loCode = normCode.ifBlank { item.loCode }))
-                res.onSuccess { docId ->
-                    if (normCode.isNotBlank()) savedMap[normCode] = docId
-                }.onFailure { err ->
-                    if (firstFailure == null) firstFailure = err
+                val ref = db.collection(COL_LOS).document(stableId)
+                val isKnownExisting = stableId in existingIds ||
+                    FirestoreCacheConfigurator.safeGetDocument(ref)?.exists() == true
+
+                val payload = hashMapOf<String, Any>(
+                    "className" to item.className.trim(),
+                    "subjectName" to item.subjectName.trim().take(100),
+                    "loCode" to (normCode.ifBlank { item.loCode }).trim().take(40),
+                    "descriptionHi" to item.descriptionHi.trim().take(400),
+                    "descriptionEn" to item.descriptionEn.trim().take(400),
+                    "active" to item.active,
+                    "updatedByUid" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (!isKnownExisting) {
+                    payload["ownerId"] = ownerId
+                    payload["createdByUid"] = uid
+                    payload["createdAt"] = FieldValue.serverTimestamp()
                 }
+                writes += ref to payload
+                if (normCode.isNotBlank()) savedMap[normCode] = stableId
             }
 
-            if (savedMap.isEmpty() && firstFailure != null) {
-                Result.failure(firstFailure!!)
-            } else {
-                Result.success(savedMap)
+            val batchOps = writes.map { (ref, payload) ->
+                FirestoreCacheConfigurator.BatchWriteOp.Set(ref = ref, data = payload, merge = true)
             }
+            FirestoreCacheConfigurator.commitBatchedWrites(db, batchOps, chunkSize = 380)
+            FirestoreCachedQueryStore.invalidateCollection(COL_LOS)
+            Result.success(savedMap)
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -373,6 +800,41 @@ class PratibhaParvRepository(
             val qSnapshot = if (useExistingSnapshot) existingSheet!!.effectiveQuestions else exam.effectiveQuestions
             val bSnapshot = if (useExistingSnapshot) existingSheet!!.effectiveGradeBands else exam.effectiveGradeBands
             val totalMax = qSnapshot.sumOf { it.maxMarks }.coerceAtLeast(1.0)
+
+            // Guard against unlocking an APPROVED/PUBLISHED sheet without an explicit review/audit reason
+            val isUnlockingFinalized = existingSheet != null &&
+                existingSheet.statusEnum in setOf(PratibhaParvSheetStatus.APPROVED, PratibhaParvSheetStatus.PUBLISHED) &&
+                targetStatus in setOf(PratibhaParvSheetStatus.DRAFT, PratibhaParvSheetStatus.RETURNED)
+            if (isUnlockingFinalized && reviewRemarks.isNullOrBlank() && auditSummary.isBlank()) {
+                return Result.failure(
+                    IllegalArgumentException("अनुमोदित/प्रकाशित पत्रक को अनलॉक करने के लिए स्पष्ट कारण (Unlock Reason) अनिवार्य है।")
+                )
+            }
+
+            // Clamp every entered question mark to valid 0.0 .. qMax bounds to prevent score tampering
+            val qMaxByNum = qSnapshot.associate { it.questionNumber.toString() to it.maxMarks.coerceAtLeast(0.0) }
+            val boundedStudentEntries = studentEntries.mapValues { (_, entry) ->
+                if (entry.absent) {
+                    entry
+                } else {
+                    val sanitizedMarks = entry.questionMarks.mapValues { (qKey, rawVal) ->
+                        val clean = rawVal.trim()
+                        if (clean.isBlank()) {
+                            ""
+                        } else {
+                            val num = clean.toDoubleOrNull()
+                            val cap = qMaxByNum[qKey] ?: 100.0
+                            if (num != null) {
+                                val bounded = num.coerceIn(0.0, cap)
+                                if (bounded % 1.0 == 0.0) bounded.toInt().toString() else bounded.toString()
+                            } else {
+                                clean
+                            }
+                        }
+                    }
+                    entry.copy(questionMarks = sanitizedMarks)
+                }
+            }
 
             val prevLogs = existingSheet?.auditLogs.orEmpty()
             val nextLogs = (prevLogs + PratibhaParvAuditEntry(
@@ -428,7 +890,7 @@ class PratibhaParvRepository(
                 "totalMaxMarks" to totalMax,
                 "questionsSnapshot" to qSnapshot.map { it.toMap() },
                 "gradeBandsSnapshot" to bSnapshot.map { it.toMap() },
-                "studentEntries" to studentEntries.mapValues { (_, v) -> v.toMap() },
+                "studentEntries" to boundedStudentEntries.mapValues { (_, v) -> v.toMap() },
                 "top10Notes" to top10Notes.mapValues { (_, v) -> v.toMap() },
                 "submittedByUid" to submittedByUid,
                 "submittedByName" to submittedByName,
@@ -444,6 +906,7 @@ class PratibhaParvRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COL_SHEETS)
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
@@ -496,6 +959,7 @@ class PratibhaParvRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COL_REMEDIAL)
             Result.success(docId)
         } catch (ce: CancellationException) {
             throw ce
@@ -510,6 +974,67 @@ class PratibhaParvRepository(
         return try {
             requireUid()
             FirestoreCacheConfigurator.awaitOfflineSafe(db.collection(COL_REMEDIAL).document(planId).delete())
+            FirestoreCachedQueryStore.invalidateCollection(COL_REMEDIAL)
+            Result.success(Unit)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logFirestoreError("delete", path, e)
+            Result.failure(e)
+        }
+    }
+
+    // --- SUBMISSION & ANALYSIS SNAPSHOTS (PRAPATRA-2 & PRAPATRA-3) ---
+
+    suspend fun saveSnapshot(ownerId: String, snapshot: PratibhaParvSnapshot): Result<String> {
+        val cleanType = if (snapshot.reportType == "prapatra_3") "prapatra_3" else "prapatra_2"
+        val docId = snapshot.id.ifBlank {
+            "ppsnap_${cleanType}_${System.currentTimeMillis()}".take(100)
+        }
+        val path = "$COL_SNAPSHOTS/$docId"
+        return try {
+            val uid = requireUid()
+            val ref = db.collection(COL_SNAPSHOTS).document(docId)
+            val existing = FirestoreCacheConfigurator.safeGetDocument(ref)
+            val createdAtVal: Any = existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()
+
+            val payload = hashMapOf<String, Any>(
+                "ownerId" to ownerId,
+                "reportType" to cleanType,
+                "academicSession" to snapshot.academicSession.trim().ifBlank { "2026-27" }.take(30),
+                "scopeLabel" to snapshot.scopeLabel.trim().ifBlank { "समस्त शाला (कक्षा 6–8)" }.take(140),
+                "className" to snapshot.className.trim().take(20),
+                "sectionName" to snapshot.sectionName.trim().take(40),
+                "subjectName" to snapshot.subjectName.trim().take(120),
+                "examId" to snapshot.examId.trim().take(128),
+                "tableA" to snapshot.tableA.take(80),
+                "tableB" to snapshot.tableB.take(120),
+                "reconciled" to snapshot.reconciled,
+                "reconciliationSummary" to snapshot.reconciliationSummary.trim().take(400),
+                "savedByUid" to uid,
+                "savedByName" to snapshot.savedByName.trim().ifBlank { "Principal / Admin" }.take(120),
+                "note" to snapshot.note.trim().take(500),
+                "savedAt" to FieldValue.serverTimestamp(),
+                "createdAt" to createdAtVal,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COL_SNAPSHOTS)
+            Result.success(docId)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            logFirestoreError("write", path, e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSnapshot(snapshotId: String): Result<Unit> {
+        val path = "$COL_SNAPSHOTS/$snapshotId"
+        return try {
+            requireUid()
+            FirestoreCacheConfigurator.awaitOfflineSafe(db.collection(COL_SNAPSHOTS).document(snapshotId).delete())
+            FirestoreCachedQueryStore.invalidateCollection(COL_SNAPSHOTS)
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -554,6 +1079,17 @@ class PratibhaParvRepository(
             gradeBands = bands,
             createdByUid = data["createdByUid"] as? String ?: "",
             updatedByUid = data["updatedByUid"] as? String ?: "",
+            copiedFromSectionId = data["copiedFromSectionId"] as? String ?: "",
+            copiedByUid = data["copiedByUid"] as? String ?: "",
+            copiedByName = data["copiedByName"] as? String ?: "",
+            copiedAt = doc.getTimestamp("copiedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+            isDeleted = data["isDeleted"] as? Boolean ?: false,
+            deletedAt = (data["deletedAt"] as? Number)?.toLong() ?: 0L,
+            deletedByUid = data["deletedByUid"] as? String ?: "",
+            deletedByName = data["deletedByName"] as? String ?: "",
+            deleteReason = data["deleteReason"] as? String ?: "",
+            restoredAt = (data["restoredAt"] as? Number)?.toLong() ?: 0L,
+            restoredByUid = data["restoredByUid"] as? String ?: "",
             createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
             updatedAt = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         )
@@ -626,6 +1162,57 @@ class PratibhaParvRepository(
             publishedAtMillis = (data["publishedAtMillis"] as? Number)?.toLong() ?: 0L,
             auditLogs = auditLogs,
             updatedByUid = data["updatedByUid"] as? String ?: "",
+            copiedFromSectionId = data["copiedFromSectionId"] as? String ?: "",
+            copiedByUid = data["copiedByUid"] as? String ?: "",
+            copiedByName = data["copiedByName"] as? String ?: "",
+            copiedAt = doc.getTimestamp("copiedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+            createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
+            updatedAt = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun parseSnapshot(doc: DocumentSnapshot): PratibhaParvSnapshot {
+        val data = doc.data ?: emptyMap()
+        val rawA = (data["tableA"] as? List<*>)
+            ?.mapNotNull { item ->
+                (item as? Map<*, *>)?.entries
+                    ?.mapNotNull { (k, v) ->
+                        val key = k?.toString()?.trim().orEmpty()
+                        if (key.isNotBlank() && v != null) key to v else null
+                    }
+                    ?.toMap()
+            }
+            .orEmpty()
+        val rawB = (data["tableB"] as? List<*>)
+            ?.mapNotNull { item ->
+                (item as? Map<*, *>)?.entries
+                    ?.mapNotNull { (k, v) ->
+                        val key = k?.toString()?.trim().orEmpty()
+                        if (key.isNotBlank() && v != null) key to v else null
+                    }
+                    ?.toMap()
+            }
+            .orEmpty()
+
+        return PratibhaParvSnapshot(
+            id = doc.id,
+            ownerId = data["ownerId"] as? String ?: "",
+            reportType = data["reportType"] as? String ?: "prapatra_2",
+            academicSession = data["academicSession"] as? String ?: "2026-27",
+            scopeLabel = data["scopeLabel"] as? String ?: "",
+            className = data["className"] as? String ?: "",
+            sectionName = data["sectionName"] as? String ?: "",
+            subjectName = data["subjectName"] as? String ?: "",
+            examId = data["examId"] as? String ?: "",
+            tableA = rawA,
+            tableB = rawB,
+            reconciled = data["reconciled"] as? Boolean ?: false,
+            reconciliationSummary = data["reconciliationSummary"] as? String ?: "",
+            savedByUid = data["savedByUid"] as? String ?: "",
+            savedByName = data["savedByName"] as? String ?: "",
+            note = data["note"] as? String ?: "",
+            savedAt = doc.getTimestamp("savedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
             createdAt = doc.getTimestamp("createdAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE),
             updatedAt = doc.getTimestamp("updatedAt", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         )

@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.model.CompetencyAssessmentSchedule
 import com.example.data.model.CompetencyAuditEntry
 import com.example.data.model.CompetencyMasterItem
@@ -17,9 +18,10 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import kotlinx.coroutines.channels.awaitClose
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOf
 import java.util.UUID
 
 class CompetencyAssessmentRepository(
@@ -36,59 +38,112 @@ class CompetencyAssessmentRepository(
         auth.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Please sign in with Google to save competency assessments.")
 
-    fun observeMasterItems(ownerId: String): Flow<List<CompetencyMasterItem>> = callbackFlow {
-        val reg = masterCol.whereEqualTo("ownerId", ownerId).addSnapshotListener { snap, err ->
-            if (err != null) return@addSnapshotListener
-            val items = snap?.documents.orEmpty()
-                .mapNotNull { parseMasterItem(it) }
-                .sortedWith(compareBy<CompetencyMasterItem> { it.subjectName }.thenBy { it.sortOrder })
-            trySend(items)
-        }
-        awaitClose { reg.remove() }
+    fun observeMasterItems(ownerId: String): Flow<List<CompetencyMasterItem>> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "competency_master_items:$cleanOwner",
+            collectionGroup = "competency_master_items",
+            queryProvider = { masterCol.whereEqualTo("ownerId", cleanOwner) },
+            mapper = { snap ->
+                snap.documents.mapNotNull { parseMasterItem(it) }
+                    .sortedWith(compareBy<CompetencyMasterItem> { it.subjectName }.thenBy { it.sortOrder })
+            }
+        )
     }
 
-    fun observeSchedules(ownerId: String): Flow<List<CompetencyAssessmentSchedule>> = callbackFlow {
-        val reg = schedulesCol.whereEqualTo("ownerId", ownerId).addSnapshotListener { snap, err ->
-            if (err != null) return@addSnapshotListener
-            val items = snap?.documents.orEmpty()
-                .mapNotNull { parseSchedule(it) }
-                .sortedByDescending { it.dueDateIso }
-            trySend(items)
-        }
-        awaitClose { reg.remove() }
+    fun observeSchedules(ownerId: String): Flow<List<CompetencyAssessmentSchedule>> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "competency_assessment_schedules:$cleanOwner",
+            collectionGroup = "competency_assessment_schedules",
+            queryProvider = { schedulesCol.whereEqualTo("ownerId", cleanOwner) },
+            mapper = { snap ->
+                snap.documents.mapNotNull { parseSchedule(it) }
+                    .sortedByDescending { it.dueDateIso }
+            }
+        )
     }
 
-    fun observeAssessments(ownerId: String): Flow<List<StudentCompetencyAssessment>> = callbackFlow {
-        val reg = assessmentsCol.whereEqualTo("ownerId", ownerId).addSnapshotListener { snap, err ->
-            if (err != null) return@addSnapshotListener
-            val items = snap?.documents.orEmpty()
-                .mapNotNull { parseAssessment(it) }
-                .sortedByDescending { it.assessmentDateIso }
-            trySend(items)
-        }
-        awaitClose { reg.remove() }
+    fun observeAssessments(ownerId: String): Flow<List<StudentCompetencyAssessment>> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "competency_assessments:$cleanOwner",
+            collectionGroup = "competency_assessments",
+            queryProvider = {
+                assessmentsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("assessmentDateIso", Query.Direction.DESCENDING)
+                    .limit(150)
+            },
+            mapper = { snap ->
+                snap.documents.mapNotNull { parseAssessment(it) }
+                    .sortedByDescending { it.assessmentDateIso }
+            }
+        )
     }
 
-    fun observeWrittenTests(ownerId: String): Flow<List<CompetencyWrittenTest>> = callbackFlow {
-        val reg = writtenTestsCol.whereEqualTo("ownerId", ownerId).addSnapshotListener { snap, err ->
-            if (err != null) return@addSnapshotListener
-            val items = snap?.documents.orEmpty()
-                .mapNotNull { parseWrittenTest(it) }
-                .sortedByDescending { it.assessmentDateIso }
-            trySend(items)
+    suspend fun loadAssessmentsPage(
+        ownerId: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 80
+    ): FirestoreCachedQueryStore.FirestorePageResult<StudentCompetencyAssessment> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) {
+            return FirestoreCachedQueryStore.FirestorePageResult(emptyList(), null, false)
         }
-        awaitClose { reg.remove() }
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "competency_assessments_page:$cleanOwner",
+            collectionGroup = "competency_assessments",
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                assessmentsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("assessmentDateIso", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs -> docs.mapNotNull { parseAssessment(it) } }
+        )
     }
 
-    fun observeRemedialPlans(ownerId: String): Flow<List<CompetencyRemedialPlan>> = callbackFlow {
-        val reg = remedialCol.whereEqualTo("ownerId", ownerId).addSnapshotListener { snap, err ->
-            if (err != null) return@addSnapshotListener
-            val items = snap?.documents.orEmpty()
-                .mapNotNull { parseRemedialPlan(it) }
-                .sortedByDescending { it.startDateIso }
-            trySend(items)
-        }
-        awaitClose { reg.remove() }
+    fun observeWrittenTests(ownerId: String): Flow<List<CompetencyWrittenTest>> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "competency_written_tests:$cleanOwner",
+            collectionGroup = "competency_written_tests",
+            queryProvider = {
+                writtenTestsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("assessmentDateIso", Query.Direction.DESCENDING)
+                    .limit(100)
+            },
+            mapper = { snap ->
+                snap.documents.mapNotNull { parseWrittenTest(it) }
+                    .sortedByDescending { it.assessmentDateIso }
+            }
+        )
+    }
+
+    fun observeRemedialPlans(ownerId: String): Flow<List<CompetencyRemedialPlan>> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "competency_remedial_plans:$cleanOwner",
+            collectionGroup = "competency_remedial_plans",
+            queryProvider = {
+                remedialCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(100)
+            },
+            mapper = { snap ->
+                snap.documents.mapNotNull { parseRemedialPlan(it) }
+                    .sortedByDescending { it.startDateIso }
+            }
+        )
     }
 
     suspend fun seedDefaultCompetencyMaster(ownerId: String, existingIds: Set<String>): Result<Int> = runCatching {
@@ -96,14 +151,14 @@ class CompetencyAssessmentRepository(
         val seedList = DefaultCompetencyFramework.buildSeedCatalog(ownerId, uid)
             .filter { it.id !in existingIds }
         if (seedList.isEmpty()) return@runCatching 0
-        seedList.chunked(40).forEach { chunk ->
-            val batch = db.batch()
-            chunk.forEach { item ->
-                val ref = masterCol.document(item.id)
-                batch.set(ref, masterItemToMap(item, uid, existingCreatedAt = null, existingCreatedBy = null))
-            }
-            FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+        val seedOps = seedList.map { item ->
+            FirestoreCacheConfigurator.BatchWriteOp.Set(
+                ref = masterCol.document(item.id),
+                data = masterItemToMap(item, uid, existingCreatedAt = null, existingCreatedBy = null)
+            )
         }
+        FirestoreCacheConfigurator.commitBatchedWrites(db, seedOps, chunkSize = 40)
+        FirestoreCachedQueryStore.invalidateCollection("competency_master_items")
         seedList.size
     }
 
@@ -121,12 +176,89 @@ class CompetencyAssessmentRepository(
             existingCreatedBy = snap?.getString("createdByUid")
         )
         FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
+        FirestoreCachedQueryStore.invalidateCollection("competency_master_items")
         docId
+    }
+
+    suspend fun archiveMasterItem(
+        ownerId: String,
+        itemId: String,
+        title: String,
+        actorName: String,
+        actorRole: String,
+        reason: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            masterCol.document(itemId).update(ExamArchiveAuditHelper.buildSoftArchivePayload(uid, actorName, reason))
+        )
+        FirestoreCachedQueryStore.invalidateCollection("competency_master_items")
+        ExamArchiveAuditHelper.logExamLifecycleAudit(
+            db = db,
+            ownerId = ownerId,
+            action = com.example.data.model.AuditLogAction.EXAM_ARCHIVED,
+            actorUid = uid,
+            actorName = actorName,
+            actorRole = actorRole,
+            targetId = itemId,
+            targetTitle = title,
+            details = "Module=COMPETENCY_MASTER; Mode=SOFT_ARCHIVE; Reason=${reason.trim().ifBlank { "Archived by authorized staff" }}"
+        )
+    }
+
+    suspend fun restoreMasterItem(
+        ownerId: String,
+        itemId: String,
+        title: String,
+        actorName: String,
+        actorRole: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            masterCol.document(itemId).update(ExamArchiveAuditHelper.buildRestorePayload(uid))
+        )
+        FirestoreCachedQueryStore.invalidateCollection("competency_master_items")
+        ExamArchiveAuditHelper.logExamLifecycleAudit(
+            db = db,
+            ownerId = ownerId,
+            action = com.example.data.model.AuditLogAction.EXAM_RESTORED,
+            actorUid = uid,
+            actorName = actorName,
+            actorRole = actorRole,
+            targetId = itemId,
+            targetTitle = title,
+            details = "Module=COMPETENCY_MASTER; Mode=RESTORED"
+        )
+    }
+
+    suspend fun permanentDeleteMasterItem(
+        ownerId: String,
+        itemId: String,
+        title: String,
+        actorName: String,
+        actorRole: String,
+        reason: String = ""
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        FirestoreCacheConfigurator.awaitOfflineSafe(masterCol.document(itemId).delete())
+        FirestoreCachedQueryStore.invalidateCollection("competency_master_items")
+        ExamArchiveAuditHelper.logExamLifecycleAudit(
+            db = db,
+            ownerId = ownerId,
+            action = com.example.data.model.AuditLogAction.EXAM_PERMANENTLY_DELETED,
+            actorUid = uid,
+            actorName = actorName,
+            actorRole = actorRole,
+            targetId = itemId,
+            targetTitle = title,
+            details = "Module=COMPETENCY_MASTER; Mode=PERMANENT_DELETE; Reason=${reason.trim().ifBlank { "Super Admin confirmed DELETE" }}"
+        )
     }
 
     suspend fun deleteMasterItem(itemId: String): Result<Unit> = runCatching {
         requireUid()
         FirestoreCacheConfigurator.awaitOfflineSafe(masterCol.document(itemId).delete())
+        FirestoreCachedQueryStore.invalidateCollection("competency_master_items")
     }
 
     suspend fun saveSchedule(ownerId: String, schedule: CompetencyAssessmentSchedule): Result<String> = runCatching {
@@ -148,18 +280,96 @@ class CompetencyAssessmentRepository(
             "dueDateIso" to schedule.dueDateIso.trim(),
             "guidanceNote" to schedule.guidanceNote.trim(),
             "active" to schedule.active,
+            "isDeleted" to schedule.isDeleted,
             "createdByUid" to (snap?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
             "updatedByUid" to uid,
             "createdAt" to (snap?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
             "updatedAt" to FieldValue.serverTimestamp()
         )
         FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
+        FirestoreCachedQueryStore.invalidateCollection("competency_assessment_schedules")
         docId
+    }
+
+    suspend fun archiveSchedule(
+        ownerId: String,
+        scheduleId: String,
+        title: String,
+        actorName: String,
+        actorRole: String,
+        reason: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            schedulesCol.document(scheduleId).update(ExamArchiveAuditHelper.buildSoftArchivePayload(uid, actorName, reason))
+        )
+        FirestoreCachedQueryStore.invalidateCollection("competency_assessment_schedules")
+        ExamArchiveAuditHelper.logExamLifecycleAudit(
+            db = db,
+            ownerId = ownerId,
+            action = com.example.data.model.AuditLogAction.EXAM_ARCHIVED,
+            actorUid = uid,
+            actorName = actorName,
+            actorRole = actorRole,
+            targetId = scheduleId,
+            targetTitle = title,
+            details = "Module=COMPETENCY_SCHEDULE; Mode=SOFT_ARCHIVE; Reason=${reason.trim().ifBlank { "Archived by authorized staff" }}"
+        )
+    }
+
+    suspend fun restoreSchedule(
+        ownerId: String,
+        scheduleId: String,
+        title: String,
+        actorName: String,
+        actorRole: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            schedulesCol.document(scheduleId).update(ExamArchiveAuditHelper.buildRestorePayload(uid))
+        )
+        FirestoreCachedQueryStore.invalidateCollection("competency_assessment_schedules")
+        ExamArchiveAuditHelper.logExamLifecycleAudit(
+            db = db,
+            ownerId = ownerId,
+            action = com.example.data.model.AuditLogAction.EXAM_RESTORED,
+            actorUid = uid,
+            actorName = actorName,
+            actorRole = actorRole,
+            targetId = scheduleId,
+            targetTitle = title,
+            details = "Module=COMPETENCY_SCHEDULE; Mode=RESTORED"
+        )
+    }
+
+    suspend fun permanentDeleteSchedule(
+        ownerId: String,
+        scheduleId: String,
+        title: String,
+        actorName: String,
+        actorRole: String,
+        reason: String = ""
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        FirestoreCacheConfigurator.awaitOfflineSafe(schedulesCol.document(scheduleId).delete())
+        FirestoreCachedQueryStore.invalidateCollection("competency_assessment_schedules")
+        ExamArchiveAuditHelper.logExamLifecycleAudit(
+            db = db,
+            ownerId = ownerId,
+            action = com.example.data.model.AuditLogAction.EXAM_PERMANENTLY_DELETED,
+            actorUid = uid,
+            actorName = actorName,
+            actorRole = actorRole,
+            targetId = scheduleId,
+            targetTitle = title,
+            details = "Module=COMPETENCY_SCHEDULE; Mode=PERMANENT_DELETE; Reason=${reason.trim().ifBlank { "Super Admin confirmed DELETE" }}"
+        )
     }
 
     suspend fun deleteSchedule(scheduleId: String): Result<Unit> = runCatching {
         requireUid()
         FirestoreCacheConfigurator.awaitOfflineSafe(schedulesCol.document(scheduleId).delete())
+        FirestoreCachedQueryStore.invalidateCollection("competency_assessment_schedules")
     }
 
     suspend fun saveAssessment(
@@ -236,12 +446,14 @@ class CompetencyAssessmentRepository(
             "updatedAt" to FieldValue.serverTimestamp()
         )
         FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
+        FirestoreCachedQueryStore.invalidateCollection("competency_assessments")
         docId
     }
 
     suspend fun deleteAssessment(assessmentId: String): Result<Unit> = runCatching {
         requireUid()
         FirestoreCacheConfigurator.awaitOfflineSafe(assessmentsCol.document(assessmentId).delete())
+        FirestoreCachedQueryStore.invalidateCollection("competency_assessments")
     }
 
     suspend fun saveWrittenTest(
@@ -309,18 +521,192 @@ class CompetencyAssessmentRepository(
             "reviewedByName" to test.reviewedByName,
             "reviewRemarks" to test.reviewRemarks.trim(),
             "auditLogs" to mergedLogs.map { auditToMap(it) },
+            "isDeleted" to test.isDeleted,
             "createdByUid" to (snap?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
             "updatedByUid" to uid,
             "createdAt" to (snap?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
             "updatedAt" to FieldValue.serverTimestamp()
         )
         FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
+        FirestoreCachedQueryStore.invalidateCollection("competency_written_tests")
         docId
+    }
+
+    suspend fun countMarksForWrittenTest(
+        ownerId: String,
+        test: CompetencyWrittenTest
+    ): Pair<Int, Boolean> {
+        val localCount = test.studentScores.values.count { sc ->
+            sc.absent || sc.questionMarks.isNotEmpty() || sc.totalObtained > 0.0
+        }
+        val cleanOwner = ownerId.trim()
+        val serverAssessmentsCount = if (cleanOwner.isNotBlank() && test.className.isNotBlank()) {
+            FirestoreCacheConfigurator.safeCountFromServer(
+                assessmentsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .whereEqualTo("className", test.className)
+                    .whereEqualTo("section", test.section)
+            )
+        } else null
+        return localCount to (serverAssessmentsCount != null)
+    }
+
+    suspend fun countAssessmentsForMasterOrSchedule(ownerId: String): Pair<Int, Boolean> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return 0 to false
+        val serverCount = FirestoreCacheConfigurator.safeCountFromServer(
+            assessmentsCol.whereEqualTo("ownerId", cleanOwner)
+        )
+        return (serverCount?.toInt() ?: 0) to (serverCount != null)
+    }
+
+    suspend fun archiveWrittenTest(
+        ownerId: String,
+        testId: String,
+        title: String,
+        actorName: String,
+        actorRole: String,
+        reason: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            writtenTestsCol.document(testId).update(ExamArchiveAuditHelper.buildSoftArchivePayload(uid, actorName, reason))
+        )
+        FirestoreCachedQueryStore.invalidateCollection("competency_written_tests")
+        ExamArchiveAuditHelper.logExamLifecycleAudit(
+            db = db,
+            ownerId = ownerId,
+            action = com.example.data.model.AuditLogAction.EXAM_ARCHIVED,
+            actorUid = uid,
+            actorName = actorName,
+            actorRole = actorRole,
+            targetId = testId,
+            targetTitle = title,
+            details = "Module=COMPETENCY_WRITTEN_TEST; Mode=SOFT_ARCHIVE; Reason=${reason.trim().ifBlank { "Archived by authorized staff" }}"
+        )
+    }
+
+    suspend fun restoreWrittenTest(
+        ownerId: String,
+        testId: String,
+        title: String,
+        actorName: String,
+        actorRole: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            writtenTestsCol.document(testId).update(ExamArchiveAuditHelper.buildRestorePayload(uid))
+        )
+        FirestoreCachedQueryStore.invalidateCollection("competency_written_tests")
+        ExamArchiveAuditHelper.logExamLifecycleAudit(
+            db = db,
+            ownerId = ownerId,
+            action = com.example.data.model.AuditLogAction.EXAM_RESTORED,
+            actorUid = uid,
+            actorName = actorName,
+            actorRole = actorRole,
+            targetId = testId,
+            targetTitle = title,
+            details = "Module=COMPETENCY_WRITTEN_TEST; Mode=RESTORED"
+        )
+    }
+
+    suspend fun permanentDeleteWrittenTest(
+        ownerId: String,
+        testId: String,
+        title: String,
+        actorName: String,
+        actorRole: String,
+        reason: String = ""
+    ): Result<Unit> = runCatching {
+        val uid = requireUid()
+        FirestoreCacheConfigurator.awaitOfflineSafe(writtenTestsCol.document(testId).delete())
+        FirestoreCachedQueryStore.invalidateCollection("competency_written_tests")
+        ExamArchiveAuditHelper.logExamLifecycleAudit(
+            db = db,
+            ownerId = ownerId,
+            action = com.example.data.model.AuditLogAction.EXAM_PERMANENTLY_DELETED,
+            actorUid = uid,
+            actorName = actorName,
+            actorRole = actorRole,
+            targetId = testId,
+            targetTitle = title,
+            details = "Module=COMPETENCY_WRITTEN_TEST; Mode=PERMANENT_DELETE; Reason=${reason.trim().ifBlank { "Super Admin confirmed DELETE" }}"
+        )
     }
 
     suspend fun deleteWrittenTest(testId: String): Result<Unit> = runCatching {
         requireUid()
         FirestoreCacheConfigurator.awaitOfflineSafe(writtenTestsCol.document(testId).delete())
+        FirestoreCachedQueryStore.invalidateCollection("competency_written_tests")
+    }
+
+    suspend fun copyWrittenTestSetupToTargetsBatch(
+        ownerId: String,
+        targetTests: List<CompetencyWrittenTest>,
+        existingTargetIds: Set<String>,
+        copiedFromSectionId: String,
+        actorName: String
+    ): Result<Int> = runCatching {
+        val uid = requireUid()
+        if (targetTests.isEmpty()) return@runCatching 0
+        val copyOps = targetTests.map { test ->
+            val docId = test.id.ifBlank {
+                com.example.util.ExamSectionCopyEngine.buildDeterministicWrittenTestId(
+                    ownerId = ownerId,
+                    academicSession = test.academicSession,
+                    assessmentPeriod = test.assessmentPeriod,
+                    className = test.className,
+                    section = test.section,
+                    subjectName = test.subjectName
+                )
+            }
+            val isExisting = docId in existingTargetIds
+            val payload = hashMapOf<String, Any>(
+                "ownerId" to ownerId,
+                "academicSession" to test.academicSession.ifBlank { "2026-27" },
+                "assessmentPeriod" to test.assessmentPeriod.ifBlank { "Unit Test" },
+                "testName" to test.testName.trim(),
+                "writtenType" to test.writtenType,
+                "className" to test.className.trim(),
+                "section" to test.section.trim(),
+                "subjectName" to test.subjectName.trim(),
+                "assessmentDateIso" to test.assessmentDateIso.trim(),
+                "maxMarks" to test.maxMarks,
+                "timeAllowedMinutes" to test.timeAllowedMinutes.coerceIn(5, 300),
+                "teacherUid" to test.teacherUid.ifBlank { uid },
+                "teacherName" to test.teacherName.ifBlank { actorName }.take(120),
+                "questions" to test.questions.map { q ->
+                    mapOf(
+                        "questionNumber" to q.questionNumber,
+                        "maxMarks" to q.maxMarks,
+                        "competencyId" to q.competencyId,
+                        "competencyTitle" to q.competencyTitle,
+                        "domainColumn" to q.domainColumn
+                    )
+                },
+                "copiedFromSectionId" to copiedFromSectionId.take(120),
+                "copiedByUid" to uid,
+                "copiedByName" to actorName.trim().take(120),
+                "copiedAt" to FieldValue.serverTimestamp(),
+                "updatedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!isExisting) {
+                payload["studentScores"] = emptyMap<String, Any>()
+                payload["reviewStatus"] = "DRAFT"
+                payload["createdByUid"] = test.createdByUid.ifBlank { uid }
+                payload["createdAt"] = FieldValue.serverTimestamp()
+            }
+            FirestoreCacheConfigurator.BatchWriteOp.Set(
+                ref = writtenTestsCol.document(docId),
+                data = payload,
+                merge = true
+            )
+        }
+        val count = FirestoreCacheConfigurator.commitBatchedWrites(db, copyOps, chunkSize = 380)
+        FirestoreCachedQueryStore.invalidateCollection("competency_written_tests")
+        count
     }
 
     suspend fun saveRemedialPlan(
@@ -376,12 +762,14 @@ class CompetencyAssessmentRepository(
             "updatedAt" to FieldValue.serverTimestamp()
         )
         FirestoreCacheConfigurator.awaitOfflineSafe(ref.set(payload))
+        FirestoreCachedQueryStore.invalidateCollection("competency_remedial_plans")
         docId
     }
 
     suspend fun deleteRemedialPlan(planId: String): Result<Unit> = runCatching {
         requireUid()
         FirestoreCacheConfigurator.awaitOfflineSafe(remedialCol.document(planId).delete())
+        FirestoreCachedQueryStore.invalidateCollection("competency_remedial_plans")
     }
 
     private fun masterItemToMap(
@@ -400,6 +788,7 @@ class CompetencyAssessmentRepository(
         "description" to item.description.trim(),
         "schoolConfiguredTag" to item.schoolConfiguredTag.ifBlank { "SCHOOL_CONFIGURED" },
         "active" to item.active,
+        "isDeleted" to item.isDeleted,
         "sortOrder" to item.sortOrder.coerceIn(0, 5000),
         "createdByUid" to (existingCreatedBy?.takeIf { it.isNotBlank() } ?: uid),
         "updatedByUid" to uid,
@@ -449,6 +838,13 @@ class CompetencyAssessmentRepository(
             sortOrder = (doc.get("sortOrder") as? Number)?.toInt() ?: 0,
             createdByUid = doc.getString("createdByUid").orEmpty(),
             updatedByUid = doc.getString("updatedByUid").orEmpty(),
+            isDeleted = doc.getBoolean("isDeleted") ?: false,
+            deletedAt = (doc.get("deletedAt") as? Number)?.toLong() ?: 0L,
+            deletedByUid = doc.getString("deletedByUid").orEmpty(),
+            deletedByName = doc.getString("deletedByName").orEmpty(),
+            deleteReason = doc.getString("deleteReason").orEmpty(),
+            restoredAt = (doc.get("restoredAt") as? Number)?.toLong() ?: 0L,
+            restoredByUid = doc.getString("restoredByUid").orEmpty(),
             createdAt = doc.getTimestamp("createdAt"),
             updatedAt = doc.getTimestamp("updatedAt")
         )
@@ -472,6 +868,13 @@ class CompetencyAssessmentRepository(
             active = doc.getBoolean("active") ?: true,
             createdByUid = doc.getString("createdByUid").orEmpty(),
             updatedByUid = doc.getString("updatedByUid").orEmpty(),
+            isDeleted = doc.getBoolean("isDeleted") ?: false,
+            deletedAt = (doc.get("deletedAt") as? Number)?.toLong() ?: 0L,
+            deletedByUid = doc.getString("deletedByUid").orEmpty(),
+            deletedByName = doc.getString("deletedByName").orEmpty(),
+            deleteReason = doc.getString("deleteReason").orEmpty(),
+            restoredAt = (doc.get("restoredAt") as? Number)?.toLong() ?: 0L,
+            restoredByUid = doc.getString("restoredByUid").orEmpty(),
             createdAt = doc.getTimestamp("createdAt"),
             updatedAt = doc.getTimestamp("updatedAt")
         )
@@ -599,6 +1002,17 @@ class CompetencyAssessmentRepository(
             auditLogs = parseAuditLogs(doc.get("auditLogs")),
             createdByUid = doc.getString("createdByUid").orEmpty(),
             updatedByUid = doc.getString("updatedByUid").orEmpty(),
+            copiedFromSectionId = doc.getString("copiedFromSectionId").orEmpty(),
+            copiedByUid = doc.getString("copiedByUid").orEmpty(),
+            copiedByName = doc.getString("copiedByName").orEmpty(),
+            copiedAt = doc.getTimestamp("copiedAt"),
+            isDeleted = doc.getBoolean("isDeleted") ?: false,
+            deletedAt = (doc.get("deletedAt") as? Number)?.toLong() ?: 0L,
+            deletedByUid = doc.getString("deletedByUid").orEmpty(),
+            deletedByName = doc.getString("deletedByName").orEmpty(),
+            deleteReason = doc.getString("deleteReason").orEmpty(),
+            restoredAt = (doc.get("restoredAt") as? Number)?.toLong() ?: 0L,
+            restoredByUid = doc.getString("restoredByUid").orEmpty(),
             createdAt = doc.getTimestamp("createdAt"),
             updatedAt = doc.getTimestamp("updatedAt")
         )

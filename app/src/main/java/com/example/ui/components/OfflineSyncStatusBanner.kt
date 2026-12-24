@@ -6,17 +6,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -135,6 +139,77 @@ fun OfflineSyncStatusBanner(
                 ) {
                     Text(text = "सिंक करें", style = MaterialTheme.typography.labelMedium)
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Visible warning banner displayed when Firestore returns `RESOURCE_EXHAUSTED` (daily quota reached).
+ * Informs the user that cached data is shown safely without retry loops, and provides a dismiss or retry button.
+ */
+@Composable
+fun FirestoreQuotaExceededBanner(
+    message: String?,
+    onRetrySync: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (message.isNullOrBlank()) return
+
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        color = colorScheme.errorContainer,
+        contentColor = colorScheme.onErrorContainer,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, colorScheme.error.copy(alpha = 0.45f)),
+        tonalElevation = 1.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("firestore_quota_exceeded_banner")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.WarningAmber,
+                contentDescription = "दैनिक डेटाबेस रीड सीमा सूचना",
+                tint = colorScheme.error,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = message,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = colorScheme.onErrorContainer,
+                modifier = Modifier.weight(1f)
+            )
+            FilledTonalButton(
+                onClick = onRetrySync,
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = colorScheme.error,
+                    contentColor = colorScheme.onError
+                ),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("quota_banner_retry_button")
+            ) {
+                Text(text = "सिंक", style = MaterialTheme.typography.labelMedium)
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("quota_banner_dismiss_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Close,
+                    contentDescription = "रीड सीमा सूचना बंद करें",
+                    tint = colorScheme.onErrorContainer
+                )
             }
         }
     }

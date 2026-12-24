@@ -4,6 +4,7 @@ import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
 
 enum class ExamTermType(
@@ -81,6 +82,19 @@ data class TermExamSchedule(
     val createdByUid: String = "",
     val createdByName: String = "",
     val updatedByUid: String = "",
+    val copiedFromSectionId: String = "",
+    val copiedByUid: String = "",
+    val copiedByName: String = "",
+    val copiedAt: Timestamp? = null,
+    @get:PropertyName("isDeleted")
+    @PropertyName("isDeleted")
+    val isDeleted: Boolean = false,
+    val deletedAt: Long = 0L,
+    val deletedByUid: String = "",
+    val deletedByName: String = "",
+    val deleteReason: String = "",
+    val restoredAt: Long = 0L,
+    val restoredByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {

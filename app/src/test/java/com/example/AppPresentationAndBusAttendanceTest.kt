@@ -35,7 +35,7 @@ class AppPresentationAndBusAttendanceTest {
                 language = lang
             )
             val slides = AppPresentationPptxGenerator.buildSlides(ctx)
-            assertEquals("Expected 30 slides for $lang", 30, slides.size)
+            assertEquals("Expected 33 slides for $lang", 33, slides.size)
 
             // Workflow slide must have 8 visual workflow steps
             val workflowSlide = slides[1]
@@ -43,9 +43,9 @@ class AppPresentationAndBusAttendanceTest {
 
             // Module slides must attach screenshots (template or drawable), sub-modules, and per-module workflow steps
             val slidesWithVisuals = slides.count { it.moduleDrawableRes != null || it.screenshotTemplateKey.isNotBlank() }
-            assertTrue("Expected >= 19 slides with attached module screenshots", slidesWithVisuals >= 19)
-            assertTrue("Expected >= 17 slides with sub-modules", slides.count { it.subModules.isNotEmpty() } >= 17)
-            assertTrue("Expected >= 17 slides with per-module workflows", slides.count { it.moduleWorkflowSteps.isNotEmpty() } >= 17)
+            assertTrue("Expected >= 22 slides with attached module screenshots", slidesWithVisuals >= 22)
+            assertTrue("Expected >= 20 slides with sub-modules", slides.count { it.subModules.isNotEmpty() } >= 20)
+            assertTrue("Expected >= 20 slides with per-module workflows", slides.count { it.moduleWorkflowSteps.isNotEmpty() } >= 20)
 
             // Creator credit & new features verification
             val combinedText = slides.joinToString("\n") {
@@ -67,6 +67,9 @@ class AppPresentationAndBusAttendanceTest {
             assertTrue("Must cover Vice Principal governance", combinedText.contains("Vice Principal", ignoreCase = true) || combinedText.contains("उप-प्राचार्य"))
             assertTrue("Must cover Psychometric Counseling", combinedText.contains("Psychometric", ignoreCase = true) || combinedText.contains("मनोवैज्ञानिक"))
             assertTrue("Must cover App Zoom", combinedText.contains("Zoom", ignoreCase = true) || combinedText.contains("ज़ूम"))
+            assertTrue("Must cover DPDP Act 2023", combinedText.contains("DPDP", ignoreCase = true))
+            assertTrue("Must cover SHA-256 watermarks", combinedText.contains("SHA-256", ignoreCase = true))
+            assertTrue("Must not leak internal tool names", !combinedText.contains("SecureCoder", ignoreCase = true) && !combinedText.contains("CWE-", ignoreCase = true))
         }
     }
 

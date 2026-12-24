@@ -155,7 +155,7 @@ fun StaffIdCardScreen(
             .associate { it.displayName.trim().lowercase() to it.photoBase64 }
         staffRecords.associate { rec ->
             val resolved = localPhotoOverrides[rec.id]
-                ?: rec.photoBase64.takeIf { it.isNotBlank() }
+                ?: rec.displayPhotoBase64.takeIf { it.isNotBlank() }
                 ?: profileByEmail[rec.email.trim().lowercase()]
                 ?: profileByName[rec.fullName.trim().lowercase()]
                 ?: ""

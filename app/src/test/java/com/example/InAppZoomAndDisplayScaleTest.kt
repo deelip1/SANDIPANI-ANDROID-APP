@@ -64,6 +64,48 @@ class InAppZoomAndDisplayScaleTest {
     }
 
     @Test
+    fun zoomMath_globalZoomSupportsZoomOutTo75PercentAndFocalPinch() {
+        assertEquals(0.75f, ZoomMath.GLOBAL_MIN_SCALE, 0.0001f)
+        assertEquals(
+            0.75f,
+            ZoomMath.clampScale(0.40f, minScale = ZoomMath.GLOBAL_MIN_SCALE),
+            0.0001f
+        )
+        assertEquals(
+            0.75f,
+            ZoomMath.stepScale(1.0f, -ZoomMath.STEP_DELTA, minScale = ZoomMath.GLOBAL_MIN_SCALE),
+            0.0001f
+        )
+
+        // Zooming out below 1.0x keeps content centered at Offset.Zero
+        assertEquals(
+            Offset.Zero,
+            ZoomMath.computeFocalPinchOffset(
+                currentOffset = Offset(120f, -180f),
+                currentScale = 1.25f,
+                targetScale = 0.85f,
+                centroid = Offset(200f, 300f),
+                panChange = Offset(10f, 10f),
+                viewportWidth = 1000f,
+                viewportHeight = 2000f
+            )
+        )
+
+        // Zooming in at top focal centroid (500, 200) shifts content down (+800) so point stays under fingers
+        val focal = ZoomMath.computeFocalPinchOffset(
+            currentOffset = Offset.Zero,
+            currentScale = 1.0f,
+            targetScale = 2.0f,
+            centroid = Offset(500f, 200f),
+            panChange = Offset.Zero,
+            viewportWidth = 1000f,
+            viewportHeight = 2000f
+        )
+        assertEquals(0f, focal.x, 0.01f)
+        assertEquals(800f, focal.y, 0.01f)
+    }
+
+    @Test
     fun displayZoomOption_exposesFivePresetsFrom85To150Percent() {
         assertEquals(5, DisplayZoomOption.entries.size)
         assertEquals(

@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
@@ -38,6 +40,8 @@ import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +50,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -88,7 +95,9 @@ fun RoleSessionHeaderBar(
     onOpenLiveRolePreview: (() -> Unit)? = null,
     userPhotoBase64: String = "",
     onOpenProfilePhotoEditor: (() -> Unit)? = null,
-    onOpenThemeDialog: (() -> Unit)? = null
+    onOpenThemeDialog: (() -> Unit)? = null,
+    onRefreshData: (() -> Unit)? = null,
+    isRefreshingData: Boolean = false
 ) {
     val isPreviewingRole = isActualPrincipal && (previewRoleOverride != null || !actingAsPrincipal)
     val badgeContainerColor = when {
@@ -270,7 +279,8 @@ fun RoleSessionHeaderBar(
             }
 
             // Row 2: Responsive scrollable quick-action bar (never clips on compact phones)
-            val hasSecondaryActions = onOpenFontSizeDialog != null ||
+            val hasSecondaryActions = onRefreshData != null ||
+                onOpenFontSizeDialog != null ||
                 onOpenThemeDialog != null ||
                 onOpenAnnouncements != null ||
                 onOpenUserManual != null ||
@@ -285,6 +295,52 @@ fun RoleSessionHeaderBar(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (onRefreshData != null) {
+                        item(key = "manual_refresh") {
+                            Surface(
+                                onClick = onRefreshData,
+                                enabled = !isRefreshingData,
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("topbar_manual_refresh_button")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (isRefreshingData) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Sync,
+                                            contentDescription = "डेटा सिंक एवं रिफ्रेश करें",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isRefreshingData) "सिंक जारी…" else "सिंक / रिफ्रेश",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (onOpenFontSizeDialog != null) {
                         item(key = "zoom") {
                             Surface(
@@ -599,8 +655,11 @@ fun SignOutConfirmationDialog(
     displayName: String,
     roleLabel: String,
     onDismiss: () -> Unit,
-    onConfirmSignOut: () -> Unit
+    onConfirmSignOut: () -> Unit,
+    onConfirmSignOutWithCache: ((clearLocalCache: Boolean) -> Unit)? = null
 ) {
+    var clearLocalCache by remember { androidx.compose.runtime.mutableStateOf(false) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = {
@@ -618,14 +677,56 @@ fun SignOutConfirmationDialog(
             )
         },
         text = {
-            Text(
-                text = "${displayName.ifBlank { "स्टाफ सदस्य" }} ($roleLabel) के रूप में आपका सत्र बंद हो जाएगा। दोबारा लॉग-इन के लिए Google सत्यापन आवश्यक होगा।",
-                style = MaterialTheme.typography.bodyMedium
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "${displayName.ifBlank { "स्टाफ सदस्य" }} ($roleLabel) के रूप में आपका सत्र बंद हो जाएगा। दोबारा लॉग-इन के लिए Google सत्यापन आवश्यक होगा।",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { clearLocalCache = !clearLocalCache }
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                            .testTag("clear_cache_on_signout_checkbox"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        androidx.compose.material3.Checkbox(
+                            checked = clearLocalCache,
+                            onCheckedChange = { clearLocalCache = it }
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "साझा डिवाइस पर ऑफ़लाइन डेटा साफ करें",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Clear local cache, exports & camera scans (cloud data stays safe)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
         },
         confirmButton = {
             Button(
-                onClick = onConfirmSignOut,
+                onClick = {
+                    if (onConfirmSignOutWithCache != null) {
+                        onConfirmSignOutWithCache(clearLocalCache)
+                    } else {
+                        onConfirmSignOut()
+                    }
+                },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
                     contentColor = MaterialTheme.colorScheme.onError

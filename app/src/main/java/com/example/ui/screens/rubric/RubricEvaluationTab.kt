@@ -59,6 +59,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
 import com.example.data.model.AssessmentRubricDoc
 import com.example.data.model.EffectivePermissions
 import com.example.data.model.LearningLevel
@@ -71,7 +73,15 @@ import com.example.data.model.Student
 import com.example.data.model.StudentCriterionScore
 import com.example.data.model.StudentRubricEvaluationDoc
 import com.example.data.model.StudentRubricRow
+import com.example.ui.components.ExamClassSubjectSectionBar
+import com.example.ui.components.ExamSectionTabItem
+import com.example.ui.components.SectionSetupCopyDialog
+import com.example.ui.components.UnsavedExamMarksConfirmationDialog
+import com.example.util.ExamSectionCopyEngine
 import com.example.util.MpBoardRubricEngine
+import com.example.util.ResolvedExamAccess
+import com.example.util.SectionCopyDirection
+import com.example.util.SectionCopyMode
 
 /**
  * Tab 0 (Teacher Login primary workflow):
@@ -95,36 +105,95 @@ fun RubricEvaluationTab(
         sheet: StudentRubricEvaluationDoc,
         rows: List<StudentRubricRow>,
         submitToPrincipal: Boolean
-    ) -> Unit
+    ) -> Unit,
+    resolvedAccess: ResolvedExamAccess? = null,
+    onCopyRubricSetup: (
+        activeSheet: StudentRubricEvaluationDoc,
+        targetOrSourceSections: List<String>,
+        mode: SectionCopyMode,
+        direction: SectionCopyDirection,
+        allSheets: List<StudentRubricEvaluationDoc>,
+        onCompleted: () -> Unit
+    ) -> Unit = { _, _, _, _, _, done -> done() }
 ) {
-    val availableClasses = remember(students, settings) {
-        val fromStudents = students.map { it.className.trim() }.filter { it.isNotBlank() }
-        (fromStudents + settings.effectiveClasses + listOf("6", "7", "8"))
-            .distinct()
-            .sortedBy { it.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 99 }
+    val schoolWideAccess = resolvedAccess?.hasSchoolWideAccess ?: true
+
+    val availableClasses = remember(students, settings, resolvedAccess, schoolWideAccess) {
+        if (!schoolWideAccess && resolvedAccess != null) {
+            (resolvedAccess.allowedClassNames + resolvedAccess.homeroomSections.map { it.normalizedClass })
+                .filter { it.isNotBlank() }
+                .distinct()
+                .sortedBy { it.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 99 }
+        } else {
+            val fromStudents = students.map { it.className.trim() }.filter { it.isNotBlank() }
+            (fromStudents + settings.effectiveClasses + listOf("6", "7", "8"))
+                .distinct()
+                .sortedBy { it.filter { ch -> ch.isDigit() }.toIntOrNull() ?: 99 }
+        }
     }
 
     var selectedClass by remember(availableClasses) {
         mutableStateOf(availableClasses.firstOrNull { it == "6" } ?: availableClasses.firstOrNull() ?: "6")
     }
-    val sectionsForClass = remember(selectedClass, students, settings) {
-        settings.effectiveSectionsForClass(selectedClass, students).ifEmpty { listOf("A") }
+    val subjectsForClass = remember(selectedClass, resolvedAccess, schoolWideAccess) {
+        if (schoolWideAccess || resolvedAccess == null) {
+            MpBoardRubricEngine.SUPPORTED_SUBJECTS
+        } else {
+            val mapped = resolvedAccess.subjectsForClass(selectedClass)
+            if (mapped.isNotEmpty()) mapped
+            else if (resolvedAccess.homeroomSections.any { it.normalizedClass.equals(selectedClass, ignoreCase = true) }) {
+                MpBoardRubricEngine.SUPPORTED_SUBJECTS
+            } else emptyList()
+        }
+    }
+    var selectedSubject by remember(subjectsForClass) {
+        mutableStateOf(subjectsForClass.firstOrNull() ?: MpBoardRubricEngine.SUPPORTED_SUBJECTS.first())
+    }
+    val sectionsForClass = remember(selectedClass, selectedSubject, students, settings, resolvedAccess, schoolWideAccess) {
+        val schoolSecs = settings.effectiveSectionsForClass(selectedClass, students).ifEmpty { listOf("A") }
+        if (schoolWideAccess || resolvedAccess == null) {
+            schoolSecs
+        } else {
+            val bySubject = resolvedAccess.sectionsForClassAndSubject(selectedClass, selectedSubject)
+            val byClass = resolvedAccess.sectionsForClass(selectedClass)
+            (bySubject + byClass).distinct().sorted().ifEmpty { listOf("A") }
+        }
     }
     var selectedSection by remember(selectedClass, sectionsForClass) {
         mutableStateOf(sectionsForClass.firstOrNull() ?: "A")
     }
-    var selectedSubject by remember { mutableStateOf(MpBoardRubricEngine.SUPPORTED_SUBJECTS.first()) }
     var selectedType by remember { mutableStateOf(MpBoardAssessmentType.PRATIBHA_PARV) }
     var numericMarksMode by remember { mutableStateOf(false) }
+    var copyDirection by remember { mutableStateOf<SectionCopyDirection?>(null) }
+
+    val groupedClassSubjects = remember(resolvedAccess, availableClasses, sectionsForClass, schoolWideAccess) {
+        resolvedAccess?.buildGroupedClassSubjects(
+            defaultSubjectsByClass = availableClasses.associateWith { MpBoardRubricEngine.SUPPORTED_SUBJECTS },
+            availableAllClasses = availableClasses,
+            availableSections = sectionsForClass
+        ).orEmpty()
+    }
+    val selectedGroup = remember(groupedClassSubjects, selectedClass, selectedSubject, sectionsForClass, schoolWideAccess) {
+        groupedClassSubjects.firstOrNull {
+            it.className.equals(selectedClass, ignoreCase = true) &&
+                com.example.util.ExamTeacherAccessResolver.subjectsMatch(it.subjectName, selectedSubject)
+        } ?: com.example.util.ExamClassSubjectGroup(
+            className = selectedClass,
+            subjectName = selectedSubject,
+            canonicalSubjectKey = com.example.util.ExamTeacherAccessResolver.canonicalSubjectKey(selectedSubject),
+            sections = sectionsForClass,
+            isAssignedViaMapping = !schoolWideAccess
+        )
+    }
 
     val matchingRubrics = remember(rubrics, selectedClass, selectedSubject) {
         val exact = rubrics.filter {
             it.active &&
                 it.className.equals(selectedClass, ignoreCase = true) &&
-                it.subject.equals(selectedSubject, ignoreCase = true)
+                com.example.util.ExamTeacherAccessResolver.subjectsMatch(it.subject, selectedSubject)
         }
         exact.ifEmpty {
-            rubrics.filter { it.active && it.subject.equals(selectedSubject, ignoreCase = true) }
+            rubrics.filter { it.active && com.example.util.ExamTeacherAccessResolver.subjectsMatch(it.subject, selectedSubject) }
         }.ifEmpty { rubrics.filter { it.active } }
     }
 
@@ -155,7 +224,7 @@ fun RubricEvaluationTab(
         evaluationSheets.firstOrNull {
             it.className.equals(selectedClass, ignoreCase = true) &&
                 it.section.equals(selectedSection, ignoreCase = true) &&
-                it.subject.equals(selectedSubject, ignoreCase = true) &&
+                com.example.util.ExamTeacherAccessResolver.subjectsMatch(it.subject, selectedSubject) &&
                 it.assessmentType.equals(selectedType.name, ignoreCase = true) &&
                 (activeRubric == null || it.rubricId == activeRubric.id)
         }
@@ -163,7 +232,12 @@ fun RubricEvaluationTab(
 
     val sheetStatus = existingSheet?.statusEnum ?: RubricEvaluationStatus.DRAFT
     val isLocked = existingSheet != null && !sheetStatus.isEditableByTeacher
-    val canEditScores = permissions.canEvaluateRubrics && !isLocked
+    val teacherCanEditSectionSubject = if (resolvedAccess == null || schoolWideAccess) {
+        permissions.canEvaluateRubrics
+    } else {
+        resolvedAccess.canEditMarksOrSetup(selectedClass, selectedSection, selectedSubject)
+    }
+    val canEditScores = teacherCanEditSectionSubject && !isLocked
 
     val draftScores = remember { mutableStateMapOf<String, Map<String, StudentCriterionScore>>() }
     val draftRemarks = remember { mutableStateMapOf<String, String>() }
@@ -176,6 +250,79 @@ fun RubricEvaluationTab(
             if (row.teacherRemark.isNotBlank()) {
                 draftRemarks[row.studentId] = row.teacherRemark
             }
+        }
+    }
+
+    val hasUnsavedChanges = remember(
+        draftScores.toMap(),
+        draftRemarks.toMap(),
+        existingSheet,
+        canEditScores
+    ) {
+        if (!canEditScores) false
+        else {
+            val savedRowsById = existingSheet?.parsedStudentRows?.associateBy { it.studentId }.orEmpty()
+            val anyScoreChanged = draftScores.any { (stuId, curMap) ->
+                val savedMap = savedRowsById[stuId]?.criterionScores?.associateBy { it.criterionId }.orEmpty()
+                curMap.size != savedMap.size || curMap.any { (cId, sc) ->
+                    val prev = savedMap[cId]
+                    prev == null || prev.level != sc.level || prev.marksObtained != sc.marksObtained
+                }
+            }
+            val anyRemarkChanged = draftRemarks.any { (stuId, rem) ->
+                rem != (savedRowsById[stuId]?.teacherRemark.orEmpty())
+            }
+            anyScoreChanged || anyRemarkChanged
+        }
+    }
+
+    var pendingSwitchLabel by remember { mutableStateOf("") }
+    var pendingSwitchAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun requestSafeSwitch(targetLabel: String, action: () -> Unit) {
+        if (hasUnsavedChanges) {
+            pendingSwitchLabel = targetLabel
+            pendingSwitchAction = action
+        } else {
+            action()
+        }
+    }
+
+    val sectionTabs = remember(sectionsForClass, students, evaluationSheets, selectedClass, selectedSubject, selectedType, activeRubric) {
+        sectionsForClass.map { sec ->
+            val secTotal = students.count {
+                it.className.trim().equals(selectedClass, ignoreCase = true) &&
+                    it.section.trim().ifBlank { "A" }.equals(sec, ignoreCase = true)
+            }
+            val secSheet = evaluationSheets.firstOrNull {
+                it.className.equals(selectedClass, ignoreCase = true) &&
+                    it.section.equals(sec, ignoreCase = true) &&
+                    com.example.util.ExamTeacherAccessResolver.subjectsMatch(it.subject, selectedSubject) &&
+                    it.assessmentType.equals(selectedType.name, ignoreCase = true) &&
+                    (activeRubric == null || it.rubricId == activeRubric.id)
+            }
+            val evalCount = secSheet?.evaluatedCount ?: secSheet?.parsedStudentRows?.count { it.evaluated } ?: 0
+            ExamSectionTabItem(
+                section = sec,
+                enteredCount = evalCount,
+                totalCount = secTotal,
+                statusLabel = secSheet?.status ?: "DRAFT",
+                isLocked = secSheet != null && !secSheet.statusEnum.isEditableByTeacher
+            )
+        }
+    }
+
+    val allSectionsInSchoolForClass = remember(selectedClass, students, settings, sectionsForClass) {
+        (settings.effectiveSectionsForClass(selectedClass, students) + sectionsForClass)
+            .map { it.trim().ifBlank { "A" }.uppercase() }
+            .distinct()
+            .sorted()
+    }
+    val allowedCopySections = remember(schoolWideAccess, resolvedAccess, selectedClass, selectedSubject, allSectionsInSchoolForClass) {
+        if (schoolWideAccess || resolvedAccess == null) {
+            allSectionsInSchoolForClass.toSet()
+        } else {
+            resolvedAccess.sectionsForClassAndSubject(selectedClass, selectedSubject).map { it.uppercase() }.toSet()
         }
     }
 
@@ -235,26 +382,43 @@ fun RubricEvaluationTab(
                         RubricStatusPill(sheetStatus)
                     }
 
-                    // Class Picker
+                    // Multi-Section Class + Subject + Progress Pills Bar
+                    if (sectionTabs.isNotEmpty()) {
+                        ExamClassSubjectSectionBar(
+                            groups = groupedClassSubjects,
+                            selectedGroup = selectedGroup,
+                            onSelectGroup = { grp ->
+                                requestSafeSwitch(grp.displayTitle) {
+                                    selectedClass = grp.className
+                                    selectedSubject = grp.subjectName
+                                    if (grp.sections.isNotEmpty() && selectedSection !in grp.sections) {
+                                        selectedSection = grp.sections.first()
+                                    }
+                                }
+                            },
+                            sectionTabs = sectionTabs,
+                            selectedSection = selectedSection,
+                            isCombinedAllSectionsSelected = false,
+                            showCombinedOption = false,
+                            onSelectSection = { sec ->
+                                requestSafeSwitch("कक्षा $selectedClass-$sec") {
+                                    selectedSection = sec
+                                }
+                            },
+                            headerTitleHi = "कक्षा • विषय • सेक्शन प्रगति (अवधि: ${selectedType.labelHi})"
+                        )
+                    }
+
+                    // Class Picker (when School-Wide or changing across classes)
                     Text("कक्षा (Class)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(availableClasses) { cls ->
                             FilterChip(
                                 selected = selectedClass == cls,
-                                onClick = { selectedClass = cls },
+                                onClick = {
+                                    requestSafeSwitch("कक्षा $cls") { selectedClass = cls }
+                                },
                                 label = { Text("कक्षा $cls") }
-                            )
-                        }
-                    }
-
-                    // Section Picker
-                    Text("सेक्शन (Section)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(sectionsForClass) { sec ->
-                            FilterChip(
-                                selected = selectedSection == sec,
-                                onClick = { selectedSection = sec },
-                                label = { Text("Sec $sec") }
                             )
                         }
                     }
@@ -262,10 +426,12 @@ fun RubricEvaluationTab(
                     // Subject Picker
                     Text("विषय (Subject)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(MpBoardRubricEngine.SUPPORTED_SUBJECTS) { subj ->
+                        items(subjectsForClass) { subj ->
                             FilterChip(
-                                selected = selectedSubject == subj,
-                                onClick = { selectedSubject = subj },
+                                selected = com.example.util.ExamTeacherAccessResolver.subjectsMatch(selectedSubject, subj),
+                                onClick = {
+                                    requestSafeSwitch(subj) { selectedSubject = subj }
+                                },
                                 label = { Text(MpBoardRubricEngine.SUBJECT_LABELS_HI[subj] ?: subj) }
                             )
                         }
@@ -277,7 +443,9 @@ fun RubricEvaluationTab(
                         items(MpBoardAssessmentType.entries) { type ->
                             FilterChip(
                                 selected = selectedType == type,
-                                onClick = { selectedType = type },
+                                onClick = {
+                                    requestSafeSwitch(type.labelHi) { selectedType = type }
+                                },
                                 label = { Text(type.labelHi) }
                             )
                         }
@@ -290,7 +458,9 @@ fun RubricEvaluationTab(
                             items(matchingRubrics) { r ->
                                 FilterChip(
                                     selected = activeRubric?.id == r.id,
-                                    onClick = { selectedRubricId = r.id },
+                                    onClick = {
+                                        requestSafeSwitch(r.titleHi.ifBlank { r.titleEn }) { selectedRubricId = r.id }
+                                    },
                                     label = { Text(r.titleHi.ifBlank { r.titleEn }, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                                 )
                             }
@@ -322,6 +492,31 @@ fun RubricEvaluationTab(
                                 onCheckedChange = { numericMarksMode = it },
                                 modifier = Modifier.testTag("rubric_numeric_mode_switch")
                             )
+                        }
+                    }
+
+                    // Copy / Import Rubric Setup across Sections (when 2+ sections exist for same Class + Subject)
+                    if (activeRubric != null && teacherCanEditSectionSubject && allowedCopySections.size >= 2) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { copyDirection = SectionCopyDirection.PUSH_COPY_TO_OTHERS },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("rubric_copy_to_sections_btn")
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = "अन्य सेक्शन में कॉपी", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("अन्य सेक्शन में कॉपी", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = { copyDirection = SectionCopyDirection.PULL_IMPORT_FROM_SECTION },
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("rubric_import_from_section_btn")
+                            ) {
+                                Icon(Icons.Default.Download, contentDescription = "अन्य सेक्शन से इम्पोर्ट", modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("सेक्शन से इम्पोर्ट", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
                         }
                     }
                 }
@@ -514,6 +709,82 @@ fun RubricEvaluationTab(
             }
         }
     }
+
+    val activeCopyDir = copyDirection
+    if (activeCopyDir != null && activeRubric != null) {
+        val sourceSheet = (existingSheet ?: StudentRubricEvaluationDoc()).copy(
+            academicYear = settings.academicSession.ifBlank { "2026-27" },
+            wing = MpBoardRubricEngine.wingForClass(selectedClass),
+            className = selectedClass,
+            section = selectedSection,
+            subject = selectedSubject,
+            assessmentType = selectedType.name,
+            rubricId = activeRubric.id,
+            rubricTitle = activeRubric.titleHi.ifBlank { activeRubric.titleEn },
+            maxTotalMarks = criteria.sumOf { it.maxMarks }
+        )
+        val candidates = remember(activeCopyDir, sourceSheet, allSectionsInSchoolForClass, evaluationSheets, allowedCopySections) {
+            ExamSectionCopyEngine.buildRubricCopyCandidates(
+                sourceSheet = sourceSheet,
+                availableSections = allSectionsInSchoolForClass,
+                allSheets = evaluationSheets,
+                direction = activeCopyDir,
+                allowedTargetSections = allowedCopySections
+            )
+        }
+        SectionSetupCopyDialog(
+            visible = true,
+            direction = activeCopyDir,
+            contextHeaderLabel = "कक्षा $selectedClass • $selectedSubject (${selectedType.labelHi})",
+            activeSectionLabel = "कक्षा $selectedClass-$selectedSection",
+            sourceSetupSummaryText = "रुब्रिक: ${sourceSheet.rubricTitle} (${sourceSheet.maxTotalMarks} अंक)",
+            candidates = candidates,
+            onConfirm = { pickedSections, mode ->
+                onCopyRubricSetup(
+                    sourceSheet,
+                    pickedSections,
+                    mode,
+                    activeCopyDir,
+                    evaluationSheets
+                ) {
+                    copyDirection = null
+                }
+            },
+            onDismiss = { copyDirection = null }
+        )
+    }
+
+    UnsavedExamMarksConfirmationDialog(
+        visible = pendingSwitchAction != null,
+        pendingTargetLabel = pendingSwitchLabel,
+        onSaveAndSwitch = {
+            if (activeRubric != null) {
+                val baseSheet = (existingSheet ?: StudentRubricEvaluationDoc()).copy(
+                    academicYear = settings.academicSession.ifBlank { "2026-27" },
+                    wing = MpBoardRubricEngine.wingForClass(selectedClass),
+                    className = selectedClass,
+                    section = selectedSection,
+                    subject = selectedSubject,
+                    assessmentType = selectedType.name,
+                    rubricId = activeRubric.id,
+                    rubricTitle = activeRubric.titleHi.ifBlank { activeRubric.titleEn },
+                    maxTotalMarks = criteria.sumOf { it.maxMarks }
+                )
+                onSaveOrSubmitSheet(baseSheet, computedRows, false)
+            }
+            val action = pendingSwitchAction
+            pendingSwitchAction = null
+            action?.invoke()
+        },
+        onDiscardAndSwitch = {
+            draftScores.clear()
+            draftRemarks.clear()
+            val action = pendingSwitchAction
+            pendingSwitchAction = null
+            action?.invoke()
+        },
+        onDismiss = { pendingSwitchAction = null }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

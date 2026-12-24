@@ -58,7 +58,7 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
                 if (owner.isBlank() || !isAdmin) flowOf(emptyList())
                 else repo.observeAllTeacherPermissionGrants(owner)
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val ownPermissionGrant: StateFlow<TeacherPermissionGrant?> =
         combine(_ownerId, _currentUid) { owner, uid -> owner to uid }
@@ -66,19 +66,19 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
                 if (owner.isBlank() || uid.isBlank()) flowOf(null)
                 else repo.observeOwnTeacherPermissionGrant(owner, uid)
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), null)
+            .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     val classTeacherConfirmations: StateFlow<List<ClassTeacherBusConfirmation>> =
         _ownerId.flatMapLatest { owner ->
             if (owner.isBlank()) flowOf(emptyList())
             else repo.observeClassTeacherConfirmations(owner)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val modificationLogs: StateFlow<List<AttendanceModificationAudit>> =
         _ownerId.flatMapLatest { owner ->
             if (owner.isBlank()) flowOf(emptyList())
             else repo.observeAttendanceModificationLogs(owner)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val deliveryLogs: StateFlow<List<NotificationDeliveryLog>> =
         combine(_ownerId, _isAdminOrPrincipal) { owner, isAdmin -> owner to isAdmin }
@@ -86,13 +86,13 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
                 if (owner.isBlank() || !isAdmin) flowOf(emptyList())
                 else repo.observeNotificationDeliveryLogs(owner)
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val templateConfig: StateFlow<NotificationTemplateConfig> =
         _ownerId.flatMapLatest { owner ->
             if (owner.isBlank()) flowOf(NotificationTemplateConfig())
             else repo.observeNotificationTemplateConfig(owner)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), NotificationTemplateConfig())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, NotificationTemplateConfig())
 
     fun bindSession(ownerId: String, currentUid: String, isAdminOrPrincipal: Boolean) {
         if (_ownerId.value != ownerId) _ownerId.value = ownerId

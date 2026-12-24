@@ -70,6 +70,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
@@ -85,11 +86,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -189,7 +193,8 @@ fun StudentsListScreen(
     onOpenStudentDirectory: (initialClass: String, initialSection: String) -> Unit = { _, _ -> },
     onOpenMinorityAutoIdentify: (() -> Unit)? = null,
     onOpenMinorityReport: (() -> Unit)? = null,
-    busRoutes: List<com.example.data.model.BusRoute> = emptyList()
+    busRoutes: List<com.example.data.model.BusRoute> = emptyList(),
+    resolvedAcademicDataScope: com.example.data.model.AcademicDataScopeOverride? = null
 ) {
     val context = LocalContext.current
     val availableClasses = remember(allStudents) {
@@ -226,7 +231,21 @@ fun StudentsListScreen(
         selectedClass != "ALL" ||
         selectedSection != "ALL" ||
         contactFilter != StudentContactFilter.ALL
-    val canMessage = permissions.canSendWhatsApp || permissions.actingAsPrincipal
+    val canWhatsAppStudent: (Student) -> Boolean = remember(
+        permissions,
+        teacherAccessScope,
+        resolvedAcademicDataScope
+    ) {
+        { stu ->
+            com.example.util.StudentWhatsAppHelper.canTeacherContactStudentViaWhatsApp(
+                student = stu,
+                permissions = permissions,
+                teacherClassAccessScope = teacherAccessScope,
+                resolvedAcademicDataScope = resolvedAcademicDataScope
+            )
+        }
+    }
+    val canMessage = permissions.isSuperAdminOwner || permissions.canSendWhatsApp
     val overallContactMetrics = remember(allStudents) {
         StudentDatabaseHelper.computeContactMetrics(allStudents)
     }
@@ -837,6 +856,9 @@ fun StudentsListScreen(
                         selectedStudentId = desktopSelectedStudentId,
                         permissions = permissions,
                         canSendWhatsApp = canMessage,
+                        canWhatsAppStudent = canWhatsAppStudent,
+                        schoolNameHi = schoolName,
+                        onShowMessage = onShowMessage,
                         canEditStudent = canEditStudent,
                         onSelectRow = { desktopSelectedStudentId = it.id },
                         onOpenFullProfile = onSelectStudent,
@@ -846,7 +868,9 @@ fun StudentsListScreen(
                         },
                         onRequestDelete = { stu -> deleteTargetStudent = stu },
                         onCallStudent = { stu ->
-                            val phone = stu.mobileNumber.ifBlank { stu.alternateMobile }
+                            val phone = stu.mobileNumber
+                                .ifBlank { stu.alternateMobile }
+                                .ifBlank { stu.extraPhoneCandidates.firstOrNull { it.isNotBlank() }.orEmpty() }
                             CommunicationAndLocationHelper.openPhoneDialer(context, phone)
                                 .onFailure { onShowMessage(it.localizedMessage ?: "मान्य मोबाइल नंबर उपलब्ध नहीं है।") }
                         },
@@ -876,7 +900,7 @@ fun StudentsListScreen(
                         student = student,
                         isSelectMode = isAnySelectMode,
                         isSelected = isSelected,
-                        canSendWhatsApp = canMessage,
+                        canSendWhatsApp = canWhatsAppStudent(student),
                         canQuickEdit = studentEditable,
                         canDelete = permissions.canDeleteStudent && studentEditable,
                         isPeriodViewOnly = isPeriodReadOnly,
@@ -901,9 +925,17 @@ fun StudentsListScreen(
                             quickDialogVisible = true
                         },
                         onRequestDelete = { deleteTargetStudent = student },
-                        onDirectWhatsApp = { composerTargetStudents = listOf(student) },
+                        onDirectWhatsApp = {
+                            if (!com.example.util.StudentWhatsAppHelper.hasValidStudentWhatsAppPhone(student)) {
+                                onShowMessage("${student.name}: नंबर दर्ज नहीं (मान्य 10-अंकीय मोबाइल नंबर उपलब्ध नहीं)")
+                            } else {
+                                composerTargetStudents = listOf(student)
+                            }
+                        },
                         onCallStudent = {
-                            val phone = student.mobileNumber.ifBlank { student.alternateMobile }
+                            val phone = student.mobileNumber
+                                .ifBlank { student.alternateMobile }
+                                .ifBlank { student.extraPhoneCandidates.firstOrNull { it.isNotBlank() }.orEmpty() }
                             CommunicationAndLocationHelper.openPhoneDialer(context, phone)
                                 .onFailure { onShowMessage(it.localizedMessage ?: "मान्य मोबाइल नंबर उपलब्ध नहीं है।") }
                         },
@@ -1106,7 +1138,8 @@ fun StudentsListScreen(
             schoolName = schoolName,
             onDismiss = { composerTargetStudents = null },
             onSendToStudent = { stu, text ->
-                val phone = stu.mobileNumber.ifBlank { stu.alternateMobile }
+                val phone = com.example.util.StudentWhatsAppHelper.resolveNormalizedStudentWhatsAppPhone(stu)
+                    ?: stu.mobileNumber.ifBlank { stu.alternateMobile }
                 when (val outcome = CommunicationAndLocationHelper.shareToWhatsAppWithOutcome(context, phone, text)) {
                     is WhatsAppShareOutcome.OpenedWhatsApp,
                     is WhatsAppShareOutcome.OpenedBrowserClickToChat,
@@ -1269,7 +1302,9 @@ private fun StudentListCard(
             student.email
         ).count { it.isBlank() }
     }
-    val hasPhone = student.mobileNumber.isNotBlank() || student.alternateMobile.isNotBlank()
+    val hasPhone = com.example.util.StudentWhatsAppHelper.hasValidStudentWhatsAppPhone(student) ||
+        student.mobileNumber.isNotBlank() || student.alternateMobile.isNotBlank()
+    val hasValidWhatsAppPhone = com.example.util.StudentWhatsAppHelper.hasValidStudentWhatsAppPhone(student)
 
     Card(
         modifier = Modifier
@@ -1447,7 +1482,11 @@ private fun StudentListCard(
                         Surface(
                             onClick = onDirectWhatsApp,
                             shape = RoundedCornerShape(10.dp),
-                            color = EmeraldPresentContainer,
+                            color = if (hasValidWhatsAppPhone) {
+                                EmeraldPresentContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("student_whatsapp_btn_${student.id}")
@@ -1457,9 +1496,20 @@ private fun StudentListCard(
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "WhatsApp संदेश", tint = EmeraldPresent, modifier = Modifier.size(15.dp))
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Chat,
+                                    contentDescription = if (hasValidWhatsAppPhone) "WhatsApp संदेश" else "नंबर दर्ज नहीं",
+                                    tint = if (hasValidWhatsAppPhone) EmeraldPresent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                    modifier = Modifier.size(15.dp)
+                                )
                                 Spacer(Modifier.width(4.dp))
-                                Text("WhatsApp", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = EmeraldPresent, maxLines = 1)
+                                Text(
+                                    text = if (hasValidWhatsAppPhone) "WhatsApp" else "नंबर नहीं",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (hasValidWhatsAppPhone) EmeraldPresent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -1603,11 +1653,15 @@ fun StudentDetailScreen(
     isSubjectTeacherViewOnly: Boolean = false,
     onGenerateIdCard: () -> Unit = {},
     onViewClassTimetable: (() -> Unit)? = null,
-    onExportStudentReportPdf: ((saveToDevice: Boolean) -> Unit)? = null
+    onExportStudentReportPdf: ((saveToDevice: Boolean) -> Unit)? = null,
+    onLoadDocumentContent: (suspend (StudentDocument) -> Result<StudentDocument>)? = null,
+    onLoadStudentFullMedia: (suspend (String) -> Result<Pair<String, String>>)? = null,
+    canContactWhatsApp: Boolean = permissions.isSuperAdminOwner || permissions.canSendWhatsApp
 ) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val todayIso = remember { SchoolViewModel.todayIso() }
     val timelineDates = remember(student.id, todayIso, attendanceRecords, transportRecords, modificationAudits) {
         val dates = linkedSetOf(todayIso)
@@ -1642,6 +1696,55 @@ fun StudentDetailScreen(
     var showUploadDialog by remember { mutableStateOf(false) }
     var showFullScreenPhoto by remember(student.id) { mutableStateOf(false) }
     var previewDocument by remember { mutableStateOf<StudentDocument?>(null) }
+    var loadingDocumentId by remember { mutableStateOf<String?>(null) }
+    var hydratedStudentPhotoBase64 by remember(student.id, student.photoBase64) {
+        mutableStateOf(student.photoBase64)
+    }
+    var hydratedParentsPhotoBase64 by remember(student.id, student.parentsPhotoBase64) {
+        mutableStateOf(student.parentsPhotoBase64)
+    }
+    LaunchedEffect(student.id, onLoadStudentFullMedia) {
+        if (onLoadStudentFullMedia != null &&
+            (hydratedStudentPhotoBase64.isBlank() || hydratedParentsPhotoBase64.isBlank())
+        ) {
+            onLoadStudentFullMedia(student.id).onSuccess { (fullPhoto, parentsPhoto) ->
+                if (fullPhoto.isNotBlank()) hydratedStudentPhotoBase64 = fullPhoto
+                if (parentsPhoto.isNotBlank()) hydratedParentsPhotoBase64 = parentsPhoto
+            }
+        }
+    }
+    val openOrPreviewDocument: (StudentDocument) -> Unit = { doc ->
+        if (doc.contentBase64.isNotBlank() || onLoadDocumentContent == null) {
+            if (doc.mimeType.startsWith("image/")) {
+                previewDocument = doc
+            } else {
+                MediaStorageHelper.openStoredDocument(context, doc)
+                    .onFailure { err ->
+                        onShowMessage(err.localizedMessage ?: "दस्तावेज़ खोलने में त्रुटि")
+                    }
+            }
+        } else {
+            loadingDocumentId = doc.id
+            coroutineScope.launch {
+                val res = onLoadDocumentContent(doc)
+                loadingDocumentId = null
+                res.onSuccess { hydrated ->
+                    if (hydrated.contentBase64.isBlank()) {
+                        onShowMessage("दस्तावेज़ फ़ाइल उपलब्ध नहीं है।")
+                    } else if (hydrated.mimeType.startsWith("image/")) {
+                        previewDocument = hydrated
+                    } else {
+                        MediaStorageHelper.openStoredDocument(context, hydrated)
+                            .onFailure { err ->
+                                onShowMessage(err.localizedMessage ?: "दस्तावेज़ खोलने में त्रुटि")
+                            }
+                    }
+                }.onFailure { err ->
+                    onShowMessage(err.localizedMessage ?: "दस्तावेज़ लोड करने में त्रुटि")
+                }
+            }
+        }
+    }
     val allowedUploadDocTypes = remember(permissions.restrictedDocTypes, permissions.actingAsPrincipal) {
         DocumentType.entries.filter { permissions.canAccessDocType(it.name) }
     }
@@ -1768,7 +1871,7 @@ fun StudentDetailScreen(
                         ) {
                             StudentAvatar(
                                 name = student.name,
-                                photoBase64 = student.photoBase64,
+                                photoBase64 = hydratedStudentPhotoBase64.ifBlank { student.photoThumbnailBase64 },
                                 size = 74.dp
                             )
                         }
@@ -1848,20 +1951,29 @@ fun StudentDetailScreen(
 
             // Quick Direct Communication Bar (WhatsApp, Call, Google Maps)
             item {
-                val phone = student.mobileNumber.ifBlank { student.alternateMobile }
+                val phone = com.example.util.StudentWhatsAppHelper.resolveNormalizedStudentWhatsAppPhone(student)
+                    ?: student.mobileNumber.ifBlank { student.alternateMobile }
+                val hasValidWa = com.example.util.StudentWhatsAppHelper.hasValidStudentWhatsAppPhone(student)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (permissions.canSendWhatsApp || permissions.actingAsPrincipal) {
+                    if (canContactWhatsApp) {
                         Button(
                             onClick = {
-                                val msg = "नमस्ते ${student.fatherName.ifBlank { student.name }} जी, $SCHOOL_FULL_NAME_HI की ओर से कक्षा ${student.className}-${student.section} के विद्यार्थी ${student.name} के संबंध में संदेश।"
-                                CommunicationAndLocationHelper.openWhatsAppChat(context, phone, msg)
-                                    .onFailure { onShowMessage(it.localizedMessage ?: "मान्य मोबाइल नंबर दर्ज करें।") }
+                                com.example.util.StudentWhatsAppHelper.launchStudentWhatsApp(
+                                    context = context,
+                                    student = student,
+                                    schoolNameHi = schoolName,
+                                    onMissingPhone = onShowMessage,
+                                    onError = onShowMessage
+                                )
                             },
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldPresent),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (hasValidWa) EmeraldPresent else MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = if (hasValidWa) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                            ),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             modifier = Modifier
                                 .weight(1f)
@@ -1869,7 +1981,7 @@ fun StudentDetailScreen(
                         ) {
                             Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("WhatsApp", style = MaterialTheme.typography.labelMedium)
+                            Text(if (hasValidWa) "WhatsApp" else "नंबर नहीं", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                     OutlinedButton(
@@ -1910,11 +2022,12 @@ fun StudentDetailScreen(
 
             // Overall Attendance Percentage & Date-by-Date History Card
             item {
-                val phone = student.mobileNumber.ifBlank { student.alternateMobile }
+                val phone = com.example.util.StudentWhatsAppHelper.resolveNormalizedStudentWhatsAppPhone(student)
+                    ?: student.mobileNumber.ifBlank { student.alternateMobile }
                 StudentAttendanceOverviewCard(
                     summary = attendanceSummary,
                     canExportReports = permissions.canExportReports || permissions.actingAsPrincipal,
-                    canSendWhatsApp = permissions.canSendWhatsApp || permissions.actingAsPrincipal,
+                    canSendWhatsApp = canContactWhatsApp,
                     onPrintAttendanceReport = onPrintStudentAttendance?.let { callback ->
                         {
                             val report = StudentAttendanceAnalyticsHelper.buildSingleStudentReportData(
@@ -1978,7 +2091,8 @@ fun StudentDetailScreen(
             }
 
             // Parents Photo (if uploaded)
-            if (student.parentsPhotoBase64.isNotBlank()) {
+            val resolvedParentsPhoto = hydratedParentsPhotoBase64
+            if (resolvedParentsPhoto.isNotBlank()) {
                 item {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -1994,7 +2108,7 @@ fun StudentDetailScreen(
                         ) {
                             StudentAvatar(
                                 name = student.fatherName.ifBlank { "P" },
-                                photoBase64 = student.parentsPhotoBase64,
+                                photoBase64 = resolvedParentsPhoto,
                                 size = 56.dp
                             )
                             Column {
@@ -2150,15 +2264,8 @@ fun StudentDetailScreen(
                                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable {
-                                                if (doc.mimeType.startsWith("image/")) {
-                                                    previewDocument = doc
-                                                } else {
-                                                    MediaStorageHelper.openStoredDocument(context, doc)
-                                                        .onFailure { err ->
-                                                            onShowMessage(err.localizedMessage ?: "दस्तावेज़ खोलने में त्रुटि")
-                                                        }
-                                                }
+                                            .clickable(enabled = loadingDocumentId != doc.id) {
+                                                openOrPreviewDocument(doc)
                                             }
                                             .testTag("student_doc_${doc.id}")
                                     ) {
@@ -2195,16 +2302,17 @@ fun StudentDetailScreen(
                                                 )
                                             }
                                             IconButton(
-                                                onClick = {
-                                                    if (doc.mimeType.startsWith("image/")) {
-                                                        previewDocument = doc
-                                                    } else {
-                                                        MediaStorageHelper.openStoredDocument(context, doc)
-                                                            .onFailure { onShowMessage("दस्तावेज़ खोलने के लिए उपयुक्त ऐप नहीं मिला।") }
-                                                    }
-                                                }
+                                                enabled = loadingDocumentId != doc.id,
+                                                onClick = { openOrPreviewDocument(doc) }
                                             ) {
-                                                Icon(Icons.Default.FolderOpen, contentDescription = "दस्तावेज़ देखें")
+                                                if (loadingDocumentId == doc.id) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(18.dp),
+                                                        strokeWidth = 2.dp
+                                                    )
+                                                } else {
+                                                    Icon(Icons.Default.FolderOpen, contentDescription = "दस्तावेज़ देखें")
+                                                }
                                             }
                                             if (permissions.canDeleteDocuments && permissions.canAccessDocType(doc.docType)) {
                                                 IconButton(onClick = { onDeleteDocument(doc) }) {
@@ -2366,7 +2474,7 @@ fun StudentDetailScreen(
                 append("कक्षा ${student.className}-${student.section}")
                 if (student.rollNo.isNotBlank()) append(" • रोल नं. ${student.rollNo}")
             },
-            photoBase64 = student.photoBase64.ifBlank { student.photoThumbnailBase64 },
+            photoBase64 = hydratedStudentPhotoBase64.ifBlank { student.photoThumbnailBase64 },
             onDismiss = { showFullScreenPhoto = false }
         )
     }

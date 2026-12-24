@@ -1,6 +1,8 @@
 package com.example.util
 
 import android.util.Log
+import com.example.auth.AiDiagnosticCode
+import com.example.auth.AppCheckTokenHelper
 import com.example.data.model.FlnAiAssessmentMaterial
 import com.example.data.model.FlnCompetencyColumn
 import com.example.data.model.FlnRemedialPlanDetail
@@ -138,6 +140,7 @@ object FlnAiGenerator {
     private val fallbackRemedialModel by lazy { buildModel(FALLBACK_MODEL, ThinkingLevel.MINIMAL, remedialSchema) }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
+        if (AppCheckTokenHelper.isBillingCreditsDepleted(e)) return false
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
             val msg = e.message.orEmpty().lowercase()
@@ -152,29 +155,35 @@ object FlnAiGenerator {
         fallback: GenerativeModel,
         prompt: String
     ): Pair<String, String> {
-        try {
-            val text = withTimeout(PRIMARY_TIMEOUT_MS) {
+        val safePrompt = AiPrivacyGuard.sanitizePrompt(prompt).sanitizedText
+        return AppCheckTokenHelper.runWithAppCheckRefreshRetry {
+            try {
+                val text = withTimeout(PRIMARY_TIMEOUT_MS) {
+                    val sb = StringBuilder()
+                    primary.generateContentStream(safePrompt).collect { chunk -> sb.append(chunk.text.orEmpty()) }
+                    sb.toString()
+                }
+                if (text.isNotBlank()) return@runWithAppCheckRefreshRetry text to PRIMARY_MODEL
+            } catch (e: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                Log.w(TAG, "Primary FLN model timed out; falling back", e)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (AppCheckTokenHelper.isBillingCreditsDepleted(e)) {
+                    throw IllegalStateException(AiDiagnosticCode.ERR_AI_CREDITS_DEPLETED.userGuidanceHi, e)
+                }
+                if (!isTransientAiFailure(e)) throw e
+                Log.w(TAG, "Primary FLN model hit transient failure; falling back", e)
+            }
+
+            val fallbackText = withTimeout(FALLBACK_TIMEOUT_MS) {
                 val sb = StringBuilder()
-                primary.generateContentStream(prompt).collect { chunk -> sb.append(chunk.text.orEmpty()) }
+                fallback.generateContentStream(safePrompt).collect { chunk -> sb.append(chunk.text.orEmpty()) }
                 sb.toString()
             }
-            if (text.isNotBlank()) return text to PRIMARY_MODEL
-        } catch (e: TimeoutCancellationException) {
-            currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary FLN model timed out; falling back", e)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary FLN model hit transient failure; falling back", e)
+            fallbackText to FALLBACK_MODEL
         }
-
-        val fallbackText = withTimeout(FALLBACK_TIMEOUT_MS) {
-            val sb = StringBuilder()
-            fallback.generateContentStream(prompt).collect { chunk -> sb.append(chunk.text.orEmpty()) }
-            sb.toString()
-        }
-        return fallbackText to FALLBACK_MODEL
     }
 
     suspend fun generateAssessmentMaterial(request: FlnMaterialRequest): FlnAiAssessmentMaterial {
@@ -229,15 +238,16 @@ object FlnAiGenerator {
             "MONTHLY" -> "मासिक FLN प्रगति एवं उपचारात्मक योजना (Monthly FLN Plan)"
             else -> "व्यक्तिगत उपचारात्मक शिक्षण योजना (Individual Remedial Plan)"
         }
+        val safeTargetLabel = AiPrivacyGuard.maskStudentDisplayName(request.studentOrGroupName, request.planScope)
         val prompt = buildString {
             appendLine("आप मध्य प्रदेश शासकीय विद्यालय एवं सांदीपनि विद्यालय (FLN मिशन अंकुर) के अनुभवी प्राथमिक शिक्षक मार्गदर्शक हैं।")
             appendLine("निम्नलिखित वास्तविक विद्यार्थी/समूह आकलन डेटा के आधार पर व्यावहारिक, प्रोत्साहक और शासकीय विद्यालय परिस्थितियों के अनुकूल हिंदी में $scopeLabel तैयार करें:")
-            appendLine("- विद्यार्थी / समूह: ${request.studentOrGroupName}")
+            appendLine("- विद्यार्थी / समूह: $safeTargetLabel")
             appendLine("- कक्षा एवं अनुभाग: कक्षा ${request.className}-${request.section}")
             appendLine("- विषय: ${request.subject.labelHi}")
             appendLine("- वर्तमान दक्षता स्तर: स्तर ${request.currentLevel} (${request.currentLevelTitleHi})")
             appendLine("- लक्ष्य दक्षता स्तर: स्तर ${request.targetLevel} (${request.targetLevelTitleHi})")
-            appendLine("- पहचानी गई सीखने की कमी: ${request.identifiedGapHi}")
+            appendLine("- पहचानी गई सीखने की कमी: ${AiPrivacyGuard.sanitizePrompt(request.identifiedGapHi, listOf(request.studentOrGroupName)).sanitizedText}")
             appendLine("- प्रस्तावित पुनर्मूल्यांकन दिनांक: ${request.reassessmentDateDdMmYyyy}")
             appendLine()
             appendLine("अनिवार्य नियम:")

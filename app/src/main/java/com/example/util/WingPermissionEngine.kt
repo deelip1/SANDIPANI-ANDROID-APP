@@ -609,7 +609,7 @@ object WingPermissionEngine {
             canMarkAttendance = canMarkAtt,
             canExportReports = canExport,
             canManagePermissions = false, // Wing In-charge can NEVER assign roles or permissions
-            canSendWhatsApp = false,
+            canSendWhatsApp = !wingAccess.isReportOnly && (matrix[DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT] == true),
             canTrackLocation = false,
             canShareOwnLocation = false,
             canViewAttendance = canViewAtt,

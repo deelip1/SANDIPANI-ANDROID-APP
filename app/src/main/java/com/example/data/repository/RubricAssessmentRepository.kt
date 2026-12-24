@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import com.example.R
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AppNotificationType
@@ -20,13 +21,11 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.snapshots
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
 
 /**
  * Firestore Repository for the MP Board / RSKMP Rubric Assessment, Learning Level & Learning Outcome (LO) Module.
@@ -58,63 +57,89 @@ class RubricAssessmentRepository(
         raw.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "item" }
 
     // =========================================================================
-    // 1. REAL-TIME OBSERVERS
+    // 1. SESSION-CACHED OBSERVERS (WRITE-INVALIDATED)
     // =========================================================================
 
-    fun observeLearningOutcomes(ownerId: String): Flow<List<LearningOutcomeDoc>> = flow {
+    fun observeLearningOutcomes(ownerId: String): Flow<List<LearningOutcomeDoc>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            losCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(LearningOutcomeDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedWith(compareBy<LearningOutcomeDoc> { it.className.filter { c -> c.isDigit() }.toIntOrNull() ?: 99 }
-                            .thenBy { it.subject }
-                            .thenBy { it.loCode })
-                }
-                .catch { emit(emptyList()) }
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_LEARNING_OUTCOMES:$cleanOwner",
+            collectionGroup = COL_LEARNING_OUTCOMES,
+            queryProvider = { losCol.whereEqualTo("ownerId", cleanOwner) },
+            mapper = { snap ->
+                snap.toObjects(LearningOutcomeDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedWith(compareBy<LearningOutcomeDoc> { it.className.filter { c -> c.isDigit() }.toIntOrNull() ?: 99 }
+                        .thenBy { it.subject }
+                        .thenBy { it.loCode })
+            }
         )
     }
 
-    fun observeAssessmentRubrics(ownerId: String): Flow<List<AssessmentRubricDoc>> = flow {
+    fun observeAssessmentRubrics(ownerId: String): Flow<List<AssessmentRubricDoc>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            rubricsCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(AssessmentRubricDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedWith(compareBy<AssessmentRubricDoc> { it.className.filter { c -> c.isDigit() }.toIntOrNull() ?: 99 }
-                            .thenBy { it.subject }
-                            .thenByDescending { it.updatedAt?.seconds ?: 0L })
-                }
-                .catch { emit(emptyList()) }
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_ASSESSMENT_RUBRICS:$cleanOwner",
+            collectionGroup = COL_ASSESSMENT_RUBRICS,
+            queryProvider = { rubricsCol.whereEqualTo("ownerId", cleanOwner) },
+            mapper = { snap ->
+                snap.toObjects(AssessmentRubricDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedWith(compareBy<AssessmentRubricDoc> { it.className.filter { c -> c.isDigit() }.toIntOrNull() ?: 99 }
+                        .thenBy { it.subject }
+                        .thenByDescending { it.updatedAt?.seconds ?: 0L })
+            }
         )
     }
 
-    fun observeRubricEvaluations(ownerId: String): Flow<List<StudentRubricEvaluationDoc>> = flow {
+    fun observeRubricEvaluations(ownerId: String): Flow<List<StudentRubricEvaluationDoc>> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_STUDENT_RUBRIC_EVALUATIONS:$cleanOwner",
+            collectionGroup = COL_STUDENT_RUBRIC_EVALUATIONS,
+            queryProvider = {
+                evalsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(120)
+            },
+            mapper = { snap ->
+                snap.toObjects(StudentRubricEvaluationDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedWith(compareByDescending<StudentRubricEvaluationDoc> { it.updatedAt?.seconds ?: 0L }
+                        .thenBy { it.className }
+                        .thenBy { it.section })
+            }
+        )
+    }
+
+    suspend fun loadRubricEvaluationsPage(
+        ownerId: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 60
+    ): FirestoreCachedQueryStore.FirestorePageResult<StudentRubricEvaluationDoc> {
         val cleanOwner = ownerId.trim()
         if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
+            return FirestoreCachedQueryStore.FirestorePageResult(emptyList(), null, false)
         }
-        emitAll(
-            evalsCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(StudentRubricEvaluationDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedWith(compareByDescending<StudentRubricEvaluationDoc> { it.updatedAt?.seconds ?: 0L }
-                            .thenBy { it.className }
-                            .thenBy { it.section })
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "${COL_STUDENT_RUBRIC_EVALUATIONS}_page:$cleanOwner",
+            collectionGroup = COL_STUDENT_RUBRIC_EVALUATIONS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                evalsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(StudentRubricEvaluationDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.copy(id = doc.id)
+                    }.getOrNull()
                 }
-                .catch { emit(emptyList()) }
+            }
         )
     }
 
@@ -163,6 +188,7 @@ class RubricAssessmentRepository(
         } else {
             FirestoreCacheConfigurator.awaitOfflineSafe(ref.update(payload))
         }
+        FirestoreCachedQueryStore.invalidateCollection(COL_LEARNING_OUTCOMES)
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -175,6 +201,7 @@ class RubricAssessmentRepository(
             "डिफ़ॉल्ट नमूना LO को हटाया नहीं जा सकता; आप इसे संपादित कर सकते हैं।"
         }
         FirestoreCacheConfigurator.awaitOfflineSafe(losCol.document(docId).delete())
+        FirestoreCachedQueryStore.invalidateCollection(COL_LEARNING_OUTCOMES)
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -221,6 +248,7 @@ class RubricAssessmentRepository(
             "mappedLoCodes" to allMappedLos,
             "active" to rubric.active,
             "isBuiltInSample" to false,
+            "isDeleted" to rubric.isDeleted,
             "updatedByUid" to uid,
             "updatedAt" to FieldValue.serverTimestamp()
         )
@@ -232,10 +260,129 @@ class RubricAssessmentRepository(
         } else {
             FirestoreCacheConfigurator.awaitOfflineSafe(ref.update(payload))
         }
+        FirestoreCachedQueryStore.invalidateCollection(COL_ASSESSMENT_RUBRICS)
         docId
     }.onFailure { err ->
         if (err is CancellationException) throw err
         handleFirestoreError(err, OperationType.WRITE, "$COL_ASSESSMENT_RUBRICS/${rubric.id}")
+    }
+
+    suspend fun countEvaluationsForRubric(
+        ownerId: String,
+        rubricId: String,
+        cachedSheets: List<StudentRubricEvaluationDoc>
+    ): Pair<Int, Boolean> {
+        val cleanOwner = ownerId.trim()
+        val cleanId = rubricId.trim()
+        val localCount = cachedSheets
+            .filter { it.rubricId == cleanId }
+            .sumOf { sheet ->
+                sheet.evaluatedCount.coerceAtLeast(
+                    sheet.studentRows.count { r -> (r["evaluated"] as? Boolean) == true }
+                )
+            }
+        val serverSheetCount = if (cleanOwner.isNotBlank() && cleanId.isNotBlank() && !cleanId.startsWith("sample_rubric_")) {
+            FirestoreCacheConfigurator.safeCountFromServer(
+                evalsCol.whereEqualTo("ownerId", cleanOwner).whereEqualTo("rubricId", cleanId)
+            )
+        } else null
+        val resolved = when {
+            localCount > 0 -> localCount
+            (serverSheetCount ?: 0L) > 0L -> serverSheetCount!!.toInt().coerceAtLeast(1)
+            else -> 0
+        }
+        return resolved to (serverSheetCount != null)
+    }
+
+    suspend fun archiveRubric(
+        ownerId: String,
+        rubricId: String,
+        title: String,
+        actorName: String,
+        actorRole: String,
+        reason: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        require(rubricId.isNotBlank() && !rubricId.startsWith("sample_rubric_")) {
+            "डिफ़ॉल्ट नमूना रुब्रिक आर्काइव नहीं किया जा सकता; कस्टम रुब्रिक ही हटाए जा सकते हैं।"
+        }
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            rubricsCol.document(rubricId).update(ExamArchiveAuditHelper.buildSoftArchivePayload(uid, actorName, reason))
+        )
+        FirestoreCachedQueryStore.invalidateCollection(COL_ASSESSMENT_RUBRICS)
+        ExamArchiveAuditHelper.logExamLifecycleAudit(
+            db = db,
+            ownerId = ownerId,
+            action = AuditLogAction.EXAM_ARCHIVED,
+            actorUid = uid,
+            actorName = actorName,
+            actorRole = actorRole,
+            targetId = rubricId,
+            targetTitle = title,
+            details = "Module=ASSESSMENT_RUBRIC; Mode=SOFT_ARCHIVE; Reason=${reason.trim().ifBlank { "Archived by authorized staff" }}"
+        )
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        handleFirestoreError(err, OperationType.WRITE, "$COL_ASSESSMENT_RUBRICS/$rubricId")
+    }
+
+    suspend fun restoreRubric(
+        ownerId: String,
+        rubricId: String,
+        title: String,
+        actorName: String,
+        actorRole: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        require(rubricId.isNotBlank() && !rubricId.startsWith("sample_rubric_"))
+        FirestoreCacheConfigurator.awaitOfflineSafe(
+            rubricsCol.document(rubricId).update(ExamArchiveAuditHelper.buildRestorePayload(uid))
+        )
+        FirestoreCachedQueryStore.invalidateCollection(COL_ASSESSMENT_RUBRICS)
+        ExamArchiveAuditHelper.logExamLifecycleAudit(
+            db = db,
+            ownerId = ownerId,
+            action = AuditLogAction.EXAM_RESTORED,
+            actorUid = uid,
+            actorName = actorName,
+            actorRole = actorRole,
+            targetId = rubricId,
+            targetTitle = title,
+            details = "Module=ASSESSMENT_RUBRIC; Mode=RESTORED"
+        )
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        handleFirestoreError(err, OperationType.WRITE, "$COL_ASSESSMENT_RUBRICS/$rubricId")
+    }
+
+    suspend fun permanentDeleteRubric(
+        ownerId: String,
+        rubricId: String,
+        title: String,
+        actorName: String,
+        actorRole: String,
+        reason: String = ""
+    ): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        require(rubricId.isNotBlank() && !rubricId.startsWith("sample_rubric_")) {
+            "डिफ़ॉल्ट नमूना रुब्रिक स्थायी रूप से हटाया नहीं जा सकता।"
+        }
+        FirestoreCacheConfigurator.awaitOfflineSafe(rubricsCol.document(rubricId).delete())
+        FirestoreCachedQueryStore.invalidateCollection(COL_ASSESSMENT_RUBRICS)
+        ExamArchiveAuditHelper.logExamLifecycleAudit(
+            db = db,
+            ownerId = ownerId,
+            action = AuditLogAction.EXAM_PERMANENTLY_DELETED,
+            actorUid = uid,
+            actorName = actorName,
+            actorRole = actorRole,
+            targetId = rubricId,
+            targetTitle = title,
+            details = "Module=ASSESSMENT_RUBRIC; Mode=PERMANENT_DELETE; Reason=${reason.trim().ifBlank { "Super Admin confirmed DELETE" }}"
+        )
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        handleFirestoreError(err, OperationType.DELETE, "$COL_ASSESSMENT_RUBRICS/$rubricId")
     }
 
     // =========================================================================
@@ -339,6 +486,7 @@ class RubricAssessmentRepository(
         } else {
             FirestoreCacheConfigurator.awaitOfflineSafe(ref.update(payload))
         }
+        FirestoreCachedQueryStore.invalidateCollection(COL_STUDENT_RUBRIC_EVALUATIONS)
 
         // Notify Principal / Super Admin on Submission using deterministic ID
         if (submitToPrincipal) {
@@ -361,12 +509,81 @@ class RubricAssessmentRepository(
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(notificationsCol.document(notifId).set(notifPayload)) }
+            runCatching {
+                FirestoreCacheConfigurator.awaitOfflineSafe(notificationsCol.document(notifId).set(notifPayload))
+                FirestoreCachedQueryStore.invalidateCollection("app_notifications")
+            }
         }
         docId
     }.onFailure { err ->
         if (err is CancellationException) throw err
         handleFirestoreError(err, OperationType.WRITE, "$COL_STUDENT_RUBRIC_EVALUATIONS/${sheet.id}")
+    }
+
+    suspend fun copyRubricAssignmentToTargetsBatch(
+        ownerId: String,
+        authorizedUids: List<String>,
+        targetSheets: List<StudentRubricEvaluationDoc>,
+        existingIds: Set<String>,
+        copiedFromSectionId: String,
+        actorName: String
+    ): Result<Int> = runCatching {
+        val uid = requireUserId()
+        val cleanOwner = ownerId.trim()
+        require(cleanOwner.isNotBlank()) { "School ownerId is required." }
+        if (targetSheets.isEmpty()) return@runCatching 0
+        val authList = (authorizedUids + cleanOwner + uid).filter { it.isNotBlank() }.distinct().take(300)
+        val copyOps = targetSheets.map { sheet ->
+            val docId = sheet.id.takeIf { it.isNotBlank() } ?: buildEvaluationSheetId(
+                academicYear = sheet.academicYear,
+                className = sheet.className,
+                section = sheet.section,
+                subject = sheet.subject,
+                assessmentType = sheet.assessmentType,
+                rubricId = sheet.rubricId
+            )
+            val isExisting = docId in existingIds
+            // NEVER overwrite studentRows or evaluation scores on existing target sheets!
+            val payload = hashMapOf<String, Any>(
+                "ownerId" to cleanOwner,
+                "authorizedUids" to authList,
+                "academicYear" to sheet.academicYear.trim().ifBlank { "2026-27" }.take(20),
+                "wing" to sheet.wing.trim().ifBlank { MpBoardRubricEngine.wingForClass(sheet.className) }.take(40),
+                "className" to sheet.className.trim().take(20),
+                "section" to sheet.section.trim().uppercase().take(10),
+                "subject" to sheet.subject.trim().take(60),
+                "assessmentType" to sheet.assessmentTypeEnum.name,
+                "rubricId" to sheet.rubricId.trim().take(120),
+                "rubricTitle" to sheet.rubricTitle.trim().take(160),
+                "maxTotalMarks" to sheet.maxTotalMarks.coerceIn(1, 500),
+                "copiedFromSectionId" to copiedFromSectionId.take(120),
+                "copiedByUid" to uid,
+                "copiedByName" to actorName.trim().take(120),
+                "copiedAt" to FieldValue.serverTimestamp(),
+                "updatedByUid" to uid,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!isExisting) {
+                payload["status"] = RubricEvaluationStatus.DRAFT.name
+                payload["teacherUid"] = uid
+                payload["teacherName"] = actorName.trim().ifBlank { "Teacher" }.take(100)
+                payload["studentRows"] = emptyList<Map<String, Any>>()
+                payload["evaluatedCount"] = 0
+                payload["totalStudentsCount"] = 0
+                payload["createdAt"] = FieldValue.serverTimestamp()
+            }
+            FirestoreCacheConfigurator.BatchWriteOp.Set(
+                ref = evalsCol.document(docId),
+                data = payload,
+                merge = true
+            )
+        }
+        val count = FirestoreCacheConfigurator.commitBatchedWrites(db, copyOps, chunkSize = 380)
+        FirestoreCachedQueryStore.invalidateCollection(COL_STUDENT_RUBRIC_EVALUATIONS)
+        count
+    }.onFailure { err ->
+        if (err is CancellationException) throw err
+        handleFirestoreError(err, OperationType.WRITE, COL_STUDENT_RUBRIC_EVALUATIONS)
     }
 
     suspend fun reviewEvaluationSheet(
@@ -457,6 +674,9 @@ class RubricAssessmentRepository(
             "createdAt" to FieldValue.serverTimestamp()
         )
         runCatching { FirestoreCacheConfigurator.awaitTaskOfflineSafe(auditLogsCol.add(auditPayload)) }
+        FirestoreCachedQueryStore.invalidateCollection(COL_STUDENT_RUBRIC_EVALUATIONS)
+        FirestoreCachedQueryStore.invalidateCollection("app_notifications")
+        FirestoreCachedQueryStore.invalidateCollection("audit_logs")
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err
@@ -485,6 +705,7 @@ class RubricAssessmentRepository(
                 )
             )
         )
+        FirestoreCachedQueryStore.invalidateCollection("school_settings")
         Unit
     }.onFailure { err ->
         if (err is CancellationException) throw err

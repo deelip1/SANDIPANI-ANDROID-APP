@@ -14,6 +14,7 @@ import com.example.data.model.PratibhaParvRemedialPlan
 import com.example.data.model.PratibhaParvRemedialStatus
 import com.example.data.model.PratibhaParvSheet
 import com.example.data.model.PratibhaParvSheetStatus
+import com.example.data.model.PratibhaParvSnapshot
 import com.example.data.model.PratibhaParvStudentEntry
 import com.example.data.repository.PratibhaParvRepository
 import com.example.util.PratibhaPaperAiUiState
@@ -41,6 +42,7 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
     )
 
     private var boundOwnerId: String? = null
+    private var boundIsAdminActor: Boolean = false
     private val observerJobs = mutableListOf<Job>()
 
     private val _exams = MutableStateFlow<List<PratibhaParvExam>>(emptyList())
@@ -55,11 +57,17 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
     private val _remedialPlans = MutableStateFlow<List<PratibhaParvRemedialPlan>>(emptyList())
     val remedialPlans: StateFlow<List<PratibhaParvRemedialPlan>> = _remedialPlans.asStateFlow()
 
+    private val _snapshots = MutableStateFlow<List<PratibhaParvSnapshot>>(emptyList())
+    val snapshots: StateFlow<List<PratibhaParvSnapshot>> = _snapshots.asStateFlow()
+
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _warningMessage = MutableStateFlow<String?>(null)
+    val warningMessage: StateFlow<String?> = _warningMessage.asStateFlow()
 
     private val _errorMessage = MutableStateFlow<String?>(null)
     val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
@@ -69,7 +77,8 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
 
     private var aiAnalysisJob: Job? = null
 
-    fun bindOwner(ownerId: String?) {
+    fun bindOwner(ownerId: String?, isAdminActor: Boolean = false) {
+        boundIsAdminActor = isAdminActor
         val clean = ownerId?.trim().orEmpty()
         if (clean == boundOwnerId) return
         boundOwnerId = clean
@@ -81,45 +90,85 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
             _learningOutcomes.value = emptyList()
             _sheets.value = emptyList()
             _remedialPlans.value = emptyList()
+            _snapshots.value = emptyList()
             return
         }
 
         observerJobs += viewModelScope.launch {
             repo.observeExams(clean)
                 .catch { err ->
-                    FirestoreCacheConfigurator.formatOfflineSafeError(err, "प्रतिभा पर्व परीक्षाएँ लोड करने में त्रुटि", isWriteOperation = false)
-                        ?.let { _errorMessage.value = it }
+                    PratibhaParvRepository.formatPermissionAwareError(
+                        operation = "observe_exams",
+                        collection = PratibhaParvRepository.COL_EXAMS,
+                        err = err,
+                        fallback = "प्रतिभा पर्व परीक्षाएँ लोड करने में त्रुटि",
+                        isWriteOperation = false,
+                        isAdminActor = boundIsAdminActor
+                    )?.let { _errorMessage.value = it }
                 }
                 .collect { _exams.value = it }
         }
         observerJobs += viewModelScope.launch {
             repo.observeLearningOutcomes(clean)
                 .catch { err ->
-                    FirestoreCacheConfigurator.formatOfflineSafeError(err, "अधिगम प्रतिफल (LO) लोड करने में त्रुटि", isWriteOperation = false)
-                        ?.let { _errorMessage.value = it }
+                    PratibhaParvRepository.formatPermissionAwareError(
+                        operation = "observe_los",
+                        collection = PratibhaParvRepository.COL_LOS,
+                        err = err,
+                        fallback = "अधिगम प्रतिफल (LO) लोड करने में त्रुटि",
+                        isWriteOperation = false,
+                        isAdminActor = boundIsAdminActor
+                    )?.let { _errorMessage.value = it }
                 }
                 .collect { _learningOutcomes.value = it }
         }
         observerJobs += viewModelScope.launch {
             repo.observeSheets(clean)
                 .catch { err ->
-                    FirestoreCacheConfigurator.formatOfflineSafeError(err, "विश्लेषण पत्रक लोड करने में त्रुटि", isWriteOperation = false)
-                        ?.let { _errorMessage.value = it }
+                    PratibhaParvRepository.formatPermissionAwareError(
+                        operation = "observe_sheets",
+                        collection = PratibhaParvRepository.COL_SHEETS,
+                        err = err,
+                        fallback = "विश्लेषण पत्रक लोड करने में त्रुटि",
+                        isWriteOperation = false,
+                        isAdminActor = boundIsAdminActor
+                    )?.let { _errorMessage.value = it }
                 }
                 .collect { _sheets.value = it }
         }
         observerJobs += viewModelScope.launch {
             repo.observeRemedialPlans(clean)
                 .catch { err ->
-                    FirestoreCacheConfigurator.formatOfflineSafeError(err, "उपचारात्मक योजना लोड करने में त्रुटि", isWriteOperation = false)
-                        ?.let { _errorMessage.value = it }
+                    PratibhaParvRepository.formatPermissionAwareError(
+                        operation = "observe_remedial",
+                        collection = PratibhaParvRepository.COL_REMEDIAL,
+                        err = err,
+                        fallback = "उपचारात्मक योजना लोड करने में त्रुटि",
+                        isWriteOperation = false,
+                        isAdminActor = boundIsAdminActor
+                    )?.let { _errorMessage.value = it }
                 }
                 .collect { _remedialPlans.value = it }
+        }
+        observerJobs += viewModelScope.launch {
+            repo.observeSnapshots(clean)
+                .catch { err ->
+                    PratibhaParvRepository.formatPermissionAwareError(
+                        operation = "observe_snapshots",
+                        collection = PratibhaParvRepository.COL_SNAPSHOTS,
+                        err = err,
+                        fallback = "स्नैपशॉट लोड करने में त्रुटि",
+                        isWriteOperation = false,
+                        isAdminActor = boundIsAdminActor
+                    )?.let { _errorMessage.value = it }
+                }
+                .collect { _snapshots.value = it }
         }
     }
 
     fun clearFeedback() {
         _statusMessage.value = null
+        _warningMessage.value = null
         _errorMessage.value = null
     }
 
@@ -140,11 +189,146 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
                         onSaved(id)
                     }
                     .onFailure { err ->
-                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
-                            err, "परीक्षा सहेजने में त्रुटि।", isWriteOperation = true
+                        val safe = PratibhaParvRepository.formatPermissionAwareError(
+                            operation = "save_exam",
+                            collection = PratibhaParvRepository.COL_EXAMS,
+                            err = err,
+                            fallback = "परीक्षा सहेजने में त्रुटि।",
+                            isWriteOperation = true,
+                            isAdminActor = boundIsAdminActor
                         )
                         if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
                         else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    suspend fun countMarksForExam(examId: String): Pair<Int, Boolean> {
+        val owner = boundOwnerId?.trim().orEmpty()
+        return repo.countMarksForExam(owner, examId, _sheets.value)
+    }
+
+    fun archiveExam(
+        exam: PratibhaParvExam,
+        actorName: String,
+        actorRole: String,
+        reason: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val owner = boundOwnerId?.takeIf { it.isNotBlank() } ?: exam.ownerId.trim()
+        val title = "${exam.examName} (${exam.className}-${exam.section} • ${exam.subjectName})"
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repo.archiveExam(owner, exam.id, title, actorName, actorRole, reason)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "परीक्षा आर्काइव (Soft Delete) की गई — एडमिन इसे कभी भी रिस्टोर कर सकते हैं।"
+                        )
+                        onDone(true)
+                    }
+                    .onFailure {
+                        val safe = PratibhaParvRepository.formatPermissionAwareError(
+                            operation = "archive_exam",
+                            collection = PratibhaParvRepository.COL_EXAMS,
+                            err = it,
+                            fallback = "परीक्षा आर्काइव करने में त्रुटि।",
+                            isWriteOperation = true,
+                            isAdminActor = boundIsAdminActor
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                            onDone(true)
+                        } else {
+                            _errorMessage.value = safe
+                            onDone(false)
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun restoreExam(
+        exam: PratibhaParvExam,
+        actorName: String,
+        actorRole: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val owner = boundOwnerId?.takeIf { it.isNotBlank() } ?: exam.ownerId.trim()
+        val title = "${exam.examName} (${exam.className}-${exam.section} • ${exam.subjectName})"
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repo.restoreExam(owner, exam.id, title, actorName, actorRole)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "परीक्षा सफलतापूर्वक रिस्टोर की गई (${exam.className}-${exam.section} • ${exam.subjectName})।"
+                        )
+                        onDone(true)
+                    }
+                    .onFailure {
+                        val safe = PratibhaParvRepository.formatPermissionAwareError(
+                            operation = "restore_exam",
+                            collection = PratibhaParvRepository.COL_EXAMS,
+                            err = it,
+                            fallback = "परीक्षा रिस्टोर करने में त्रुटि।",
+                            isWriteOperation = true,
+                            isAdminActor = boundIsAdminActor
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                            onDone(true)
+                        } else {
+                            _errorMessage.value = safe
+                            onDone(false)
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun permanentDeleteExam(
+        exam: PratibhaParvExam,
+        actorName: String,
+        actorRole: String,
+        reason: String = "",
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val owner = boundOwnerId?.takeIf { it.isNotBlank() } ?: exam.ownerId.trim()
+        val title = "${exam.examName} (${exam.className}-${exam.section} • ${exam.subjectName})"
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repo.permanentDeleteExam(owner, exam.id, title, actorName, actorRole, reason)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "प्रतिभा पर्व परीक्षा स्थायी रूप से हटाई गई।"
+                        )
+                        onDone(true)
+                    }
+                    .onFailure {
+                        val safe = PratibhaParvRepository.formatPermissionAwareError(
+                            operation = "delete_exam",
+                            collection = PratibhaParvRepository.COL_EXAMS,
+                            err = it,
+                            fallback = "परीक्षा स्थायी रूप से हटाने में त्रुटि।",
+                            isWriteOperation = true,
+                            isAdminActor = boundIsAdminActor
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                            onDone(true)
+                        } else {
+                            _errorMessage.value = safe
+                            onDone(false)
+                        }
                     }
             } finally {
                 _isBusy.value = false
@@ -161,8 +345,13 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
                         _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("प्रतिभा पर्व परीक्षा रिकॉर्ड हटाया गया।")
                     }
                     .onFailure {
-                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
-                            it, "परीक्षा हटाने में त्रुटि।", isWriteOperation = true
+                        val safe = PratibhaParvRepository.formatPermissionAwareError(
+                            operation = "delete_exam",
+                            collection = PratibhaParvRepository.COL_EXAMS,
+                            err = it,
+                            fallback = "परीक्षा हटाने में त्रुटि।",
+                            isWriteOperation = true,
+                            isAdminActor = boundIsAdminActor
                         )
                         if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
                         else _errorMessage.value = safe
@@ -186,8 +375,13 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
                         onSaved(id)
                     }
                     .onFailure {
-                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
-                            it, "LO सहेजने में त्रुटि।", isWriteOperation = true
+                        val safe = PratibhaParvRepository.formatPermissionAwareError(
+                            operation = "save_lo",
+                            collection = PratibhaParvRepository.COL_LOS,
+                            err = it,
+                            fallback = "LO सहेजने में त्रुटि।",
+                            isWriteOperation = true,
+                            isAdminActor = boundIsAdminActor
                         )
                         if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
                         else _errorMessage.value = safe
@@ -207,8 +401,13 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
                         _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("अधिगम प्रतिफल हटाया गया।")
                     }
                     .onFailure {
-                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
-                            it, "LO हटाने में त्रुटि।", isWriteOperation = true
+                        val safe = PratibhaParvRepository.formatPermissionAwareError(
+                            operation = "delete_lo",
+                            collection = PratibhaParvRepository.COL_LOS,
+                            err = it,
+                            fallback = "LO हटाने में त्रुटि।",
+                            isWriteOperation = true,
+                            isAdminActor = boundIsAdminActor
                         )
                         if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
                         else _errorMessage.value = safe
@@ -258,8 +457,13 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
                         _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(onlineMsg)
                     }
                 }.onFailure { err ->
-                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
-                        err, "पत्रक सहेजने में त्रुटि।", isWriteOperation = true
+                    val safe = PratibhaParvRepository.formatPermissionAwareError(
+                        operation = "save_marks_sheet",
+                        collection = PratibhaParvRepository.COL_SHEETS,
+                        err = err,
+                        fallback = "पत्रक सहेजने में त्रुटि।",
+                        isWriteOperation = true,
+                        isAdminActor = actorRole.uppercase() in setOf("SUPER_ADMIN", "ADMIN", "PRINCIPAL", "VICE_PRINCIPAL")
                     )
                     if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
                         if (!silentAutoSave) _statusMessage.value = safe
@@ -285,8 +489,13 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
                         )
                     }
                     .onFailure {
-                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
-                            it, "उपचारात्मक योजना सहेजने में त्रुटि।", isWriteOperation = true
+                        val safe = PratibhaParvRepository.formatPermissionAwareError(
+                            operation = "save_remedial",
+                            collection = PratibhaParvRepository.COL_REMEDIAL,
+                            err = it,
+                            fallback = "उपचारात्मक योजना सहेजने में त्रुटि।",
+                            isWriteOperation = true,
+                            isAdminActor = boundIsAdminActor
                         )
                         if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
                         else _errorMessage.value = safe
@@ -306,8 +515,70 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
                         _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("उपचारात्मक योजना हटाई गई।")
                     }
                     .onFailure {
-                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
-                            it, "हटाने में त्रुटि।", isWriteOperation = true
+                        val safe = PratibhaParvRepository.formatPermissionAwareError(
+                            operation = "delete_remedial",
+                            collection = PratibhaParvRepository.COL_REMEDIAL,
+                            err = it,
+                            fallback = "हटाने में त्रुटि।",
+                            isWriteOperation = true,
+                            isAdminActor = boundIsAdminActor
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun saveSnapshot(snapshot: PratibhaParvSnapshot, onSaved: (String) -> Unit = {}) {
+        val owner = boundOwnerId?.takeIf { it.isNotBlank() } ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repo.saveSnapshot(owner, snapshot)
+                    .onSuccess { id ->
+                        val typeLabel = if (snapshot.reportType == "prapatra_3") "प्रपत्र-3 विश्लेषण" else "प्रपत्र-2 संकलित"
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "$typeLabel स्नैपशॉट सुरक्षित किया गया (${snapshot.scopeLabel})।"
+                        )
+                        onSaved(id)
+                    }
+                    .onFailure { err ->
+                        val safe = PratibhaParvRepository.formatPermissionAwareError(
+                            operation = "save_snapshot",
+                            collection = PratibhaParvRepository.COL_SNAPSHOTS,
+                            err = err,
+                            fallback = "स्नैपशॉट सहेजने में त्रुटि।",
+                            isWriteOperation = true,
+                            isAdminActor = boundIsAdminActor
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun deleteSnapshot(snapshotId: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repo.deleteSnapshot(snapshotId)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("स्नैपशॉट हटाया गया।")
+                    }
+                    .onFailure { err ->
+                        val safe = PratibhaParvRepository.formatPermissionAwareError(
+                            operation = "delete_snapshot",
+                            collection = PratibhaParvRepository.COL_SNAPSHOTS,
+                            err = err,
+                            fallback = "स्नैपशॉट हटाने में त्रुटि।",
+                            isWriteOperation = true,
+                            isAdminActor = boundIsAdminActor
                         )
                         if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
                         else _errorMessage.value = safe
@@ -324,6 +595,142 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
         aiAnalysisJob?.cancel()
         aiAnalysisJob = null
         _aiScanState.value = PratibhaPaperAiUiState.Idle
+    }
+
+    fun importBlueprintFromFileContent(
+        rawContent: String,
+        expectedClass: String,
+        expectedSubject: String,
+        fileName: String
+    ) {
+        val result = com.example.util.PratibhaParvBlueprintImporter.parseCsvOrJson(
+            rawContent = rawContent,
+            fallbackClass = expectedClass,
+            fallbackSubject = expectedSubject,
+            sourceLabel = fileName.ifBlank { "CSV/JSON" }
+        )
+        result.onSuccess { parsed ->
+            val enriched = com.example.util.PratibhaParvLoCatalog.autoSuggestLosForQuestions(
+                questions = parsed.questions,
+                className = expectedClass,
+                subjectName = expectedSubject,
+                schoolLos = _learningOutcomes.value
+            )
+            val updatedLos = PratibhaParvPaperAiAnalyzer.extractDistinctLearningOutcomes(
+                questions = enriched,
+                className = parsed.detectedClass,
+                subjectName = parsed.detectedSubject
+            )
+            _aiScanState.value = PratibhaPaperAiUiState.Success(
+                parsed.copy(questions = enriched, distinctLearningOutcomes = updatedLos)
+            )
+        }.onFailure { err ->
+            _aiScanState.value = PratibhaPaperAiUiState.Error(
+                message = err.localizedMessage ?: "CSV/JSON फ़ाइल या पेस्ट टेक्स्ट पढ़ने में त्रुटि हुई। कृपया सही प्रारूप जाँचें।"
+            )
+        }
+    }
+
+    /**
+     * Runs 100% free, local on-device ML Kit OCR (Devanagari + Latin) on captured exam paper photos.
+     * Never calls external servers or consumes paid Gemini API credits.
+     */
+    fun runOnDeviceOcrScan(
+        imageUris: List<Uri>,
+        expectedClass: String,
+        expectedSubject: String
+    ) {
+        if (imageUris.isEmpty()) {
+            _aiScanState.value = PratibhaPaperAiUiState.Error(
+                "ऑन-डिवाइस OCR के लिए कृपया कम से कम एक स्पष्ट प्रश्नपत्र फोटो चुनें या खींचें।"
+            )
+            return
+        }
+        aiAnalysisJob?.cancel()
+        aiAnalysisJob = viewModelScope.launch {
+            val bounded = imageUris.take(PratibhaParvPaperAiAnalyzer.MAX_SCAN_PAGES)
+            _aiScanState.value = PratibhaPaperAiUiState.Analyzing(
+                pageCount = bounded.size,
+                statusHint = "पृष्ठ 1/${bounded.size} पढ़ा जा रहा है (ऑन-डिवाइस OCR)..."
+            )
+            val result = com.example.util.OnDeviceOcrScanner.scanPaperUris(
+                context = getApplication(),
+                imageUris = bounded,
+                expectedClass = expectedClass,
+                expectedSubject = expectedSubject,
+                schoolLos = _learningOutcomes.value,
+                onProgress = { hint ->
+                    _aiScanState.value = PratibhaPaperAiUiState.Analyzing(
+                        pageCount = bounded.size,
+                        statusHint = hint
+                    )
+                }
+            )
+            result.onSuccess { parsed ->
+                _aiScanState.value = PratibhaPaperAiUiState.Success(parsed)
+            }.onFailure { err ->
+                _aiScanState.value = PratibhaPaperAiUiState.Error(
+                    message = err.localizedMessage ?: "ऑन-डिवाइस OCR असफल रहा। कृपया स्पष्ट मुद्रित फोटो लें या JSON/CSV पेस्ट टैब उपयोग करें।"
+                )
+            }
+        }
+    }
+
+    /**
+     * Admin one-time bulk import of official RSK MP / NCERT LO Master CSV or JSON into `pratibha_parv_los`.
+     */
+    fun importLoMasterFromFileContent(
+        rawContent: String,
+        defaultClass: String,
+        defaultSubject: String,
+        onCompleted: (Int) -> Unit = {}
+    ) {
+        val owner = boundOwnerId?.takeIf { it.isNotBlank() } ?: run {
+            _errorMessage.value = "सत्र लोड हो रहा है, कृपया पुनः प्रयास करें।"
+            return
+        }
+        if (!boundIsAdminActor) {
+            _errorMessage.value = "केवल Admin / प्राचार्य ही स्कूल LO मास्टर CSV/JSON आयात कर सकते हैं।"
+            return
+        }
+        val parsed = com.example.util.PratibhaParvLoCatalog.parseLoMasterCsvOrJson(
+            rawContent = rawContent,
+            defaultClass = defaultClass,
+            defaultSubject = defaultSubject
+        )
+        parsed.onFailure { err ->
+            _errorMessage.value = err.localizedMessage ?: "LO Master फ़ाइल पढ़ने में त्रुटि।"
+        }.onSuccess { loList ->
+            viewModelScope.launch {
+                _isBusy.value = true
+                try {
+                    repo.saveLearningOutcomesBatch(
+                        ownerId = owner,
+                        los = loList,
+                        existingLos = _learningOutcomes.value
+                    ).onSuccess { savedMap ->
+                        val count = savedMap.size.coerceAtLeast(loList.size)
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "$count आधिकारिक/मास्टर LO स्कूल लाइब्रेरी में सहेजे गए।"
+                        )
+                        onCompleted(count)
+                    }.onFailure { err ->
+                        val safe = PratibhaParvRepository.formatPermissionAwareError(
+                            operation = "import_lo_master",
+                            collection = PratibhaParvRepository.COL_LOS,
+                            err = err,
+                            fallback = "LO मास्टर आयात करने में त्रुटि।",
+                            isWriteOperation = true,
+                            isAdminActor = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
+                        else _errorMessage.value = safe
+                    }
+                } finally {
+                    _isBusy.value = false
+                }
+            }
+        }
     }
 
     fun analyzeExamPaperPhotos(
@@ -360,6 +767,7 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
                     bitmaps = bitmaps,
                     expectedClass = expectedClass,
                     expectedSubject = expectedSubject,
+                    context = getApplication(),
                     onStatusUpdate = { hint ->
                         _aiScanState.value = PratibhaPaperAiUiState.Analyzing(
                             pageCount = bitmaps.size,
@@ -371,15 +779,19 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
                 result.onSuccess { parsed ->
                     _aiScanState.value = PratibhaPaperAiUiState.Success(parsed)
                 }.onFailure { err ->
+                    val diag = (err as? com.example.util.PratibhaPaperAiAnalysisException)?.diagnosticCode
+                    val autoTime = (err as? com.example.util.PratibhaPaperAiAnalysisException)?.autoTimeEnabled ?: true
                     _aiScanState.value = PratibhaPaperAiUiState.Error(
-                        err.localizedMessage ?: "AI प्रश्नपत्र विश्लेषण असफल रहा। कृपया पुनः प्रयास करें।"
+                        message = err.localizedMessage ?: "AI प्रश्नपत्र विश्लेषण असफल रहा। कृपया पुनः प्रयास करें।",
+                        diagnosticCode = diag,
+                        autoTimeEnabled = autoTime
                     )
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 _aiScanState.value = PratibhaPaperAiUiState.Error(
-                    e.localizedMessage ?: "AI प्रश्नपत्र विश्लेषण में अप्रत्याशित त्रुटि हुई।"
+                    message = e.localizedMessage ?: "AI प्रश्नपत्र विश्लेषण में अप्रत्याशित त्रुटि हुई।"
                 )
             } finally {
                 bitmaps.forEach { runCatching { if (!it.isRecycled) it.recycle() } }
@@ -505,6 +917,233 @@ class PratibhaParvViewModel(application: Application) : AndroidViewModel(applica
                     _statusMessage.value = if (warnings.isNotEmpty()) "$summaryMsg (${warnings.first()})" else summaryMsg
                     _aiScanState.value = PratibhaPaperAiUiState.Idle
                     onCompleted()
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun copyExamSetupToSections(
+        activeExam: PratibhaParvExam,
+        targetOrSourceSections: List<String>,
+        mode: com.example.util.SectionCopyMode,
+        direction: com.example.util.SectionCopyDirection,
+        allExams: List<PratibhaParvExam>,
+        allSheets: List<PratibhaParvSheet>,
+        actorUid: String,
+        actorName: String,
+        onCompleted: () -> Unit = {}
+    ) {
+        val owner = boundOwnerId?.takeIf { it.isNotBlank() } ?: return
+        val cleanSecs = targetOrSourceSections.map { it.trim().ifBlank { "A" }.uppercase() }.distinct()
+        if (cleanSecs.isEmpty()) return
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            _warningMessage.value = null
+            try {
+                val combinedExamsPool = (allExams + _exams.value).distinctBy {
+                    it.id.ifBlank { "${it.examYear}|${it.className}|${it.section}|${it.subjectName}" }
+                }
+                val combinedSheetsPool = (allSheets + _sheets.value).distinctBy {
+                    it.id.ifBlank { "${it.examYear}|${it.className}|${it.section}|${it.subjectName}" }
+                }
+
+                val targetExamsToWrite = mutableListOf<PratibhaParvExam>()
+                val syncedSheetsToWrite = mutableListOf<PratibhaParvSheet>()
+                var totalUpdatedItems = 0
+                var totalUpdatedLos = 0
+                var totalSkipped = 0
+                var sourceId = activeExam.id.ifBlank { "${activeExam.className}-${activeExam.section}" }
+                val affectedSectionLabels = mutableListOf<String>()
+
+                if (direction == com.example.util.SectionCopyDirection.PUSH_COPY_TO_OTHERS) {
+                    val sourceMappedLos = activeExam.effectiveQuestions.count { it.hasMappedLo }
+                    if (sourceMappedLos == 0) {
+                        _errorMessage.value = "स्रोत सेक्शन (${activeExam.className}-${activeExam.section}) में 0 LO मैप हैं — कॉपी करने से पहले कम से कम 1 LO मैप करें।"
+                        return@launch
+                    }
+                    cleanSecs.forEach { targetSec ->
+                        val existingTarget = com.example.util.ExamSectionCopyEngine.findMatchingPratibhaExam(
+                            exams = combinedExamsPool,
+                            examYear = activeExam.examYear,
+                            academicSession = activeExam.academicSession,
+                            className = activeExam.className,
+                            section = targetSec,
+                            subjectName = activeExam.subjectName
+                        )
+                        val buildRes = com.example.util.ExamSectionCopyEngine.buildCopiedPratibhaExamDetailed(
+                            sourceExam = activeExam,
+                            targetSection = targetSec,
+                            existingTargetExam = existingTarget,
+                            mode = mode,
+                            actorUid = actorUid,
+                            actorName = actorName
+                        )
+                        val existingSheet = combinedSheetsPool.firstOrNull { s ->
+                            (existingTarget != null && s.examId == existingTarget.id) || (
+                                s.examYear == activeExam.examYear &&
+                                    com.example.util.ExamSectionCopyEngine.academicSessionsMatch(s.academicSession, activeExam.academicSession) &&
+                                    s.className.trim().equals(activeExam.className.trim(), ignoreCase = true) &&
+                                    s.section.trim().ifBlank { "A" }.equals(targetSec, ignoreCase = true) &&
+                                    com.example.util.ExamTeacherAccessResolver.subjectsMatch(s.subjectName, activeExam.subjectName)
+                                )
+                        }
+                        val syncedSheet = com.example.util.ExamSectionCopyEngine.buildSyncedPratibhaSheetSetup(
+                            buildRes.exam,
+                            existingSheet,
+                            actorUid
+                        )
+                        val sheetChanged = syncedSheet != null && existingSheet != null &&
+                            syncedSheet.questionsSnapshot != existingSheet.questionsSnapshot
+
+                        totalUpdatedItems += buildRes.updatedQuestionsCount
+                        totalUpdatedLos += buildRes.updatedLoCount
+                        totalSkipped += buildRes.skippedCount
+                        affectedSectionLabels += "${activeExam.className}-$targetSec"
+
+                        if (buildRes.updatedQuestionsCount > 0 || buildRes.isNewTargetExam || sheetChanged) {
+                            targetExamsToWrite += buildRes.exam
+                            if (syncedSheet != null && (buildRes.updatedQuestionsCount > 0 || sheetChanged)) {
+                                syncedSheetsToWrite += syncedSheet
+                            }
+                        }
+                    }
+                } else {
+                    val donorSec = cleanSecs.first()
+                    val donorExam = com.example.util.ExamSectionCopyEngine.findMatchingPratibhaExam(
+                        exams = combinedExamsPool,
+                        examYear = activeExam.examYear,
+                        academicSession = activeExam.academicSession,
+                        className = activeExam.className,
+                        section = donorSec,
+                        subjectName = activeExam.subjectName
+                    )
+                    if (donorExam == null) {
+                        _errorMessage.value = "चयनित स्रोत सेक्शन ($donorSec) का प्रश्नपत्र सेटअप उपलब्ध नहीं है।"
+                        return@launch
+                    }
+                    val donorMappedLos = donorExam.effectiveQuestions.count { it.hasMappedLo }
+                    if (donorMappedLos == 0) {
+                        _errorMessage.value = "स्रोत सेक्शन (${donorExam.className}-$donorSec) में 0 LO मैप हैं — इम्पोर्ट करने के लिए मैप्ड LO वाला सेक्शन चुनें।"
+                        return@launch
+                    }
+                    sourceId = donorExam.id.ifBlank { "${donorExam.className}-${donorExam.section}" }
+                    val existingActive = com.example.util.ExamSectionCopyEngine.findMatchingPratibhaExam(
+                        exams = combinedExamsPool,
+                        examYear = activeExam.examYear,
+                        academicSession = activeExam.academicSession,
+                        className = activeExam.className,
+                        section = activeExam.section,
+                        subjectName = activeExam.subjectName
+                    ) ?: activeExam
+                    val buildRes = com.example.util.ExamSectionCopyEngine.buildCopiedPratibhaExamDetailed(
+                        sourceExam = donorExam,
+                        targetSection = activeExam.section,
+                        existingTargetExam = existingActive,
+                        mode = mode,
+                        actorUid = actorUid,
+                        actorName = actorName
+                    )
+                    val activeSheet = combinedSheetsPool.firstOrNull { s ->
+                        s.examId == existingActive.id || (
+                            s.examYear == activeExam.examYear &&
+                                com.example.util.ExamSectionCopyEngine.academicSessionsMatch(s.academicSession, activeExam.academicSession) &&
+                                s.className.trim().equals(activeExam.className.trim(), ignoreCase = true) &&
+                                s.section.trim().ifBlank { "A" }.equals(activeExam.section.trim().ifBlank { "A" }, ignoreCase = true) &&
+                                com.example.util.ExamTeacherAccessResolver.subjectsMatch(s.subjectName, activeExam.subjectName)
+                            )
+                    }
+                    val syncedSheet = com.example.util.ExamSectionCopyEngine.buildSyncedPratibhaSheetSetup(
+                        buildRes.exam,
+                        activeSheet,
+                        actorUid
+                    )
+                    val sheetChanged = syncedSheet != null && activeSheet != null &&
+                        syncedSheet.questionsSnapshot != activeSheet.questionsSnapshot
+
+                    totalUpdatedItems += buildRes.updatedQuestionsCount
+                    totalUpdatedLos += buildRes.updatedLoCount
+                    totalSkipped += buildRes.skippedCount
+                    affectedSectionLabels += "${activeExam.className}-${activeExam.section.trim().ifBlank { "A" }}"
+
+                    if (buildRes.updatedQuestionsCount > 0 || buildRes.isNewTargetExam || sheetChanged) {
+                        targetExamsToWrite += buildRes.exam
+                        if (syncedSheet != null && (buildRes.updatedQuestionsCount > 0 || sheetChanged)) {
+                            syncedSheetsToWrite += syncedSheet
+                        }
+                    }
+                }
+
+                if (targetExamsToWrite.isEmpty() && syncedSheetsToWrite.isEmpty()) {
+                    val targetListLabel = affectedSectionLabels.distinct().joinToString(", ")
+                    _warningMessage.value =
+                        "कोई नया LO कॉपी नहीं हुआ — $targetListLabel में सभी $totalSkipped प्रश्न व LO पहले से मौजूद हैं। बदलने के लिए 'Replace Existing Setup' चुनें।"
+                    onCompleted()
+                    return@launch
+                }
+
+                val existingExamIds = combinedExamsPool
+                    .mapNotNull { it.id.takeIf(String::isNotBlank) }
+                    .toSet()
+                repo.copyExamSetupToTargetsBatch(
+                    ownerId = owner,
+                    targetExams = targetExamsToWrite,
+                    syncedDraftSheets = syncedSheetsToWrite,
+                    copiedFromSectionId = sourceId,
+                    actorName = actorName,
+                    existingExamIds = existingExamIds
+                ).onSuccess { copyResult ->
+                    // Immediate optimistic/verified in-memory state update so card LO counts (0/26 -> 26/26)
+                    // and editor modal reflect changes instantaneously without waiting for observer roundtrip.
+                    if (copyResult.updatedExams.isNotEmpty()) {
+                        val currentList = _exams.value.toMutableList()
+                        copyResult.updatedExams.forEach { updated ->
+                            val idx = currentList.indexOfFirst { cur ->
+                                (updated.id.isNotBlank() && cur.id == updated.id) || (
+                                    cur.examYear == updated.examYear &&
+                                        cur.className.trim().equals(updated.className.trim(), ignoreCase = true) &&
+                                        cur.section.trim().ifBlank { "A" }.equals(updated.section.trim().ifBlank { "A" }, ignoreCase = true) &&
+                                        com.example.util.ExamTeacherAccessResolver.subjectsMatch(cur.subjectName, updated.subjectName)
+                                    )
+                            }
+                            if (idx >= 0) currentList[idx] = updated else currentList += updated
+                        }
+                        _exams.value = currentList
+                    }
+                    if (copyResult.updatedSheets.isNotEmpty()) {
+                        val sheetList = _sheets.value.toMutableList()
+                        copyResult.updatedSheets.forEach { updatedSheet ->
+                            val idx = sheetList.indexOfFirst { it.id == updatedSheet.id }
+                            if (idx >= 0) sheetList[idx] = updatedSheet else sheetList += updatedSheet
+                        }
+                        _sheets.value = sheetList
+                    }
+
+                    val targetListLabel = affectedSectionLabels.distinct().joinToString(", ")
+                    val onlineMsg = if (direction == com.example.util.SectionCopyDirection.PUSH_COPY_TO_OTHERS) {
+                        "सफल: $targetListLabel में $totalUpdatedItems प्रश्न / $totalUpdatedLos नए LO अपडेट हुए ($totalSkipped पहले से मैप्ड, विद्यार्थी अंक सुरक्षित रहे)।"
+                    } else {
+                        "सफल: सेक्शन ${cleanSecs.first()} से $targetListLabel में $totalUpdatedItems प्रश्न / $totalUpdatedLos नए LO इम्पोर्ट हुए ($totalSkipped पहले से मैप्ड, अंक सुरक्षित रहे)।"
+                    }
+                    _statusMessage.value = if (copyResult.writeOutcome == com.example.data.firestore.WriteSyncOutcome.QUEUED_OFFLINE) {
+                        "$onlineMsg (ऑफ़लाइन सेव • नेटवर्क आने पर सिंक होगा)"
+                    } else {
+                        onlineMsg
+                    }
+                    onCompleted()
+                }.onFailure { err ->
+                    val safe = PratibhaParvRepository.formatPermissionAwareError(
+                        operation = if (direction == com.example.util.SectionCopyDirection.PUSH_COPY_TO_OTHERS) "copy_to_sections" else "import_from_section",
+                        collection = PratibhaParvRepository.COL_EXAMS,
+                        err = err,
+                        fallback = "सेक्शन सेटअप कॉपी/इम्पोर्ट करने में त्रुटि।",
+                        isWriteOperation = true,
+                        isAdminActor = boundIsAdminActor
+                    )
+                    _errorMessage.value = safe ?: (err.localizedMessage ?: "सेक्शन सेटअप कॉपी/इम्पोर्ट करने में त्रुटि।")
                 }
             } finally {
                 _isBusy.value = false

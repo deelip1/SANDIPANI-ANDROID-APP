@@ -45,6 +45,9 @@ object AppPresentationScreenshotRenderer {
     const val KEY_VICE_PRINCIPAL_NOTIFICATIONS_TESTLAB = "VICE_PRINCIPAL_NOTIFICATIONS_TESTLAB"
     const val KEY_PSYCHOMETRIC_COUNSELING_PTM = "PSYCHOMETRIC_COUNSELING_PTM"
     const val KEY_APP_ZOOM_OFFLINE_REPORTS = "APP_ZOOM_OFFLINE_REPORTS"
+    const val KEY_ANTI_FRAUD_GOVERNANCE = "ANTI_FRAUD_GOVERNANCE"
+    const val KEY_PRIVACY_DPDP_CHARTER = "PRIVACY_DPDP_CHARTER"
+    const val KEY_SECURITY_VERIFICATION_MATRIX = "SECURITY_VERIFICATION_MATRIX"
 
     fun renderModuleScreenshot(
         context: Context,
@@ -122,6 +125,9 @@ object AppPresentationScreenshotRenderer {
             KEY_VICE_PRINCIPAL_NOTIFICATIONS_TESTLAB -> "उप-प्राचार्य विंग शासन, सूचना केंद्र व Test-Lab सुरक्षा"
             KEY_PSYCHOMETRIC_COUNSELING_PTM -> "मनोवैज्ञानिक परीक्षण, करियर काउंसलिंग व PTM ट्रैकर"
             KEY_APP_ZOOM_OFFLINE_REPORTS -> "संपूर्ण ऐप ज़ूम (85–150%), पिंच ज़ूम व ऑफ़लाइन सिंक"
+            KEY_ANTI_FRAUD_GOVERNANCE -> "एंटी-फ्रॉड, SHA-256 वॉटरमार्क एवं अपरिवर्तनीय ऑडिट"
+            KEY_PRIVACY_DPDP_CHARTER -> "AI प्राइवेसी शील्ड एवं DPDP Act 2023 चार्टर"
+            KEY_SECURITY_VERIFICATION_MATRIX -> "App Check पेपर स्कैनर एवं सत्यापन मैट्रिक्स"
             else -> "सांदीपनि विद्यालय स्मार्ट ऐप"
         }
         val headerSub = when (templateKey) {
@@ -137,15 +143,18 @@ object AppPresentationScreenshotRenderer {
             KEY_STAFF_ID_CARDS -> "Full-Space Bold Typography • Photo • Official Logo • Full School Address"
             KEY_BIRTHDAY_STUDIO -> "Hindi & English Pre-Messages • Dismissible Alerts • Poster Maker"
             KEY_ACADEMIC_AI_CHAT -> "Homework • Timed Circulars • Gemini WhatsApp & Bus Route Guide"
-            KEY_REPORTS_CENTER -> "Vico Trend & Grade Charts • Monthly 1–31 PDF • Super Admin 30-Slide PPTX"
+            KEY_REPORTS_CENTER -> "Vico Trend & Grade Charts • Monthly 1–31 PDF • Super Admin 33-Slide PPTX"
             KEY_RBAC_SECURITY -> "Dynamic Role Matrix • User Overrides • Google Sign-In • App Check"
             KEY_MPBSE_EXAMS_9_12 -> "PCM/PCB/Commerce/Arts • Basic/Std Maths • Best-of-5 • CCLE/UMANG & A4 PDF"
             KEY_DPI_PREBOARD_TIMETABLE -> "Class 10 & 12 (परिशिष्ट-2) • 11:00–02:00 Glowing Shift • Gap Auto-Schedule"
             KEY_ADMIT_CARD_QR_GATE -> "Auto Roll/Room • 75% Hold Gate • CameraX + ML Kit Instant Entry Verify"
-            KEY_THEMES_VICO_SUPER_ADMIN -> "5 Eye-Comfort Themes • Vico Performance Graphs • Super Admin 30-Slide PPTX"
+            KEY_THEMES_VICO_SUPER_ADMIN -> "5 Eye-Comfort Themes • Vico Performance Graphs • Super Admin 33-Slide PPTX"
             KEY_VICE_PRINCIPAL_NOTIFICATIONS_TESTLAB -> "Wing Scope Appointment • Full-Width Notification Center • Test Lab Bot Guard"
             KEY_PSYCHOMETRIC_COUNSELING_PTM -> "Aptitude & Interest Tests • Counseling Case Notes • PTM Records & A4 PDF"
             KEY_APP_ZOOM_OFFLINE_REPORTS -> "Full-App 85–150% Zoom + 1x–3x Pinch • Zero-Hang Offline Writes • Class Reports"
+            KEY_ANTI_FRAUD_GOVERNANCE -> "SHA-256 Watermarks • Marks Bounds • HTTPS-Only URLs • Immutable Audit Logs"
+            KEY_PRIVACY_DPDP_CHARTER -> "On-Device AI PII Redaction • Excluded Backups • Cache Wipe • Idle Lock"
+            KEY_SECURITY_VERIFICATION_MATRIX -> "App Check Pre-Fetch & Retry • JPEG Budget • Emulator Rule Tests (T1–T47)"
             else -> "Sandipani Vidyalaya, Shajapur (M.P.)"
         }
 
@@ -179,6 +188,9 @@ object AppPresentationScreenshotRenderer {
             KEY_VICE_PRINCIPAL_NOTIFICATIONS_TESTLAB -> drawVicePrincipalNotificationsScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
             KEY_PSYCHOMETRIC_COUNSELING_PTM -> drawPsychometricCounselingScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
             KEY_APP_ZOOM_OFFLINE_REPORTS -> drawAppZoomOfflineReportsScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_ANTI_FRAUD_GOVERNANCE -> drawAntiFraudGovernanceScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_PRIVACY_DPDP_CHARTER -> drawPrivacyDpdpCharterScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
+            KEY_SECURITY_VERIFICATION_MATRIX -> drawSecurityVerificationMatrixScreen(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
             else -> drawModulesOverview(c, bodyLeft, bodyTop, bodyRight, bodyBottom)
         }
 
@@ -210,7 +222,7 @@ object AppPresentationScreenshotRenderer {
             Triple("21. ज़ूम व ऑफ़लाइन", "85–150% + Zero-Hang", Color.rgb(217, 119, 6)),
             Triple("22. सुपर एडमिन", "8-Role RBAC Matrix", Color.rgb(51, 65, 85)),
             Triple("★ 85+ उप-मॉड्यूल", "Bilingual Hi + En", Color.rgb(30, 64, 175)),
-            Triple("★ 30-Slide PPTX", "Super Admin Studio", Color.rgb(180, 83, 9))
+            Triple("★ 33-Slide PPTX", "Super Admin Studio", Color.rgb(180, 83, 9))
         )
         val cols = 4
         val rows = 6
@@ -911,7 +923,7 @@ object AppPresentationScreenshotRenderer {
             "✓ Principal & Vice Principal Appointment Control",
             "✓ Test-Lab Guard & Full-Width Notification Hub",
             "✓ App Zoom (85–150%) & School Default Theme",
-            "✓ Exclusive Super Admin 30-Slide PPTX Studio"
+            "✓ Exclusive Super Admin 33-Slide PPTX Studio"
         )
         var cy = midTop + 72f
         controls.forEach { line ->
@@ -1065,6 +1077,123 @@ object AppPresentationScreenshotRenderer {
         }
 
         drawPill(c, l, b - 42f, r - l, 38f, Color.rgb(21, 128, 61), "Full-App Zoom Control • Zero Offline Hang • Class Teacher & Minority Inspection Reports")
+    }
+
+    private fun drawAntiFraudGovernanceScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        drawKpiRow(
+            c, l, t, r,
+            listOf(
+                Triple("SHA-256 वॉटरमार्क", "All PDF/HTML/XLSX", Color.rgb(15, 23, 42)),
+                Triple("अंक छेड़छाड़ गार्ड", "0..Max + Reason", Color.rgb(190, 18, 60)),
+                Triple("HTTPS-Only लिंक", "No HTTP / RFC1918", Color.rgb(29, 78, 216)),
+                Triple("अपरिवर्तनीय लॉग", "security_audit_logs", Color.rgb(21, 128, 61))
+            )
+        )
+        val top = t + 114f
+        val splitX = l + (r - l) * 0.50f
+        drawCard(c, RectF(l, top, splitX - 10f, b - 54f), Color.rgb(248, 250, 252), Color.rgb(15, 23, 42), 2.2f)
+        drawText(c, "निर्यात व अंक अखंडता नियंत्रण", l + 16f, top + 34f, 17.5f, Color.rgb(15, 23, 42), true)
+        val leftItems = listOf(
+            "✓ Prapatra-1 / 2 / 3 Watermarks + Ref ID",
+            "✓ Admit Cards & DPI Pre-Board Stamped",
+            "✓ MPBSE Marksheet & Attendance PDFs",
+            "✓ Locked Sheet Unlock Requires Reason"
+        )
+        var ly = top + 76f
+        leftItems.forEach { line ->
+            drawCard(c, RectF(l + 18f, ly, splitX - 24f, ly + 48f), Color.WHITE, Color.rgb(203, 213, 225), 1.5f)
+            drawText(c, line, l + 30f, ly + 30f, 13.8f, Color.rgb(30, 41, 59), false)
+            ly += 60f
+        }
+        drawCard(c, RectF(splitX + 10f, top, r, b - 54f), Color.rgb(254, 242, 242), Color.rgb(190, 18, 60), 2.2f)
+        drawText(c, "सुपर एडमिन सुरक्षा अलर्ट ट्रेल", splitX + 24f, top + 34f, 17.5f, Color.rgb(190, 18, 60), true)
+        val rightItems = listOf(
+            "• SECURITY_EXPORT_BULK (Admin Read)",
+            "• MARKSHEET_UNLOCKED (Audit Recorded)",
+            "• APPCHECK_VERIFICATION_FAILED",
+            "• AI_PRIVACY_REDACTED (Zero PII Leak)"
+        )
+        var ry = top + 76f
+        rightItems.forEach { line ->
+            drawCard(c, RectF(splitX + 24f, ry, r - 24f, ry + 48f), Color.WHITE, Color.rgb(252, 165, 165), 1.5f)
+            drawText(c, line, splitX + 36f, ry + 30f, 13.6f, Color.rgb(127, 29, 29), true)
+            ry += 60f
+        }
+        drawPill(c, l, b - 42f, r - l, 38f, Color.rgb(15, 23, 42), "Tamper-Evident School Records • Zero Update/Delete Audit Trail • Admin Alert Hub")
+    }
+
+    private fun drawPrivacyDpdpCharterScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        drawKpiRow(
+            c, l, t, r,
+            listOf(
+                Triple("AI प्राइवेसी शील्ड", "On-Device Redact", Color.rgb(15, 118, 110)),
+                Triple("बैकअप हार्डनिंग", "DB & Scans Excluded", Color.rgb(29, 78, 216)),
+                Triple("निष्क्रिय सत्र लॉक", "30 / 45 / 60 Min", Color.rgb(124, 58, 237)),
+                Triple("DPDP Act 2023", "Bilingual Charter", Color.rgb(21, 128, 61))
+            )
+        )
+        val top = t + 114f
+        val splitX = l + (r - l) * 0.50f
+        drawCard(c, RectF(l, top, splitX - 10f, b - 54f), Color.rgb(240, 253, 250), Color.rgb(15, 118, 110), 2.2f)
+        drawText(c, "ऑन-डिवाइस गोपनीयता मास्किंग", l + 16f, top + 34f, 17.5f, Color.rgb(15, 118, 110), true)
+        val shields = listOf(
+            "✓ Aadhaar / Samagra ID -> [REDACTED]",
+            "✓ 10-Digit Phone / Email -> Masked",
+            "✓ GPS Coordinates -> Stripped Before AI",
+            "✓ Student Names Masked in FLN Prompts"
+        )
+        var sy = top + 76f
+        shields.forEach { item ->
+            drawCard(c, RectF(l + 18f, sy, splitX - 24f, sy + 48f), Color.WHITE, Color.rgb(153, 246, 228), 1.5f)
+            drawText(c, item, l + 30f, sy + 30f, 13.8f, Color.rgb(17, 94, 89), false)
+            sy += 60f
+        }
+        drawCard(c, RectF(splitX + 10f, top, r, b - 54f), Color.rgb(239, 246, 255), Color.rgb(29, 78, 216), 2.2f)
+        drawText(c, "डिवाइस स्वच्छता व सहमति चार्टर", splitX + 24f, top + 34f, 17.5f, Color.rgb(30, 58, 138), true)
+        val hygiene = listOf(
+            "✓ HTTPS-Only network_security_config",
+            "✓ Optional Clear Cache on Sign-Out",
+            "✓ Auth & Admin Privacy Charter Modal",
+            "✓ Discreet Help: cybercrime.gov.in | 1930"
+        )
+        var hy = top + 76f
+        hygiene.forEach { item ->
+            drawCard(c, RectF(splitX + 24f, hy, r - 24f, hy + 48f), Color.WHITE, Color.rgb(191, 219, 254), 1.5f)
+            drawText(c, item, splitX + 36f, hy + 30f, 13.8f, Color.rgb(30, 58, 138), false)
+            hy += 60f
+        }
+        drawPill(c, l, b - 42f, r - l, 38f, Color.rgb(15, 118, 110), "Zero Unauthorized Data Sharing • DPDP Act 2023 Aligned • Shared Device Safety")
+    }
+
+    private fun drawSecurityVerificationMatrixScreen(c: Canvas, l: Float, t: Float, r: Float, b: Float) {
+        drawKpiRow(
+            c, l, t, r,
+            listOf(
+                Triple("App Check रिट्राई", "Pre-Fetch + 1x", Color.rgb(29, 78, 216)),
+                Triple("JPEG बजट", "Safe Upload Cap", Color.rgb(15, 118, 110)),
+                Triple("सुरक्षित Retry UX", "Pages Preserved", Color.rgb(217, 119, 6)),
+                Triple("नियम सत्यापन", "T1–T47 Emulator", Color.rgb(21, 128, 61))
+            )
+        )
+        val top = t + 114f
+        drawCard(c, RectF(l, top, r, b - 54f), Color.WHITE, Color.rgb(29, 78, 216), 2.2f)
+        drawText(c, "सभी 4 Gemini कॉलर एवं क्लाउड सत्यापन मैट्रिक्स", l + 20f, top + 36f, 18f, Color.rgb(30, 58, 138), true)
+        val rows = listOf(
+            Triple("AI Paper Scanner", "AppCheckTokenHelper + JPEG Budget + Retry UI", "VERIFIED ✓"),
+            Triple("AI FLN Generator", "Name Masking + PII Redact + App Check Retry", "VERIFIED ✓"),
+            Triple("AI Lesson Plan", "PII Redact + App Check Pre-Fetch & Retry", "VERIFIED ✓"),
+            Triple("School AI Chat", "PII Redact + App Check Pre-Fetch & Retry", "VERIFIED ✓"),
+            Triple("Firestore Rules", "audit_logs & security_audit_logs Immutable (T47)", "VERIFIED ✓")
+        )
+        var ry = top + 64f
+        rows.forEach { (mod, detail, status) ->
+            drawCard(c, RectF(l + 20f, ry, r - 20f, ry + 50f), Color.rgb(248, 250, 252), Color.rgb(203, 213, 225), 1.4f)
+            drawText(c, mod, l + 34f, ry + 31f, 14.5f, Color.rgb(15, 23, 42), true)
+            drawText(c, detail, l + 225f, ry + 31f, 13.8f, Color.rgb(71, 85, 105), false)
+            drawPill(c, r - 148f, ry + 11f, 114f, 28f, Color.rgb(21, 128, 61), status)
+            ry += 60f
+        }
+        drawPill(c, l, b - 42f, r - l, 38f, Color.rgb(29, 78, 216), "Strict App Check Preserved • Non-Secret Diagnostic Codes • Play Integrity Checklist Ready")
     }
 
     private fun drawKpiRow(c: Canvas, l: Float, t: Float, r: Float, kpis: List<Triple<String, String, Int>>) {

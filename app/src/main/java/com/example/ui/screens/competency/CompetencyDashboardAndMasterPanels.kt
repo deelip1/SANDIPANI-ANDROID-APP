@@ -64,6 +64,8 @@ import com.example.data.model.CompetencyRemedialPlan
 import com.example.data.model.CompetencyWrittenTest
 import com.example.data.model.Student
 import com.example.data.model.StudentCompetencyAssessment
+import com.example.ui.components.ArchivedExamDisplayRow
+import com.example.ui.components.ArchivedExamsSectionCard
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.RoyalIndigo
@@ -397,7 +399,17 @@ internal fun CompetencyMasterAndCalendarPanel(
     onSaveMasterItem: (CompetencyMasterItem) -> Unit,
     onDeleteMasterItem: (String) -> Unit,
     onSaveSchedule: (CompetencyAssessmentSchedule) -> Unit,
-    onDeleteSchedule: (String) -> Unit
+    onDeleteSchedule: (String) -> Unit,
+    canDeleteMasterOrSchedule: Boolean = isPrincipalOrAdmin,
+    isSuperAdmin: Boolean = false,
+    archivedMasterItems: List<CompetencyMasterItem> = emptyList(),
+    archivedSchedules: List<CompetencyAssessmentSchedule> = emptyList(),
+    onRequestDeleteMasterItem: (CompetencyMasterItem) -> Unit = { onDeleteMasterItem(it.id) },
+    onRestoreMasterItem: (CompetencyMasterItem) -> Unit = {},
+    onRequestPermanentDeleteMasterItem: (CompetencyMasterItem) -> Unit = {},
+    onRequestDeleteSchedule: (CompetencyAssessmentSchedule) -> Unit = { onDeleteSchedule(it.id) },
+    onRestoreSchedule: (CompetencyAssessmentSchedule) -> Unit = {},
+    onRequestPermanentDeleteSchedule: (CompetencyAssessmentSchedule) -> Unit = {}
 ) {
     var selectedSubject by remember { mutableStateOf("English") }
     var selectedClass by remember { mutableStateOf("ALL") }
@@ -486,9 +498,12 @@ internal fun CompetencyMasterAndCalendarPanel(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        if (isPrincipalOrAdmin) {
-                            IconButton(onClick = { onDeleteMasterItem(item.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "दक्षता हटाएँ", tint = CrimsonAbsent)
+                        if (canDeleteMasterOrSchedule) {
+                            IconButton(
+                                onClick = { onRequestDeleteMasterItem(item) },
+                                modifier = Modifier.testTag("comp_delete_master_${item.id}")
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "दक्षता हटाएँ / आर्काइव करें", tint = CrimsonAbsent)
                             }
                         }
                     }
@@ -525,9 +540,12 @@ internal fun CompetencyMasterAndCalendarPanel(
                                         Text("${sc.frequencyEnum.labelHi} • ${sc.modeEnum.labelHi} • विषय: ${sc.subjectName}", style = MaterialTheme.typography.labelSmall)
                                         Text("तिथि: ${sc.startDateIso} से ${sc.dueDateIso} | कक्षाएँ: ${sc.targetClasses.joinToString(",")}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    if (isPrincipalOrAdmin) {
-                                        IconButton(onClick = { onDeleteSchedule(sc.id) }) {
-                                            Icon(Icons.Default.Delete, contentDescription = "हटाएँ", tint = CrimsonAbsent)
+                                    if (canDeleteMasterOrSchedule) {
+                                        IconButton(
+                                            onClick = { onRequestDeleteSchedule(sc) },
+                                            modifier = Modifier.testTag("comp_delete_schedule_${sc.id}")
+                                        ) {
+                                            Icon(Icons.Default.Delete, contentDescription = "अनुसूची हटाएँ / आर्काइव करें", tint = CrimsonAbsent)
                                         }
                                     }
                                 }
@@ -535,6 +553,54 @@ internal fun CompetencyMasterAndCalendarPanel(
                         }
                     }
                 }
+            }
+        }
+
+        if (archivedSchedules.isNotEmpty() && canDeleteMasterOrSchedule) {
+            item(key = "archived_comp_schedules_section") {
+                val rows = remember(archivedSchedules) {
+                    archivedSchedules.map { sc ->
+                        ArchivedExamDisplayRow(
+                            item = sc,
+                            id = sc.id,
+                            title = sc.title,
+                            subtitle = "${sc.frequencyEnum.labelHi} • ${sc.modeEnum.labelHi} • ${sc.subjectName}",
+                            deletedByName = sc.deletedByName,
+                            deleteReason = sc.deleteReason
+                        )
+                    }
+                }
+                ArchivedExamsSectionCard(
+                    archivedItems = rows,
+                    canRestore = canDeleteMasterOrSchedule,
+                    isSuperAdmin = isSuperAdmin,
+                    onRestore = onRestoreSchedule,
+                    onRequestPermanentDelete = onRequestPermanentDeleteSchedule
+                )
+            }
+        }
+
+        if (archivedMasterItems.isNotEmpty() && canDeleteMasterOrSchedule) {
+            item(key = "archived_comp_masters_section") {
+                val rows = remember(archivedMasterItems) {
+                    archivedMasterItems.map { it ->
+                        ArchivedExamDisplayRow(
+                            item = it,
+                            id = it.id,
+                            title = it.displayTitle,
+                            subtitle = "${it.subjectName} • कक्षाएँ: ${it.classRange.joinToString(",")}",
+                            deletedByName = it.deletedByName,
+                            deleteReason = it.deleteReason
+                        )
+                    }
+                }
+                ArchivedExamsSectionCard(
+                    archivedItems = rows,
+                    canRestore = canDeleteMasterOrSchedule,
+                    isSuperAdmin = isSuperAdmin,
+                    onRestore = onRestoreMasterItem,
+                    onRequestPermanentDelete = onRequestPermanentDeleteMasterItem
+                )
             }
         }
     }

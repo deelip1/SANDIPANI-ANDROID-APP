@@ -107,11 +107,15 @@ data class StaffRecord(
     val samagraId: String = "",
     val remarks: String = "",
     val photoBase64: String = "",
+    val photoThumbnailBase64: String = "",
     val updatedByUid: String = "",
     val updatedByName: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
+    val displayPhotoBase64: String
+        get() = photoBase64.ifBlank { photoThumbnailBase64 }
+
     val staffCategoryEnum: StaffCategory
         get() = StaffCategory.safeValueOf(staffCategory)
 

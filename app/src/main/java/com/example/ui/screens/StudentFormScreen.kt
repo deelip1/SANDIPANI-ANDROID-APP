@@ -49,6 +49,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -94,7 +95,8 @@ fun StudentFormScreen(
     onBack: () -> Unit,
     onSave: (Student, List<PendingDocumentUpload>) -> Unit,
     onShowMessage: (String) -> Unit,
-    busRoutes: List<BusRoute> = emptyList()
+    busRoutes: List<BusRoute> = emptyList(),
+    onLoadStudentFullMedia: (suspend (String) -> Result<Pair<String, String>>)? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -152,6 +154,22 @@ fun StudentFormScreen(
     var photoBase64 by remember(stateKey) { mutableStateOf(initial.photoBase64) }
     var photoThumbnailBase64 by remember(stateKey) { mutableStateOf(initial.photoThumbnailBase64) }
     var parentsPhotoBase64 by remember(stateKey) { mutableStateOf(initial.parentsPhotoBase64) }
+
+    LaunchedEffect(stateKey, onLoadStudentFullMedia) {
+        val studentId = existingStudent?.id?.trim().orEmpty()
+        if (studentId.isNotBlank() && onLoadStudentFullMedia != null &&
+            (photoBase64.isBlank() || parentsPhotoBase64.isBlank())
+        ) {
+            onLoadStudentFullMedia(studentId).onSuccess { (fullPhoto, fullParentsPhoto) ->
+                if (photoBase64.isBlank() && fullPhoto.isNotBlank()) {
+                    photoBase64 = fullPhoto
+                }
+                if (parentsPhotoBase64.isBlank() && fullParentsPhoto.isNotBlank()) {
+                    parentsPhotoBase64 = fullParentsPhoto
+                }
+            }
+        }
+    }
 
     // Essential documents queued for secure upload right from the student form
     val pendingDocuments = remember(stateKey) { mutableStateListOf<PendingDocumentUpload>() }

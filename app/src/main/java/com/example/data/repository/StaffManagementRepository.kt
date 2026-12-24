@@ -2,7 +2,10 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.firestore.FirestoreCacheConfigurator.BatchWriteOp
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
+import com.example.data.firestore.FirestorePageResult
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AccountStatus
@@ -20,6 +23,8 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -175,6 +180,7 @@ class StaffManagementRepository(
     )
 ) {
     private val staffCol get() = db.collection(COLLECTION_STAFF_RECORDS)
+    private val staffMediaCol get() = db.collection(COLLECTION_STAFF_MEDIA)
 
     private fun requireUserId(): String =
         auth.currentUser?.uid?.takeIf { it.isNotBlank() }
@@ -191,27 +197,78 @@ class StaffManagementRepository(
             return@flow
         }
         emitAll(
-            staffCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snapshot ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "staff_records:$cleanOwner",
+                collectionGroup = COLLECTION_STAFF_RECORDS,
+                queryProvider = {
+                    staffCol
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .orderBy("fullName", Query.Direction.ASCENDING)
+                },
+                mapper = { snapshot ->
                     val raw = snapshot.toObjects(
                         StaffRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
                     val unique = StaffRecordDeduplicator.deduplicate(raw)
                     val dupCount = (raw.size - unique.size).coerceAtLeast(0)
-                    unique to dupCount
-                }
-                .catch { error ->
-                    if (error is CancellationException) throw error
+                    listOf(unique to dupCount)
+                },
+                onError = { error ->
                     handleFirestoreError(error, OperationType.LIST, COLLECTION_STAFF_RECORDS)
-                    emit(emptyList<StaffRecord>() to 0)
                 }
+            ).map { pairs -> pairs.firstOrNull() ?: (emptyList<StaffRecord>() to 0) }
         )
     }
 
     fun observeStaffRecords(ownerId: String): Flow<List<StaffRecord>> =
         observeStaffRecordsWithDuplicateCount(ownerId).map { it.first }
+
+    suspend fun loadStaffRecordsPage(
+        ownerId: String,
+        pageSize: Int = 40,
+        startAfterCursor: DocumentSnapshot? = null
+    ): Result<FirestorePageResult<StaffRecord>> = runCatching {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return@runCatching FirestorePageResult(emptyList())
+        FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "staff_records_$cleanOwner",
+            collectionGroup = COLLECTION_STAFF_RECORDS,
+            pageSize = pageSize,
+            cursor = startAfterCursor,
+            queryProvider = {
+                staffCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("fullName", Query.Direction.ASCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    doc.toObject(
+                        StaffRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+            },
+            onError = { error ->
+                handleFirestoreError(error, OperationType.LIST, COLLECTION_STAFF_RECORDS)
+            }
+        )
+    }
+
+    /**
+     * Fetches the full-resolution staff photo from split `/staff_media/{staffId}` on demand,
+     * falling back to inline `photoBase64` on `/staff_records/{staffId}` for legacy records.
+     */
+    suspend fun getStaffFullMedia(staffRecordId: String): Result<String> = runCatching {
+        val cleanId = staffRecordId.trim()
+        if (cleanId.isBlank()) return@runCatching ""
+        val mediaSnap = FirestoreCacheConfigurator.safeGetDocument(staffMediaCol.document(cleanId))
+        val mediaPhoto = mediaSnap?.getString("photoBase64").orEmpty().trim()
+        if (mediaPhoto.isNotBlank()) return@runCatching mediaPhoto
+
+        val staffSnap = FirestoreCacheConfigurator.safeGetDocument(staffCol.document(cleanId))
+        staffSnap?.getString("photoBase64").orEmpty().trim()
+    }
 
     /**
      * Fetches the live `/staff_records` documents for [ownerId] directly from Firestore.
@@ -221,7 +278,9 @@ class StaffManagementRepository(
         val cleanOwner = ownerId.trim()
         if (cleanOwner.isBlank()) return emptyList()
         val snapshot = FirestoreCacheConfigurator.safeGetQuery(
-            staffCol.whereEqualTo("ownerId", cleanOwner)
+            staffCol
+                .whereEqualTo("ownerId", cleanOwner)
+                .orderBy("fullName", Query.Direction.ASCENDING)
         )
         return snapshot?.toObjects(
             StaffRecord::class.java,
@@ -385,73 +444,67 @@ class StaffManagementRepository(
                 )
             }
 
-            // 2. Update matched staff_profiles/{uid}, /users/{uid}, and teacher_registrations/{uid}
+            // 2. Batch updates across matched staff_profiles/{uid}, /users/{uid}, teacher_registrations/{uid}, and registered_users
+            val batchOps = mutableListOf<BatchWriteOp>()
             targetUids.forEach { targetUid ->
-                runCatching {
-                    FirestoreCacheConfigurator.awaitOfflineSafe(
-                        db.collection("staff_profiles").document(targetUid).update(
-                            mapOf(
-                                "role" to newRole.name,
-                                "designation" to record.designation.trim().ifBlank { newRole.hindiLabel }.take(80),
-                                "accountStatus" to newAccountStatus,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
+                batchOps += BatchWriteOp.Update(
+                    db.collection("staff_profiles").document(targetUid),
+                    mapOf(
+                        "role" to newRole.name,
+                        "designation" to record.designation.trim().ifBlank { newRole.hindiLabel }.take(80),
+                        "accountStatus" to newAccountStatus,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                val userRef = db.collection(com.example.auth.FirebaseAuthRoleService.COLLECTION_USERS).document(targetUid)
+                val userSnap = FirestoreCacheConfigurator.safeGetDocument(userRef)
+                if (userSnap != null && userSnap.exists()) {
+                    val isCt = userSnap.getBoolean("isClassTeacher") == true || newRole == StaffRole.CLASS_TEACHER
+                    val canMarkClass = isServiceActive && (newRole.isAdminOrPrincipal || newRole == StaffRole.CLASS_TEACHER || (newRole == StaffRole.TEACHER && isCt))
+                    batchOps += BatchWriteOp.Update(
+                        userRef,
+                        mapOf(
+                            "role" to newRole.name,
+                            "accountStatus" to newAccountStatus,
+                            "canMarkClassAttendance" to canMarkClass,
+                            "canMarkBusAttendance" to (isServiceActive && (newRole.isAdminOrPrincipal || newRole.isTransportCrew)),
+                            "updatedByUid" to actorUid,
+                            "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
                 }
-                runCatching {
-                    val userRef = db.collection(com.example.auth.FirebaseAuthRoleService.COLLECTION_USERS).document(targetUid)
-                    val userSnap = FirestoreCacheConfigurator.safeGetDocument(userRef)
-                    if (userSnap != null && userSnap.exists()) {
-                        val isCt = userSnap.getBoolean("isClassTeacher") == true || newRole == StaffRole.CLASS_TEACHER
-                        val canMarkClass = isServiceActive && (newRole.isAdminOrPrincipal || newRole == StaffRole.CLASS_TEACHER || (newRole == StaffRole.TEACHER && isCt))
-                        FirestoreCacheConfigurator.awaitOfflineSafe(
-                            userRef.update(
-                                mapOf(
-                                    "role" to newRole.name,
-                                    "accountStatus" to newAccountStatus,
-                                    "canMarkClassAttendance" to canMarkClass,
-                                    "canMarkBusAttendance" to (isServiceActive && (newRole.isAdminOrPrincipal || newRole.isTransportCrew)),
-                                    "updatedByUid" to actorUid,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            )
+                val regRef = db.collection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS).document(targetUid)
+                if (FirestoreCacheConfigurator.safeGetDocument(regRef)?.exists() == true) {
+                    batchOps += BatchWriteOp.Update(
+                        regRef,
+                        mapOf(
+                            "role" to newRole.name,
+                            "accountStatus" to newAccountStatus,
+                            "updatedAt" to FieldValue.serverTimestamp()
                         )
-                    }
-                }
-                runCatching {
-                    val regRef = db.collection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS).document(targetUid)
-                    if (FirestoreCacheConfigurator.safeGetDocument(regRef)?.exists() == true) {
-                        FirestoreCacheConfigurator.awaitOfflineSafe(
-                            regRef.update(
-                                mapOf(
-                                    "role" to newRole.name,
-                                    "accountStatus" to newAccountStatus,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            )
-                        )
-                    }
+                    )
                 }
             }
 
-            // 3. Update matching registered_users by email
+            // 3. Update matching registered_users by email in the same batch
             val regUsers = FirestoreCacheConfigurator.safeGetQuery(
                 db.collection("registered_users")
                     .whereEqualTo("ownerId", ownerId)
                     .whereEqualTo("email", email)
             )
             regUsers?.documents?.forEach { doc ->
-                FirestoreCacheConfigurator.awaitOfflineSafe(
-                    doc.reference.update(
-                        mapOf(
-                            "role" to newRole.name,
-                            "designation" to record.designation.trim().ifBlank { newRole.hindiLabel }.take(80),
-                            "active" to isServiceActive,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+                batchOps += BatchWriteOp.Update(
+                    doc.reference,
+                    mapOf(
+                        "role" to newRole.name,
+                        "designation" to record.designation.trim().ifBlank { newRole.hindiLabel }.take(80),
+                        "active" to isServiceActive,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
+            }
+            if (batchOps.isNotEmpty()) {
+                FirestoreCacheConfigurator.commitBatchedWrites(db, batchOps)
             }
         }
     }
@@ -494,6 +547,7 @@ class StaffManagementRepository(
                 }
             }
 
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STAFF_RECORDS)
             StaffDeduplicationResult(
                 totalBefore = raw.size,
                 uniqueRemaining = (raw.size - deleted).coerceAtLeast(0),
@@ -551,16 +605,50 @@ class StaffManagementRepository(
 
         try {
             val existingSnap = if (!isEdit) FirestoreCacheConfigurator.safeGetDocument(docRef) else null
-            if (isEdit || (existingSnap != null && existingSnap.exists())) {
+            val isUpdatingExisting = isEdit || (existingSnap != null && existingSnap.exists())
+            val batchOps = mutableListOf<BatchWriteOp>()
+            val cleanPhoto = record.photoBase64.trim().take(340000)
+            val cleanThumb = record.photoThumbnailBase64.trim().take(65000)
+            if (isUpdatingExisting) {
                 // Preserve existing createdAt and ownerId per firestore.rules
                 mutablePayload.remove("ownerId")
-                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(mutablePayload))
+                batchOps += BatchWriteOp.Update(docRef, mutablePayload)
             } else {
                 mutablePayload["createdAt"] = FieldValue.serverTimestamp()
-                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(mutablePayload))
+                batchOps += BatchWriteOp.Set(docRef, mutablePayload)
             }
+            if (cleanThumb.isNotBlank() && cleanPhoto.isNotBlank()) {
+                val mediaRef = staffMediaCol.document(docId)
+                val existingMedia = FirestoreCacheConfigurator.safeGetDocument(mediaRef)
+                if (existingMedia != null && existingMedia.exists()) {
+                    batchOps += BatchWriteOp.Update(
+                        mediaRef,
+                        mapOf(
+                            "email" to record.email.trim().lowercase(Locale.ROOT).take(150),
+                            "photoBase64" to cleanPhoto,
+                            "updatedByUid" to uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    batchOps += BatchWriteOp.Set(
+                        mediaRef,
+                        mapOf(
+                            "ownerId" to cleanOwner,
+                            "staffId" to docId,
+                            "email" to record.email.trim().lowercase(Locale.ROOT).take(150),
+                            "photoBase64" to cleanPhoto,
+                            "updatedByUid" to uid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            }
+            FirestoreCacheConfigurator.commitBatchedWrites(db, batchOps)
             // Keep school_settings authorizedEmails / roleByEmail synced for seamless imported teacher sign-in
             syncStaffEmailsToSchoolSettings(cleanOwner, listOf(record.copy(employeeCode = normalizedCode)))
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STAFF_RECORDS)
             docId
         } catch (e: CancellationException) {
             throw e
@@ -578,7 +666,15 @@ class StaffManagementRepository(
         requireUserId()
         require(staffId.isNotBlank()) { "अमान्य स्टाफ रिकॉर्ड आईडी।" }
         try {
-            FirestoreCacheConfigurator.awaitOfflineSafe(staffCol.document(staffId).delete())
+            val batchOps = mutableListOf<BatchWriteOp>(
+                BatchWriteOp.Delete(staffCol.document(staffId))
+            )
+            val mediaRef = staffMediaCol.document(staffId)
+            if (FirestoreCacheConfigurator.safeGetDocument(mediaRef)?.exists() == true) {
+                batchOps += BatchWriteOp.Delete(mediaRef)
+            }
+            FirestoreCacheConfigurator.commitBatchedWrites(db, batchOps)
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STAFF_RECORDS)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -589,7 +685,8 @@ class StaffManagementRepository(
 
     /**
      * Allows Super Admin / Admin to update or clear any staff/teacher profile photo from the
-     * Staff Directory and immediately mirror it to any matching `staff_profiles` doc.
+     * Staff Directory and immediately mirror thumbnail/full media across `staff_records`,
+     * `staff_media/{staffId}`, and matching `staff_profiles` docs.
      */
     suspend fun updateStaffPhoto(
         ownerId: String,
@@ -599,27 +696,60 @@ class StaffManagementRepository(
         thumbnailBase64: String,
         actorName: String
     ): Result<Unit> = runCatching {
-        requireUserId()
+        val uid = requireUserId()
         val cleanOwner = ownerId.trim()
         val cleanId = staffRecordId.trim()
         require(cleanOwner.isNotBlank() && cleanId.isNotBlank()) { "अमान्य स्टाफ रिकॉर्ड।" }
         val cleanPhoto = photoBase64.trim().take(340000)
-        val cleanThumb = thumbnailBase64.trim().take(60000)
+        val cleanThumb = thumbnailBase64.trim().take(65000)
+        val splitToMedia = cleanThumb.isNotBlank() && cleanPhoto.isNotBlank()
 
         try {
+            val batchOps = mutableListOf<BatchWriteOp>()
             val staffRef = staffCol.document(cleanId)
             if (FirestoreCacheConfigurator.safeGetDocument(staffRef)?.exists() == true) {
-                FirestoreCacheConfigurator.awaitOfflineSafe(
-                    staffRef.update(
-                        mapOf(
-                            "photoBase64" to cleanPhoto,
-                            "updatedByName" to actorName.trim().take(100),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+                batchOps += BatchWriteOp.Update(
+                    staffRef,
+                    mapOf(
+                        "photoBase64" to if (splitToMedia) "" else cleanPhoto,
+                        "photoThumbnailBase64" to cleanThumb,
+                        "updatedByUid" to uid,
+                        "updatedByName" to actorName.trim().take(100),
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
             }
+            val mediaRef = staffMediaCol.document(cleanId)
+            val existingMedia = FirestoreCacheConfigurator.safeGetDocument(mediaRef)
             val cleanEmail = staffEmail.trim().lowercase(Locale.ROOT)
+            if (splitToMedia) {
+                if (existingMedia != null && existingMedia.exists()) {
+                    batchOps += BatchWriteOp.Update(
+                        mediaRef,
+                        mapOf(
+                            "email" to cleanEmail.take(150),
+                            "photoBase64" to cleanPhoto,
+                            "updatedByUid" to uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                } else {
+                    batchOps += BatchWriteOp.Set(
+                        mediaRef,
+                        mapOf(
+                            "ownerId" to cleanOwner,
+                            "staffId" to cleanId,
+                            "email" to cleanEmail.take(150),
+                            "photoBase64" to cleanPhoto,
+                            "updatedByUid" to uid,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            } else if (cleanPhoto.isBlank() && existingMedia?.exists() == true) {
+                batchOps += BatchWriteOp.Delete(mediaRef)
+            }
             if (cleanEmail.isNotBlank()) {
                 runCatching {
                     val profiles = FirestoreCacheConfigurator.safeGetQuery(
@@ -629,20 +759,22 @@ class StaffManagementRepository(
                             .limit(5)
                     )
                     profiles?.documents?.forEach { doc ->
-                        runCatching {
-                            FirestoreCacheConfigurator.awaitOfflineSafe(
-                                doc.reference.update(
-                                    mapOf(
-                                        "photoBase64" to cleanPhoto,
-                                        "photoThumbnailBase64" to cleanThumb,
-                                        "updatedAt" to FieldValue.serverTimestamp()
-                                    )
-                                )
+                        batchOps += BatchWriteOp.Update(
+                            doc.reference,
+                            mapOf(
+                                "photoBase64" to if (cleanThumb.isNotBlank()) cleanThumb else cleanPhoto,
+                                "photoThumbnailBase64" to cleanThumb,
+                                "updatedAt" to FieldValue.serverTimestamp()
                             )
-                        }
+                        )
                     }
                 }
             }
+            if (batchOps.isNotEmpty()) {
+                FirestoreCacheConfigurator.commitBatchedWrites(db, batchOps)
+            }
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STAFF_RECORDS)
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -749,6 +881,7 @@ class StaffManagementRepository(
             ownerId = cleanOwner,
             staffRecords = (liveRecords + toWrite.map { it.second })
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STAFF_RECORDS)
 
         BulkStaffRecordImportResult(
             importedCount = importedCount,
@@ -793,6 +926,7 @@ class StaffManagementRepository(
         var createdCount = 0
         var updatedCount = 0
         val createdOrUpdated = mutableListOf<StaffRecord>()
+        val batchOps = mutableListOf<BatchWriteOp>()
 
         candidates.forEach { rec ->
             val nameClean = rec.fullName.trim()
@@ -822,7 +956,7 @@ class StaffManagementRepository(
                 )
                 val payload = buildMutablePayload(cleanOwner, merged, uid, actorName)
                 payload.remove("ownerId")
-                FirestoreCacheConfigurator.awaitOfflineSafe(staffCol.document(existing.id).update(payload))
+                batchOps += BatchWriteOp.Update(staffCol.document(existing.id), payload)
                 updatedCount++
                 createdOrUpdated.add(merged)
                 byCode[StaffRecordDeduplicator.normalizeEmployeeCode(merged.employeeCode)] = merged
@@ -845,11 +979,11 @@ class StaffManagementRepository(
                 val existingSnap = FirestoreCacheConfigurator.safeGetDocument(staffCol.document(docId))
                 if (existingSnap != null && existingSnap.exists()) {
                     payload.remove("ownerId")
-                    FirestoreCacheConfigurator.awaitOfflineSafe(staffCol.document(docId).update(payload))
+                    batchOps += BatchWriteOp.Update(staffCol.document(docId), payload)
                     updatedCount++
                 } else {
                     payload["createdAt"] = FieldValue.serverTimestamp()
-                    FirestoreCacheConfigurator.awaitOfflineSafe(staffCol.document(docId).set(payload))
+                    batchOps += BatchWriteOp.Set(staffCol.document(docId), payload)
                     createdCount++
                 }
                 createdOrUpdated.add(toCreate)
@@ -859,8 +993,12 @@ class StaffManagementRepository(
             }
         }
 
+        if (batchOps.isNotEmpty()) {
+            FirestoreCacheConfigurator.commitBatchedWrites(db, batchOps)
+        }
         if (createdOrUpdated.isNotEmpty()) {
             syncStaffEmailsToSchoolSettings(cleanOwner, liveRecords + createdOrUpdated)
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STAFF_RECORDS)
         }
         createdCount to updatedCount
     }
@@ -916,7 +1054,8 @@ class StaffManagementRepository(
             "aadhaarLast4" to cleanAadhaar4,
             "samagraId" to record.samagraId.trim().take(20),
             "remarks" to record.remarks.trim().take(400),
-            "photoBase64" to record.photoBase64.trim().take(340000),
+            "photoBase64" to if (record.photoThumbnailBase64.isNotBlank()) "" else record.photoBase64.trim().take(340000),
+            "photoThumbnailBase64" to record.photoThumbnailBase64.trim().take(65000),
             "updatedByUid" to uid,
             "updatedByName" to actorName.trim().ifBlank { "Principal" }.take(120),
             "updatedAt" to FieldValue.serverTimestamp()
@@ -1139,6 +1278,16 @@ class StaffManagementRepository(
             com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
         }
 
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STAFF_RECORDS)
+        FirestoreCachedQueryStore.invalidateCollection("teacher_subject_mappings")
+        FirestoreCachedQueryStore.invalidateCollection("class_teacher_assignments")
+        FirestoreCachedQueryStore.invalidateCollection("timetable_entries")
+        FirestoreCachedQueryStore.invalidateCollection("student_rubric_evaluations")
+        FirestoreCachedQueryStore.invalidateCollection("term_exam_schedules")
+        FirestoreCachedQueryStore.invalidateCollection("attendance_records")
+        FirestoreCachedQueryStore.invalidateCollection("registered_users")
+        FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+
         com.example.util.DuplicateStaffMergeReport(
             primaryId = primaryCode,
             primaryName = primaryName,
@@ -1155,6 +1304,7 @@ class StaffManagementRepository(
 
     companion object {
         const val COLLECTION_STAFF_RECORDS = "staff_records"
+        const val COLLECTION_STAFF_MEDIA = "staff_media"
         private const val BATCH_CHUNK_SIZE = 400
     }
 }

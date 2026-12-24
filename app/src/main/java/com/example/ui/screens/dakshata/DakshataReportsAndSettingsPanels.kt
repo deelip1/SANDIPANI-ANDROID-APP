@@ -68,6 +68,7 @@ import com.example.ui.theme.RoyalIndigo
 import com.example.util.DakshataCalculationEngine
 import com.example.util.DakshataReportExportHelper
 import com.example.util.ExportedArtifact
+import com.example.util.ResolvedExamAccess
 
 @Composable
 internal fun DakshataMarksheetPanel(
@@ -291,6 +292,8 @@ internal fun DakshataMarksheetPanel(
 internal fun DakshataReportsPanel(
     schoolNameHi: String,
     isPrincipalOrAdmin: Boolean,
+    hasSchoolWideAccess: Boolean,
+    resolvedAccess: ResolvedExamAccess,
     allowedClasses: List<String>,
     students: List<Student>,
     exams: List<DakshataExam>,
@@ -302,24 +305,45 @@ internal fun DakshataReportsPanel(
     onShareArtifact: (ExportedArtifact) -> Unit
 ) {
     val context = LocalContext.current
-    var selectedClass by remember { mutableStateOf(allowedClasses.firstOrNull() ?: "1") }
-    var selectedSection by remember { mutableStateOf("ALL") }
+    var selectedClass by remember(allowedClasses) { mutableStateOf(allowedClasses.firstOrNull() ?: "1") }
+    val mySectionsForSelectedClass = remember(selectedClass, hasSchoolWideAccess, resolvedAccess, students) {
+        if (hasSchoolWideAccess) {
+            (students.filter { it.className.equals(selectedClass, true) }
+                .map { it.section.trim().ifBlank { "A" }.uppercase() } + DAKSHATA_DEFAULT_SECTIONS)
+                .distinct().sorted()
+        } else {
+            resolvedAccess.sectionsForClass(selectedClass).ifEmpty { DAKSHATA_DEFAULT_SECTIONS }
+        }
+    }
+    val hasMultiSectionCombined = mySectionsForSelectedClass.size >= 2
+    val sectionFilterChoices = remember(mySectionsForSelectedClass, hasMultiSectionCombined) {
+        if (hasMultiSectionCombined) listOf("ALL_MY_SECTIONS") + mySectionsForSelectedClass
+        else mySectionsForSelectedClass
+    }
+    var selectedSection by remember(sectionFilterChoices) {
+        mutableStateOf(sectionFilterChoices.firstOrNull() ?: "ALL_MY_SECTIONS")
+    }
     val examNames = remember(exams, marksSheets) {
         (listOf("All Combined Exams") + exams.map { it.examName } + marksSheets.map { it.examName }).distinct()
     }
     var selectedExamName by remember(examNames) { mutableStateOf(examNames.firstOrNull() ?: "All Combined Exams") }
 
-    val classCompilation = remember(selectedClass, selectedSection, selectedExamName, students, marksSheets, competencyRecords, examConfig) {
+    val classCompilation = remember(selectedClass, selectedSection, selectedExamName, students, marksSheets, competencyRecords, examConfig, mySectionsForSelectedClass) {
+        val isCombined = selectedSection == "ALL_MY_SECTIONS" || selectedSection == "ALL"
         val sheets = marksSheets.filter {
             it.className.equals(selectedClass, true) &&
-                (selectedSection == "ALL" || it.section.equals(selectedSection, true)) &&
+                (if (isCombined) it.section.trim().ifBlank { "A" }.uppercase() in mySectionsForSelectedClass else it.section.equals(selectedSection, true)) &&
                 (selectedExamName == "All Combined Exams" || it.examName.equals(selectedExamName, true))
+        }
+        val filteredStudents = students.filter {
+            it.className.equals(selectedClass, true) &&
+                (if (isCombined) it.section.trim().ifBlank { "A" }.uppercase() in mySectionsForSelectedClass else it.section.equals(selectedSection, true))
         }
         DakshataCalculationEngine.compileClassResults(
             className = selectedClass,
-            section = selectedSection,
+            section = if (isCombined) "ALL" else selectedSection,
             examName = selectedExamName,
-            students = students,
+            students = filteredStudents,
             sheets = sheets,
             competencyRecords = competencyRecords,
             config = examConfig
@@ -346,8 +370,17 @@ internal fun DakshataReportsPanel(
                         }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("ALL") + DAKSHATA_DEFAULT_SECTIONS) { sec ->
-                            FilterChip(selected = selectedSection == sec, onClick = { selectedSection = sec }, label = { Text(if (sec == "ALL") "All Sec" else "Sec $sec") })
+                        items(sectionFilterChoices) { sec ->
+                            val chipLabel = if (sec == "ALL_MY_SECTIONS") {
+                                if (hasSchoolWideAccess) "सभी सेक्शन (${mySectionsForSelectedClass.size})"
+                                else "सभी मेरे सेक्शन (${mySectionsForSelectedClass.size})"
+                            } else "Sec $sec"
+                            FilterChip(
+                                selected = selectedSection == sec,
+                                onClick = { selectedSection = sec },
+                                label = { Text(chipLabel) },
+                                modifier = Modifier.testTag("dakshata_report_sec_$sec")
+                            )
                         }
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {

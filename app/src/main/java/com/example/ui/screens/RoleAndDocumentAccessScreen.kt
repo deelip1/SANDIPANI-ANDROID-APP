@@ -128,7 +128,8 @@ fun RoleAndDocumentAccessScreen(
     modifier: Modifier = Modifier,
     isVerifiedSuperAdminOwner: Boolean = false,
     onOpenOwnerSuperAdminConsole: (() -> Unit)? = null,
-    onUpdateSettingsWithResult: ((SchoolSettings, (Boolean, String?) -> Unit) -> Unit)? = null
+    onUpdateSettingsWithResult: ((SchoolSettings, (Boolean, String?) -> Unit) -> Unit)? = null,
+    onOpenUserPermissionOverrides: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -325,6 +326,7 @@ fun RoleAndDocumentAccessScreen(
                     isBusy = isBusy,
                     isVerifiedSuperAdminOwner = isVerifiedSuperAdminOwner,
                     onOpenOwnerSuperAdminConsole = onOpenOwnerSuperAdminConsole,
+                    onOpenUserPermissionOverrides = onOpenUserPermissionOverrides,
                     onAuthorize = {
                         val cleaned = newMemberUid.trim()
                         if (cleaned.length >= 6) {
@@ -465,6 +467,7 @@ private fun UserRolesManagementTab(
     isBusy: Boolean,
     isVerifiedSuperAdminOwner: Boolean = false,
     onOpenOwnerSuperAdminConsole: (() -> Unit)? = null,
+    onOpenUserPermissionOverrides: (() -> Unit)? = null,
     onAuthorize: () -> Unit,
     onRequestRoleSwitch: (ManagedSchoolUser, StaffRole) -> Unit,
     onOpenRolePicker: (ManagedSchoolUser) -> Unit,
@@ -596,6 +599,20 @@ private fun UserRolesManagementTab(
                                 .testTag("rbac_open_owner_super_admin_btn")
                         ) {
                             Text("Principal Appointment & Dynamic Permission Matrix (Super Admin)")
+                        }
+                    }
+
+                    if (onOpenUserPermissionOverrides != null) {
+                        OutlinedButton(
+                            onClick = onOpenUserPermissionOverrides,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("rbac_open_user_permissions_overrides_btn")
+                        ) {
+                            Icon(Icons.Default.Security, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("व्यक्तिगत यूज़र अनुमति ओवरराइड (User Permissions)")
                         }
                     }
 

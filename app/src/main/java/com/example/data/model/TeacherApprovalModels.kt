@@ -254,7 +254,14 @@ enum class AuditLogAction(val hindiLabel: String, val englishLabel: String) {
     ATTENDANCE_REJECTED("उपस्थिति अस्वीकृत", "Attendance Rejected"),
     UNAUTHORIZED_ACCESS_ATTEMPT("अनाधिकृत प्रयास अवरुद्ध", "Unauthorized Access Attempt Blocked"),
     REPORT_EXPORT_DENIED("रिपोर्ट प्रिंट/डाउनलोड अवरुद्ध", "Report Print/Download Denied"),
-    RUBRIC_ASSESSMENT_WORKFLOW("रुब्रिक / LO मूल्यांकन कार्यवाही", "Rubric & LO Assessment Workflow");
+    RUBRIC_ASSESSMENT_WORKFLOW("रुब्रिक / LO मूल्यांकन कार्यवाही", "Rubric & LO Assessment Workflow"),
+    SECURITY_EXPORT_BULK("बल्क रिपोर्ट एक्सपोर्ट", "Bulk Report Export"),
+    MARKSHEET_UNLOCKED("अंकपत्र/शीट अनलॉक (अधिकृत)", "Marksheet/Sheet Unlocked"),
+    APPCHECK_VERIFICATION_FAILED("App Check सत्यापन अवरोध", "App Check Verification Failed"),
+    AI_PRIVACY_REDACTED("AI गोपनीयता मास्किंग सक्रिय", "AI Privacy Redaction Applied"),
+    EXAM_ARCHIVED("परीक्षा आर्काइव (सॉफ्ट डिलीट)", "Exam Archived (Soft Deleted)"),
+    EXAM_RESTORED("आर्काइव परीक्षा पुनर्स्थापित", "Archived Exam Restored"),
+    EXAM_PERMANENTLY_DELETED("परीक्षा स्थायी रूप से हटाई गई", "Exam Permanently Deleted");
 
     companion object {
         fun safeValueOf(raw: String?): AuditLogAction =

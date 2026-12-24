@@ -12,13 +12,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
-import com.example.auth.signOutUser
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.model.AppUpdateLauncher
 import com.example.data.model.NotificationDeliveryStatus
 import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.StaffRole
 import com.example.ui.components.AppUpdateNotificationBanner
 import com.example.ui.components.BirthdayCelebrationCard
+import com.example.ui.components.FirestoreQuotaExceededBanner
 import com.example.ui.components.OfflineSyncStatusBanner
 import com.example.ui.components.RoleSessionHeaderBar
 import com.example.ui.components.UrgentSchoolAlertsBanner
@@ -49,6 +52,8 @@ internal fun SchoolMainTabsHost(
     session: SchoolWorkspaceSession,
     nav: SchoolUiNavState
 ) {
+    val isRefreshingData by FirestoreCachedQueryStore.isRefreshing.collectAsStateWithLifecycle()
+
     SchoolNavigationScaffold(
         visibleTabs = session.visibleTabs,
         currentTab = nav.currentTab,
@@ -105,7 +110,9 @@ internal fun SchoolMainTabsHost(
                 } else null,
                 userPhotoBase64 = session.currentUserPhotoBase64,
                 onOpenProfilePhotoEditor = { nav.showProfilePhotoDialog = true },
-                onOpenThemeDialog = { nav.showThemeDialog = true }
+                onOpenThemeDialog = { nav.showThemeDialog = true },
+                onRefreshData = { session.viewModel.refreshAllWorkspaceData() },
+                isRefreshingData = isRefreshingData
             )
         }
     ) { effectiveTab ->
@@ -164,6 +171,16 @@ private fun WorkspaceTopBanners(
             }
         )
     }
+
+    val quotaExceededNotice by FirestoreCacheConfigurator.quotaExceededNotice.collectAsStateWithLifecycle()
+    FirestoreQuotaExceededBanner(
+        message = quotaExceededNotice,
+        onRetrySync = { session.viewModel.refreshAllWorkspaceData() },
+        onDismiss = { FirestoreCacheConfigurator.dismissQuotaNotice() },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+    )
 
     OfflineSyncStatusBanner(
         isOnline = session.isOnline,
@@ -699,7 +716,16 @@ private fun RenderDashboardTab(
             pendingAttendanceApprovalsCount = session.pendingAttendanceApprovalsCount,
             onOpenAttendanceApproval = { nav.subScreen = SubScreen.AttendanceApproval },
             onOpenOwnerSuperAdminConsole = if (session.isVerifiedSuperAdminOwner) {
-                { nav.subScreen = SubScreen.OwnerSuperAdminConsole }
+                {
+                    nav.ownerConsoleInitialTab = 0
+                    nav.subScreen = SubScreen.OwnerSuperAdminConsole
+                }
+            } else null,
+            onOpenDatabaseMigration = if (session.isVerifiedSuperAdminOwner) {
+                {
+                    nav.ownerConsoleInitialTab = com.example.ui.screens.OWNER_CONSOLE_DATABASE_TAB_INDEX
+                    nav.subScreen = SubScreen.OwnerSuperAdminConsole
+                }
             } else null,
             pendingRubricReviewsCount = session.pendingRubricReviewsCount,
             onOpenRubricHub = { tab -> nav.subScreen = SubScreen.RubricAndLoHub(tab) }
@@ -915,7 +941,10 @@ private fun RenderAttendanceTab(
                 actorName = session.sessionDisplayName
             )
         },
-        onOpenEarlyDepartureReports = { nav.subScreen = SubScreen.EarlyDepartureReports }
+        onOpenEarlyDepartureReports = { nav.subScreen = SubScreen.EarlyDepartureReports },
+        schoolNameHi = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+        resolvedAcademicDataScope = session.resolvedAcademicDataScope,
+        onShowMessage = { session.viewModel.showMessage(it) }
     )
 }
 
@@ -974,6 +1003,7 @@ private fun RenderStudentsTab(
         onSelectSection = { session.viewModel.selectStudentSectionFilter(it) },
         onClearFilters = { session.viewModel.clearStudentFilters() },
         permissions = session.permissions,
+        resolvedAcademicDataScope = session.resolvedAcademicDataScope,
         onAddStudent = { nav.subScreen = SubScreen.AddStudent },
         onBatchImport = { nav.subScreen = SubScreen.BatchImport },
         onSelectStudent = { student -> nav.subScreen = SubScreen.StudentDetail(student.id) },
@@ -1120,7 +1150,8 @@ private fun RenderTransportTab(
             fontSizeOption = session.fontSizeOption,
             onSelectFontSize = session.onSelectFontSize,
             themeOption = session.themeOption,
-            onOpenThemeDialog = { nav.showThemeDialog = true }
+            onOpenThemeDialog = { nav.showThemeDialog = true },
+            onOpenBusReports = { nav.subScreen = SubScreen.BusReports(0) }
         )
     } else {
         TransportManagementScreen(
@@ -1161,7 +1192,10 @@ private fun RenderTransportTab(
             onOpenBusRouteMap = { nav.subScreen = SubScreen.BusRouteMap },
             onOpenTransportationImport = if (session.permissions.canManageBusRoutes) {
                 { nav.subScreen = SubScreen.TransportationImport }
-            } else null
+            } else null,
+            scopedStudents = session.scopedStudents,
+            teacherAccessScope = session.teacherAccessScope,
+            resolvedAcademicDataScope = session.resolvedAcademicDataScope
         )
     }
 }
@@ -1226,6 +1260,11 @@ private fun RenderReportsTab(
         onOpenClassTeacherReports = if (session.permissions.canViewClassTeacherReports || session.permissions.actingAsPrincipal || session.isSuperAdmin) {
             { nav.subScreen = SubScreen.ClassTeacherReports }
         } else null,
+        onOpenBusReports = if (!session.effectiveRole.isStudentOrParent && !session.permissions.isStudentOrParent) {
+            { nav.subScreen = SubScreen.BusReports(0) }
+        } else null,
+        busRoutesCount = session.accessibleBusRoutes.size,
+        busStudentsCount = session.scopedStudents.count { com.example.util.BusReportEngine.isBusUsingStudent(it) },
         showAttendanceOptions = session.permissions.actingAsPrincipal ||
             session.canMarkAnyClassAttendance ||
             session.effectiveRole == StaffRole.REPORT_VIEWER ||
@@ -1252,11 +1291,7 @@ private fun RenderAdminTab(
         onRevokeTeacherUid = { uid -> session.viewModel.removeAuthorizedTeacher(uid) },
         onShowMessage = { session.viewModel.showMessage(it) },
         onSignOut = {
-            signOutUser(
-                credentialManager = session.credentialManager,
-                scope = session.scope,
-                onSignOutComplete = session.onSignedOut
-            )
+            session.performSignOut()
         },
         previewRoleOverride = session.previewRoleOverride,
         onSelectPreviewRole = { role -> session.viewModel.setPreviewRole(role) },
@@ -1331,11 +1366,26 @@ private fun RenderAdminTab(
         pendingAttendanceApprovalsCount = session.pendingAttendanceApprovalsCount,
         onOpenAttendanceApproval = { nav.subScreen = SubScreen.AttendanceApproval },
         onOpenOwnerSuperAdminConsole = if (session.isVerifiedSuperAdminOwner) {
-            { nav.subScreen = SubScreen.OwnerSuperAdminConsole }
+            {
+                nav.ownerConsoleInitialTab = 0
+                nav.subScreen = SubScreen.OwnerSuperAdminConsole
+            }
+        } else null,
+        onOpenDatabaseMigration = if (session.isVerifiedSuperAdminOwner) {
+            {
+                nav.ownerConsoleInitialTab = com.example.ui.screens.OWNER_CONSOLE_DATABASE_TAB_INDEX
+                nav.subScreen = SubScreen.OwnerSuperAdminConsole
+            }
         } else null,
         themeOption = session.themeOption,
         onOpenThemeDialog = { nav.showThemeDialog = true },
         userPhotoBase64 = session.currentUserPhotoBase64,
-        onOpenProfilePhotoEditor = { nav.showProfilePhotoDialog = true }
+        onOpenProfilePhotoEditor = { nav.showProfilePhotoDialog = true },
+        canManageUserPermissions = session.isActualPrincipal ||
+            session.isSuperAdmin ||
+            session.permissions.canManagePermissions ||
+            session.permissions.canManageDynamicPermissions,
+        userPermissionOverridesCount = session.allUserPermissionOverrides.count { it.hasAnyActiveOverride() },
+        onOpenUserPermissionOverrides = { nav.subScreen = SubScreen.UserPermissionOverrides }
     )
 }

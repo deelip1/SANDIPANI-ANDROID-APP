@@ -49,16 +49,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material3.OutlinedButton
 import com.example.data.model.PratibhaParvExam
 import com.example.data.model.PratibhaParvLearningOutcome
+import com.example.data.model.PratibhaParvSheet
 import com.example.data.model.PratibhaParvSheetAnalysis
 import com.example.data.model.QuestionAchievementLevel
 import com.example.data.model.formatPratibhaNumber
+import com.example.ui.components.SectionSetupCopyDialog
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.RoyalIndigo
 import com.example.ui.theme.RoyalIndigoContainer
 import com.example.ui.theme.SaffronGold
+import com.example.util.ExamSectionCopyEngine
+import com.example.util.SectionCopyDirection
+import com.example.util.SectionCopyMode
 import java.util.Locale
 
 /**
@@ -75,10 +84,22 @@ fun PratibhaParvQuestionAndLoAnalysisPanel(
     isPrincipalOrAdmin: Boolean,
     onOpenAiPaperScanner: () -> Unit,
     onSaveLo: (PratibhaParvLearningOutcome) -> Unit,
-    onDeleteLo: (String) -> Unit
+    onDeleteLo: (String) -> Unit,
+    availableSectionsForClassSubject: List<String> = emptyList(),
+    allExams: List<PratibhaParvExam> = emptyList(),
+    allSheets: List<PratibhaParvSheet> = emptyList(),
+    allowedTargetSections: Set<String>? = null,
+    onCopySetupAcrossSections: (
+        sourceExam: PratibhaParvExam,
+        targetOrSourceSections: List<String>,
+        mode: SectionCopyMode,
+        direction: SectionCopyDirection,
+        onCompleted: () -> Unit
+    ) -> Unit = { _, _, _, _, _ -> }
 ) {
     var subMode by remember { mutableStateOf(0) } // 0 = Question-wise Analysis, 1 = LO Analysis & Master
     var showAddLoDialog by remember { mutableStateOf(false) }
+    var copyDirection by remember { mutableStateOf<SectionCopyDirection?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Prominent AI Exam Paper Photo Scanner Banner inside प्रश्न एवं LO
@@ -125,6 +146,37 @@ fun PratibhaParvQuestionAndLoAnalysisPanel(
                         Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(5.dp))
                         Text("स्कैन करें", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            if (availableSectionsForClassSubject.size >= 2) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { copyDirection = SectionCopyDirection.PUSH_COPY_TO_OTHERS },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("pratibha_lo_copy_sections_btn")
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "अन्य सेक्शनों में कॉपी करें", modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("अन्य सेक्शन में कॉपी", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { copyDirection = SectionCopyDirection.PULL_IMPORT_FROM_SECTION },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("pratibha_lo_import_section_btn")
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = "अन्य सेक्शन से इम्पोर्ट करें", modifier = Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("अन्य सेक्शन से इम्पोर्ट", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                     }
                 }
             }
@@ -439,6 +491,34 @@ fun PratibhaParvQuestionAndLoAnalysisPanel(
                 ) { Text("सहेजें") }
             },
             dismissButton = { TextButton(onClick = { showAddLoDialog = false }) { Text("रद्द करें") } }
+        )
+    }
+
+    val activeCopyDir = copyDirection
+    if (activeCopyDir != null && exam != null) {
+        val candidates = remember(exam, availableSectionsForClassSubject, allExams, allSheets, activeCopyDir, allowedTargetSections) {
+            ExamSectionCopyEngine.buildPratibhaCopyCandidates(
+                sourceExam = exam,
+                availableSections = availableSectionsForClassSubject,
+                allExams = allExams,
+                allSheets = allSheets,
+                direction = activeCopyDir,
+                allowedTargetSections = if (activeCopyDir == SectionCopyDirection.PULL_IMPORT_FROM_SECTION) null else allowedTargetSections
+            )
+        }
+        SectionSetupCopyDialog(
+            visible = true,
+            direction = activeCopyDir,
+            contextHeaderLabel = "प्रतिभा पर्व (${exam.academicSession}) • कक्षा ${exam.className} • ${exam.subjectName}",
+            activeSectionLabel = "कक्षा ${exam.className}-${exam.section}",
+            sourceSetupSummaryText = "${exam.effectiveQuestions.size} प्रश्न • ${exam.effectiveQuestions.count { it.hasMappedLo }} LO मैप • पूर्णांक ${formatPratibhaNumber(exam.computedMaxMarks)}",
+            candidates = candidates,
+            onConfirm = { chosenSections, mode ->
+                onCopySetupAcrossSections(exam, chosenSections, mode, activeCopyDir) {
+                    copyDirection = null
+                }
+            },
+            onDismiss = { copyDirection = null }
         )
     }
 }

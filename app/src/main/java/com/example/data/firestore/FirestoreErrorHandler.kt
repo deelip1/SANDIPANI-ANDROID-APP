@@ -65,10 +65,17 @@ fun Throwable.isFirestorePermissionDenied(): Boolean {
     }
 }
 
+fun Throwable.isFirestoreQuotaExceeded(): Boolean =
+    FirestoreCacheConfigurator.isQuotaExceededThrowable(this)
+
 fun Throwable.toFriendlyAdminFirestoreError(
     fallbackMessage: String,
     collectionHint: String? = null
 ): String {
+    if (isFirestoreQuotaExceeded()) {
+        FirestoreCacheConfigurator.markQuotaExceeded()
+        return FirestoreCacheConfigurator.QUOTA_EXCEEDED_TOAST
+    }
     if (isFirestorePermissionDenied()) {
         val hintSuffix = collectionHint?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
         return "Firestore अनुमति त्रुटि / Permission Denied$hintSuffix: कृपया Principal/Admin खाते से लॉग-इन सुनिश्चित करें तथा Firebase Console → Firestore Database → Rules में नवीनतम firestore.rules प्रकाशित (Publish) करें।"

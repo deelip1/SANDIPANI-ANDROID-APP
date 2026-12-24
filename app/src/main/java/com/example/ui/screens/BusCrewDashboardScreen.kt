@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
@@ -139,7 +140,8 @@ fun BusCrewDashboardScreen(
     onSelectFontSize: (com.example.util.AppFontSizeOption) -> Unit = {},
     themeOption: com.example.util.AppThemeOption = com.example.util.AppThemeOption.CLASSIC_LIGHT,
     onOpenThemeDialog: (() -> Unit)? = null,
-    onOpenZoomDialog: (() -> Unit)? = null
+    onOpenZoomDialog: (() -> Unit)? = null,
+    onOpenBusReports: (() -> Unit)? = null
 ) {
     val todayIso = remember { IstDateTimeHelper.todayIsoIst() }
     var selectedDateIso by remember { mutableStateOf(todayIso) }
@@ -183,6 +185,17 @@ fun BusCrewDashboardScreen(
                     }
                 },
                 actions = {
+                    if (onOpenBusReports != null) {
+                        IconButton(
+                            onClick = onOpenBusReports,
+                            modifier = Modifier.testTag("bus_crew_bus_reports_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.PictureAsPdf,
+                                contentDescription = "बस रिपोर्ट व PDF (Bus Reports)"
+                            )
+                        }
+                    }
                     if (onOpenZoomDialog != null) {
                         IconButton(
                             onClick = onOpenZoomDialog,

@@ -251,7 +251,10 @@ private fun renderAdminAndStaffSubScreens(
                 onSaveCheckIn = { name, role, cls, sec, lat, lng, acc, note ->
                     session.viewModel.recordLocationCheckIn(name, role, cls, sec, lat, lng, acc, note)
                 },
-                onShowMessage = { session.viewModel.showMessage(it) }
+                onShowMessage = { session.viewModel.showMessage(it) },
+                hasMoreCheckIns = session.hasMoreLocationCheckIns,
+                isLoadingMoreCheckIns = session.isLoadingMoreLocationCheckIns,
+                onLoadMoreCheckIns = { session.viewModel.loadMoreLocationCheckIns() }
             )
             return true
         }
@@ -356,7 +359,9 @@ private fun renderAdminAndStaffSubScreens(
                 },
                 onBack = { nav.subScreen = SubScreen.None },
                 currentZoomLabel = com.example.util.DisplayZoomOption.fromScale(session.fontSizeOption.scaleFactor).percentLabel,
-                onOpenZoomDialog = { nav.showFontSizeDialog = true }
+                onOpenZoomDialog = { nav.showFontSizeDialog = true },
+                actorName = session.sessionDisplayName,
+                initialTabIndex = nav.ownerConsoleInitialTab
             )
             return true
         }
@@ -413,8 +418,53 @@ private fun renderAdminAndStaffSubScreens(
                 onSelectPreviewRole = { role -> session.viewModel.setPreviewRole(role) },
                 isVerifiedSuperAdminOwner = session.isVerifiedSuperAdminOwner,
                 onOpenOwnerSuperAdminConsole = if (session.isVerifiedSuperAdminOwner) {
-                    { nav.subScreen = SubScreen.OwnerSuperAdminConsole }
-                } else null
+                    {
+                        nav.ownerConsoleInitialTab = 0
+                        nav.subScreen = SubScreen.OwnerSuperAdminConsole
+                    }
+                } else null,
+                onOpenUserPermissionOverrides = { nav.subScreen = SubScreen.UserPermissionOverrides }
+            )
+            return true
+        }
+
+        SubScreen.UserPermissionOverrides -> {
+            val canManagePerms = session.permissions.actingAsPrincipal ||
+                session.isSuperAdmin ||
+                session.permissions.canManagePermissions ||
+                session.permissions.canManageDynamicPermissions
+            com.example.ui.screens.UserPermissionOverridesScreen(
+                canManageUserPermissions = canManagePerms,
+                actorRole = session.currentStaffRole,
+                actorEmail = session.sessionEmail,
+                actorPermissions = session.permissions,
+                settings = session.settings,
+                staffDirectory = session.combinedStaffDirectory,
+                existingOverrides = session.allUserPermissionOverrides,
+                auditLogs = session.permissionAuditLogs,
+                isBusy = session.isBusy,
+                snackbarHostState = session.snackbarHostState,
+                onSaveOverride = { targetProfile, modules, dataScope, note, expiresAtMillis, onDone ->
+                    session.viewModel.saveUserPermissionOverride(
+                        targetProfile = targetProfile,
+                        modules = modules,
+                        dataScope = dataScope,
+                        note = note,
+                        expiresAtMillis = expiresAtMillis,
+                        onComplete = onDone
+                    )
+                },
+                onResetOverride = { targetProfile, note, onDone ->
+                    session.viewModel.resetUserPermissionOverride(
+                        targetProfile = targetProfile,
+                        note = note,
+                        onComplete = onDone
+                    )
+                },
+                onBack = { nav.subScreen = SubScreen.None },
+                hasMoreAuditLogs = session.hasMorePermissionAuditLogs,
+                isLoadingMoreAuditLogs = session.isLoadingMorePermissionAuditLogs,
+                onLoadMoreAuditLogs = { session.viewModel.loadMorePermissionAuditLogs() }
             )
             return true
         }
@@ -803,11 +853,12 @@ private fun renderAdminAndStaffSubScreens(
         }
 
         SubScreen.DakshataExamSystem -> {
+            val actorDisplayName = session.timetableTeacherDisplayName.ifBlank { session.sessionDisplayName.ifBlank { "Staff" } }
             DakshataHubScreen(
                 schoolNameHi = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
                 effectiveRole = session.effectiveRole,
-                actorName = session.timetableTeacherDisplayName.ifBlank { "Staff" },
-                isPrincipalOrAdmin = session.permissions.actingAsPrincipal || session.isActualPrincipal,
+                actorName = actorDisplayName,
+                isPrincipalOrAdmin = session.permissions.actingAsPrincipal || session.isActualPrincipal || session.isSuperAdmin,
                 teacherAccessScope = session.teacherAccessScope,
                 assignedSubjectsForTeacher = session.assignedSubjectsForTeacher,
                 allStudents = session.students,
@@ -823,7 +874,7 @@ private fun renderAdminAndStaffSubScreens(
                 onClearFeedback = { session.dakshataViewModel.clearFeedback() },
                 onSaveExamConfig = { cfg -> session.dakshataViewModel.saveExamConfig(cfg) },
                 onSaveCustomCompetency = { comp -> session.dakshataViewModel.saveCustomCompetency(comp) },
-                onSaveExam = { exam -> session.dakshataViewModel.saveExam(exam, session.timetableTeacherDisplayName.ifBlank { "Staff" }) },
+                onSaveExam = { exam -> session.dakshataViewModel.saveExam(exam, actorDisplayName) },
                 onDeleteExam = { examId -> session.dakshataViewModel.deleteExam(examId) },
                 onSaveMarksSheet = { exam, cls, sec, sub, entries, status, existing, audit, remarks ->
                     session.dakshataViewModel.saveMarksSheet(
@@ -833,7 +884,7 @@ private fun renderAdminAndStaffSubScreens(
                         subjectName = sub,
                         entries = entries,
                         targetStatus = status,
-                        actorName = session.timetableTeacherDisplayName.ifBlank { "Staff" },
+                        actorName = actorDisplayName,
                         existingSheet = existing,
                         auditEntriesToAppend = audit,
                         reviewRemarks = remarks
@@ -869,7 +920,42 @@ private fun renderAdminAndStaffSubScreens(
                 },
                 onOpenPratibhaParv = { nav.subScreen = SubScreen.PratibhaParvModule },
                 onOpenCompetencyAssessment = { nav.subScreen = SubScreen.CompetencyAssessmentModule },
-                onBack = { nav.subScreen = SubScreen.None }
+                onBack = { nav.subScreen = SubScreen.None },
+                actorUid = session.currentUserId,
+                currentTeacherIdentity = session.currentTeacherIdentity,
+                teacherSubjectMappings = session.teacherSubjectMappings,
+                classTeacherAssignments = session.classTeacherAssignments,
+                ownUserPermissionOverride = session.ownUserPermissionOverride,
+                staffProfile = session.staffProfile,
+                resolvedAcademicDataScope = session.resolvedAcademicDataScope,
+                schoolSettings = session.settings,
+                effectivePermissions = session.permissions,
+                onCopyExamSetup = { activeExam, targetOrSourceSections, mode, direction, allExams, allSheets, onCompleted ->
+                    session.dakshataViewModel.copyExamSetupToSections(
+                        activeExam = activeExam,
+                        targetOrSourceSections = targetOrSourceSections,
+                        mode = mode,
+                        direction = direction,
+                        allExams = allExams,
+                        allSheets = allSheets,
+                        actorUid = session.currentUserId,
+                        actorName = actorDisplayName,
+                        onCompleted = onCompleted
+                    )
+                },
+                actorEmail = session.sessionEmail,
+                rawRole = session.staffProfile?.role.orEmpty(),
+                isSuperAdmin = session.isSuperAdmin,
+                onCountMarksForExam = { examId -> session.dakshataViewModel.countMarksForExam(examId) },
+                onArchiveExam = { exam, reason, onDone ->
+                    session.dakshataViewModel.archiveExam(exam, actorDisplayName, session.effectiveRole.name, reason, onDone)
+                },
+                onRestoreExam = { exam, onDone ->
+                    session.dakshataViewModel.restoreExam(exam, actorDisplayName, session.effectiveRole.name, onDone)
+                },
+                onPermanentDeleteExam = { exam, reason, onDone ->
+                    session.dakshataViewModel.permanentDeleteExam(exam, actorDisplayName, session.effectiveRole.name, reason, onDone)
+                }
             )
             return true
         }
@@ -1941,7 +2027,10 @@ private fun renderStudentAndAttendanceSubScreens(
                 } else null,
                 onOpenMinorityReport = if (session.permissions.canViewReports || session.permissions.actingAsPrincipal) {
                     { nav.subScreen = SubScreen.MinorityStudentReport }
-                } else null
+                } else null,
+                schoolNameHi = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                teacherAccessScope = session.teacherAccessScope,
+                resolvedAcademicDataScope = session.resolvedAcademicDataScope
             )
             return true
         }
@@ -2026,6 +2115,12 @@ private fun renderStudentAndAttendanceSubScreens(
                     busConfirmations = session.classTeacherConfirmations,
                     modificationAudits = session.modificationAudits,
                     canEditThisStudent = canEditThisStudent,
+                    canContactWhatsApp = com.example.util.StudentWhatsAppHelper.canTeacherContactStudentViaWhatsApp(
+                        student = student,
+                        permissions = session.permissions,
+                        teacherClassAccessScope = session.teacherAccessScope,
+                        resolvedAcademicDataScope = session.resolvedAcademicDataScope
+                    ),
                     isSubjectTeacherViewOnly = !session.permissions.actingAsPrincipal && !canEditThisStudent &&
                         (studentClassCaps.isViewOnlySubjectAccess || studentClassCaps.isPeriodAssignedForThisClass || studentClassCaps.isSubjectTeacherForThisClass),
                     onGenerateIdCard = { nav.subScreen = SubScreen.StudentIdCard(student.id) },
@@ -2037,6 +2132,12 @@ private fun renderStudentAndAttendanceSubScreens(
                     },
                     onExportStudentReportPdf = { saveToDevice ->
                         session.onExportIndividualStudentPdf(student, saveToDevice)
+                    },
+                    onLoadDocumentContent = { doc ->
+                        session.viewModel.loadStudentDocumentContent(doc)
+                    },
+                    onLoadStudentFullMedia = { studentId ->
+                        session.viewModel.loadStudentFullMedia(studentId)
                     }
                 )
             }
@@ -2108,7 +2209,10 @@ private fun renderStudentAndAttendanceSubScreens(
                     }
                 },
                 onShowMessage = { session.viewModel.showMessage(it) },
-                busRoutes = session.accessibleBusRoutes
+                busRoutes = session.accessibleBusRoutes,
+                onLoadStudentFullMedia = { studentId ->
+                    session.viewModel.loadStudentFullMedia(studentId)
+                }
             )
             return true
         }
@@ -2491,11 +2595,15 @@ private fun renderStudentAndAttendanceSubScreens(
 
         SubScreen.PratibhaParvModule -> {
             val aiScanState by session.pratibhaParvViewModel.aiScanState.collectAsStateWithLifecycle()
+            val snapshots by session.pratibhaParvViewModel.snapshots.collectAsStateWithLifecycle()
+            val mpbsePolicy by session.termExaminationViewModel.mpbsePolicy.collectAsStateWithLifecycle()
             val actorDisplayName = session.timetableTeacherDisplayName.ifBlank { session.sessionDisplayName }
-            val actingPrincipalOrAdmin = session.permissions.actingAsPrincipal || session.isActualPrincipal
+            val actingPrincipalOrAdmin = session.permissions.actingAsPrincipal || session.isActualPrincipal || session.isSuperAdmin
             com.example.ui.screens.pratibha.PratibhaParvHubScreen(
                 schoolNameHi = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
                 academicSession = session.settings.academicSession.ifBlank { "2026-27" },
+                udiseCode = mpbsePolicy.udiseCode,
+                clusterName = mpbsePolicy.sankulName,
                 effectiveRole = session.effectiveRole,
                 actorUid = session.currentUserId,
                 actorName = actorDisplayName,
@@ -2512,6 +2620,7 @@ private fun renderStudentAndAttendanceSubScreens(
                 remedialPlans = session.pratibhaParvRemedialPlans,
                 isBusy = session.pratibhaParvIsBusy,
                 statusMessage = session.pratibhaParvStatusMessage,
+                warningMessage = session.pratibhaParvWarningMessage,
                 errorMessage = session.pratibhaParvErrorMessage,
                 aiScanState = aiScanState,
                 onAnalyzePaperPhotos = { uris, expectedClass, expectedSubject ->
@@ -2535,6 +2644,28 @@ private fun renderStudentAndAttendanceSubScreens(
                     )
                 },
                 onClearAiScanState = { session.pratibhaParvViewModel.clearAiScanState() },
+                onImportBlueprintFile = { content, cls, sub, name ->
+                    session.pratibhaParvViewModel.importBlueprintFromFileContent(
+                        rawContent = content,
+                        expectedClass = cls,
+                        expectedSubject = sub,
+                        fileName = name
+                    )
+                },
+                onRunOnDeviceOcr = { uris, expectedClass, expectedSubject ->
+                    session.pratibhaParvViewModel.runOnDeviceOcrScan(
+                        imageUris = uris,
+                        expectedClass = expectedClass,
+                        expectedSubject = expectedSubject
+                    )
+                },
+                onImportLoMasterFile = { content, defaultClass, defaultSubject ->
+                    session.pratibhaParvViewModel.importLoMasterFromFileContent(
+                        rawContent = content,
+                        defaultClass = defaultClass,
+                        defaultSubject = defaultSubject
+                    )
+                },
                 onClearFeedback = { session.pratibhaParvViewModel.clearFeedback() },
                 onShowMessage = { session.pratibhaParvViewModel.showMessage(it) },
                 onSaveExam = { exam -> session.pratibhaParvViewModel.saveExam(exam) },
@@ -2558,7 +2689,42 @@ private fun renderStudentAndAttendanceSubScreens(
                 onSaveRemedialPlan = { plan -> session.pratibhaParvViewModel.saveRemedialPlan(plan) },
                 onDeleteRemedialPlan = { id -> session.pratibhaParvViewModel.deleteRemedialPlan(id) },
                 onSavePdfArtifact = { art -> session.onSaveArtifactPdf(art) },
-                onBack = { nav.subScreen = SubScreen.None }
+                onBack = { nav.subScreen = SubScreen.None },
+                permissions = session.permissions,
+                settings = session.settings,
+                currentTeacherIdentity = session.currentTeacherIdentity,
+                classTeacherAssignments = session.classTeacherAssignments,
+                ownUserPermissionOverride = session.ownUserPermissionOverride,
+                staffProfile = session.staffProfile,
+                resolvedAcademicDataScope = session.resolvedAcademicDataScope,
+                onCopyExamSetup = { activeExam, targetOrSourceSections, mode, direction, allExams, allSheets, onCompleted ->
+                    session.pratibhaParvViewModel.copyExamSetupToSections(
+                        activeExam = activeExam,
+                        targetOrSourceSections = targetOrSourceSections,
+                        mode = mode,
+                        direction = direction,
+                        allExams = allExams,
+                        allSheets = allSheets,
+                        actorUid = session.currentUserId,
+                        actorName = actorDisplayName,
+                        onCompleted = onCompleted
+                    )
+                },
+                snapshots = snapshots,
+                onSaveSnapshot = { snapshot -> session.pratibhaParvViewModel.saveSnapshot(snapshot) },
+                onDeleteSnapshot = { snapshotId -> session.pratibhaParvViewModel.deleteSnapshot(snapshotId) },
+                actorEmail = session.sessionEmail,
+                rawRole = session.staffProfile?.role.orEmpty(),
+                onCountMarksForExam = { examId -> session.pratibhaParvViewModel.countMarksForExam(examId) },
+                onArchiveExam = { exam, reason, onDone ->
+                    session.pratibhaParvViewModel.archiveExam(exam, actorDisplayName, session.effectiveRole.name, reason, onDone)
+                },
+                onRestoreExam = { exam, onDone ->
+                    session.pratibhaParvViewModel.restoreExam(exam, actorDisplayName, session.effectiveRole.name, onDone)
+                },
+                onPermanentDeleteExam = { exam, reason, onDone ->
+                    session.pratibhaParvViewModel.permanentDeleteExam(exam, actorDisplayName, session.effectiveRole.name, reason, onDone)
+                }
             )
             return true
         }
@@ -2625,7 +2791,59 @@ private fun renderStudentAndAttendanceSubScreens(
                     )
                 },
                 onSavePdfArtifact = { art -> session.onSaveArtifactPdf(art) },
-                onBack = { nav.subScreen = SubScreen.None }
+                onBack = { nav.subScreen = SubScreen.None },
+                currentTeacherIdentity = session.currentTeacherIdentity,
+                teacherSubjectMappings = session.teacherSubjectMappings,
+                classTeacherAssignments = session.classTeacherAssignments,
+                ownUserPermissionOverride = session.ownUserPermissionOverride,
+                staffProfile = session.staffProfile,
+                resolvedAcademicDataScope = session.resolvedAcademicDataScope,
+                schoolSettings = session.settings,
+                effectivePermissions = session.permissions,
+                onCopyWrittenTestSetup = { activeTest, targetOrSourceSections, mode, direction, allTests, onCompleted ->
+                    session.competencyAssessmentViewModel.copyWrittenTestSetupToSections(
+                        activeTest = activeTest,
+                        targetOrSourceSections = targetOrSourceSections,
+                        mode = mode,
+                        direction = direction,
+                        allTests = allTests,
+                        actorUid = session.currentUserId,
+                        actorName = actorDisplayName,
+                        onCompleted = onCompleted
+                    )
+                },
+                actorEmail = session.sessionEmail,
+                rawRole = session.staffProfile?.role.orEmpty(),
+                isSuperAdmin = session.isSuperAdmin,
+                onCountMarksForWrittenTest = { wt -> session.competencyAssessmentViewModel.countMarksForWrittenTest(wt) },
+                onCountAssessmentsForMasterOrSchedule = { session.competencyAssessmentViewModel.countAssessmentsForMasterOrSchedule() },
+                onArchiveMasterItem = { item, reason, onDone ->
+                    session.competencyAssessmentViewModel.archiveMasterItem(item, actorDisplayName, session.effectiveRole.name, reason, onDone)
+                },
+                onRestoreMasterItem = { item, onDone ->
+                    session.competencyAssessmentViewModel.restoreMasterItem(item, actorDisplayName, session.effectiveRole.name, onDone)
+                },
+                onPermanentDeleteMasterItem = { item, reason, onDone ->
+                    session.competencyAssessmentViewModel.permanentDeleteMasterItem(item, actorDisplayName, session.effectiveRole.name, reason, onDone)
+                },
+                onArchiveSchedule = { sc, reason, onDone ->
+                    session.competencyAssessmentViewModel.archiveSchedule(sc, actorDisplayName, session.effectiveRole.name, reason, onDone)
+                },
+                onRestoreSchedule = { sc, onDone ->
+                    session.competencyAssessmentViewModel.restoreSchedule(sc, actorDisplayName, session.effectiveRole.name, onDone)
+                },
+                onPermanentDeleteSchedule = { sc, reason, onDone ->
+                    session.competencyAssessmentViewModel.permanentDeleteSchedule(sc, actorDisplayName, session.effectiveRole.name, reason, onDone)
+                },
+                onArchiveWrittenTest = { wt, reason, onDone ->
+                    session.competencyAssessmentViewModel.archiveWrittenTest(wt, actorDisplayName, session.effectiveRole.name, reason, onDone)
+                },
+                onRestoreWrittenTest = { wt, onDone ->
+                    session.competencyAssessmentViewModel.restoreWrittenTest(wt, actorDisplayName, session.effectiveRole.name, onDone)
+                },
+                onPermanentDeleteWrittenTest = { wt, reason, onDone ->
+                    session.competencyAssessmentViewModel.permanentDeleteWrittenTest(wt, actorDisplayName, session.effectiveRole.name, reason, onDone)
+                }
             )
             return true
         }
@@ -2684,7 +2902,7 @@ private fun renderStudentAndAttendanceSubScreens(
                 teacherAccessScope = session.teacherAccessScope,
                 assignedSubjectsForTeacher = session.assignedSubjectsForTeacher,
                 ownPermissionGrant = session.ownPermissionGrant,
-                allStudents = session.scopedStudents,
+                allStudents = session.students,
                 frameworks = session.flnFrameworks,
                 assessments = session.flnAssessments,
                 supportRecords = session.flnSupportRecords,
@@ -2794,7 +3012,16 @@ private fun renderStudentAndAttendanceSubScreens(
                 },
                 onSaveArtifactPdf = { art -> session.onSaveArtifactPdf(art) },
                 onSaveArtifactExcel = { art -> session.onSaveArtifactExcel(art) },
-                onBack = { nav.subScreen = SubScreen.None }
+                onBack = { nav.subScreen = SubScreen.None },
+                effectiveRole = session.effectiveRole,
+                currentTeacherIdentity = session.currentTeacherIdentity,
+                teacherSubjectMappings = session.teacherSubjectMappings,
+                classTeacherAssignments = session.classTeacherAssignments,
+                ownUserPermissionOverride = session.ownUserPermissionOverride,
+                staffProfile = session.staffProfile,
+                resolvedAcademicDataScope = session.resolvedAcademicDataScope,
+                schoolSettings = session.settings,
+                effectivePermissions = session.permissions
             )
             return true
         }
@@ -2996,15 +3223,26 @@ private fun renderStudentAndAttendanceSubScreens(
                 currentUserName = session.sessionDisplayName,
                 settings = session.settings,
                 permissions = session.permissions,
-                students = session.scopedStudents,
-                attendanceRecords = session.scopedAttendanceRecords,
+                students = session.students,
+                attendanceRecords = session.attendanceRecords,
                 rubricViewModel = session.rubricViewModel,
                 onSharePdfArtifact = session.onSaveArtifactPdf,
                 onShareCsvArtifact = session.onSaveArtifactCsv,
                 onLogDeniedExport = { actionLabel, reportTitle ->
                     session.viewModel.logReportExportDenied(actionLabel, reportTitle)
                 },
-                onBack = { nav.subScreen = SubScreen.None }
+                onBack = { nav.subScreen = SubScreen.None },
+                effectiveRole = session.effectiveRole,
+                currentTeacherIdentity = session.currentTeacherIdentity,
+                teacherSubjectMappings = session.teacherSubjectMappings,
+                classTeacherAssignments = session.classTeacherAssignments,
+                teacherAccessScope = session.teacherAccessScope,
+                ownUserPermissionOverride = session.ownUserPermissionOverride,
+                staffProfile = session.staffProfile,
+                resolvedAcademicDataScope = session.resolvedAcademicDataScope,
+                actorEmail = session.sessionEmail,
+                rawRole = session.staffProfile?.role.orEmpty(),
+                isSuperAdmin = session.isSuperAdmin
             )
             return true
         }
@@ -3019,6 +3257,8 @@ private fun renderStudentAndAttendanceSubScreens(
 
             val isStudentOrParentSelfView = !session.permissions.actingAsPrincipal &&
                 (session.effectiveRole == StaffRole.STUDENT || session.effectiveRole == StaffRole.PARENT)
+            val termStudentsRoster = if (isStudentOrParentSelfView) session.scopedStudents else session.students
+            val termAttendanceRoster = if (isStudentOrParentSelfView) session.scopedAttendanceRecords else session.attendanceRecords
             val holidayDatesSet = session.settings.holidayDatesIso.map { it.trim() }.filter { it.isNotBlank() }.toSet()
 
             val canManageSchedules = session.permissions.actingAsPrincipal ||
@@ -3032,11 +3272,11 @@ private fun renderStudentAndAttendanceSubScreens(
                 session.effectiveRole == StaffRole.WING_INCHARGE
             com.example.ui.screens.TermExaminationHubScreen(
                 settings = session.settings,
-                students = session.scopedStudents,
+                students = termStudentsRoster,
                 teachers = session.unifiedApprovedTeachers,
                 schedules = session.termExamSchedules,
                 marks = session.termExamMarks,
-                attendanceRecords = session.scopedAttendanceRecords,
+                attendanceRecords = termAttendanceRoster,
                 mpbsePolicy = mpbsePolicy,
                 studentStreams = studentStreams,
                 ccleUmangSessions = ccleUmangSessions,
@@ -3056,7 +3296,7 @@ private fun renderStudentAndAttendanceSubScreens(
                         schedule = schedule,
                         actorName = session.sessionDisplayName,
                         holidayDatesIso = holidayDatesSet,
-                        students = session.scopedStudents,
+                        students = termStudentsRoster,
                         onDone = onDone
                     )
                 },
@@ -3160,7 +3400,41 @@ private fun renderStudentAndAttendanceSubScreens(
                     }
                 },
                 onClearMessage = { session.termExaminationViewModel.clearMessage() },
-                onBack = { nav.subScreen = SubScreen.None }
+                onBack = { nav.subScreen = SubScreen.None },
+                effectiveRole = session.effectiveRole,
+                actorUid = session.currentUserId,
+                currentTeacherIdentity = session.currentTeacherIdentity,
+                teacherSubjectMappings = session.teacherSubjectMappings,
+                classTeacherAssignments = session.classTeacherAssignments,
+                teacherAccessScope = session.teacherAccessScope,
+                ownUserPermissionOverride = session.ownUserPermissionOverride,
+                staffProfile = session.staffProfile,
+                resolvedAcademicDataScope = session.resolvedAcademicDataScope,
+                onCopyScheduleSetup = { activeSchedule, targetOrSourceSections, mode, direction, allSchedules, onDone ->
+                    session.termExaminationViewModel.copyScheduleSetupToSections(
+                        activeSchedule = activeSchedule,
+                        targetOrSourceSections = targetOrSourceSections,
+                        mode = mode,
+                        direction = direction,
+                        allSchedules = allSchedules,
+                        actorUid = session.currentUserId,
+                        actorName = session.sessionDisplayName,
+                        onDone = onDone
+                    )
+                },
+                actorEmail = session.sessionEmail,
+                rawRole = session.staffProfile?.role.orEmpty(),
+                isSuperAdmin = session.isSuperAdmin,
+                onCountMarksForSchedule = { scId -> session.termExaminationViewModel.countMarksForSchedule(scId) },
+                onArchiveSchedule = { sc, reason, onDone ->
+                    session.termExaminationViewModel.archiveSchedule(sc, session.sessionDisplayName, session.effectiveRole.name, reason, onDone)
+                },
+                onRestoreSchedule = { sc, onDone ->
+                    session.termExaminationViewModel.restoreSchedule(sc, session.sessionDisplayName, session.effectiveRole.name, onDone)
+                },
+                onPermanentDeleteSchedule = { sc, reason, onDone ->
+                    session.termExaminationViewModel.permanentDeleteSchedule(sc, session.sessionDisplayName, session.effectiveRole.name, reason, onDone)
+                }
             )
             return true
         }
@@ -3218,7 +3492,9 @@ private fun renderStudentAndAttendanceSubScreens(
                 onShowMessage = { msg -> session.viewModel.showMessage(msg) },
                 onBack = { nav.subScreen = SubScreen.None },
                 initialTab = screen.initialTab,
-                preselectedStudentId = screen.preselectedStudentId
+                preselectedStudentId = screen.preselectedStudentId,
+                teacherAccessScope = session.teacherAccessScope,
+                resolvedAcademicDataScope = session.resolvedAcademicDataScope
             )
             return true
         }
@@ -3242,6 +3518,29 @@ private fun renderStudentAndAttendanceSubScreens(
                 snackbarHostState = session.snackbarHostState,
                 onDownloadPdf = session.onSaveArtifactPdf,
                 onDownloadCsv = session.onSaveArtifactCsv,
+                onShowMessage = { msg -> session.viewModel.showMessage(msg) },
+                onBack = { nav.subScreen = SubScreen.None }
+            )
+            return true
+        }
+
+        is SubScreen.BusReports -> {
+            com.example.ui.screens.BusReportsScreen(
+                schoolName = session.settings.schoolName.ifBlank { SCHOOL_FULL_NAME_HI },
+                schoolAddress = com.example.data.model.SCHOOL_ADDRESS_HI,
+                dateIso = session.selectedDateIso,
+                currentUserId = session.currentUserId,
+                currentUserName = session.sessionDisplayName,
+                effectiveRole = session.effectiveRole,
+                staffProfile = session.staffProfile,
+                permissions = session.permissions,
+                allStudents = session.students,
+                scopedStudents = session.scopedStudents,
+                accessibleRoutes = session.accessibleBusRoutes,
+                teacherAccessScope = session.teacherAccessScope,
+                resolvedAcademicDataScope = session.resolvedAcademicDataScope,
+                initialTab = screen.initialTab,
+                showTopBar = true,
                 onShowMessage = { msg -> session.viewModel.showMessage(msg) },
                 onBack = { nav.subScreen = SubScreen.None }
             )

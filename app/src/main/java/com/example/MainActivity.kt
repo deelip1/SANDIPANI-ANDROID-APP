@@ -11,6 +11,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -21,7 +23,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -34,6 +38,7 @@ import com.example.auth.PendingPortalCredentials
 import com.example.auth.configureAppCheck
 import com.example.auth.signOutUser
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.model.AccountStatus
 import com.example.data.model.AnnouncementPriority
 import com.example.data.model.BusRoute
@@ -60,6 +65,7 @@ import com.example.data.repository.TeacherApprovalRepository
 import com.example.ui.navigation.AppStartupRecoveryScaffold
 import com.example.ui.navigation.MainTab
 import com.example.ui.components.FontSizeQuickDialog
+import com.example.ui.components.GlobalAppPinchZoomBox
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ExportFormat
 import com.example.ui.theme.SandipaniSchoolTheme
@@ -109,6 +115,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -217,52 +224,54 @@ fun AppContent(
             return@SandipaniSchoolTheme
         }
 
-        var requestedLoginPortal by remember { mutableStateOf(LoginPortalChoice.ADMIN_PRINCIPAL) }
-        var pendingCredentials by remember { mutableStateOf<PendingPortalCredentials?>(null) }
-        var showAuthZoomDialog by remember { mutableStateOf(false) }
-        val activeZoomLabel = remember(effectiveScaleMultiplier) {
-            com.example.util.DisplayZoomOption.fromScale(effectiveScaleMultiplier).percentLabel
-        }
-
-        val user = currentUser
-        if (user == null) {
-            AuthScreen(
-                onAuthSuccess = { portal, creds ->
-                    requestedLoginPortal = portal
-                    pendingCredentials = creds
-                    showAuthZoomDialog = false
-                    currentUser = runCatching { firebaseAuth.currentUser }.getOrNull()
-                },
-                currentZoomLabel = activeZoomLabel,
-                onOpenZoomDialog = { showAuthZoomDialog = true }
-            )
-            if (showAuthZoomDialog) {
-                FontSizeQuickDialog(
-                    currentOption = effectiveFontSizeOption,
-                    onSelectOption = handleSelectFontSize,
-                    onDismiss = { showAuthZoomDialog = false }
-                )
+        GlobalAppPinchZoomBox(testTagPrefix = "global_app_zoom") {
+            var requestedLoginPortal by remember { mutableStateOf(LoginPortalChoice.ADMIN_PRINCIPAL) }
+            var pendingCredentials by remember { mutableStateOf<PendingPortalCredentials?>(null) }
+            var showAuthZoomDialog by remember { mutableStateOf(false) }
+            val activeZoomLabel = remember(effectiveScaleMultiplier) {
+                com.example.util.DisplayZoomOption.fromScale(effectiveScaleMultiplier).percentLabel
             }
-        } else {
-            val uid = user.uid
-            key(uid) {
-                AuthenticatedSchoolApp(
-                    currentUserId = uid,
-                    requestedPortal = requestedLoginPortal,
-                    initialCredentials = pendingCredentials,
-                    fontSizeOption = effectiveFontSizeOption,
-                    onSelectFontSize = handleSelectFontSize,
-                    themeOption = storedThemeOption,
-                    schoolDefaultTheme = storedSchoolDefaultTheme,
-                    onSelectThemeLocal = { chosen ->
-                        ThemePreferenceStore.saveUserTheme(appContext, chosen, uid)
-                    },
-                    onSignedOut = {
-                        requestedLoginPortal = LoginPortalChoice.ADMIN_PRINCIPAL
-                        pendingCredentials = null
+
+            val user = currentUser
+            if (user == null) {
+                AuthScreen(
+                    onAuthSuccess = { portal, creds ->
+                        requestedLoginPortal = portal
+                        pendingCredentials = creds
+                        showAuthZoomDialog = false
                         currentUser = runCatching { firebaseAuth.currentUser }.getOrNull()
-                    }
+                    },
+                    currentZoomLabel = activeZoomLabel,
+                    onOpenZoomDialog = { showAuthZoomDialog = true }
                 )
+                if (showAuthZoomDialog) {
+                    FontSizeQuickDialog(
+                        currentOption = effectiveFontSizeOption,
+                        onSelectOption = handleSelectFontSize,
+                        onDismiss = { showAuthZoomDialog = false }
+                    )
+                }
+            } else {
+                val uid = user.uid
+                key(uid) {
+                    AuthenticatedSchoolApp(
+                        currentUserId = uid,
+                        requestedPortal = requestedLoginPortal,
+                        initialCredentials = pendingCredentials,
+                        fontSizeOption = effectiveFontSizeOption,
+                        onSelectFontSize = handleSelectFontSize,
+                        themeOption = storedThemeOption,
+                        schoolDefaultTheme = storedSchoolDefaultTheme,
+                        onSelectThemeLocal = { chosen ->
+                            ThemePreferenceStore.saveUserTheme(appContext, chosen, uid)
+                        },
+                        onSignedOut = {
+                            requestedLoginPortal = LoginPortalChoice.ADMIN_PRINCIPAL
+                            pendingCredentials = null
+                            currentUser = runCatching { firebaseAuth.currentUser }.getOrNull()
+                        }
+                    )
+                }
             }
         }
     }
@@ -446,11 +455,98 @@ private fun AuthenticatedSchoolApp(
 
     ObserveWorkspaceSideEffects(session = session, nav = nav)
 
-    val inGate = SchoolAccessGateHost(session = session, nav = nav)
-    if (!inGate && !SchoolSubScreenHost(session = session, nav = nav)) {
-        SchoolMainTabsHost(session = session, nav = nav)
+    var lastInteractionMillis by remember(currentUserId) {
+        mutableStateOf(System.currentTimeMillis())
     }
-    SchoolDialogsHost(session = session, nav = nav)
+    var idleTimeoutMinutes by remember(currentUserId) { mutableStateOf(45) }
+    var isSessionIdleLocked by remember(currentUserId) { mutableStateOf(false) }
+
+    LaunchedEffect(currentUserId, idleTimeoutMinutes, isSessionIdleLocked) {
+        if (!isSessionIdleLocked) {
+            while (true) {
+                kotlinx.coroutines.delay(60_000L)
+                val idleMs = System.currentTimeMillis() - lastInteractionMillis
+                if (idleMs >= idleTimeoutMinutes * 60_000L) {
+                    isSessionIdleLocked = true
+                    break
+                }
+            }
+        }
+    }
+
+    androidx.compose.foundation.layout.Box(
+        modifier = androidx.compose.ui.Modifier.pointerInput(currentUserId) {
+            awaitPointerEventScope {
+                while (true) {
+                    awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    if (!isSessionIdleLocked) {
+                        lastInteractionMillis = System.currentTimeMillis()
+                    }
+                }
+            }
+        }
+    ) {
+        val inGate = SchoolAccessGateHost(session = session, nav = nav)
+        if (!inGate && !SchoolSubScreenHost(session = session, nav = nav)) {
+            SchoolMainTabsHost(session = session, nav = nav)
+        }
+        SchoolDialogsHost(session = session, nav = nav)
+
+        if (isSessionIdleLocked) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = {},
+                icon = {
+                    androidx.compose.material3.Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Filled.Lock,
+                        contentDescription = "Session Idle Lock"
+                    )
+                },
+                title = {
+                    androidx.compose.material3.Text("सत्र निष्क्रिय लॉक (Session Idle Lock)")
+                },
+                text = {
+                    androidx.compose.foundation.layout.Column(
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                    ) {
+                        androidx.compose.material3.Text(
+                            "सुरक्षा हेतु $idleTimeoutMinutes मिनट की निष्क्रियता के बाद यह सत्र लॉक किया गया है। जारी रखें या साझा डिवाइस से साइन आउट करें।"
+                        )
+                        androidx.compose.foundation.layout.Row(
+                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(30, 45, 60).forEach { mins ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = idleTimeoutMinutes == mins,
+                                    onClick = { idleTimeoutMinutes = mins },
+                                    label = { androidx.compose.material3.Text("${mins}m") }
+                                )
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.Button(
+                        onClick = {
+                            lastInteractionMillis = System.currentTimeMillis()
+                            isSessionIdleLocked = false
+                        }
+                    ) {
+                        androidx.compose.material3.Text("जारी रखें / Resume")
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            isSessionIdleLocked = false
+                            session.performSignOut()
+                        }
+                    ) {
+                        androidx.compose.material3.Text("साइन आउट")
+                    }
+                }
+            )
+        }
+    }
 }
 
 private class SafExportLaunchers(
@@ -589,15 +685,84 @@ private fun collectSchoolWorkspaceSession(
     termExaminationViewModel: com.example.ui.viewmodel.TermExaminationViewModel,
     psychometricCounselingViewModel: com.example.ui.viewmodel.PsychometricCounselingViewModel
 ): SchoolWorkspaceSession {
-    val rubricEvaluationSheets by rubricViewModel.evaluationSheets.collectAsStateWithLifecycle()
-    val termExamSchedules by termExaminationViewModel.schedules.collectAsStateWithLifecycle()
-    val termExamMarks by termExaminationViewModel.marks.collectAsStateWithLifecycle()
+    var loadRubric by remember(currentUserId) { mutableStateOf(false) }
+    var loadTermExam by remember(currentUserId) { mutableStateOf(false) }
+    var loadPsychometric by remember(currentUserId) { mutableStateOf(false) }
+    var loadPratibhaParv by remember(currentUserId) { mutableStateOf(false) }
+    var loadCompetency by remember(currentUserId) { mutableStateOf(false) }
+    var loadLessonPlan by remember(currentUserId) { mutableStateOf(false) }
+    var loadFln by remember(currentUserId) { mutableStateOf(false) }
+    var loadDakshata by remember(currentUserId) { mutableStateOf(false) }
+    var loadAdminPermLogs by remember(currentUserId) { mutableStateOf(false) }
+
+    val activeSubScreen = nav.subScreen
+    val activeMainTab = nav.currentTab
+    if (!loadRubric && (activeSubScreen is SubScreen.RubricAndLoHub || activeMainTab == MainTab.REPORTS)) {
+        loadRubric = true
+    }
+    if (!loadTermExam && (activeSubScreen is SubScreen.TermExaminationHub ||
+            activeSubScreen is SubScreen.PsychometricCounselingHub ||
+            activeSubScreen is SubScreen.StudentDetail ||
+            activeMainTab == MainTab.REPORTS)
+    ) {
+        loadTermExam = true
+    }
+    if (!loadPsychometric && (activeSubScreen is SubScreen.PsychometricCounselingHub ||
+            activeSubScreen is SubScreen.StudentDetail)
+    ) {
+        loadPsychometric = true
+    }
+    if (!loadPratibhaParv && (activeSubScreen is SubScreen.PratibhaParvModule ||
+            activeSubScreen is SubScreen.StudentDetail ||
+            activeMainTab == MainTab.REPORTS)
+    ) {
+        loadPratibhaParv = true
+    }
+    if (!loadCompetency && (activeSubScreen is SubScreen.CompetencyAssessmentModule ||
+            activeSubScreen is SubScreen.DakshataExamSystem)
+    ) {
+        loadCompetency = true
+    }
+    if (!loadLessonPlan && activeSubScreen is SubScreen.AiLessonPlanGenerator) {
+        loadLessonPlan = true
+    }
+    if (!loadFln && activeSubScreen is SubScreen.FlnModule) {
+        loadFln = true
+    }
+    if (!loadDakshata && (activeSubScreen is SubScreen.DakshataExamSystem ||
+            activeSubScreen is SubScreen.BatchImport ||
+            activeSubScreen is SubScreen.StudentEnrollmentReport ||
+            activeMainTab == MainTab.REPORTS)
+    ) {
+        loadDakshata = true
+    }
+    if (!loadAdminPermLogs && (activeSubScreen is SubScreen.UserPermissionOverrides || activeMainTab == MainTab.ADMIN)) {
+        loadAdminPermLogs = true
+    }
+
+    val rubricEvaluationSheets by remember(loadRubric, rubricViewModel) {
+        if (loadRubric) rubricViewModel.evaluationSheets else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val termExamSchedules by remember(loadTermExam, termExaminationViewModel) {
+        if (loadTermExam) termExaminationViewModel.schedules else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val termExamMarks by remember(loadTermExam, termExaminationViewModel) {
+        if (loadTermExam) termExaminationViewModel.marks else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val termExamIsBusy by termExaminationViewModel.isBusy.collectAsStateWithLifecycle()
     val termExamStatusMessage by termExaminationViewModel.statusMessage.collectAsStateWithLifecycle()
-    val psychometricTestTemplates by psychometricCounselingViewModel.allTestTemplates.collectAsStateWithLifecycle()
-    val psychometricResults by psychometricCounselingViewModel.results.collectAsStateWithLifecycle()
-    val counselingCaseNotes by psychometricCounselingViewModel.privateCaseNotes.collectAsStateWithLifecycle()
-    val ptmCounselingRecords by psychometricCounselingViewModel.ptmRecords.collectAsStateWithLifecycle()
+    val psychometricTestTemplates by remember(loadPsychometric, psychometricCounselingViewModel) {
+        if (loadPsychometric) psychometricCounselingViewModel.allTestTemplates else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val psychometricResults by remember(loadPsychometric, psychometricCounselingViewModel) {
+        if (loadPsychometric) psychometricCounselingViewModel.results else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val counselingCaseNotes by remember(loadPsychometric, psychometricCounselingViewModel) {
+        if (loadPsychometric) psychometricCounselingViewModel.privateCaseNotes else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val ptmCounselingRecords by remember(loadPsychometric, psychometricCounselingViewModel) {
+        if (loadPsychometric) psychometricCounselingViewModel.ptmRecords else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val counselingIsBusy by psychometricCounselingViewModel.isBusy.collectAsStateWithLifecycle()
     val counselingStatusMessage by psychometricCounselingViewModel.statusMessage.collectAsStateWithLifecycle()
     val workspaceAccessState by viewModel.workspaceAccessState.collectAsStateWithLifecycle()
@@ -648,31 +813,60 @@ private fun collectSchoolWorkspaceSession(
     val attendanceNotices by lowAttendanceViewModel.notices.collectAsStateWithLifecycle()
     val lowAttendanceIsBusy by lowAttendanceViewModel.isBusy.collectAsStateWithLifecycle()
     val lowAttendanceStatusMessage by lowAttendanceViewModel.statusMessage.collectAsStateWithLifecycle()
-    val pratibhaParvExams by pratibhaParvViewModel.exams.collectAsStateWithLifecycle()
-    val pratibhaParvLos by pratibhaParvViewModel.learningOutcomes.collectAsStateWithLifecycle()
-    val pratibhaParvSheets by pratibhaParvViewModel.sheets.collectAsStateWithLifecycle()
-    val pratibhaParvRemedialPlans by pratibhaParvViewModel.remedialPlans.collectAsStateWithLifecycle()
+    val pratibhaParvExams by remember(loadPratibhaParv, pratibhaParvViewModel) {
+        if (loadPratibhaParv) pratibhaParvViewModel.exams else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val pratibhaParvLos by remember(loadPratibhaParv, pratibhaParvViewModel) {
+        if (loadPratibhaParv) pratibhaParvViewModel.learningOutcomes else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val pratibhaParvSheets by remember(loadPratibhaParv, pratibhaParvViewModel) {
+        if (loadPratibhaParv) pratibhaParvViewModel.sheets else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val pratibhaParvRemedialPlans by remember(loadPratibhaParv, pratibhaParvViewModel) {
+        if (loadPratibhaParv) pratibhaParvViewModel.remedialPlans else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val pratibhaParvIsBusy by pratibhaParvViewModel.isBusy.collectAsStateWithLifecycle()
     val pratibhaParvStatusMessage by pratibhaParvViewModel.statusMessage.collectAsStateWithLifecycle()
+    val pratibhaParvWarningMessage by pratibhaParvViewModel.warningMessage.collectAsStateWithLifecycle()
     val pratibhaParvErrorMessage by pratibhaParvViewModel.errorMessage.collectAsStateWithLifecycle()
-    val competencyMasterItems by competencyAssessmentViewModel.masterItems.collectAsStateWithLifecycle()
-    val competencySchedules by competencyAssessmentViewModel.schedules.collectAsStateWithLifecycle()
-    val competencyAssessments by competencyAssessmentViewModel.assessments.collectAsStateWithLifecycle()
-    val competencyWrittenTests by competencyAssessmentViewModel.writtenTests.collectAsStateWithLifecycle()
-    val competencyRemedialPlans by competencyAssessmentViewModel.remedialPlans.collectAsStateWithLifecycle()
+    val competencyMasterItems by remember(loadCompetency, competencyAssessmentViewModel) {
+        if (loadCompetency) competencyAssessmentViewModel.masterItems else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val competencySchedules by remember(loadCompetency, competencyAssessmentViewModel) {
+        if (loadCompetency) competencyAssessmentViewModel.schedules else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val competencyAssessments by remember(loadCompetency, competencyAssessmentViewModel) {
+        if (loadCompetency) competencyAssessmentViewModel.assessments else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val competencyWrittenTests by remember(loadCompetency, competencyAssessmentViewModel) {
+        if (loadCompetency) competencyAssessmentViewModel.writtenTests else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val competencyRemedialPlans by remember(loadCompetency, competencyAssessmentViewModel) {
+        if (loadCompetency) competencyAssessmentViewModel.remedialPlans else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val competencyIsBusy by competencyAssessmentViewModel.isBusy.collectAsStateWithLifecycle()
     val competencyStatusMessage by competencyAssessmentViewModel.statusMessage.collectAsStateWithLifecycle()
     val competencyErrorMessage by competencyAssessmentViewModel.errorMessage.collectAsStateWithLifecycle()
-    val lessonPlans by lessonPlanViewModel.lessonPlans.collectAsStateWithLifecycle()
-    val customSyllabusChapters by lessonPlanViewModel.customSyllabusChapters.collectAsStateWithLifecycle()
+    val lessonPlans by remember(loadLessonPlan, lessonPlanViewModel) {
+        if (loadLessonPlan) lessonPlanViewModel.lessonPlans else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val customSyllabusChapters by remember(loadLessonPlan, lessonPlanViewModel) {
+        if (loadLessonPlan) lessonPlanViewModel.customSyllabusChapters else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val activeLessonPlan by lessonPlanViewModel.activePlan.collectAsStateWithLifecycle()
     val lessonPlanAiState by lessonPlanViewModel.aiState.collectAsStateWithLifecycle()
     val lessonPlanIsBusy by lessonPlanViewModel.isBusy.collectAsStateWithLifecycle()
     val lessonPlanStatusMessage by lessonPlanViewModel.statusMessage.collectAsStateWithLifecycle()
     val lessonPlanErrorMessage by lessonPlanViewModel.errorMessage.collectAsStateWithLifecycle()
-    val flnFrameworks by flnViewModel.frameworks.collectAsStateWithLifecycle()
-    val flnAssessments by flnViewModel.assessments.collectAsStateWithLifecycle()
-    val flnSupportRecords by flnViewModel.supportRecords.collectAsStateWithLifecycle()
+    val flnFrameworks by remember(loadFln, flnViewModel) {
+        if (loadFln) flnViewModel.frameworks else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val flnAssessments by remember(loadFln, flnViewModel) {
+        if (loadFln) flnViewModel.assessments else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val flnSupportRecords by remember(loadFln, flnViewModel) {
+        if (loadFln) flnViewModel.supportRecords else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val flnMaterialAiState by flnViewModel.materialAiState.collectAsStateWithLifecycle()
     val flnRemedialAiState by flnViewModel.remedialAiState.collectAsStateWithLifecycle()
     val flnSavingStudentId by flnViewModel.savingStudentId.collectAsStateWithLifecycle()
@@ -719,11 +913,21 @@ private fun collectSchoolWorkspaceSession(
     val latestAppRelease by viewModel.latestAppRelease.collectAsStateWithLifecycle()
     val dismissedUpdateVersionCode by viewModel.dismissedUpdateVersionCode.collectAsStateWithLifecycle()
     val dakshataConfig by dakshataViewModel.examConfig.collectAsStateWithLifecycle()
-    val dakshataExams by dakshataViewModel.exams.collectAsStateWithLifecycle()
-    val dakshataMarksSheets by dakshataViewModel.marksSheets.collectAsStateWithLifecycle()
-    val dakshataCompetencies by dakshataViewModel.allCompetencies.collectAsStateWithLifecycle()
-    val dakshataCompetencyRecords by dakshataViewModel.competencyRecords.collectAsStateWithLifecycle()
-    val dakshataRemedialPlans by dakshataViewModel.remedialPlans.collectAsStateWithLifecycle()
+    val dakshataExams by remember(loadDakshata, dakshataViewModel) {
+        if (loadDakshata) dakshataViewModel.exams else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dakshataMarksSheets by remember(loadDakshata, dakshataViewModel) {
+        if (loadDakshata) dakshataViewModel.marksSheets else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dakshataCompetencies by remember(loadDakshata, dakshataViewModel) {
+        if (loadDakshata) dakshataViewModel.allCompetencies else flowOf(com.example.data.model.DakshataDefaults.defaultCompetencyBank())
+    }.collectAsStateWithLifecycle(initialValue = com.example.data.model.DakshataDefaults.defaultCompetencyBank())
+    val dakshataCompetencyRecords by remember(loadDakshata, dakshataViewModel) {
+        if (loadDakshata) dakshataViewModel.competencyRecords else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val dakshataRemedialPlans by remember(loadDakshata, dakshataViewModel) {
+        if (loadDakshata) dakshataViewModel.remedialPlans else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
     val dakshataIsBusy by dakshataViewModel.isBusy.collectAsStateWithLifecycle()
     val dakshataStatusMessage by dakshataViewModel.statusMessage.collectAsStateWithLifecycle()
     val dakshataErrorMessage by dakshataViewModel.errorMessage.collectAsStateWithLifecycle()
@@ -732,6 +936,17 @@ private fun collectSchoolWorkspaceSession(
     val staffDirIsBusy by staffManagementViewModel.isBusy.collectAsStateWithLifecycle()
     val lastStudentVerificationReport by viewModel.lastStudentVerificationReport.collectAsStateWithLifecycle()
     val lastIdCardSyncResult by viewModel.lastIdCardSyncResult.collectAsStateWithLifecycle()
+    val ownUserPermissionOverride by viewModel.ownUserPermissionOverrideState.collectAsStateWithLifecycle()
+    val allUserPermissionOverrides by remember(loadAdminPermLogs, viewModel) {
+        if (loadAdminPermLogs) viewModel.allUserPermissionOverridesState else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val permissionAuditLogs by remember(loadAdminPermLogs, viewModel) {
+        if (loadAdminPermLogs) viewModel.permissionAuditLogsState else flowOf(emptyList())
+    }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val hasMoreLocationCheckIns by viewModel.hasMoreLocationCheckIns.collectAsStateWithLifecycle()
+    val isLoadingMoreLocationCheckIns by viewModel.isLoadingMoreLocationCheckIns.collectAsStateWithLifecycle()
+    val hasMorePermissionAuditLogs by viewModel.hasMorePermissionAuditLogs.collectAsStateWithLifecycle()
+    val isLoadingMorePermissionAuditLogs by viewModel.isLoadingMorePermissionAuditLogs.collectAsStateWithLifecycle()
     val offlineCacheRepo = remember(context) { OfflineSchoolCacheRepository(context) }
     val isOnline by remember(context) {
         NetworkConnectivityMonitor.observeIsOnline(context)
@@ -821,7 +1036,7 @@ private fun collectSchoolWorkspaceSession(
         (isActualPrincipal && effectiveRole == StaffRole.WING_INCHARGE)
     val isLiveRolePreviewActive = (previewRoleOverride != null) || (isActualPrincipal && effectiveRole != StaffRole.SUPER_ADMIN && effectiveRole != StaffRole.PRINCIPAL)
 
-    val centralizedAccess = remember(
+    val rawCentralizedAccess = remember(
         currentUserId, effectiveRole, currentTeacherIdentity, settings, selectedDateIso,
         staffProfile, userAuthRole, classTeacherAssignments, attendanceDelegations, teacherSubjectMappings,
         ownPermissionGrant, timetableEntries, timetableTeacherDisplayName, students, isWingInchargePreview, isLiveRolePreviewActive
@@ -845,8 +1060,43 @@ private fun collectSchoolWorkspaceSession(
         )
     }
 
-    val teacherAccessScope = remember(centralizedAccess) {
-        CentralizedPermissionService.toTeacherClassAccessScope(centralizedAccess)
+    val resolvedAcademicDataScope = remember(effectiveRole, ownUserPermissionOverride, currentTeacherIdentity.email, previewRoleOverride) {
+        val activeOverrideForScope = if (previewRoleOverride != null) null else ownUserPermissionOverride
+        com.example.util.ModulePermissionResolver.resolveAcademicDataScope(
+            role = effectiveRole,
+            overrideDoc = activeOverrideForScope,
+            userEmail = currentTeacherIdentity.email
+        )
+    }
+
+    val centralizedAccess = remember(rawCentralizedAccess, resolvedAcademicDataScope, effectiveRole) {
+        if (!effectiveRole.isStudentOrParent &&
+            !effectiveRole.isTransportCrew &&
+            resolvedAcademicDataScope == com.example.data.model.AcademicDataScopeOverride.ALL_CLASSES_SUBJECTS &&
+            !rawCentralizedAccess.isUnrestrictedSchoolWide
+        ) {
+            rawCentralizedAccess.copy(
+                isUnrestrictedSchoolWide = true,
+                canAccessStudentManagement = true,
+                canAccessDakshataAndExams = true,
+                canAccessMarksheetAndReports = true,
+                isUnassignedTeacher = false,
+                unassignedWarningMessage = null
+            )
+        } else {
+            rawCentralizedAccess
+        }
+    }
+
+    val teacherAccessScope = remember(centralizedAccess, resolvedAcademicDataScope) {
+        if (resolvedAcademicDataScope == com.example.data.model.AcademicDataScopeOverride.ALL_CLASSES_SUBJECTS &&
+            !effectiveRole.isStudentOrParent &&
+            !effectiveRole.isTransportCrew
+        ) {
+            com.example.util.TeacherClassAccessScope.UNRESTRICTED
+        } else {
+            CentralizedPermissionService.toTeacherClassAccessScope(centralizedAccess)
+        }
     }
 
     val resolvedWingAccess = remember(effectiveRole, ownPermissionGrant, selectedDateIso, settings, students, isWingInchargePreview) {
@@ -1046,6 +1296,7 @@ private fun collectSchoolWorkspaceSession(
         },
         onSignedOut = onSignedOut,
         performSignOut = {
+            FirestoreCachedQueryStore.clearMemoryCache()
             scope.launch { runCatching { offlineCacheRepo.recordSignOut() } }
             signOutUser(credentialManager, scope, onSignedOut)
         },
@@ -1077,6 +1328,14 @@ private fun collectSchoolWorkspaceSession(
         ptmCounselingRecords = ptmCounselingRecords,
         counselingIsBusy = counselingIsBusy,
         counselingStatusMessage = counselingStatusMessage,
+        ownUserPermissionOverride = if (previewRoleOverride != null) null else ownUserPermissionOverride,
+        allUserPermissionOverrides = allUserPermissionOverrides,
+        permissionAuditLogs = permissionAuditLogs,
+        hasMoreLocationCheckIns = hasMoreLocationCheckIns,
+        isLoadingMoreLocationCheckIns = isLoadingMoreLocationCheckIns,
+        hasMorePermissionAuditLogs = hasMorePermissionAuditLogs,
+        isLoadingMorePermissionAuditLogs = isLoadingMorePermissionAuditLogs,
+        resolvedAcademicDataScope = resolvedAcademicDataScope,
         workspaceAccessState = workspaceAccessState,
         centralSchoolOwnerId = centralSchoolOwnerId,
         workspaceReady = workspaceReady,
@@ -1114,11 +1373,11 @@ private fun collectSchoolWorkspaceSession(
             staffProfile?.photoBase64?.takeIf { it.isNotBlank() }
                 ?: userAuthRole?.photoBase64?.takeIf { it.isNotBlank() }
                 ?: staffDirectoryRecords.firstOrNull { rec ->
-                    rec.photoBase64.isNotBlank() && (
+                    rec.displayPhotoBase64.isNotBlank() && (
                         (cleanMail.isNotBlank() && rec.email.trim().lowercase() == cleanMail) ||
                             rec.id.equals(currentUserId, ignoreCase = true)
                         )
-                }?.photoBase64.orEmpty()
+                }?.displayPhotoBase64.orEmpty()
         },
         birthdayCelebrants = remember(students, schoolStaffProfiles, staffDirectoryRecords) {
             BirthdayHelper.findBirthdayCelebrants(
@@ -1230,6 +1489,7 @@ private fun collectSchoolWorkspaceSession(
         pratibhaParvRemedialPlans = pratibhaParvRemedialPlans,
         pratibhaParvIsBusy = pratibhaParvIsBusy,
         pratibhaParvStatusMessage = pratibhaParvStatusMessage,
+        pratibhaParvWarningMessage = pratibhaParvWarningMessage,
         pratibhaParvErrorMessage = pratibhaParvErrorMessage,
         competencyMasterItems = competencyMasterItems,
         competencySchedules = competencySchedules,
@@ -1486,17 +1746,29 @@ private fun ObserveWorkspaceSideEffects(
     session: SchoolWorkspaceSession,
     nav: SchoolUiNavState
 ) {
-    LaunchedEffect(session.centralSchoolOwnerId, session.currentUserId, session.isActualPrincipal) {
+    LaunchedEffect(
+        session.centralSchoolOwnerId,
+        session.currentUserId,
+        session.isActualPrincipal,
+        session.isSuperAdmin,
+        session.permissions.actingAsPrincipal
+    ) {
         val approvedOwner = session.centralSchoolOwnerId.orEmpty()
         session.attendanceViewModel.setCentralSchoolOwnerId(session.centralSchoolOwnerId)
         session.teacherApprovalViewModel.bindSession(session.centralSchoolOwnerId, session.isActualPrincipal)
         if (approvedOwner.isNotBlank()) {
-            session.academicViewModel.bindWorkspaceOwner(approvedOwner)
+            session.academicViewModel.bindWorkspaceOwner(
+                ownerId = approvedOwner,
+                isAdminOrPrincipal = session.isActualPrincipal || session.isSuperAdmin || session.permissions.actingAsPrincipal
+            )
             session.communicationViewModel.bindWorkspaceOwner(approvedOwner)
             session.dakshataViewModel.bindCentralOwnerId(approvedOwner)
             session.staffManagementViewModel.bindCentralOwnerId(approvedOwner)
             session.lowAttendanceViewModel.bindOwner(approvedOwner)
-            session.pratibhaParvViewModel.bindOwner(approvedOwner)
+            session.pratibhaParvViewModel.bindOwner(
+                ownerId = approvedOwner,
+                isAdminActor = session.isActualPrincipal || session.isSuperAdmin || session.permissions.actingAsPrincipal
+            )
             session.competencyAssessmentViewModel.bindOwner(approvedOwner)
             session.lessonPlanViewModel.bindSession(
                 ownerId = approvedOwner,
@@ -1623,6 +1895,7 @@ private fun ObserveWorkspaceSideEffects(
                 SubScreen.TransportationImport,
                 SubScreen.ParentStudentLinking,
                 SubScreen.BusCrossRouteApprovals -> true
+                SubScreen.UserPermissionOverrides -> !(session.permissions.actingAsPrincipal || session.isSuperAdmin || session.permissions.canManagePermissions)
                 SubScreen.SchoolTimetableStudio -> !session.permissions.canEditTimetable
                 else -> false
             }
@@ -2292,6 +2565,11 @@ internal fun isWingInchargeAllowedSubScreen(
         SubScreen.SchoolAnnouncements,
         is SubScreen.PsychometricCounselingHub,
         SubScreen.ClassTeacherReports -> true
+        is SubScreen.BusReports -> wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.TRANSPORT_REPORTS
+        ) || wingAccess.canAccessModule(
+            com.example.data.model.WingModuleKey.ATTENDANCE_REPORTS
+        )
         else -> false
     }
 }

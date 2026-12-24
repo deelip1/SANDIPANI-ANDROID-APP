@@ -129,6 +129,12 @@ enum class DynamicPermissionKey(
         "Student Self-Attempt Psychometric Test",
         "विद्यार्थी स्वयं मनोवैज्ञानिक परीक्षण",
         "Counseling & PTM"
+    ),
+    STUDENT_WHATSAPP_CONTACT(
+        "student.whatsapp_contact",
+        "Student WhatsApp Contact (Assigned Classes)",
+        "विद्यार्थी WhatsApp संपर्क (आवंटित कक्षा)",
+        "Communication"
     );
 
     companion object {
@@ -441,7 +447,8 @@ object DynamicRbacEngine {
             DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to true,
             DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
             DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
-            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to true
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to true,
+            DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT to true
         )
 
         // Principal: Print / PDF / Excel are OFF by default (Super Admin can enable or disable anytime!)
@@ -477,7 +484,8 @@ object DynamicRbacEngine {
             DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to true,
             DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
             DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
-            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to true
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to true,
+            DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT to true
         )
 
         StaffRole.VICE_PRINCIPAL -> mapOf(
@@ -512,7 +520,8 @@ object DynamicRbacEngine {
             DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
             DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
             DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
-            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false,
+            DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT to true
         )
 
         StaffRole.WING_INCHARGE -> mapOf(
@@ -547,7 +556,8 @@ object DynamicRbacEngine {
             DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
             DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
             DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
-            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false,
+            DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT to false
         )
 
         StaffRole.COUNSELOR -> mapOf(
@@ -582,7 +592,8 @@ object DynamicRbacEngine {
             DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to true,
             DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
             DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
-            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false,
+            DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT to true
         )
 
         StaffRole.CLASS_TEACHER -> mapOf(
@@ -617,7 +628,8 @@ object DynamicRbacEngine {
             DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
             DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
             DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
-            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false,
+            DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT to true
         )
 
         StaffRole.TEACHER -> mapOf(
@@ -652,7 +664,8 @@ object DynamicRbacEngine {
             DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
             DynamicPermissionKey.COUNSELING_PTM_TRACKER to true,
             DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to true,
-            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false,
+            DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT to true
         )
 
         StaffRole.COMPUTER_OPERATOR -> mapOf(
@@ -686,7 +699,8 @@ object DynamicRbacEngine {
             DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
             DynamicPermissionKey.COUNSELING_PTM_TRACKER to false,
             DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to false,
-            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false,
+            DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT to false
         )
 
         StaffRole.REPORT_VIEWER -> mapOf(
@@ -721,7 +735,8 @@ object DynamicRbacEngine {
             DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
             DynamicPermissionKey.COUNSELING_PTM_TRACKER to false,
             DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to false,
-            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false,
+            DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT to false
         )
 
         StaffRole.STAFF,
@@ -759,7 +774,8 @@ object DynamicRbacEngine {
             DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
             DynamicPermissionKey.COUNSELING_PTM_TRACKER to false,
             DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to false,
-            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to false,
+            DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT to false
         )
 
         StaffRole.PARENT,
@@ -794,7 +810,8 @@ object DynamicRbacEngine {
             DynamicPermissionKey.COUNSELING_MANAGE_PRIVATE_NOTES to false,
             DynamicPermissionKey.COUNSELING_PTM_TRACKER to false,
             DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF to false,
-            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to true
+            DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST to true,
+            DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT to false
         )
     }
 

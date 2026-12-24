@@ -2,7 +2,10 @@ package com.example.data.repository
 
 import android.content.Context
 import com.example.R
+import com.example.data.firestore.FirestoreCacheConfigurator.BatchWriteOp
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
+import com.example.data.firestore.FirestorePageResult
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AccountStatus
@@ -30,19 +33,27 @@ import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRecord
 import com.example.data.model.StaffRole
 import com.example.data.model.StaffServiceStatus
+import com.example.data.model.AcademicDataScopeOverride
+import com.example.data.model.AppModuleKey
+import com.example.data.model.ModuleActionKey
+import com.example.data.model.PermissionAuditLogDoc
 import com.example.data.model.Student
 import com.example.data.model.StudentDocument
 import com.example.data.model.TeacherRegistration
 import com.example.data.model.TransportAttendanceRecord
 import com.example.data.model.TransportMode
+import com.example.data.model.TriStateOverride
+import com.example.data.model.UserPermissionOverrideDoc
 import com.example.data.model.WorkspaceAccessState
 import com.google.firebase.Firebase
+import org.json.JSONObject
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -898,6 +909,7 @@ class SchoolRepository(
     ) {
         val cleanEmail = email.trim().lowercase()
         if (uid.isBlank() || ownerId.isBlank() || !cleanEmail.contains("@")) return
+        val batchOps = mutableListOf<BatchWriteOp>()
         runCatching {
             val ctDocs = FirestoreCacheConfigurator.safeGetQuery(
                 db.collection("class_teacher_assignments")
@@ -906,16 +918,13 @@ class SchoolRepository(
             )?.documents.orEmpty()
             for (doc in ctDocs) {
                 if (doc.getString("teacherAuthUid").isNullOrBlank()) {
-                    runCatching {
-                        FirestoreCacheConfigurator.awaitOfflineSafe(
-                            doc.reference.update(
-                                mapOf(
-                                    "teacherAuthUid" to uid,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            )
+                    batchOps += BatchWriteOp.Update(
+                        doc.reference,
+                        mapOf(
+                            "teacherAuthUid" to uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
                         )
-                    }
+                    )
                 }
             }
         }
@@ -927,18 +936,18 @@ class SchoolRepository(
             )?.documents.orEmpty()
             for (doc in smDocs) {
                 if (doc.getString("teacherAuthUid").isNullOrBlank()) {
-                    runCatching {
-                        FirestoreCacheConfigurator.awaitOfflineSafe(
-                            doc.reference.update(
-                                mapOf(
-                                    "teacherAuthUid" to uid,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            )
+                    batchOps += BatchWriteOp.Update(
+                        doc.reference,
+                        mapOf(
+                            "teacherAuthUid" to uid,
+                            "updatedAt" to FieldValue.serverTimestamp()
                         )
-                    }
+                    )
                 }
             }
+        }
+        if (batchOps.isNotEmpty()) {
+            runCatching { FirestoreCacheConfigurator.commitBatchedWrites(db, batchOps) }
         }
     }
 
@@ -1077,19 +1086,18 @@ class SchoolRepository(
         val targetOwner = ownerId.ifBlank { uid }
         val path = "staff_profiles"
         emitAll(
-            db.collection(path)
-                .whereEqualTo("ownerId", targetOwner)
-                .snapshots()
-                .map { snapshot ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "staff_profiles_$targetOwner",
+                collectionGroup = path,
+                queryProvider = { db.collection(path).whereEqualTo("ownerId", targetOwner) },
+                mapper = { snapshot ->
                     snapshot.toObjects(
                         StaffProfile::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedBy { it.displayName.lowercase() }
-                }
-                .catch { error ->
-                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
-                    emit(emptyList())
-                }
+                },
+                onError = { error -> logStreamErrorIfActive(error, OperationType.LIST, path, uid) }
+            )
         )
     }
 
@@ -1121,25 +1129,67 @@ class SchoolRepository(
         )
     }
 
-    fun observeLocationCheckIns(userId: String, schoolOwnerId: String = ""): Flow<List<LocationCheckIn>> = flow {
+    fun observeLocationCheckIns(
+        userId: String,
+        schoolOwnerId: String = "",
+        isAdminOrPrincipal: Boolean = false
+    ): Flow<List<LocationCheckIn>> = flow {
         val uid = requireUserId()
         require(uid == userId) { "Session mismatch" }
         val targetOwner = schoolOwnerId.trim().ifBlank { uid }
         val path = "location_checkins"
+        val cacheScope = if (isAdminOrPrincipal) "all" else uid
         emitAll(
-            db.collection(path)
-                .whereEqualTo("ownerId", targetOwner)
-                .snapshots()
-                .map { snapshot ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "location_checkins_${targetOwner}_$cacheScope",
+                collectionGroup = path,
+                queryProvider = {
+                    val base = db.collection(path).whereEqualTo("ownerId", targetOwner)
+                    val scoped = if (isAdminOrPrincipal) base else base.whereEqualTo("userId", uid)
+                    scoped.orderBy("capturedAtMillis", Query.Direction.DESCENDING).limit(60)
+                },
+                mapper = { snapshot ->
                     snapshot.toObjects(
                         LocationCheckIn::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedByDescending { it.capturedAtMillis }
+                },
+                onError = { error -> logStreamErrorIfActive(error, OperationType.LIST, path, uid) }
+            )
+        )
+    }
+
+    suspend fun loadLocationCheckInsPage(
+        userId: String,
+        schoolOwnerId: String = "",
+        isAdminOrPrincipal: Boolean = false,
+        pageSize: Int = 40,
+        startAfterCursor: DocumentSnapshot? = null
+    ): Result<FirestorePageResult<LocationCheckIn>> = runCatching {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
+        val path = "location_checkins"
+        val cacheKey = if (isAdminOrPrincipal) "${path}_admin_$targetOwner" else "${path}_self_${targetOwner}_$uid"
+        FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = cacheKey,
+            collectionGroup = path,
+            pageSize = pageSize,
+            cursor = startAfterCursor,
+            queryProvider = {
+                val base = db.collection(path).whereEqualTo("ownerId", targetOwner)
+                val scoped = if (isAdminOrPrincipal) base else base.whereEqualTo("userId", uid)
+                scoped.orderBy("capturedAtMillis", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    doc.toObject(
+                        LocationCheckIn::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
                 }
-                .catch { error ->
-                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
-                    emit(emptyList())
-                }
+            },
+            onError = { error -> logStreamErrorIfActive(error, OperationType.LIST, path, uid) }
         )
     }
 
@@ -1152,10 +1202,11 @@ class SchoolRepository(
         val targetOwner = schoolOwnerId.trim().ifBlank { uid }
         val path = "bus_routes"
         emitAll(
-            db.collection(path)
-                .whereEqualTo("ownerId", targetOwner)
-                .snapshots()
-                .map { snapshot ->
+            FirestoreCachedQueryStore.observeCachedQuery(
+                cacheKey = "bus_routes_$targetOwner",
+                collectionGroup = path,
+                queryProvider = { db.collection(path).whereEqualTo("ownerId", targetOwner) },
+                mapper = { snapshot ->
                     val raw = snapshot.toObjects(
                         BusRoute::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
@@ -1163,11 +1214,10 @@ class SchoolRepository(
                     val unique = com.example.util.BusRouteDeduplicator.deduplicate(raw)
                     val dupCount = (raw.size - unique.size).coerceAtLeast(0)
                     unique to dupCount
-                }
-                .catch { error ->
-                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
-                    emit(emptyList<BusRoute>() to 0)
-                }
+                },
+                emptyValue = emptyList<BusRoute>() to 0,
+                onError = { error -> logStreamErrorIfActive(error, OperationType.LIST, path, uid) }
+            )
         )
     }
 
@@ -1180,19 +1230,18 @@ class SchoolRepository(
         val targetOwner = schoolOwnerId.trim().ifBlank { uid }
         val path = "transport_attendance"
         emitAll(
-            db.collection(path)
-                .whereEqualTo("ownerId", targetOwner)
-                .snapshots()
-                .map { snapshot ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "transport_attendance_$targetOwner",
+                collectionGroup = path,
+                queryProvider = { db.collection(path).whereEqualTo("ownerId", targetOwner) },
+                mapper = { snapshot ->
                     snapshot.toObjects(
                         TransportAttendanceRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
-                }
-                .catch { error ->
-                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
-                    emit(emptyList())
-                }
+                },
+                onError = { error -> logStreamErrorIfActive(error, OperationType.LIST, path, uid) }
+            )
         )
     }
 
@@ -1215,20 +1264,22 @@ class SchoolRepository(
         }
         val path = "transport_attendance"
         emitAll(
-            db.collection(path)
-                .whereEqualTo("ownerId", targetOwner)
-                .whereIn("routeId", cleanIds)
-                .snapshots()
-                .map { snapshot ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "transport_att_routes_${targetOwner}_${cleanIds.sorted().joinToString(",")}",
+                collectionGroup = path,
+                queryProvider = {
+                    db.collection(path)
+                        .whereEqualTo("ownerId", targetOwner)
+                        .whereIn("routeId", cleanIds)
+                },
+                mapper = { snapshot ->
                     snapshot.toObjects(
                         TransportAttendanceRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
-                }
-                .catch { error ->
-                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
-                    emit(emptyList())
-                }
+                },
+                onError = { error -> logStreamErrorIfActive(error, OperationType.LIST, path, uid) }
+            )
         )
     }
 
@@ -1240,6 +1291,7 @@ class SchoolRepository(
         emitAll(
             db.collection(path)
                 .whereEqualTo("ownerId", targetOwner)
+                .limit(40)
                 .snapshots()
                 .map { snapshot ->
                     snapshot.toObjects(
@@ -1260,19 +1312,18 @@ class SchoolRepository(
         val targetOwner = schoolOwnerId.trim().ifBlank { uid }
         val path = "bus_gps_devices"
         emitAll(
-            db.collection(path)
-                .whereEqualTo("ownerId", targetOwner)
-                .snapshots()
-                .map { snapshot ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "bus_gps_devices_$targetOwner",
+                collectionGroup = path,
+                queryProvider = { db.collection(path).whereEqualTo("ownerId", targetOwner) },
+                mapper = { snapshot ->
                     snapshot.toObjects(
                         BusGpsDevice::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedByDescending { it.lastVerifiedAtMillis }
-                }
-                .catch { error ->
-                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
-                    emit(emptyList())
-                }
+                },
+                onError = { error -> logStreamErrorIfActive(error, OperationType.LIST, path, uid) }
+            )
         )
     }
 
@@ -1318,6 +1369,7 @@ class SchoolRepository(
             FirestoreCacheConfigurator.awaitOfflineSafe(
                 db.collection("location_checkins").document(checkInId).set(payload)
             )
+            FirestoreCachedQueryStore.invalidateCollection("location_checkins")
             Result.success(checkInId)
         } catch (e: CancellationException) {
             throw e
@@ -1679,26 +1731,78 @@ class SchoolRepository(
     fun observeAttendanceForSchool(userId: String, schoolOwnerId: String): Flow<List<AttendanceRecord>> =
         attendanceRepository.observeAttendanceForSchool(userId, schoolOwnerId)
 
-    fun observeDocuments(userId: String, schoolOwnerId: String = ""): Flow<List<StudentDocument>> = flow {
+    fun observeDocuments(
+        userId: String,
+        schoolOwnerId: String = "",
+        studentId: String? = null
+    ): Flow<List<StudentDocument>> = flow {
         val uid = requireUserId()
         require(uid == userId) { "Session mismatch" }
         val targetOwner = schoolOwnerId.trim().ifBlank { uid }
+        val targetStudent = studentId?.trim()?.takeIf { it.isNotBlank() }
         val path = "student_documents"
         emitAll(
-            db.collection(path)
-                .whereEqualTo("ownerId", targetOwner)
-                .snapshots()
-                .map { snapshot ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = if (targetStudent != null) "student_documents_${targetOwner}_$targetStudent" else "student_documents_$targetOwner",
+                collectionGroup = path,
+                queryProvider = {
+                    val base = db.collection(path).whereEqualTo("ownerId", targetOwner)
+                    val filtered = if (targetStudent != null) base.whereEqualTo("studentId", targetStudent) else base
+                    filtered.orderBy("createdAt", Query.Direction.DESCENDING).limit(60)
+                },
+                mapper = { snapshot ->
                     snapshot.toObjects(
                         StudentDocument::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedByDescending { it.createdAt?.seconds ?: 0L }
-                }
-                .catch { error ->
-                    logStreamErrorIfActive(error, OperationType.LIST, path, uid)
-                    emit(emptyList())
-                }
+                },
+                onError = { error -> logStreamErrorIfActive(error, OperationType.LIST, path, uid) }
+            )
         )
+    }
+
+    suspend fun loadDocumentsPage(
+        schoolOwnerId: String,
+        studentId: String? = null,
+        pageSize: Int = 40,
+        cursor: DocumentSnapshot? = null
+    ): Result<FirestoreCachedQueryStore.FirestorePageResult<StudentDocument>> = runCatching {
+        val uid = requireUserId()
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
+        val targetStudent = studentId?.trim()?.takeIf { it.isNotBlank() }
+        val path = "student_documents"
+        FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = if (targetStudent != null) "docs_${targetOwner}_$targetStudent" else "docs_$targetOwner",
+            collectionGroup = path,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                val base = db.collection(path).whereEqualTo("ownerId", targetOwner)
+                val filtered = if (targetStudent != null) base.whereEqualTo("studentId", targetStudent) else base
+                filtered.orderBy("createdAt", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { snap ->
+                    snap.toObject(StudentDocument::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+            },
+            onError = { error -> logStreamErrorIfActive(error, OperationType.LIST, path, uid) }
+        )
+    }
+
+    /**
+     * Fetches the full base64 document payload on demand from `student_document_blobs/{docId}`
+     * (falling back cleanly to legacy inline `doc.contentBase64` when already present).
+     */
+    suspend fun getStudentDocumentContent(document: StudentDocument): Result<String> = runCatching {
+        val inline = document.contentBase64.trim()
+        if (inline.isNotBlank()) return@runCatching inline
+        val docId = document.id.trim()
+        if (docId.isBlank()) return@runCatching ""
+        val blobSnap = FirestoreCacheConfigurator.getCacheFirst(
+            db.collection("student_document_blobs").document(docId)
+        )
+        blobSnap?.getString("contentBase64").orEmpty().trim()
     }
 
     private fun logStreamErrorIfActive(
@@ -1735,6 +1839,9 @@ class SchoolRepository(
         userId: String,
         schoolOwnerId: String
     ): Result<List<Student>> = studentRepository.getStudentsForSchool(userId, schoolOwnerId)
+
+    suspend fun getStudentFullMedia(studentId: String): Result<Pair<String, String>> =
+        studentRepository.getStudentFullMedia(studentId)
 
     suspend fun reconcileStudentsBatch(
         updates: List<Pair<Student, Student>>,
@@ -1821,10 +1928,11 @@ class SchoolRepository(
             }
 
             val docRef = db.collection("student_documents").document()
+            val blobRef = db.collection("student_document_blobs").document(docRef.id)
             docPath = docRef.path
             val safeAuthorized = (student.authorizedUids + student.ownerId).distinct().take(50)
 
-            val payload = mapOf(
+            val metaPayload = mapOf(
                 "ownerId" to student.ownerId,
                 "authorizedUids" to safeAuthorized,
                 "studentId" to student.id,
@@ -1834,13 +1942,26 @@ class SchoolRepository(
                 "fileName" to fileName.trim().take(160),
                 "mimeType" to mimeType.take(80),
                 "fileSizeBytes" to fileSizeBytes,
-                "contentBase64" to contentBase64,
+                "contentBase64" to "",
                 "uploadedByUid" to uid,
                 "uploadedByName" to currentUserName(),
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            val blobPayload = mapOf(
+                "ownerId" to student.ownerId,
+                "authorizedUids" to safeAuthorized,
+                "studentId" to student.id,
+                "docType" to docType,
+                "contentBase64" to contentBase64,
+                "uploadedByUid" to uid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val batch = db.batch()
+            batch.set(docRef, metaPayload)
+            batch.set(blobRef, blobPayload)
+            FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
 
             // Increment documentCount and sync document reference placeholders on student record
             val studentDocUpdates = mutableMapOf<String, Any>(
@@ -1863,6 +1984,8 @@ class SchoolRepository(
                     db.collection("students").document(student.id).update(studentDocUpdates)
                 )
             }
+            FirestoreCachedQueryStore.invalidateCollection("student_documents")
+            FirestoreCachedQueryStore.invalidateCollection("students")
 
             Result.success(docRef.id)
         } catch (e: CancellationException) {
@@ -1878,9 +2001,10 @@ class SchoolRepository(
         return try {
             val uid = requireUserId()
             require(document.id.isNotBlank()) { "अमान्य दस्तावेज़ आईडी।" }
-            FirestoreCacheConfigurator.awaitOfflineSafe(
-                db.collection("student_documents").document(document.id).delete()
-            )
+            val delBatch = db.batch()
+            delBatch.delete(db.collection("student_documents").document(document.id))
+            delBatch.delete(db.collection("student_document_blobs").document(document.id))
+            FirestoreCacheConfigurator.awaitOfflineSafe(delBatch.commit())
 
             if (document.studentId.isNotBlank()) {
                 val studentDoc = FirestoreCacheConfigurator.safeGetDocument(
@@ -1920,6 +2044,8 @@ class SchoolRepository(
                     }
                 }
             }
+            FirestoreCachedQueryStore.invalidateCollection("student_documents")
+            FirestoreCachedQueryStore.invalidateCollection("students")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2285,37 +2411,39 @@ class SchoolRepository(
                     )
                 )
 
+                val roleSyncOps = mutableListOf<BatchWriteOp>()
                 // Keep teacher_registrations/{memberUid} in sync
                 val regRef = db.collection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS)
                     .document(memberUid)
                 if (FirestoreCacheConfigurator.safeGetDocument(regRef)?.exists() == true) {
-                    FirestoreCacheConfigurator.awaitOfflineSafe(
-                        regRef.update(
-                            mapOf(
-                                "role" to newRole.name,
-                                "canMarkAttendance" to effectiveCanMarkClass,
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
+                    roleSyncOps += BatchWriteOp.Update(
+                        regRef,
+                        mapOf(
+                            "role" to newRole.name,
+                            "canMarkAttendance" to effectiveCanMarkClass,
+                            "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
                 }
 
                 // Sync linked registered_users docs (by linkedAuthUid AND by email)
+                val seenRegUserIds = mutableSetOf<String>()
                 val linkedRegUsers = FirestoreCacheConfigurator.safeGetQuery(
                     db.collection("registered_users")
                         .whereEqualTo("ownerId", ownerId)
                         .whereEqualTo("linkedAuthUid", memberUid)
                 )
                 linkedRegUsers?.documents.orEmpty().forEach { doc ->
-                    FirestoreCacheConfigurator.awaitOfflineSafe(
-                        doc.reference.update(
+                    if (seenRegUserIds.add(doc.id)) {
+                        roleSyncOps += BatchWriteOp.Update(
+                            doc.reference,
                             mapOf(
                                 "role" to newRole.name,
                                 "designation" to newRole.hindiLabel,
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
-                    )
+                    }
                 }
                 if (profileEmail.isNotBlank()) {
                     val byEmailRegUsers = FirestoreCacheConfigurator.safeGetQuery(
@@ -2324,15 +2452,16 @@ class SchoolRepository(
                             .whereEqualTo("email", profileEmail)
                     )
                     byEmailRegUsers?.documents.orEmpty().forEach { doc ->
-                        FirestoreCacheConfigurator.awaitOfflineSafe(
-                            doc.reference.update(
+                        if (seenRegUserIds.add(doc.id)) {
+                            roleSyncOps += BatchWriteOp.Update(
+                                doc.reference,
                                 mapOf(
                                     "role" to newRole.name,
                                     "designation" to newRole.hindiLabel,
                                     "updatedAt" to FieldValue.serverTimestamp()
                                 )
                             )
-                        )
+                        }
                     }
                     // Also sync staff_records directory if matching email exists
                     val byEmailStaffRecords = FirestoreCacheConfigurator.safeGetQuery(
@@ -2341,17 +2470,24 @@ class SchoolRepository(
                             .whereEqualTo("email", profileEmail)
                     )
                     byEmailStaffRecords?.documents.orEmpty().forEach { doc ->
-                        FirestoreCacheConfigurator.awaitOfflineSafe(
-                            doc.reference.update(
-                                mapOf(
-                                    "role" to newRole.name,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
+                        roleSyncOps += BatchWriteOp.Update(
+                            doc.reference,
+                            mapOf(
+                                "role" to newRole.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
                     }
                 }
+                if (roleSyncOps.isNotEmpty()) {
+                    FirestoreCacheConfigurator.commitBatchedWrites(db, roleSyncOps)
+                }
             }
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+            FirestoreCachedQueryStore.invalidateCollection("staff_records")
+            FirestoreCachedQueryStore.invalidateCollection("teacher_registrations")
+            FirestoreCachedQueryStore.invalidateCollection("registered_users")
+            FirestoreCachedQueryStore.invalidateCollection("audit_logs")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2459,14 +2595,14 @@ class SchoolRepository(
                 )
             }
 
-            // Propagate teacher access to existing school students, docs, and attendance
+            // Propagate teacher access to existing school students, docs, and attendance in safe chunked batches
             val students = FirestoreCacheConfigurator.safeGetQuery(
                 db.collection("students").whereEqualTo("ownerId", ownerId)
             )
-            val batch = db.batch()
+            val batchOps = mutableListOf<BatchWriteOp>()
             val uid = requireUserId()
             students?.documents.orEmpty().forEach { doc ->
-                batch.update(
+                batchOps += BatchWriteOp.Update(
                     doc.reference,
                     mapOf(
                         "authorizedUids" to FieldValue.arrayUnion(teacherUid),
@@ -2480,7 +2616,7 @@ class SchoolRepository(
                 db.collection("student_documents").whereEqualTo("ownerId", ownerId)
             )
             docs?.documents.orEmpty().forEach { doc ->
-                batch.update(
+                batchOps += BatchWriteOp.Update(
                     doc.reference,
                     mapOf(
                         "authorizedUids" to FieldValue.arrayUnion(teacherUid),
@@ -2492,11 +2628,10 @@ class SchoolRepository(
                 db.collection("attendance_records").whereEqualTo("ownerId", ownerId)
             )
             attendance?.documents.orEmpty().forEach { doc ->
-                batch.update(
+                batchOps += BatchWriteOp.Update(
                     doc.reference,
                     mapOf(
                         "authorizedUids" to FieldValue.arrayUnion(teacherUid),
-                        "markedByUid" to uid,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -2505,7 +2640,7 @@ class SchoolRepository(
                 db.collection("bus_routes").whereEqualTo("ownerId", ownerId)
             )
             busRoutes?.documents.orEmpty().forEach { doc ->
-                batch.update(
+                batchOps += BatchWriteOp.Update(
                     doc.reference,
                     mapOf(
                         "authorizedUids" to FieldValue.arrayUnion(teacherUid),
@@ -2517,11 +2652,10 @@ class SchoolRepository(
                 db.collection("transport_attendance").whereEqualTo("ownerId", ownerId)
             )
             transportAtt?.documents.orEmpty().forEach { doc ->
-                batch.update(
+                batchOps += BatchWriteOp.Update(
                     doc.reference,
                     mapOf(
                         "authorizedUids" to FieldValue.arrayUnion(teacherUid),
-                        "markedByUid" to uid,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -2530,7 +2664,7 @@ class SchoolRepository(
                 db.collection("bus_live_locations").whereEqualTo("ownerId", ownerId)
             )
             busLive?.documents.orEmpty().forEach { doc ->
-                batch.update(
+                batchOps += BatchWriteOp.Update(
                     doc.reference,
                     mapOf(
                         "authorizedUids" to FieldValue.arrayUnion(teacherUid),
@@ -2539,7 +2673,15 @@ class SchoolRepository(
                     )
                 )
             }
-            FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+            if (batchOps.isNotEmpty()) {
+                FirestoreCacheConfigurator.commitBatchedWrites(db, batchOps)
+            }
+            FirestoreCachedQueryStore.invalidateCollection("students")
+            FirestoreCachedQueryStore.invalidateCollection("student_documents")
+            FirestoreCachedQueryStore.invalidateCollection("attendance_records")
+            FirestoreCachedQueryStore.invalidateCollection("bus_routes")
+            FirestoreCachedQueryStore.invalidateCollection("transport_attendance")
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -2690,11 +2832,11 @@ class SchoolRepository(
             }
 
             val uid = requireUserId()
-            val batch = db.batch()
+            val batchOps = mutableListOf<BatchWriteOp>()
             FirestoreCacheConfigurator.safeGetQuery(
                 db.collection("students").whereEqualTo("ownerId", ownerId)
             )?.documents.orEmpty().forEach { doc ->
-                batch.update(
+                batchOps += BatchWriteOp.Update(
                     doc.reference,
                     mapOf(
                         "authorizedUids" to FieldValue.arrayRemove(teacherUid),
@@ -2707,7 +2849,7 @@ class SchoolRepository(
             FirestoreCacheConfigurator.safeGetQuery(
                 db.collection("student_documents").whereEqualTo("ownerId", ownerId)
             )?.documents.orEmpty().forEach { doc ->
-                batch.update(
+                batchOps += BatchWriteOp.Update(
                     doc.reference,
                     mapOf(
                         "authorizedUids" to FieldValue.arrayRemove(teacherUid),
@@ -2718,11 +2860,10 @@ class SchoolRepository(
             FirestoreCacheConfigurator.safeGetQuery(
                 db.collection("attendance_records").whereEqualTo("ownerId", ownerId)
             )?.documents.orEmpty().forEach { doc ->
-                batch.update(
+                batchOps += BatchWriteOp.Update(
                     doc.reference,
                     mapOf(
                         "authorizedUids" to FieldValue.arrayRemove(teacherUid),
-                        "markedByUid" to uid,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -2730,7 +2871,7 @@ class SchoolRepository(
             FirestoreCacheConfigurator.safeGetQuery(
                 db.collection("bus_routes").whereEqualTo("ownerId", ownerId)
             )?.documents.orEmpty().forEach { doc ->
-                batch.update(
+                batchOps += BatchWriteOp.Update(
                     doc.reference,
                     mapOf(
                         "authorizedUids" to FieldValue.arrayRemove(teacherUid),
@@ -2741,11 +2882,10 @@ class SchoolRepository(
             FirestoreCacheConfigurator.safeGetQuery(
                 db.collection("transport_attendance").whereEqualTo("ownerId", ownerId)
             )?.documents.orEmpty().forEach { doc ->
-                batch.update(
+                batchOps += BatchWriteOp.Update(
                     doc.reference,
                     mapOf(
                         "authorizedUids" to FieldValue.arrayRemove(teacherUid),
-                        "markedByUid" to uid,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -2753,7 +2893,7 @@ class SchoolRepository(
             FirestoreCacheConfigurator.safeGetQuery(
                 db.collection("bus_live_locations").whereEqualTo("ownerId", ownerId)
             )?.documents.orEmpty().forEach { doc ->
-                batch.update(
+                batchOps += BatchWriteOp.Update(
                     doc.reference,
                     mapOf(
                         "authorizedUids" to FieldValue.arrayRemove(teacherUid),
@@ -2762,7 +2902,18 @@ class SchoolRepository(
                     )
                 )
             }
-            FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+            if (batchOps.isNotEmpty()) {
+                FirestoreCacheConfigurator.commitBatchedWrites(db, batchOps)
+            }
+            FirestoreCachedQueryStore.invalidateCollection("students")
+            FirestoreCachedQueryStore.invalidateCollection("student_documents")
+            FirestoreCachedQueryStore.invalidateCollection("attendance_records")
+            FirestoreCachedQueryStore.invalidateCollection("bus_routes")
+            FirestoreCachedQueryStore.invalidateCollection("transport_attendance")
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+            FirestoreCachedQueryStore.invalidateCollection("teacher_registrations")
+            FirestoreCachedQueryStore.invalidateCollection("registered_users")
+            FirestoreCachedQueryStore.invalidateCollection("audit_logs")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3063,6 +3214,7 @@ class SchoolRepository(
 
         if (createdCount > 0) {
             com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+            FirestoreCachedQueryStore.invalidateCollection("app_notifications")
         }
         return createdCount
     }
@@ -3217,6 +3369,9 @@ class SchoolRepository(
                     )
                 }
             }
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+            FirestoreCachedQueryStore.invalidateCollection("audit_logs")
+            FirestoreCachedQueryStore.invalidateCollection("app_notifications")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3373,6 +3528,9 @@ class SchoolRepository(
                     )
                 }
             }
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+            FirestoreCachedQueryStore.invalidateCollection("audit_logs")
+            FirestoreCachedQueryStore.invalidateCollection("app_notifications")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3554,6 +3712,9 @@ class SchoolRepository(
                     )
                 }
             }
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+            FirestoreCachedQueryStore.invalidateCollection("audit_logs")
+            FirestoreCachedQueryStore.invalidateCollection("app_notifications")
             Result.success(newRecord)
         } catch (e: CancellationException) {
             throw e
@@ -3709,6 +3870,9 @@ class SchoolRepository(
                     )
                 }
             }
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+            FirestoreCachedQueryStore.invalidateCollection("audit_logs")
+            FirestoreCachedQueryStore.invalidateCollection("app_notifications")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -3926,6 +4090,8 @@ class SchoolRepository(
                     memberName = route.inchargeTeacher2Name
                 )
             }
+            FirestoreCachedQueryStore.invalidateCollection("bus_routes")
+            FirestoreCachedQueryStore.invalidateCollection("audit_logs")
             Result.success(savedRouteId)
         } catch (e: CancellationException) {
             throw e
@@ -4032,7 +4198,9 @@ class SchoolRepository(
             totalBefore = raw.size,
             uniqueRemaining = (raw.size - deleted).coerceAtLeast(0),
             removedDuplicatesCount = deleted
-        )
+        ).also {
+            FirestoreCachedQueryStore.invalidateCollection("bus_routes")
+        }
     }
 
     /**
@@ -4073,6 +4241,7 @@ class SchoolRepository(
                 }
                 FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
             }
+            FirestoreCachedQueryStore.invalidateCollection("students")
             Result.success(deduped.size)
         } catch (e: CancellationException) {
             throw e
@@ -4159,6 +4328,7 @@ class SchoolRepository(
                     )
                 )
             )
+            FirestoreCachedQueryStore.invalidateCollection("bus_routes")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -4344,6 +4514,8 @@ class SchoolRepository(
                 )
             }
 
+            FirestoreCachedQueryStore.invalidateCollection("bus_gps_devices")
+            FirestoreCachedQueryStore.invalidateCollection("bus_routes")
             Result.success(
                 BusGpsDevice(
                     id = safeRouteId,
@@ -4393,6 +4565,8 @@ class SchoolRepository(
                     db.collection("bus_gps_devices").document(routeId).delete()
                 )
             }
+            FirestoreCachedQueryStore.invalidateCollection("bus_routes")
+            FirestoreCachedQueryStore.invalidateCollection("bus_gps_devices")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -4509,6 +4683,8 @@ class SchoolRepository(
                 broadcastToApprovedStaff = true,
                 nowMillis = nowMillis
             )
+            FirestoreCachedQueryStore.invalidateCollection("transport_attendance")
+            FirestoreCachedQueryStore.invalidateCollection("app_notifications")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -4549,6 +4725,7 @@ class SchoolRepository(
                 }
                 FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
             }
+            FirestoreCachedQueryStore.invalidateCollection("students")
             Result.success(allOps.size)
         } catch (e: CancellationException) {
             throw e
@@ -4591,14 +4768,17 @@ class SchoolRepository(
     // --- APP VERSION UPDATE NOTIFICATION (PLAY-POLICY COMPLIANT ONE-TAP UPDATE) ---
 
     fun observeLatestAppRelease(): Flow<AppReleaseInfo?> {
-        return db.collection(COLLECTION_APP_RELEASES)
-            .document(DOC_CURRENT_APP_RELEASE)
-            .snapshots()
-            .map { snap ->
-                if (!snap.exists()) null
+        return FirestoreCachedQueryStore.observeCachedDocument(
+            cacheKey = "latest_app_release_$DOC_CURRENT_APP_RELEASE",
+            collectionGroup = COLLECTION_APP_RELEASES,
+            docRefProvider = {
+                db.collection(COLLECTION_APP_RELEASES).document(DOC_CURRENT_APP_RELEASE)
+            },
+            mapper = { snap ->
+                if (snap == null || !snap.exists()) null
                 else snap.toObject(AppReleaseInfo::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             }
-            .catch { emit(null) }
+        )
     }
 
     suspend fun publishAppRelease(
@@ -4669,6 +4849,7 @@ class SchoolRepository(
                     )
                 )
             }
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_RELEASES)
             Result.success(
                 AppReleaseInfo(
                     id = DOC_CURRENT_APP_RELEASE,
@@ -4693,10 +4874,253 @@ class SchoolRepository(
         }
     }
 
+    /**
+     * Live listener for the signed-in user's own `/user_permissions/{userId}` document so overrides
+     * propagate instantaneously without requiring logout or app restart.
+     */
+    fun observeOwnUserPermissionOverride(userId: String): Flow<UserPermissionOverrideDoc?> {
+        val cleanUid = userId.trim()
+        if (cleanUid.isBlank()) return flowOf(null)
+        return db.collection(COLLECTION_USER_PERMISSIONS)
+            .document(cleanUid)
+            .snapshots()
+            .map { snap ->
+                if (!snap.exists()) null
+                else snap.toObject(UserPermissionOverrideDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
+            .catch { emit(null) }
+    }
+
+    /**
+     * Session-cached query for all `/user_permissions` override docs in a school workspace
+     * (readable by Super Admin, Admin, Principal, or delegated `user_permissions.manage` users).
+     */
+    fun observeUserPermissionOverridesForSchool(ownerId: String): Flow<List<UserPermissionOverrideDoc>> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "user_permissions_school_$cleanOwner",
+            collectionGroup = COLLECTION_USER_PERMISSIONS,
+            queryProvider = {
+                db.collection(COLLECTION_USER_PERMISSIONS).whereEqualTo("ownerId", cleanOwner)
+            },
+            mapper = { qs ->
+                qs.documents.mapNotNull { snap ->
+                    snap.toObject(UserPermissionOverrideDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+            }
+        )
+    }
+
+    /**
+     * Session-cached query for immutable `/permission_audit_logs` records for a school workspace.
+     */
+    fun observePermissionAuditLogsForSchool(ownerId: String): Flow<List<PermissionAuditLogDoc>> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "permission_audit_logs_$cleanOwner",
+            collectionGroup = COLLECTION_PERMISSION_AUDIT_LOGS,
+            queryProvider = {
+                db.collection(COLLECTION_PERMISSION_AUDIT_LOGS)
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("timestampMillis", Query.Direction.DESCENDING)
+                    .limit(50)
+            },
+            mapper = { qs ->
+                qs.documents.mapNotNull { snap ->
+                    snap.toObject(PermissionAuditLogDoc::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }.sortedByDescending { it.timestampMillis }
+            }
+        )
+    }
+
+    suspend fun loadPermissionAuditLogsPage(
+        ownerId: String,
+        pageSize: Int = 40,
+        startAfterCursor: DocumentSnapshot? = null
+    ): Result<FirestorePageResult<PermissionAuditLogDoc>> = runCatching {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return@runCatching FirestorePageResult(emptyList())
+        FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "permission_audit_logs_$cleanOwner",
+            collectionGroup = COLLECTION_PERMISSION_AUDIT_LOGS,
+            pageSize = pageSize,
+            cursor = startAfterCursor,
+            queryProvider = {
+                db.collection(COLLECTION_PERMISSION_AUDIT_LOGS)
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("timestampMillis", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    doc.toObject(
+                        PermissionAuditLogDoc::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+            }
+        )
+    }
+
+    /**
+     * Atomically writes `/user_permissions/{targetUserId}` and appends an immutable
+     * `/permission_audit_logs/{logId}` entry in a single Firestore `WriteBatch`.
+     * Enforces Super Admin protection (cannot edit or downgrade Super Admin accounts).
+     */
+    suspend fun saveUserPermissionOverride(
+        ownerId: String,
+        targetProfile: StaffProfile,
+        modules: Map<AppModuleKey, Map<ModuleActionKey, TriStateOverride>>,
+        dataScope: AcademicDataScopeOverride,
+        note: String,
+        expiresAtMillis: Long,
+        actorRole: StaffRole,
+        actorEmail: String,
+        actorName: String,
+        previousDoc: UserPermissionOverrideDoc?,
+        isReset: Boolean = false
+    ): Result<UserPermissionOverrideDoc> {
+        val cleanOwner = ownerId.trim()
+        val targetUid = targetProfile.userId.ifBlank { targetProfile.id }.trim()
+        val docPath = "$COLLECTION_USER_PERMISSIONS/$targetUid"
+        return try {
+            val actorUid = requireUserId()
+            require(cleanOwner.isNotBlank()) { "School ownerId आवश्यक है।" }
+            require(targetUid.isNotBlank()) { "मान्य उपयोगकर्ता UID आवश्यक है।" }
+
+            val targetRole = targetProfile.roleEnum
+            if (com.example.util.ModulePermissionResolver.isProtectedSuperAdmin(
+                    role = targetRole,
+                    email = targetProfile.email,
+                    uid = targetUid,
+                    ownerId = cleanOwner
+                )
+            ) {
+                return Result.failure(
+                    SecurityException("Super Admin खाते की अनुमतियों को बदला, घटाया या लॉक नहीं किया जा सकता।")
+                )
+            }
+
+            // Sanitize modules map: only keep explicit ALLOW/DENY entries
+            val sanitizedModules: Map<String, Map<String, String>> = if (isReset) {
+                emptyMap()
+            } else {
+                modules.entries.mapNotNull { (modKey, actMap) ->
+                    val cleanedActions = actMap.entries
+                        .filter { (_, decision) -> decision != TriStateOverride.INHERIT }
+                        .associate { (actKey, decision) -> actKey.key to decision.wireValue }
+                    if (cleanedActions.isEmpty()) null else modKey.key to cleanedActions
+                }.toMap()
+            }
+
+            val cleanScope = if (isReset) AcademicDataScopeOverride.INHERIT else dataScope
+            val cleanNote = note.trim().take(300)
+            val cleanExpiry = if (isReset) 0L else expiresAtMillis.coerceAtLeast(0L)
+            val cleanActorName = actorName.trim().ifBlank { currentUserName() }.take(120)
+            val nowMillis = System.currentTimeMillis()
+
+            val permRef = db.collection(COLLECTION_USER_PERMISSIONS).document(targetUid)
+            val existingSnap = FirestoreCacheConfigurator.safeGetDocument(permRef)
+            val existingCreatedAt = existingSnap?.getTimestamp("createdAt")
+
+            val payload = linkedMapOf<String, Any>(
+                "ownerId" to cleanOwner,
+                "userId" to targetUid,
+                "userEmail" to targetProfile.email.trim().lowercase().take(150),
+                "userName" to targetProfile.displayName.trim().ifBlank { "Staff Member" }.take(120),
+                "userRole" to targetRole.name,
+                "userDesignation" to targetProfile.designation.trim().take(80),
+                "staffUniqueId" to targetProfile.resolvedUniqueId.trim().take(40),
+                "modules" to sanitizedModules,
+                "dataScope" to cleanScope.wireValue,
+                "note" to cleanNote,
+                "expiresAtMillis" to cleanExpiry,
+                "updatedByUid" to actorUid,
+                "updatedByName" to cleanActorName,
+                "updatedByRole" to actorRole.name,
+                "updatedAt" to FieldValue.serverTimestamp(),
+                "createdAt" to (existingCreatedAt ?: FieldValue.serverTimestamp())
+            )
+
+            val prevJson = JSONObject(previousDoc?.modules ?: emptyMap<String, Any>()).toString().take(4000)
+            val newJson = JSONObject(sanitizedModules).toString().take(4000)
+            val overrideCount = sanitizedModules.values.sumOf { it.size } +
+                if (cleanScope != AcademicDataScopeOverride.INHERIT) 1 else 0
+            val summary = if (isReset) {
+                "सभी व्यक्तिगत अनुमति ओवरराइड हटाकर भूमिका डिफ़ॉल्ट पर रीसेट किया गया (Reset all overrides to role defaults)."
+            } else {
+                buildString {
+                    append("${targetProfile.displayName}: $overrideCount ओवरराइड सहेजे गए")
+                    if (cleanScope != AcademicDataScopeOverride.INHERIT) {
+                        append(" • डेटा दायरा: ${cleanScope.labelEn}")
+                    }
+                    if (cleanExpiry > 0L) append(" • समाप्ति तिथि सेट")
+                }.take(300)
+            }
+
+            val logRef = db.collection(COLLECTION_PERMISSION_AUDIT_LOGS).document()
+            val auditPayload = linkedMapOf<String, Any>(
+                "ownerId" to cleanOwner,
+                "targetUserId" to targetUid,
+                "targetUserName" to targetProfile.displayName.trim().take(120),
+                "targetUserEmail" to targetProfile.email.trim().lowercase().take(150),
+                "targetUserRole" to targetRole.name,
+                "actionType" to if (isReset) "OVERRIDE_RESET" else "OVERRIDE_SAVED",
+                "actionSummary" to summary,
+                "previousModulesJson" to prevJson,
+                "newModulesJson" to newJson,
+                "previousDataScope" to (previousDoc?.dataScope ?: AcademicDataScopeOverride.INHERIT.wireValue),
+                "newDataScope" to cleanScope.wireValue,
+                "reasonNote" to cleanNote,
+                "expiresAtMillis" to cleanExpiry,
+                "actorUid" to actorUid,
+                "actorName" to cleanActorName,
+                "actorRole" to actorRole.name,
+                "timestampMillis" to nowMillis,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+
+            val batch = db.batch()
+            batch.set(permRef, payload)
+            batch.set(logRef, auditPayload)
+            FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_USER_PERMISSIONS)
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_PERMISSION_AUDIT_LOGS)
+
+            Result.success(
+                UserPermissionOverrideDoc(
+                    id = targetUid,
+                    ownerId = cleanOwner,
+                    userId = targetUid,
+                    userEmail = targetProfile.email.trim().lowercase(),
+                    userName = targetProfile.displayName.trim(),
+                    userRole = targetRole.name,
+                    userDesignation = targetProfile.designation.trim(),
+                    staffUniqueId = targetProfile.resolvedUniqueId.trim(),
+                    modules = sanitizedModules,
+                    dataScope = cleanScope.wireValue,
+                    note = cleanNote,
+                    expiresAtMillis = cleanExpiry,
+                    updatedByUid = actorUid,
+                    updatedByName = cleanActorName,
+                    updatedByRole = actorRole.name
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val COLLECTION_SCHOOL_SETTINGS = "school_settings"
         const val COLLECTION_USERS = "users"
         const val COLLECTION_STAFF_PROFILES = "staff_profiles"
+        const val COLLECTION_USER_PERMISSIONS = "user_permissions"
+        const val COLLECTION_PERMISSION_AUDIT_LOGS = "permission_audit_logs"
         const val COLLECTION_APP_RELEASES = "app_releases"
         const val DOC_CURRENT_APP_RELEASE = "current"
 

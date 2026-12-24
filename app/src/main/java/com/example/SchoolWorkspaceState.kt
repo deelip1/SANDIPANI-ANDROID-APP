@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.credentials.CredentialManager
 import com.example.auth.LoginPortalChoice
+import com.example.data.model.AcademicDataScopeOverride
 import com.example.data.model.AppNotification
 import com.example.data.model.AppReleaseInfo
 import com.example.data.model.ApprovalCredentialsDispatch
@@ -33,6 +34,7 @@ import com.example.data.model.MissingInfoScanReport
 import com.example.data.model.NotificationDeliveryLog
 import com.example.data.model.NotificationTemplateConfig
 import com.example.data.model.OverallAttendanceSummary
+import com.example.data.model.PermissionAuditLogDoc
 import com.example.data.model.PrincipalDashboardAnalytics
 import com.example.data.model.RegisteredUser
 import com.example.data.model.SchoolAnnouncement
@@ -51,6 +53,7 @@ import com.example.data.model.TeacherSubjectMapping
 import com.example.data.model.TimetableConfig
 import com.example.data.model.TimetableEntry
 import com.example.data.model.TransportAttendanceRecord
+import com.example.data.model.UserPermissionOverrideDoc
 import com.example.data.model.WorkspaceAccessState
 import com.example.ui.navigation.MainTab
 import com.example.ui.screens.ExportFormat
@@ -188,6 +191,8 @@ internal sealed interface SubScreen {
         val preselectedStudentId: String? = null
     ) : SubScreen
     data object ClassTeacherReports : SubScreen
+    data object UserPermissionOverrides : SubScreen
+    data class BusReports(val initialTab: Int = 0) : SubScreen
 }
 
 internal data class WhatsAppGroupDialogState(
@@ -231,6 +236,7 @@ internal class SchoolUiNavState(initialTab: MainTab) {
     var incomingEmergencyAlert by mutableStateOf<SchoolAnnouncement?>(null)
     var timetableStudioInitialTab by mutableStateOf(0)
     var timetableStudioInitialTeacherKey by mutableStateOf<String?>(null)
+    var ownerConsoleInitialTab by mutableStateOf(0)
 }
 
 internal fun initialTabForPortal(portal: LoginPortalChoice): MainTab = when (portal) {
@@ -409,6 +415,7 @@ internal data class SchoolWorkspaceSession(
     val pratibhaParvRemedialPlans: List<PratibhaParvRemedialPlan> = emptyList(),
     val pratibhaParvIsBusy: Boolean = false,
     val pratibhaParvStatusMessage: String? = null,
+    val pratibhaParvWarningMessage: String? = null,
     val pratibhaParvErrorMessage: String? = null,
     val competencyMasterItems: List<CompetencyMasterItem> = emptyList(),
     val competencySchedules: List<CompetencyAssessmentSchedule> = emptyList(),
@@ -455,7 +462,15 @@ internal data class SchoolWorkspaceSession(
     val counselingCaseNotes: List<CounselingCaseNote> = emptyList(),
     val ptmCounselingRecords: List<PtmCounselingRecord> = emptyList(),
     val counselingIsBusy: Boolean = false,
-    val counselingStatusMessage: String? = null
+    val counselingStatusMessage: String? = null,
+    val ownUserPermissionOverride: UserPermissionOverrideDoc? = null,
+    val allUserPermissionOverrides: List<UserPermissionOverrideDoc> = emptyList(),
+    val permissionAuditLogs: List<PermissionAuditLogDoc> = emptyList(),
+    val hasMoreLocationCheckIns: Boolean = false,
+    val isLoadingMoreLocationCheckIns: Boolean = false,
+    val hasMorePermissionAuditLogs: Boolean = false,
+    val isLoadingMorePermissionAuditLogs: Boolean = false,
+    val resolvedAcademicDataScope: AcademicDataScopeOverride = AcademicDataScopeOverride.ASSIGNED_ONLY
 ) {
     val unifiedApprovedTeachers: List<UnifiedTeacherRecord>
         get() = unifiedTeachers.filter { it.isApprovedAndActive }

@@ -22,8 +22,10 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
@@ -73,6 +75,12 @@ import com.example.data.model.MarksSheetStatus
 import com.example.data.model.Student
 import com.example.data.model.StudentMarkCell
 import com.example.data.model.todayDdMmYyyyIst
+import com.example.ui.components.ArchivedExamDisplayRow
+import com.example.ui.components.ArchivedExamsSectionCard
+import com.example.ui.components.ExamClassSubjectSectionBar
+import com.example.ui.components.ExamSectionTabItem
+import com.example.ui.components.SectionSetupCopyDialog
+import com.example.ui.components.UnsavedExamMarksConfirmationDialog
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
@@ -80,6 +88,12 @@ import com.example.ui.theme.RoyalIndigo
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
 import com.example.util.DakshataCalculationEngine
+import com.example.util.ExamClassSubjectGroup
+import com.example.util.ExamSectionCopyEngine
+import com.example.util.ExamTeacherAccessResolver
+import com.example.util.ResolvedExamAccess
+import com.example.util.SectionCopyDirection
+import com.example.util.SectionCopyMode
 import com.example.util.TeacherClassAccessScope
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -88,18 +102,38 @@ import java.util.Locale
 @Composable
 internal fun DakshataExamsPanel(
     isPrincipalOrAdmin: Boolean,
+    hasSchoolWideAccess: Boolean,
+    resolvedAccess: ResolvedExamAccess,
     allowedClasses: List<String>,
     assignedSubjectsForTeacher: List<String>,
+    students: List<Student>,
     examConfig: DakshataExamConfig,
     exams: List<DakshataExam>,
     marksSheets: List<DakshataMarksSheet>,
     competencies: List<DakshataCompetency>,
     onSaveExam: (DakshataExam) -> Unit,
     onDeleteExam: (String) -> Unit,
-    onJumpToMarks: () -> Unit
+    onCopyExamSetup: (
+        activeExam: DakshataExam,
+        targetOrSourceSections: List<String>,
+        mode: SectionCopyMode,
+        direction: SectionCopyDirection,
+        allExams: List<DakshataExam>,
+        allSheets: List<DakshataMarksSheet>,
+        onCompleted: () -> Unit
+    ) -> Unit,
+    onJumpToMarks: () -> Unit,
+    canDeleteExam: Boolean = isPrincipalOrAdmin || resolvedAccess.canDelete,
+    isSuperAdmin: Boolean = false,
+    archivedExams: List<DakshataExam> = emptyList(),
+    onRequestDeleteExam: (DakshataExam) -> Unit = { onDeleteExam(it.id) },
+    onRestoreExam: (DakshataExam) -> Unit = {},
+    onRequestPermanentDeleteExam: (DakshataExam) -> Unit = {}
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var filterType by remember { mutableStateOf<DakshataExamType?>(null) }
+    var copyDialogExam by remember { mutableStateOf<DakshataExam?>(null) }
+    var copyDirection by remember { mutableStateOf(SectionCopyDirection.PUSH_COPY_TO_OTHERS) }
 
     val filteredExams = remember(exams, filterType) {
         if (filterType == null) exams else exams.filter { it.examTypeEnum == filterType }
@@ -123,13 +157,15 @@ internal fun DakshataExamsPanel(
                     Text("परीक्षा एवं इकाई परीक्षण प्रबंधन", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text("Unit Tests, Quarterly, Half-Yearly, Annual & Custom", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Button(
-                    onClick = { showCreateDialog = true },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("dakshata_create_exam_btn")
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("नई परीक्षा")
+                if (resolvedAccess.canCreate || isPrincipalOrAdmin) {
+                    Button(
+                        onClick = { showCreateDialog = true },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("dakshata_create_exam_btn")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("नई परीक्षा")
+                    }
                 }
             }
         }
@@ -193,7 +229,25 @@ internal fun DakshataExamsPanel(
                 }
             }
         } else {
-            items(filteredExams, key = { it.id.ifBlank { it.examName } }) { exam ->
+            items(filteredExams, key = { it.id.ifBlank { "${it.examName}_${it.className}_${it.section}_${it.subjectName}" } }) { exam ->
+                val classKnownSections = remember(exam.className, students, exams, resolvedAccess, hasSchoolWideAccess) {
+                    val fromStudents = students.filter { it.className.equals(exam.className, true) }
+                        .map { it.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT) }
+                    val fromExams = exams.filter {
+                        it.className.equals(exam.className, true) &&
+                            ExamTeacherAccessResolver.subjectsMatch(it.subjectName, exam.subjectName) &&
+                            !it.section.equals("ALL", true)
+                    }.map { it.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT) }
+                    val allSecs = (fromStudents + fromExams + DAKSHATA_DEFAULT_SECTIONS).distinct().sorted()
+                    if (hasSchoolWideAccess) allSecs
+                    else resolvedAccess.sectionsForClassAndSubject(exam.className, exam.subjectName).ifEmpty { allSecs }
+                }
+                val canEditSetup = hasSchoolWideAccess ||
+                    resolvedAccess.canEditMarksOrSetup(exam.className, exam.section, exam.subjectName)
+                val showCopyControls = canEditSetup &&
+                    !exam.section.equals("ALL", ignoreCase = true) &&
+                    classKnownSections.size >= 2
+
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -212,9 +266,12 @@ internal fun DakshataExamsPanel(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            if (isPrincipalOrAdmin) {
-                                IconButton(onClick = { onDeleteExam(exam.id) }) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "हटाएँ", tint = CrimsonAbsent)
+                            if (canDeleteExam) {
+                                IconButton(
+                                    onClick = { onRequestDeleteExam(exam) },
+                                    modifier = Modifier.testTag("dakshata_delete_exam_${exam.id}")
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "परीक्षा हटाएँ / आर्काइव करें", tint = CrimsonAbsent)
                                 }
                             }
                         }
@@ -223,7 +280,7 @@ internal fun DakshataExamsPanel(
                                 if (exam.topicOrChapter.isNotBlank()) " • अध्याय: ${exam.topicOrChapter}" else "",
                             style = MaterialTheme.typography.labelSmall
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Surface(shape = RoundedCornerShape(8.dp), color = RoyalIndigo.copy(alpha = 0.12f)) {
                                 Text(
                                     exam.statusEnum.hindiLabel,
@@ -233,12 +290,71 @@ internal fun DakshataExamsPanel(
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                            OutlinedButton(onClick = onJumpToMarks) {
+                            OutlinedButton(onClick = onJumpToMarks, modifier = Modifier.heightIn(min = 48.dp)) {
                                 Text("अंक दर्ज करें →")
+                            }
+                        }
+                        if (showCopyControls) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        copyDirection = SectionCopyDirection.PUSH_COPY_TO_OTHERS
+                                        copyDialogExam = exam
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("dakshata_copy_to_sections_${exam.id}")
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("अन्य सेक्शन में कॉपी", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        copyDirection = SectionCopyDirection.PULL_IMPORT_FROM_SECTION
+                                        copyDialogExam = exam
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("dakshata_import_from_section_${exam.id}")
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("सेक्शन से इम्पोर्ट", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+
+        if (archivedExams.isNotEmpty() && canDeleteExam) {
+            item(key = "archived_dakshata_exams_section") {
+                val archivedRows = remember(archivedExams) {
+                    archivedExams.map { ex ->
+                        ArchivedExamDisplayRow(
+                            item = ex,
+                            id = ex.id,
+                            title = ex.examName,
+                            subtitle = "${ex.examTypeEnum.englishLabel} • कक्षा ${ex.className} (${ex.section}) • ${ex.subjectName}",
+                            deletedByName = ex.deletedByName,
+                            deleteReason = ex.deleteReason
+                        )
+                    }
+                }
+                ArchivedExamsSectionCard(
+                    archivedItems = archivedRows,
+                    canRestore = canDeleteExam,
+                    isSuperAdmin = isSuperAdmin,
+                    onRestore = onRestoreExam,
+                    onRequestPermanentDelete = onRequestPermanentDeleteExam
+                )
             }
         }
     }
@@ -246,8 +362,11 @@ internal fun DakshataExamsPanel(
     if (showCreateDialog) {
         CreateExamDialog(
             isPrincipalOrAdmin = isPrincipalOrAdmin,
+            hasSchoolWideAccess = hasSchoolWideAccess,
+            resolvedAccess = resolvedAccess,
             allowedClasses = allowedClasses,
             assignedSubjectsForTeacher = assignedSubjectsForTeacher,
+            students = students,
             examConfig = examConfig,
             competencies = competencies,
             onDismiss = { showCreateDialog = false },
@@ -257,13 +376,50 @@ internal fun DakshataExamsPanel(
             }
         )
     }
+
+    copyDialogExam?.let { activeExam ->
+        val classKnownSections = remember(activeExam.className, students, exams) {
+            val fromStudents = students.filter { it.className.equals(activeExam.className, true) }
+                .map { it.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT) }
+            (fromStudents + DAKSHATA_DEFAULT_SECTIONS).distinct().sorted()
+        }
+        val allowedTargets = if (hasSchoolWideAccess) null
+        else resolvedAccess.sectionsForClassAndSubject(activeExam.className, activeExam.subjectName).toSet()
+        val candidates = remember(activeExam, exams, marksSheets, copyDirection, classKnownSections, allowedTargets) {
+            ExamSectionCopyEngine.buildDakshataCopyCandidates(
+                sourceExam = activeExam,
+                availableSections = classKnownSections,
+                allExams = exams,
+                allSheets = marksSheets,
+                direction = copyDirection,
+                allowedTargetSections = allowedTargets
+            )
+        }
+        SectionSetupCopyDialog(
+            visible = true,
+            direction = copyDirection,
+            contextHeaderLabel = "${activeExam.examName} • कक्षा ${activeExam.className} • ${activeExam.subjectName}",
+            activeSectionLabel = "कक्षा ${activeExam.className}-${activeExam.section}",
+            sourceSetupSummaryText = "पूर्णांक ${activeExam.maxMarks.toInt()} • उत्तीर्ण ${activeExam.passingMarks.toInt()} • ${activeExam.competenciesTested.size} दक्षताएँ",
+            candidates = candidates,
+            onConfirm = { sections, mode ->
+                onCopyExamSetup(activeExam, sections, mode, copyDirection, exams, marksSheets) {
+                    copyDialogExam = null
+                }
+            },
+            onDismiss = { copyDialogExam = null }
+        )
+    }
 }
 
 @Composable
 private fun CreateExamDialog(
     isPrincipalOrAdmin: Boolean,
+    hasSchoolWideAccess: Boolean,
+    resolvedAccess: ResolvedExamAccess,
     allowedClasses: List<String>,
     assignedSubjectsForTeacher: List<String>,
+    students: List<Student>,
     examConfig: DakshataExamConfig,
     competencies: List<DakshataCompetency>,
     onDismiss: () -> Unit,
@@ -276,15 +432,29 @@ private fun CreateExamDialog(
     var examName by remember { mutableStateOf("Unit Test 1") }
     var utNumber by remember { mutableStateOf("1") }
     var selectedClass by remember { mutableStateOf(allowedClasses.firstOrNull() ?: "1") }
-    var selectedSection by remember { mutableStateOf("ALL") }
-    val classSubjects = remember(selectedClass, examConfig, isPrincipalOrAdmin, assignedSubjectsForTeacher) {
+    val classSubjects = remember(selectedClass, examConfig, hasSchoolWideAccess, resolvedAccess, assignedSubjectsForTeacher) {
         val configured = examConfig.subjectsForClass(selectedClass).map { it.name }
-        if (!isPrincipalOrAdmin && assignedSubjectsForTeacher.isNotEmpty()) {
-            val matched = configured.filter { c -> assignedSubjectsForTeacher.any { it.equals(c, true) } }
-            matched.ifEmpty { configured }
+        if (!hasSchoolWideAccess) {
+            val mapped = resolvedAccess.subjectsForClass(selectedClass, configured)
+            if (mapped.isNotEmpty()) mapped
+            else if (assignedSubjectsForTeacher.isNotEmpty()) {
+                configured.filter { c -> assignedSubjectsForTeacher.any { it.equals(c, true) } }.ifEmpty { configured }
+            } else configured
         } else configured
     }
     var selectedSubject by remember(classSubjects) { mutableStateOf(classSubjects.firstOrNull() ?: "Hindi") }
+    val availableSectionChoices = remember(selectedClass, selectedSubject, hasSchoolWideAccess, resolvedAccess, students) {
+        val fromStudents = students.filter { it.className.equals(selectedClass, true) }
+            .map { it.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT) }
+        val base = (fromStudents + DAKSHATA_DEFAULT_SECTIONS).distinct().sorted()
+        if (hasSchoolWideAccess) listOf("ALL") + base
+        else {
+            val mapped = resolvedAccess.sectionsForClassAndSubject(selectedClass, selectedSubject)
+            if (mapped.size >= 2) mapped + listOf("ALL")
+            else mapped.ifEmpty { base }
+        }
+    }
+    var selectedSection by remember(availableSectionChoices) { mutableStateOf(availableSectionChoices.firstOrNull() ?: "A") }
     var topic by remember { mutableStateOf("") }
     var examDate by remember { mutableStateOf(todayDdMmYyyyIst()) }
     var maxMarksText by remember(selectedType) { mutableStateOf(DakshataCalculationEngine.formatNumber(selectedType.defaultMaxMarks)) }
@@ -342,7 +512,7 @@ private fun CreateExamDialog(
                 item {
                     Text("सेक्शन", style = MaterialTheme.typography.labelSmall)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(listOf("ALL") + DAKSHATA_DEFAULT_SECTIONS) { sec ->
+                        items(availableSectionChoices) { sec ->
                             FilterChip(selected = selectedSection == sec, onClick = { selectedSection = sec }, label = { Text(sec) })
                         }
                     }
@@ -439,6 +609,8 @@ private fun CreateExamDialog(
 @Composable
 internal fun DakshataMarksEntryPanel(
     isPrincipalOrAdmin: Boolean,
+    hasSchoolWideAccess: Boolean,
+    resolvedAccess: ResolvedExamAccess,
     actorName: String,
     teacherAccessScope: TeacherClassAccessScope,
     allowedClasses: List<String>,
@@ -465,22 +637,72 @@ internal fun DakshataMarksEntryPanel(
         newStatus: MarksSheetStatus,
         remarks: String,
         auditReason: String
-    ) -> Unit
+    ) -> Unit,
+    onCopyExamSetup: (
+        activeExam: DakshataExam,
+        targetOrSourceSections: List<String>,
+        mode: SectionCopyMode,
+        direction: SectionCopyDirection,
+        allExams: List<DakshataExam>,
+        allSheets: List<DakshataMarksSheet>,
+        onCompleted: () -> Unit
+    ) -> Unit,
+    canWhatsAppStudent: (Student) -> Boolean = { false },
+    schoolNameHi: String = com.example.data.model.SCHOOL_FULL_NAME_HI,
+    onShowMessage: (String) -> Unit = {}
 ) {
-    var selectedClass by remember { mutableStateOf(initialSheet?.className ?: allowedClasses.firstOrNull() ?: "1") }
-    val availableSections = remember(selectedClass, students, isPrincipalOrAdmin, teacherAccessScope) {
-        val fromStudents = students.filter { it.className.equals(selectedClass, true) }.map { it.section.ifBlank { "A" } }.distinct().sorted()
+    val defaultSubjectsByClass = remember(allowedClasses, examConfig) {
+        allowedClasses.associateWith { cls -> examConfig.subjectsForClass(cls).map { it.name } }
+    }
+    val allKnownSections = remember(students) {
+        (students.map { it.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT) } + DAKSHATA_DEFAULT_SECTIONS)
+            .distinct()
+            .sorted()
+    }
+    val groupedClassSubjects = remember(resolvedAccess, defaultSubjectsByClass, allowedClasses, allKnownSections) {
+        resolvedAccess.buildGroupedClassSubjects(
+            defaultSubjectsByClass = defaultSubjectsByClass,
+            availableAllClasses = allowedClasses,
+            availableSections = allKnownSections
+        )
+    }
+
+    var selectedClass by remember { mutableStateOf(initialSheet?.className ?: groupedClassSubjects.firstOrNull()?.className ?: allowedClasses.firstOrNull() ?: "1") }
+    var selectedSubject by remember { mutableStateOf(initialSheet?.subjectName ?: groupedClassSubjects.firstOrNull()?.subjectName ?: "Hindi") }
+
+    val selectedGroup = remember(groupedClassSubjects, selectedClass, selectedSubject) {
+        groupedClassSubjects.firstOrNull {
+            it.className.equals(selectedClass, true) &&
+                ExamTeacherAccessResolver.subjectsMatch(it.subjectName, selectedSubject)
+        } ?: groupedClassSubjects.firstOrNull()
+    }
+
+    val availableSections = remember(selectedClass, selectedSubject, selectedGroup, students, hasSchoolWideAccess, resolvedAccess) {
+        val fromStudents = students.filter { it.className.equals(selectedClass, true) }
+            .map { it.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT) }.distinct().sorted()
         val base = fromStudents.ifEmpty { DAKSHATA_DEFAULT_SECTIONS }
-        if (isPrincipalOrAdmin || !teacherAccessScope.isRestrictedToAssignedClasses) base
-        else base.filter { teacherAccessScope.canAccessClass(selectedClass, it) }.ifEmpty { base }
+        if (hasSchoolWideAccess) base
+        else {
+            val mapped = resolvedAccess.sectionsForClassAndSubject(selectedClass, selectedSubject)
+            mapped.ifEmpty {
+                selectedGroup?.sections?.ifEmpty { null } ?: base.filter { resolvedAccess.canViewEntry(selectedClass, it, selectedSubject) }.ifEmpty { base }
+            }
+        }
     }
     var selectedSection by remember(availableSections) {
         mutableStateOf(initialSheet?.section?.takeIf { it in availableSections } ?: availableSections.firstOrNull() ?: "A")
     }
-    val classExams = remember(exams, selectedClass, selectedSection) {
-        exams.filter {
+    val classExams = remember(exams, selectedClass, selectedSection, selectedSubject) {
+        val exact = exams.filter {
             it.className.equals(selectedClass, true) &&
-                (it.section.equals("ALL", true) || it.section.equals(selectedSection, true))
+                (it.section.equals("ALL", true) || it.section.equals(selectedSection, true)) &&
+                ExamTeacherAccessResolver.subjectsMatch(it.subjectName, selectedSubject)
+        }
+        exact.ifEmpty {
+            exams.filter {
+                it.className.equals(selectedClass, true) &&
+                    (it.section.equals("ALL", true) || it.section.equals(selectedSection, true))
+            }
         }
     }
     var selectedExamId by remember(classExams) {
@@ -488,21 +710,18 @@ internal fun DakshataMarksEntryPanel(
     }
     val selectedExam = classExams.firstOrNull { it.id == selectedExamId }
 
-    val availableSubjects = remember(selectedClass, selectedExam, examConfig, isPrincipalOrAdmin, assignedSubjectsForTeacher) {
+    val availableSubjects = remember(selectedClass, selectedExam, examConfig, hasSchoolWideAccess, resolvedAccess, assignedSubjectsForTeacher) {
         val base = buildList {
             selectedExam?.subjectName?.takeIf { it.isNotBlank() }?.let { add(it) }
             addAll(examConfig.subjectsForClass(selectedClass).map { it.name })
         }.distinct()
-        if (!isPrincipalOrAdmin && assignedSubjectsForTeacher.isNotEmpty()) {
-            base.filter { s -> assignedSubjectsForTeacher.any { it.equals(s, true) } }.ifEmpty { base }
+        if (!hasSchoolWideAccess) {
+            val mapped = resolvedAccess.subjectsForClass(selectedClass, base)
+            if (mapped.isNotEmpty()) mapped
+            else if (assignedSubjectsForTeacher.isNotEmpty()) {
+                base.filter { s -> assignedSubjectsForTeacher.any { it.equals(s, true) } }.ifEmpty { base }
+            } else base
         } else base
-    }
-    var selectedSubject by remember(availableSubjects, selectedExamId) {
-        mutableStateOf(
-            initialSheet?.subjectName?.takeIf { it in availableSubjects }
-                ?: selectedExam?.subjectName?.takeIf { it in availableSubjects }
-                ?: availableSubjects.firstOrNull() ?: "Hindi"
-        )
     }
 
     LaunchedEffect(initialSheet) {
@@ -532,12 +751,31 @@ internal fun DakshataMarksEntryPanel(
     }
 
     val sheetStatus = existingSheet?.statusEnum ?: MarksSheetStatus.DRAFT
-    val canEdit = isPrincipalOrAdmin || sheetStatus.isTeacherEditable
+    val canTeacherEditThisSectionSubject = hasSchoolWideAccess ||
+        resolvedAccess.canEditMarksOrSetup(selectedClass, selectedSection, selectedSubject)
+    val canEdit = (isPrincipalOrAdmin || sheetStatus.isTeacherEditable) && canTeacherEditThisSectionSubject
     val maxMarks = selectedExam?.maxMarks ?: existingSheet?.maxMarks ?: 20.0
 
-    var editableCells by remember(existingSheet?.id, selectedExamId, selectedClass, selectedSection, selectedSubject) {
-        mutableStateOf(existingSheet?.parsedEntries ?: emptyMap())
+    val hydratedCells = remember(existingSheet?.id, existingSheet?.updatedAt, selectedExamId, selectedClass, selectedSection, selectedSubject) {
+        existingSheet?.parsedEntries ?: emptyMap()
     }
+    var editableCells by remember(existingSheet?.id, selectedExamId, selectedClass, selectedSection, selectedSubject) {
+        mutableStateOf(hydratedCells)
+    }
+    val hasUnsavedChanges = editableCells != hydratedCells
+
+    var pendingSwitchTargetLabel by remember { mutableStateOf("") }
+    var pendingSwitchAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun requestContextSwitch(targetLabel: String, applySwitch: () -> Unit) {
+        if (hasUnsavedChanges && canEdit) {
+            pendingSwitchTargetLabel = targetLabel
+            pendingSwitchAction = applySwitch
+        } else {
+            applySwitch()
+        }
+    }
+
     var undoStack by remember(existingSheet?.id, selectedExamId, selectedClass, selectedSection, selectedSubject) {
         mutableStateOf<List<Map<String, StudentMarkCell>>>(emptyList())
     }
@@ -548,6 +786,8 @@ internal fun DakshataMarksEntryPanel(
     var showReturnDialog by remember { mutableStateOf(false) }
     var showRejectDialog by remember { mutableStateOf(false) }
     var showUnlockDialog by remember { mutableStateOf(false) }
+    var showCopyDialog by remember { mutableStateOf(false) }
+    var copyDirection by remember { mutableStateOf(SectionCopyDirection.PUSH_COPY_TO_OTHERS) }
     var bulkPasteText by remember { mutableStateOf("") }
     var returnRemarksText by remember { mutableStateOf("") }
     var rejectRemarksText by remember { mutableStateOf("") }
@@ -556,6 +796,30 @@ internal fun DakshataMarksEntryPanel(
     fun pushUndoAndUpdate(newMap: Map<String, StudentMarkCell>) {
         undoStack = (undoStack + listOf(editableCells)).takeLast(12)
         editableCells = newMap
+    }
+
+    val sectionTabs = remember(availableSections, students, marksSheets, selectedClass, selectedSubject, selectedExamId, selectedSection, editableCells) {
+        availableSections.map { sec ->
+            val rosterCount = students.count {
+                it.className.equals(selectedClass, true) && it.section.equals(sec, true)
+            }
+            val secSheet = marksSheets.firstOrNull {
+                it.className.equals(selectedClass, true) &&
+                    it.section.equals(sec, true) &&
+                    ExamTeacherAccessResolver.subjectsMatch(it.subjectName, selectedSubject) &&
+                    (selectedExamId.isBlank() || it.examId == selectedExamId)
+            }
+            val cellMap = if (sec.equals(selectedSection, true)) editableCells else secSheet?.parsedEntries.orEmpty()
+            val entered = cellMap.values.count { it.status != MarkEntryStatus.PENDING }
+            val secStatus = secSheet?.statusEnum ?: MarksSheetStatus.DRAFT
+            ExamSectionTabItem(
+                section = sec,
+                enteredCount = entered,
+                totalCount = rosterCount,
+                statusLabel = secStatus.name,
+                isLocked = !secStatus.isTeacherEditable
+            )
+        }
     }
 
     val stats = remember(classStudents, editableCells, maxMarks) {
@@ -599,21 +863,38 @@ internal fun DakshataMarksEntryPanel(
                 }
             }
         }
-        // Selectors Card
+        // Grouped Class + Subject + Horizontal Section Pills Selector
+        if (groupedClassSubjects.isNotEmpty()) {
+            item {
+                ExamClassSubjectSectionBar(
+                    groups = groupedClassSubjects,
+                    selectedGroup = selectedGroup,
+                    onSelectGroup = { grp ->
+                        requestContextSwitch(grp.displayTitle) {
+                            selectedClass = grp.className
+                            selectedSubject = grp.subjectName
+                            selectedSection = grp.sections.firstOrNull() ?: "A"
+                        }
+                    },
+                    sectionTabs = sectionTabs,
+                    selectedSection = selectedSection,
+                    onSelectSection = { targetSec ->
+                        if (!targetSec.equals(selectedSection, true)) {
+                            requestContextSwitch("कक्षा $selectedClass-$targetSec") {
+                                selectedSection = targetSec
+                            }
+                        }
+                    },
+                    headerTitleHi = "दक्षता कक्षा • विषय व सेक्शन चयन (Multi-Section)"
+                )
+            }
+        }
+
+        // Exam Selector + Quick Copy/Import Card
         item {
             Card(shape = RoundedCornerShape(16.dp)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("अंक प्रविष्टि चयन (Marks Entry)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(allowedClasses) { cls ->
-                            FilterChip(selected = selectedClass == cls, onClick = { selectedClass = cls }, label = { Text("कक्षा $cls") })
-                        }
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(availableSections) { sec ->
-                            FilterChip(selected = selectedSection == sec, onClick = { selectedSection = sec }, label = { Text("Sec $sec") })
-                        }
-                    }
+                    Text("परीक्षा / विषय चयन (Exam & Subject)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     if (classExams.isEmpty()) {
                         Text("इस कक्षा के लिए पहले 'परीक्षा / UT' टैब में परीक्षा बनाएँ।", color = CrimsonAbsent, style = MaterialTheme.typography.bodySmall)
                     } else {
@@ -621,14 +902,63 @@ internal fun DakshataMarksEntryPanel(
                             items(classExams) { ex ->
                                 FilterChip(
                                     selected = selectedExamId == ex.id,
-                                    onClick = { selectedExamId = ex.id },
+                                    onClick = {
+                                        if (ex.id != selectedExamId) {
+                                            requestContextSwitch(ex.examName) { selectedExamId = ex.id }
+                                        }
+                                    },
                                     label = { Text("${ex.examName} (Max ${DakshataCalculationEngine.formatNumber(ex.maxMarks)})") }
                                 )
                             }
                         }
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(availableSubjects) { sub ->
-                                FilterChip(selected = selectedSubject == sub, onClick = { selectedSubject = sub }, label = { Text(sub) })
+                                FilterChip(
+                                    selected = selectedSubject == sub,
+                                    onClick = {
+                                        if (!sub.equals(selectedSubject, true)) {
+                                            requestContextSwitch("कक्षा $selectedClass-$selectedSection ($sub)") {
+                                                selectedSubject = sub
+                                            }
+                                        }
+                                    },
+                                    label = { Text(sub) }
+                                )
+                            }
+                        }
+                        if (selectedExam != null && canTeacherEditThisSectionSubject && availableSections.size >= 2) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        copyDirection = SectionCopyDirection.PUSH_COPY_TO_OTHERS
+                                        showCopyDialog = true
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("dakshata_marks_copy_to_sections_btn")
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("अन्य सेक्शन में कॉपी", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        copyDirection = SectionCopyDirection.PULL_IMPORT_FROM_SECTION
+                                        showCopyDialog = true
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("dakshata_marks_import_from_section_btn")
+                                ) {
+                                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("सेक्शन से इम्पोर्ट", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
@@ -724,6 +1054,12 @@ internal fun DakshataMarksEntryPanel(
                                     Text("Excel Paste", maxLines = 1)
                                 }
                             }
+                        } else if (!canTeacherEditThisSectionSubject) {
+                            Text(
+                                "यह सेक्शन/विषय केवल रीड-ओनली है (कक्षा शिक्षक अवलोकन)। केवल आवंटित विषय शिक्षक या प्राचार्य अंक बदल सकते हैं।",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -779,6 +1115,13 @@ internal fun DakshataMarksEntryPanel(
                                     color = if (cell.status == MarkEntryStatus.PENDING) SaffronGold else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
+                            com.example.ui.components.StudentWhatsAppIconButton(
+                                student = stu,
+                                visible = canWhatsAppStudent(stu),
+                                schoolNameHi = schoolNameHi,
+                                onShowMessage = onShowMessage,
+                                compact = true
+                            )
                             OutlinedTextField(
                                 value = textValue,
                                 onValueChange = { typed ->
@@ -1106,6 +1449,68 @@ internal fun DakshataMarksEntryPanel(
                 }
             },
             confirmButton = { TextButton(onClick = { showAuditDialog = false }) { Text("बंद करें") } }
+        )
+    }
+
+    UnsavedExamMarksConfirmationDialog(
+        visible = pendingSwitchAction != null,
+        pendingTargetLabel = pendingSwitchTargetLabel,
+        onSaveAndSwitch = {
+            if (selectedExam != null && inputErrors.isEmpty()) {
+                onSaveMarksSheet(
+                    selectedExam,
+                    selectedClass,
+                    selectedSection,
+                    selectedSubject,
+                    editableCells,
+                    MarksSheetStatus.DRAFT,
+                    existingSheet,
+                    emptyList(),
+                    null
+                )
+            }
+            pendingSwitchAction?.invoke()
+            pendingSwitchAction = null
+        },
+        onDiscardAndSwitch = {
+            pendingSwitchAction?.invoke()
+            pendingSwitchAction = null
+        },
+        onDismiss = { pendingSwitchAction = null }
+    )
+
+    if (showCopyDialog && selectedExam != null) {
+        val activeForSection = remember(selectedExam, selectedSection, selectedSubject) {
+            selectedExam.copy(
+                section = selectedSection,
+                subjectName = selectedSubject
+            )
+        }
+        val allowedTargets = if (hasSchoolWideAccess) null
+        else resolvedAccess.sectionsForClassAndSubject(selectedClass, selectedSubject).toSet()
+        val candidates = remember(activeForSection, availableSections, exams, marksSheets, copyDirection, allowedTargets) {
+            ExamSectionCopyEngine.buildDakshataCopyCandidates(
+                sourceExam = activeForSection,
+                availableSections = availableSections,
+                allExams = exams,
+                allSheets = marksSheets,
+                direction = copyDirection,
+                allowedTargetSections = allowedTargets
+            )
+        }
+        SectionSetupCopyDialog(
+            visible = true,
+            direction = copyDirection,
+            contextHeaderLabel = "${selectedExam.examName} • कक्षा $selectedClass • $selectedSubject",
+            activeSectionLabel = "कक्षा $selectedClass-$selectedSection",
+            sourceSetupSummaryText = "पूर्णांक ${activeForSection.maxMarks.toInt()} • उत्तीर्ण ${activeForSection.passingMarks.toInt()} • ${activeForSection.competenciesTested.size} दक्षताएँ",
+            candidates = candidates,
+            onConfirm = { sections, mode ->
+                onCopyExamSetup(activeForSection, sections, mode, copyDirection, exams, marksSheets) {
+                    showCopyDialog = false
+                }
+            },
+            onDismiss = { showCopyDialog = false }
         )
     }
 }

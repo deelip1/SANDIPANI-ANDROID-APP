@@ -707,6 +707,10 @@
         "resultPublishDateDdMmYyyy": { "type": "string" },
         "competenciesTested": { "type": "array", "items": { "type": "string" } },
         "status": { "type": "string", "enum": ["DRAFT", "ACTIVE", "MARKS_ENTRY", "SUBMITTED", "UNDER_REVIEW", "APPROVED", "PUBLISHED", "LOCKED"] },
+        "copiedFromSectionId": { "type": "string" },
+        "copiedByUid": { "type": "string" },
+        "copiedByName": { "type": "string" },
+        "copiedAt": { "type": "string", "format": "date-time" },
         "createdByUid": { "type": "string" },
         "createdByName": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -859,6 +863,56 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "employeeCode", "fullName", "staffCategory", "role", "designation", "employmentType", "status", "isClassTeacher", "experienceYears", "assignedSubjects", "updatedByUid", "updatedByName", "createdAt", "updatedAt"]
+    },
+    "UserPermissionOverride": {
+      "title": "UserPermissionOverride",
+      "description": "Per-user custom module permission overrides (view/create/edit/delete/export/manage) and cross-class data scope override managed by Principal/Admin/Super Admin.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "userId": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "userName": { "type": "string" },
+        "userRole": { "type": "string" },
+        "userDesignation": { "type": "string" },
+        "staffUniqueId": { "type": "string" },
+        "modules": { "type": "object" },
+        "dataScope": { "type": "string", "enum": ["INHERIT", "ASSIGNED_ONLY", "ALL_CLASSES_SUBJECTS"] },
+        "note": { "type": "string" },
+        "expiresAtMillis": { "type": "integer" },
+        "updatedByUid": { "type": "string" },
+        "updatedByName": { "type": "string" },
+        "updatedByRole": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "userId", "userName", "userRole", "modules", "dataScope", "expiresAtMillis", "updatedByUid", "updatedByName", "updatedByRole", "createdAt", "updatedAt"]
+    },
+    "PermissionAuditLog": {
+      "title": "PermissionAuditLog",
+      "description": "Immutable audit log recording every per-user permission override grant, update, or reset-to-default.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "targetUserId": { "type": "string" },
+        "targetUserName": { "type": "string" },
+        "targetUserEmail": { "type": "string" },
+        "targetUserRole": { "type": "string" },
+        "actionType": { "type": "string", "enum": ["OVERRIDE_SAVED", "OVERRIDE_RESET"] },
+        "actionSummary": { "type": "string" },
+        "previousModulesJson": { "type": "string" },
+        "newModulesJson": { "type": "string" },
+        "previousDataScope": { "type": "string", "enum": ["INHERIT", "ASSIGNED_ONLY", "ALL_CLASSES_SUBJECTS"] },
+        "newDataScope": { "type": "string", "enum": ["INHERIT", "ASSIGNED_ONLY", "ALL_CLASSES_SUBJECTS"] },
+        "reasonNote": { "type": "string" },
+        "expiresAtMillis": { "type": "integer" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "timestampMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "targetUserId", "targetUserName", "targetUserRole", "actionType", "actionSummary", "previousDataScope", "newDataScope", "expiresAtMillis", "actorUid", "actorName", "actorRole", "timestampMillis", "createdAt"]
     }
   },
   "firestore": {
@@ -880,7 +934,19 @@
     },
     "/student_documents/{docId}": {
       "schema": { "$ref": "#/entities/StudentDocument" },
-      "description": "Securely stored student documents (Aadhaar card, marksheets, certificates)."
+      "description": "Securely stored student document metadata (Aadhaar card, marksheets, certificates)."
+    },
+    "/student_document_blobs/{docId}": {
+      "schema": { "type": "object" },
+      "description": "On-demand Base64 payloads split from student_documents to keep list reads lightweight."
+    },
+    "/student_media/{studentId}": {
+      "schema": { "type": "object" },
+      "description": "On-demand full-resolution student and parent photos split from students list documents."
+    },
+    "/staff_media/{staffId}": {
+      "schema": { "type": "object" },
+      "description": "On-demand full-resolution staff photos split from staff_records list documents."
     },
     "/attendance_records/{recordId}": {
       "schema": { "$ref": "#/entities/AttendanceRecord" },
@@ -1000,11 +1066,11 @@
     },
     "/term_exam_schedules/{scheduleId}": {
       "schema": { "type": "object" },
-      "description": "5-Wing Term-Wise Examination schedules (Pre-Primary, Primary, Middle, High School, Higher Secondary; Quarterly, Half-Yearly, Annual, Monthly/Unit, Pre-Board) with clash-checked rooms and invigilators."
+      "description": "5-Wing Term-Wise Examination schedules (Pre-Primary, Primary, Middle, High School, Higher Secondary; Quarterly, Half-Yearly, Annual, Monthly/Unit, Pre-Board) with streamCode, clash-checked rooms/invigilators, and cross-section copy audit metadata (copiedFromSectionId, copiedByUid, copiedByName, copiedAt)."
     },
     "/term_exam_marks/{markId}": {
       "schema": { "type": "object" },
-      "description": "Student marks records for 5-Wing Term-Wise Examinations with auto-calculated percentage, MP Board A+–E grade, pass/fail status, and offline-first sync."
+      "description": "Student marks records for 5-Wing Term-Wise Examinations (including streamCode for Classes 11-12) with auto-calculated percentage, MP Board A+–E grade, pass/fail status, and offline-first sync."
     },
     "/psychometric_tests/{testId}": {
       "schema": { "type": "object" },
@@ -1021,6 +1087,18 @@
     "/ptm_counseling_records/{ptmId}": {
       "schema": { "type": "object" },
       "description": "Parent-Teacher Meeting (PTM) counseling tracker records capturing parent attendance, feedback, Class 9-12 stream consent, joint home-school action plans, and follow-up dates."
+    },
+    "/user_permissions/{userId}": {
+      "schema": { "$ref": "#/entities/UserPermissionOverride" },
+      "description": "Per-user custom module permission overrides (view/create/edit/delete/export/manage) and cross-class data scope override managed by Principal, Admin, or Super Admin."
+    },
+    "/permission_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/PermissionAuditLog" },
+      "description": "Immutable permission override audit trail tracking every custom user permission update or reset."
+    },
+    "/pratibha_parv_snapshots/{snapshotId}": {
+      "schema": { "type": "object" },
+      "description": "Dated Principal/Admin submission and analysis snapshots for Pratibha Parv Prapatra-2 (consolidated grade summary) and Prapatra-3 (question & LO analysis) with reconciliation metadata."
     }
   }
 }

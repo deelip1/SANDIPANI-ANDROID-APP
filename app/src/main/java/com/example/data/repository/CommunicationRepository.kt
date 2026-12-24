@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.ClassWhatsAppGroupLink
@@ -7,17 +8,15 @@ import com.example.data.model.SchoolAnnouncement
 import com.example.util.CommunicationBroadcastHelper
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
-import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.flow.flowOf
 
 /**
  * Firestore repository for:
  * 1) Official Class WhatsApp Group invite links (`class_whatsapp_groups`)
- * 2) Real-time Principal Urgent School Announcements & Emergency Alerts (`school_announcements`)
+ * 2) Principal Urgent School Announcements & Emergency Alerts (`school_announcements`)
  */
 class CommunicationRepository(
     private val db: FirebaseFirestore
@@ -32,27 +31,19 @@ class CommunicationRepository(
     fun observeClassWhatsAppGroups(
         workspaceOwnerId: String,
         currentUserUid: String
-    ): Flow<List<ClassWhatsAppGroupLink>> = callbackFlow {
+    ): Flow<List<ClassWhatsAppGroupLink>> {
         val cleanOwner = workspaceOwnerId.trim()
-        if (cleanOwner.isBlank()) {
-            trySend(emptyList())
-            awaitClose {}
-            return@callbackFlow
-        }
-
-        val primaryReg = whatsAppGroupsCol
-            .whereEqualTo("ownerId", cleanOwner)
-            .addSnapshotListener { snap, err ->
-                if (err != null) return@addSnapshotListener
-                val list = snap?.documents?.mapNotNull { doc ->
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "whatsapp_groups_$cleanOwner",
+            collectionGroup = "class_whatsapp_groups",
+            queryProvider = { whatsAppGroupsCol.whereEqualTo("ownerId", cleanOwner) },
+            mapper = { snap ->
+                snap.documents.mapNotNull { doc ->
                     doc.toObject(ClassWhatsAppGroupLink::class.java)?.copy(id = doc.id)
-                }.orEmpty()
-                trySend(list)
+                }
             }
-
-        awaitClose {
-            primaryReg.remove()
-        }
+        )
     }
 
     suspend fun upsertClassWhatsAppGroup(
@@ -109,6 +100,7 @@ class CommunicationRepository(
             com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
                 whatsAppGroupsCol.document(docId).set(payload, SetOptions.merge())
             )
+            FirestoreCachedQueryStore.invalidateCollection("class_whatsapp_groups")
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, "class_whatsapp_groups/$docId")
         }
@@ -138,39 +130,37 @@ class CommunicationRepository(
             com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
                 whatsAppGroupsCol.document(docId).delete()
             )
+            FirestoreCachedQueryStore.invalidateCollection("class_whatsapp_groups")
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, "class_whatsapp_groups/$docId")
         }
     }
 
     // =========================================================================
-    // 2. REAL-TIME SCHOOL-WIDE URGENT ANNOUNCEMENTS & EMERGENCY ALERTS
+    // 2. SCHOOL-WIDE URGENT ANNOUNCEMENTS & EMERGENCY ALERTS
     // =========================================================================
 
     fun observeSchoolAnnouncements(
         workspaceOwnerId: String,
         currentUserUid: String
-    ): Flow<List<SchoolAnnouncement>> = callbackFlow {
+    ): Flow<List<SchoolAnnouncement>> {
         val cleanOwner = workspaceOwnerId.trim()
-        if (cleanOwner.isBlank()) {
-            trySend(emptyList())
-            awaitClose {}
-            return@callbackFlow
-        }
-
-        val primaryReg = announcementsCol
-            .whereEqualTo("ownerId", cleanOwner)
-            .addSnapshotListener { snap, err ->
-                if (err != null) return@addSnapshotListener
-                val list = snap?.documents?.mapNotNull { doc ->
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "school_announcements_$cleanOwner",
+            collectionGroup = "school_announcements",
+            queryProvider = {
+                announcementsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(30)
+            },
+            mapper = { snap ->
+                snap.documents.mapNotNull { doc ->
                     doc.toObject(SchoolAnnouncement::class.java)?.copy(id = doc.id)
-                }.orEmpty()
-                trySend(list)
+                }
             }
-
-        awaitClose {
-            primaryReg.remove()
-        }
+        )
     }
 
     suspend fun broadcastAnnouncement(
@@ -229,6 +219,7 @@ class CommunicationRepository(
             com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
                 announcementsCol.document(docId).set(payload)
             )
+            FirestoreCachedQueryStore.invalidateCollection("school_announcements")
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, "school_announcements/$docId")
         }
@@ -284,6 +275,7 @@ class CommunicationRepository(
             com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
                 announcementsCol.document(existing.id).set(payload)
             )
+            FirestoreCachedQueryStore.invalidateCollection("school_announcements")
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, "school_announcements/${existing.id}")
         }
@@ -294,6 +286,7 @@ class CommunicationRepository(
             com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(
                 announcementsCol.document(announcementId).delete()
             )
+            FirestoreCachedQueryStore.invalidateCollection("school_announcements")
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, "school_announcements/$announcementId")
         }

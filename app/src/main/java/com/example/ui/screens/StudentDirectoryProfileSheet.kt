@@ -95,15 +95,21 @@ fun StudentDirectoryProfileContent(
     onOpenIdCard: () -> Unit,
     onOpenTimetable: () -> Unit,
     onShowMessage: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    schoolNameHi: String = com.example.data.model.SCHOOL_FULL_NAME_HI
 ) {
     val context = LocalContext.current
     var showFullScreenPhoto by remember(student.id) { mutableStateOf(false) }
     val attendanceSummary = remember(student.id, attendanceRecords) {
         StudentAttendanceAnalyticsHelper.computeProfileSummary(student.id, attendanceRecords)
     }
-    val primaryPhone = student.mobileNumber.trim().ifBlank { student.alternateMobile.trim() }
-    val hasPhone = primaryPhone.filter { it.isDigit() }.length >= 10
+    val primaryPhone = student.mobileNumber.trim()
+        .ifBlank { student.alternateMobile.trim() }
+        .ifBlank { student.extraPhoneCandidates.firstOrNull { it.isNotBlank() }.orEmpty() }
+    val normalizedWhatsAppPhone = remember(student.id, student.mobileNumber, student.alternateMobile, student.extraPhoneCandidates) {
+        com.example.util.StudentWhatsAppHelper.resolveNormalizedStudentWhatsAppPhone(student)
+    }
+    val hasPhone = normalizedWhatsAppPhone != null || primaryPhone.filter { it.isDigit() }.length >= 10
     val hasEmail = student.email.trim().contains("@")
 
     val standingColor = when (attendanceSummary.standingTier) {
@@ -240,16 +246,17 @@ fun StudentDirectoryProfileContent(
                                 Text("कॉल", fontWeight = FontWeight.SemiBold)
                             }
                         }
-                        if (hasPhone && canSendWhatsApp) {
+                        if (canSendWhatsApp) {
+                            val hasValidWa = normalizedWhatsAppPhone != null
                             FilledTonalButton(
                                 onClick = {
-                                    CommunicationAndLocationHelper.openWhatsAppChat(
+                                    com.example.util.StudentWhatsAppHelper.launchStudentWhatsApp(
                                         context = context,
-                                        rawPhone = primaryPhone,
-                                        message = "नमस्ते, विद्यार्थी ${student.name} (कक्षा ${student.className}-${student.section}) के संबंध में सूचना।"
-                                    ).onFailure {
-                                        onShowMessage(it.localizedMessage ?: "WhatsApp खोलने में समस्या।")
-                                    }
+                                        student = student,
+                                        schoolNameHi = schoolNameHi,
+                                        onMissingPhone = onShowMessage,
+                                        onError = onShowMessage
+                                    )
                                 },
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
@@ -257,9 +264,17 @@ fun StudentDirectoryProfileContent(
                                     .heightIn(min = 48.dp)
                                     .testTag("profile_whatsapp_button")
                             ) {
-                                Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = "WhatsApp", modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Chat,
+                                    contentDescription = if (hasValidWa) "WhatsApp" else "नंबर दर्ज नहीं",
+                                    tint = if (hasValidWa) EmeraldPresent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(18.dp)
+                                )
                                 Spacer(Modifier.width(6.dp))
-                                Text("WhatsApp", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    text = if (hasValidWa) "WhatsApp" else "WhatsApp (नंबर दर्ज नहीं)",
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                         if (hasEmail) {

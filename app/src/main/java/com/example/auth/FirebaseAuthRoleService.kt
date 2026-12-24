@@ -583,8 +583,9 @@ class FirebaseAuthRoleService(
             }
         }
 
-        // Sync back-references onto each linked & unlinked student document
+        // Sync back-references onto each linked & unlinked student document in one atomic batch
         val studentsCol = db.collection("students")
+        val studentOps = mutableListOf<FirestoreCacheConfigurator.BatchWriteOp>()
         val removedIds = previousStudentIds.map { it.trim() }.filter { it.isNotBlank() && it !in cleanIds }.distinct()
         removedIds.forEach { oldStuId ->
             runCatching {
@@ -592,9 +593,10 @@ class FirebaseAuthRoleService(
                 val stuSnap = FirestoreCacheConfigurator.safeGetDocument(stuRef)
                 if (stuSnap != null && stuSnap.exists()) {
                     if (targetRole == StaffRole.PARENT) {
-                        FirestoreCacheConfigurator.awaitOfflineSafe(
-                            stuRef.update(
-                                mapOf(
+                        studentOps.add(
+                            FirestoreCacheConfigurator.BatchWriteOp.Update(
+                                ref = stuRef,
+                                fields = mapOf(
                                     "linkedParentUids" to FieldValue.arrayRemove(cleanTarget),
                                     "updatedByUid" to actorUid,
                                     "updatedByName" to actorName.take(100),
@@ -603,9 +605,10 @@ class FirebaseAuthRoleService(
                             )
                         )
                     } else if (stuSnap.getString("linkedStudentUid") == cleanTarget) {
-                        FirestoreCacheConfigurator.awaitOfflineSafe(
-                            stuRef.update(
-                                mapOf(
+                        studentOps.add(
+                            FirestoreCacheConfigurator.BatchWriteOp.Update(
+                                ref = stuRef,
+                                fields = mapOf(
                                     "linkedStudentUid" to "",
                                     "updatedByUid" to actorUid,
                                     "updatedByName" to actorName.take(100),
@@ -637,9 +640,12 @@ class FirebaseAuthRoleService(
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     }
-                    FirestoreCacheConfigurator.awaitOfflineSafe(stuRef.update(updateMap))
+                    studentOps.add(FirestoreCacheConfigurator.BatchWriteOp.Update(stuRef, updateMap))
                 }
             }
+        }
+        if (studentOps.isNotEmpty()) {
+            runCatching { FirestoreCacheConfigurator.commitBatchedWrites(db, studentOps) }
         }
     }
 

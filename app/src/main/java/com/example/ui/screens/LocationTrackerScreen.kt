@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -104,6 +105,9 @@ fun LocationTrackerScreen(
         addressNote: String
     ) -> Unit,
     onShowMessage: (String) -> Unit,
+    hasMoreCheckIns: Boolean = false,
+    isLoadingMoreCheckIns: Boolean = false,
+    onLoadMoreCheckIns: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -390,6 +394,29 @@ fun LocationTrackerScreen(
                                 .onFailure { onShowMessage("WhatsApp शेयर विफल।") }
                         }
                     )
+                }
+                if (hasMoreCheckIns && onLoadMoreCheckIns != null) {
+                    item(key = "load_more_location_checkins") {
+                        OutlinedButton(
+                            onClick = onLoadMoreCheckIns,
+                            enabled = !isLoadingMoreCheckIns,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("location_load_more_button")
+                        ) {
+                            if (isLoadingMoreCheckIns) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text("पुराने चेक-इन लोड हो रहे हैं...")
+                            } else {
+                                Text("और चेक-इन लोड करें (Load More)")
+                            }
+                        }
+                    }
                 }
             }
         }

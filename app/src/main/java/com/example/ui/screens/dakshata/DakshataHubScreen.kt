@@ -58,6 +58,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,6 +69,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AcademicDataScopeOverride
+import com.example.data.model.AppModuleKey
+import com.example.data.model.ClassTeacherAssignment
 import com.example.data.model.DAKSHATA_CLASSES
 import com.example.data.model.DakshataCompetency
 import com.example.data.model.DakshataCompetencyRecord
@@ -75,13 +79,20 @@ import com.example.data.model.DakshataExam
 import com.example.data.model.DakshataExamConfig
 import com.example.data.model.DakshataMarksSheet
 import com.example.data.model.DakshataRemedialPlan
+import com.example.data.model.EffectivePermissions
 import com.example.data.model.MarksAuditEntry
 import com.example.data.model.MarksSheetStatus
 import com.example.data.model.RemedialCompletionStatus
 import com.example.data.model.SCHOOL_FULL_NAME_HI
+import com.example.data.model.SchoolSettings
+import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
 import com.example.data.model.StudentMarkCell
+import com.example.data.model.TeacherSubjectMapping
+import com.example.data.model.UserPermissionOverrideDoc
+import com.example.ui.components.ExamDeleteConfirmationDialog
+import com.example.ui.components.TeacherZeroExamAllocationsEmptyCard
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.ui.theme.EmeraldPresentContainer
@@ -91,8 +102,15 @@ import com.example.ui.theme.RoyalIndigoContainer
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
 import com.example.util.DakshataCalculationEngine
+import com.example.util.ExamDeletePermissionHelper
+import com.example.util.ExamTeacherAccessResolver
 import com.example.util.ExportedArtifact
+import com.example.util.SafeExamDeleteTarget
+import com.example.util.SectionCopyDirection
+import com.example.util.SectionCopyMode
 import com.example.util.TeacherClassAccessScope
+import com.example.util.TeacherIdentitySnapshot
+import kotlinx.coroutines.launch
 
 enum class DakshataSection(
     val label: String,
@@ -159,13 +177,74 @@ fun DakshataHubScreen(
     onOpenPratibhaParv: () -> Unit = {},
     onOpenCompetencyAssessment: () -> Unit = {},
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    actorUid: String = "",
+    currentTeacherIdentity: TeacherIdentitySnapshot = TeacherIdentitySnapshot(authUid = actorUid),
+    teacherSubjectMappings: List<TeacherSubjectMapping> = emptyList(),
+    classTeacherAssignments: List<ClassTeacherAssignment> = emptyList(),
+    ownUserPermissionOverride: UserPermissionOverrideDoc? = null,
+    staffProfile: StaffProfile? = null,
+    resolvedAcademicDataScope: AcademicDataScopeOverride? = null,
+    schoolSettings: SchoolSettings = SchoolSettings(),
+    effectivePermissions: EffectivePermissions = EffectivePermissions.from(SchoolSettings(), effectiveRole),
+    onCopyExamSetup: (
+        activeExam: DakshataExam,
+        targetOrSourceSections: List<String>,
+        mode: SectionCopyMode,
+        direction: SectionCopyDirection,
+        allExams: List<DakshataExam>,
+        allSheets: List<DakshataMarksSheet>,
+        onCompleted: () -> Unit
+    ) -> Unit = { _, _, _, _, _, _, done -> done() },
+    actorEmail: String = "",
+    rawRole: String = "",
+    isSuperAdmin: Boolean = false,
+    onCountMarksForExam: suspend (String) -> Pair<Int, Boolean> = { 0 to false },
+    onArchiveExam: (DakshataExam, String, (Boolean) -> Unit) -> Unit = { ex, _, cb -> onDeleteExam(ex.id); cb(true) },
+    onRestoreExam: (DakshataExam, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) },
+    onPermanentDeleteExam: (DakshataExam, String, (Boolean) -> Unit) -> Unit = { ex, _, cb -> onDeleteExam(ex.id); cb(true) }
 ) {
     BackHandler(onBack = onBack)
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val uiScope = rememberCoroutineScope()
     var selectedSection by remember { mutableStateOf(DakshataSection.DASHBOARD) }
     var preselectedMarksSheet by remember { mutableStateOf<DakshataMarksSheet?>(null) }
+
+    val canDeleteDakshataExam = remember(
+        effectiveRole, rawRole, actorEmail, effectivePermissions, schoolSettings,
+        ownUserPermissionOverride, staffProfile, actorUid
+    ) {
+        ExamDeletePermissionHelper.canDeleteOrArchiveExam(
+            module = AppModuleKey.DAKSHATA,
+            effectiveRole = effectiveRole,
+            rawRole = rawRole,
+            actorEmail = actorEmail,
+            permissions = effectivePermissions,
+            settings = schoolSettings,
+            ownOverride = ownUserPermissionOverride,
+            staffProfile = staffProfile,
+            userUid = actorUid
+        )
+    }
+    val isSuperAdminActor = remember(isSuperAdmin, effectiveRole, rawRole, actorEmail, effectivePermissions) {
+        isSuperAdmin || ExamDeletePermissionHelper.isSuperAdminActor(effectiveRole, rawRole, actorEmail, effectivePermissions)
+    }
+    var pendingDeleteExamPair by remember { mutableStateOf<Pair<DakshataExam, SafeExamDeleteTarget>?>(null) }
+    var isLoadingDeleteMarksCount by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingDeleteExamPair?.first?.id) {
+        val pair = pendingDeleteExamPair ?: return@LaunchedEffect
+        isLoadingDeleteMarksCount = true
+        val (cnt, fromServer) = runCatching { onCountMarksForExam(pair.first.id) }.getOrDefault(0 to false)
+        if (pendingDeleteExamPair?.first?.id == pair.first.id) {
+            pendingDeleteExamPair = pair.first to pair.second.copy(
+                marksCount = cnt,
+                countLoadedFromServer = fromServer
+            )
+            isLoadingDeleteMarksCount = false
+        }
+    }
 
     LaunchedEffect(statusMessage, errorMessage) {
         val msg = errorMessage ?: statusMessage
@@ -175,46 +254,83 @@ fun DakshataHubScreen(
         }
     }
 
-    // Strict RBAC & Class 1–8 scoping: Teachers only see their assigned Class 1–8 students
-    val class1To8Students = remember(allStudents, isPrincipalOrAdmin, teacherAccessScope) {
+    val resolvedAccess = remember(
+        effectiveRole,
+        effectivePermissions,
+        schoolSettings,
+        currentTeacherIdentity,
+        teacherSubjectMappings,
+        classTeacherAssignments,
+        teacherAccessScope,
+        ownUserPermissionOverride,
+        staffProfile,
+        resolvedAcademicDataScope,
+        isPrincipalOrAdmin
+    ) {
+        ExamTeacherAccessResolver.resolve(
+            module = AppModuleKey.DAKSHATA,
+            effectiveRole = effectiveRole,
+            permissions = effectivePermissions.copy(actingAsPrincipal = effectivePermissions.actingAsPrincipal || isPrincipalOrAdmin),
+            settings = schoolSettings,
+            identity = currentTeacherIdentity,
+            teacherSubjectMappings = teacherSubjectMappings,
+            classTeacherAssignments = classTeacherAssignments,
+            teacherClassAccessScope = teacherAccessScope,
+            ownOverride = ownUserPermissionOverride,
+            staffProfile = staffProfile,
+            resolvedAcademicDataScope = resolvedAcademicDataScope,
+            allowedClassesFilter = DAKSHATA_CLASSES.toSet()
+        )
+    }
+
+    val hasSchoolWideAcademicAccess = isPrincipalOrAdmin || resolvedAccess.hasSchoolWideAccess
+
+    // Strict RBAC & Class 1–8 scoping: Teachers only see their assigned Class 1–8 students across all mapped sections
+    val class1To8Students = remember(allStudents, hasSchoolWideAcademicAccess, resolvedAccess) {
         val primaryMiddle = allStudents.filter { it.className.trim() in DAKSHATA_CLASSES }
-        if (isPrincipalOrAdmin || !teacherAccessScope.isRestrictedToAssignedClasses) {
+        if (hasSchoolWideAcademicAccess) {
             primaryMiddle
         } else {
-            teacherAccessScope.filterAccessibleStudents(primaryMiddle)
+            primaryMiddle.filter { resolvedAccess.canViewEntry(it.className, it.section) }
         }
     }
 
-    val allowedClassNames = remember(isPrincipalOrAdmin, teacherAccessScope, class1To8Students) {
-        if (isPrincipalOrAdmin || !teacherAccessScope.isRestrictedToAssignedClasses) {
+    val allowedClassNames = remember(hasSchoolWideAcademicAccess, resolvedAccess, class1To8Students) {
+        if (hasSchoolWideAcademicAccess) {
             DAKSHATA_CLASSES
         } else {
-            val fromScope = teacherAccessScope.allowedClasses
-                .map { it.normalizedClass }
-                .filter { it in DAKSHATA_CLASSES }
-                .distinct()
-            fromScope.ifEmpty { class1To8Students.map { it.className.trim() }.distinct().sortedBy { it.toIntOrNull() ?: 99 } }
+            val fromAlloc = resolvedAccess.allowedClassNames.filter { it in DAKSHATA_CLASSES }
+            val fromHomeroom = resolvedAccess.homeroomSections.map { it.normalizedClass }.filter { it in DAKSHATA_CLASSES }
+            (fromAlloc + fromHomeroom).distinct()
+                .sortedBy { it.toIntOrNull() ?: 99 }
+                .ifEmpty { class1To8Students.map { it.className.trim() }.distinct().sortedBy { it.toIntOrNull() ?: 99 } }
         }
     }
 
-    val scopedExams = remember(exams, isPrincipalOrAdmin, allowedClassNames) {
-        if (isPrincipalOrAdmin) exams
-        else exams.filter { it.className in allowedClassNames }
+    val activeExams = remember(exams) { exams.filter { !it.isDeleted } }
+    val scopedExams = remember(activeExams, hasSchoolWideAcademicAccess, resolvedAccess) {
+        if (hasSchoolWideAcademicAccess) activeExams
+        else activeExams.filter { resolvedAccess.canViewEntry(it.className, it.section, it.subjectName) }
+    }
+    val archivedScopedExams = remember(exams, hasSchoolWideAcademicAccess, resolvedAccess) {
+        exams.filter { ex ->
+            ex.isDeleted && (hasSchoolWideAcademicAccess || resolvedAccess.canViewEntry(ex.className, ex.section, ex.subjectName))
+        }
     }
 
-    val scopedSheets = remember(marksSheets, isPrincipalOrAdmin, teacherAccessScope) {
-        if (isPrincipalOrAdmin || !teacherAccessScope.isRestrictedToAssignedClasses) marksSheets
-        else marksSheets.filter { teacherAccessScope.canAccessClass(it.className, it.section) }
+    val scopedSheets = remember(marksSheets, hasSchoolWideAcademicAccess, resolvedAccess) {
+        if (hasSchoolWideAcademicAccess) marksSheets
+        else marksSheets.filter { resolvedAccess.canViewEntry(it.className, it.section, it.subjectName) }
     }
 
-    val scopedCompetencyRecords = remember(competencyRecords, isPrincipalOrAdmin, teacherAccessScope) {
-        if (isPrincipalOrAdmin || !teacherAccessScope.isRestrictedToAssignedClasses) competencyRecords
-        else competencyRecords.filter { teacherAccessScope.canAccessClass(it.className, it.section) }
+    val scopedCompetencyRecords = remember(competencyRecords, hasSchoolWideAcademicAccess, resolvedAccess) {
+        if (hasSchoolWideAcademicAccess) competencyRecords
+        else competencyRecords.filter { resolvedAccess.canViewEntry(it.className, it.section, it.subjectName) }
     }
 
-    val scopedRemedialPlans = remember(remedialPlans, isPrincipalOrAdmin, teacherAccessScope) {
-        if (isPrincipalOrAdmin || !teacherAccessScope.isRestrictedToAssignedClasses) remedialPlans
-        else remedialPlans.filter { teacherAccessScope.canAccessClass(it.className, it.section) }
+    val scopedRemedialPlans = remember(remedialPlans, hasSchoolWideAcademicAccess, resolvedAccess) {
+        if (hasSchoolWideAcademicAccess) remedialPlans
+        else remedialPlans.filter { resolvedAccess.canViewEntry(it.className, it.section, it.subjectName) }
     }
 
     val visibleSections = remember(isPrincipalOrAdmin) {
@@ -262,6 +378,15 @@ fun DakshataHubScreen(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
+            if (resolvedAccess.hasZeroAllocationsForRestrictedTeacher && !isPrincipalOrAdmin) {
+                TeacherZeroExamAllocationsEmptyCard(
+                    moduleTitleHi = "दक्षता ट्रैकर एवं परीक्षा",
+                    teacherName = actorName,
+                    onBack = onBack
+                )
+                return@Column
+            }
+
             // Horizontal Section Navigation Strip
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -305,19 +430,49 @@ fun DakshataHubScreen(
 
                     DakshataSection.EXAMS -> DakshataExamsPanel(
                         isPrincipalOrAdmin = isPrincipalOrAdmin,
+                        hasSchoolWideAccess = hasSchoolWideAcademicAccess,
+                        resolvedAccess = resolvedAccess,
                         allowedClasses = allowedClassNames,
                         assignedSubjectsForTeacher = assignedSubjectsForTeacher,
+                        students = class1To8Students,
                         examConfig = examConfig,
                         exams = scopedExams,
                         marksSheets = scopedSheets,
                         competencies = allCompetencies,
                         onSaveExam = onSaveExam,
                         onDeleteExam = onDeleteExam,
-                        onJumpToMarks = { selectedSection = DakshataSection.MARKS }
+                        onCopyExamSetup = onCopyExamSetup,
+                        onJumpToMarks = { selectedSection = DakshataSection.MARKS },
+                        canDeleteExam = canDeleteDakshataExam,
+                        isSuperAdmin = isSuperAdminActor,
+                        archivedExams = archivedScopedExams,
+                        onRequestDeleteExam = { ex ->
+                            pendingDeleteExamPair = ex to SafeExamDeleteTarget(
+                                id = ex.id,
+                                moduleKey = AppModuleKey.DAKSHATA,
+                                collectionName = "dakshata_exams",
+                                title = ex.examName,
+                                subtitle = "${ex.examTypeEnum.englishLabel} • कक्षा ${ex.className} (${ex.section}) • ${ex.subjectName}",
+                                isCurrentlyArchived = ex.isDeleted
+                            )
+                        },
+                        onRestoreExam = { ex -> onRestoreExam(ex) {} },
+                        onRequestPermanentDeleteExam = { ex ->
+                            pendingDeleteExamPair = ex to SafeExamDeleteTarget(
+                                id = ex.id,
+                                moduleKey = AppModuleKey.DAKSHATA,
+                                collectionName = "dakshata_exams",
+                                title = ex.examName,
+                                subtitle = "${ex.examTypeEnum.englishLabel} • कक्षा ${ex.className} (${ex.section}) • ${ex.subjectName}",
+                                isCurrentlyArchived = true
+                            )
+                        }
                     )
 
                     DakshataSection.MARKS -> DakshataMarksEntryPanel(
                         isPrincipalOrAdmin = isPrincipalOrAdmin,
+                        hasSchoolWideAccess = hasSchoolWideAcademicAccess,
+                        resolvedAccess = resolvedAccess,
                         actorName = actorName,
                         teacherAccessScope = teacherAccessScope,
                         allowedClasses = allowedClassNames,
@@ -329,11 +484,25 @@ fun DakshataHubScreen(
                         initialSheet = preselectedMarksSheet,
                         onClearInitialSheet = { preselectedMarksSheet = null },
                         onSaveMarksSheet = onSaveMarksSheet,
-                        onTransitionSheetStatus = onTransitionSheetStatus
+                        onTransitionSheetStatus = onTransitionSheetStatus,
+                        onCopyExamSetup = onCopyExamSetup,
+                        canWhatsAppStudent = { stu ->
+                            com.example.util.StudentWhatsAppHelper.canTeacherContactStudentViaWhatsApp(
+                                student = stu,
+                                permissions = effectivePermissions,
+                                teacherClassAccessScope = teacherAccessScope,
+                                examAccess = resolvedAccess,
+                                resolvedAcademicDataScope = resolvedAcademicDataScope
+                            )
+                        },
+                        schoolNameHi = schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI },
+                        onShowMessage = { msg -> uiScope.launch { snackbarHostState.showSnackbar(msg) } }
                     )
 
                     DakshataSection.COMPETENCY -> DakshataCompetencyPanel(
                         isPrincipalOrAdmin = isPrincipalOrAdmin,
+                        hasSchoolWideAccess = hasSchoolWideAcademicAccess,
+                        resolvedAccess = resolvedAccess,
                         allowedClasses = allowedClassNames,
                         teacherAccessScope = teacherAccessScope,
                         students = class1To8Students,
@@ -358,6 +527,8 @@ fun DakshataHubScreen(
                     DakshataSection.REPORTS -> DakshataReportsPanel(
                         schoolNameHi = schoolNameHi.ifBlank { SCHOOL_FULL_NAME_HI },
                         isPrincipalOrAdmin = isPrincipalOrAdmin,
+                        hasSchoolWideAccess = hasSchoolWideAcademicAccess,
+                        resolvedAccess = resolvedAccess,
                         allowedClasses = allowedClassNames,
                         students = class1To8Students,
                         exams = scopedExams,
@@ -388,6 +559,26 @@ fun DakshataHubScreen(
                 }
             }
         }
+    }
+
+    pendingDeleteExamPair?.let { (exam, target) ->
+        ExamDeleteConfirmationDialog(
+            target = target,
+            isLoadingMarksCount = isLoadingDeleteMarksCount,
+            isSuperAdmin = isSuperAdminActor,
+            isBusy = isBusy,
+            onDismiss = { pendingDeleteExamPair = null },
+            onConfirmSoftArchive = { reason ->
+                onArchiveExam(exam, reason) { ok ->
+                    if (ok) pendingDeleteExamPair = null
+                }
+            },
+            onConfirmPermanentDelete = { reason ->
+                onPermanentDeleteExam(exam, reason) { ok ->
+                    if (ok) pendingDeleteExamPair = null
+                }
+            }
+        )
     }
 }
 

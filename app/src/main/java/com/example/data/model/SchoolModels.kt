@@ -776,6 +776,8 @@ data class Student(
     val authorizedPickupGuardians: List<String> = emptyList(),
     val updatedByUid: String = "",
     val updatedByName: String = "",
+    @get:com.google.firebase.firestore.Exclude
+    val extraPhoneCandidates: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -808,6 +810,34 @@ data class Student(
         } else {
             "नहीं (No)"
         }
+
+    companion object {
+        private val FALLBACK_PHONE_FIELD_KEYS = listOf(
+            "whatsappNumber",
+            "mobile",
+            "phone",
+            "fatherMobile",
+            "parentPhone",
+            "contactNumber"
+        )
+
+        fun fromSnapshot(snap: com.google.firebase.firestore.DocumentSnapshot?): Student? {
+            if (snap == null || !snap.exists()) return null
+            val base = snap.toObject(
+                Student::class.java,
+                com.google.firebase.firestore.DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: return null
+            val extras = FALLBACK_PHONE_FIELD_KEYS.mapNotNull { key ->
+                snap.get(key)?.toString()?.trim()?.takeIf { it.isNotBlank() }
+            }.distinct()
+            return if (extras.isEmpty()) base else base.copy(extraPhoneCandidates = extras)
+        }
+
+        fun fromQuerySnapshot(snapshot: com.google.firebase.firestore.QuerySnapshot?): List<Student> {
+            if (snapshot == null) return emptyList()
+            return snapshot.documents.mapNotNull { fromSnapshot(it) }
+        }
+    }
 }
 
 @Keep
@@ -1367,6 +1397,7 @@ data class EffectivePermissions(
             val dynCounselPtm = dyn[com.example.util.DynamicPermissionKey.COUNSELING_PTM_TRACKER] == true
             val dynCounselPdf = dyn[com.example.util.DynamicPermissionKey.COUNSELING_PRINT_SHARE_PDF] == true
             val dynStudentTakeTest = dyn[com.example.util.DynamicPermissionKey.STUDENT_TAKE_PSYCHOMETRIC_TEST] == true
+            val dynWhatsApp = dyn[com.example.util.DynamicPermissionKey.STUDENT_WHATSAPP_CONTACT] == true
 
             return when (resolvedRole) {
                 StaffRole.SUPER_ADMIN,
@@ -1385,7 +1416,7 @@ data class EffectivePermissions(
                     canMarkAttendance = isOwnerSuperAdmin || dynSubmitAtt,
                     canExportReports = isOwnerSuperAdmin || dynAnyExport,
                     canManagePermissions = isOwnerSuperAdmin || dynUsers,
-                    canSendWhatsApp = true,
+                    canSendWhatsApp = isOwnerSuperAdmin || dynWhatsApp,
                     canTrackLocation = true,
                     canShareOwnLocation = true,
                     canViewAttendance = true,
@@ -1449,7 +1480,7 @@ data class EffectivePermissions(
                         canMarkAttendance = false,
                         canExportReports = dynAnyExport || dynCounselPdf,
                         canManagePermissions = false,
-                        canSendWhatsApp = true,
+                        canSendWhatsApp = dynWhatsApp,
                         canTrackLocation = false,
                         canShareOwnLocation = false,
                         canViewAttendance = true,
@@ -1499,7 +1530,7 @@ data class EffectivePermissions(
                         canMarkAttendance = teacherAttendanceEnabled,
                         canExportReports = dynAnyExport,
                         canManagePermissions = false,
-                        canSendWhatsApp = settings.teacherCanSendWhatsApp,
+                        canSendWhatsApp = settings.teacherCanSendWhatsApp && dynWhatsApp,
                         canTrackLocation = settings.teacherCanTrackLocation,
                         canShareOwnLocation = settings.teacherCanTrackLocation,
                         canViewAttendance = true,
@@ -1559,7 +1590,7 @@ data class EffectivePermissions(
                     canMarkAttendance = dynSubmitAtt && settings.teacherCanMarkAttendance,
                     canExportReports = dynAnyExport,
                     canManagePermissions = false,
-                    canSendWhatsApp = false,
+                    canSendWhatsApp = dynWhatsApp,
                     canTrackLocation = false,
                     canShareOwnLocation = false,
                     canViewAttendance = true,
@@ -1614,7 +1645,7 @@ data class EffectivePermissions(
                     canMarkAttendance = dynSubmitAtt,
                     canExportReports = dynAnyExport,
                     canManagePermissions = false,
-                    canSendWhatsApp = false,
+                    canSendWhatsApp = dynWhatsApp,
                     canTrackLocation = false,
                     canShareOwnLocation = false,
                     canViewAttendance = true,
@@ -1670,7 +1701,7 @@ data class EffectivePermissions(
                     canMarkAttendance = false,
                     canExportReports = dynAnyExport,
                     canManagePermissions = false,
-                    canSendWhatsApp = false,
+                    canSendWhatsApp = dynWhatsApp,
                     canTrackLocation = false,
                     canShareOwnLocation = false,
                     canViewAttendance = true,
@@ -1760,7 +1791,7 @@ data class EffectivePermissions(
                     canMarkAttendance = false,
                     canExportReports = dynAnyExport,
                     canManagePermissions = false,
-                    canSendWhatsApp = settings.staffCanSendWhatsApp,
+                    canSendWhatsApp = settings.staffCanSendWhatsApp || dynWhatsApp,
                     canTrackLocation = settings.staffCanTrackLocation,
                     canShareOwnLocation = settings.staffCanTrackLocation,
                     canViewAttendance = settings.staffCanViewStudents,

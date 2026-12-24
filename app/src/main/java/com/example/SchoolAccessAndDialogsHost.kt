@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.example.auth.signOutUser
 import com.example.data.model.AccountStatus
 import com.example.data.model.AppUpdateLauncher
@@ -341,11 +342,23 @@ internal fun SchoolDialogsHost(
             onDismiss = { nav.showSignOutDialog = false },
             onConfirmSignOut = {
                 nav.showSignOutDialog = false
-                signOutUser(
-                    credentialManager = session.credentialManager,
-                    scope = session.scope,
-                    onSignOutComplete = session.onSignedOut
-                )
+                session.performSignOut()
+            },
+            onConfirmSignOutWithCache = { clearLocalCache ->
+                nav.showSignOutDialog = false
+                session.scope.launch {
+                    com.example.data.firestore.FirestoreCachedQueryStore.clearMemoryCache()
+                    val cacheRepo = com.example.data.repository.OfflineSchoolCacheRepository(session.context)
+                    runCatching { cacheRepo.recordSignOut() }
+                    if (clearLocalCache) {
+                        runCatching { cacheRepo.clearAllLocalCaches(session.context) }
+                    }
+                    signOutUser(
+                        credentialManager = session.credentialManager,
+                        scope = session.scope,
+                        onSignOutComplete = session.onSignedOut
+                    )
+                }
             }
         )
     }

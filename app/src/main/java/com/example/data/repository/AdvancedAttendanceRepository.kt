@@ -6,6 +6,7 @@ import com.example.R
 import com.example.auth.FirebaseAuthRoleService
 import com.example.auth.RoleAssignmentSpec
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AccountStatus
@@ -46,6 +47,8 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -104,45 +107,39 @@ class AdvancedAttendanceRepository(
     // 1. GRANULAR PER-TEACHER & CLASS-SPECIFIC PERMISSION GRANTS
     // =========================================================================
 
-    fun observeAllTeacherPermissionGrants(ownerId: String): Flow<List<TeacherPermissionGrant>> = flow {
+    fun observeAllTeacherPermissionGrants(ownerId: String): Flow<List<TeacherPermissionGrant>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            grantsCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        TeacherPermissionGrant::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedBy { it.teacherName.lowercase() }
-                }
-                .catch { emit(emptyList()) }
+        if (cleanOwner.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "teacher_grants_$cleanOwner",
+            collectionGroup = COLLECTION_TEACHER_GRANTS,
+            queryProvider = { grantsCol.whereEqualTo("ownerId", cleanOwner) },
+            mapper = { snap ->
+                snap.toObjects(
+                    TeacherPermissionGrant::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedBy { it.teacherName.lowercase() }
+            }
         )
     }
 
-    fun observeOwnTeacherPermissionGrant(ownerId: String, teacherUid: String): Flow<TeacherPermissionGrant?> = flow {
+    fun observeOwnTeacherPermissionGrant(ownerId: String, teacherUid: String): Flow<TeacherPermissionGrant?> {
         val cleanOwner = ownerId.trim()
         val cleanUid = teacherUid.trim()
-        if (cleanOwner.isBlank() || cleanUid.isBlank()) {
-            emit(null)
-            return@flow
-        }
+        if (cleanOwner.isBlank() || cleanUid.isBlank()) return kotlinx.coroutines.flow.flowOf(null)
         val docId = sanitizeId("${cleanOwner}_${cleanUid}")
-        emitAll(
-            grantsCol.document(docId)
-                .snapshots()
-                .map { snap ->
-                    if (snap.exists()) {
-                        snap.toObject(
-                            TeacherPermissionGrant::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
-                    } else null
-                }
-                .catch { emit(null) }
+        return FirestoreCachedQueryStore.observeCachedDocument(
+            cacheKey = "own_teacher_grant_${cleanOwner}_$cleanUid",
+            collectionGroup = COLLECTION_TEACHER_GRANTS,
+            docRefProvider = { grantsCol.document(docId) },
+            mapper = { snap ->
+                if (snap != null && snap.exists()) {
+                    snap.toObject(
+                        TeacherPermissionGrant::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                } else null
+            }
         )
     }
 
@@ -212,6 +209,7 @@ class AdvancedAttendanceRepository(
         } else {
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
         }
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_TEACHER_GRANTS)
 
         val cleanEmail = grant.teacherEmail.trim().lowercase(Locale.ROOT)
         // Mirror ALL authorized class-sections (Class Teacher + Subject + Grant overrides) into /users/{teacherUid}
@@ -522,6 +520,9 @@ class AdvancedAttendanceRepository(
         } else {
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
         }
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_TEACHER_GRANTS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_AUDIT_LOGS)
 
         val resolvedWing = WingPermissionEngine.evaluate(
             role = StaffRole.WING_INCHARGE,
@@ -851,6 +852,9 @@ class AdvancedAttendanceRepository(
             broadcastToApprovedStaff = false,
             nowMillis = nowMillis
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_ATTENDANCE_RECORDS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_AUDIT_LOGS)
     }
 
     suspend fun adminModifyLockedClassAttendance(
@@ -935,6 +939,9 @@ class AdvancedAttendanceRepository(
             reason = cleanReason,
             modifiedAtMillis = nowMillis
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_ATTENDANCE_RECORDS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_MODIFICATION_LOGS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_AUDIT_LOGS)
     }
 
     // =========================================================================
@@ -1187,6 +1194,23 @@ class AdvancedAttendanceRepository(
                 if (templateConfig.autoQueueSmsOnBusLock) add(NotificationDeliveryChannel.SMS)
                 if (templateConfig.autoQueueWhatsAppOnBusLock) add(NotificationDeliveryChannel.WHATSAPP)
             }
+            val existingIdemKeys: Set<String> = if (markedByRole.isAdminOrPrincipal) {
+                runCatching {
+                    FirestoreCacheConfigurator.safeGetQuery(
+                        deliveryLogsCol
+                            .whereEqualTo("ownerId", cleanOwner)
+                            .orderBy("submittedAtMillis", Query.Direction.DESCENDING)
+                            .limit(200)
+                    )?.documents
+                        ?.filter { it.getString("dateIso") == dateIso }
+                        ?.map { it.id }
+                        ?.toSet()
+                        .orEmpty()
+                }.getOrDefault(emptySet())
+            } else {
+                emptySet()
+            }
+            val adminLogOps = mutableListOf<FirestoreCacheConfigurator.BatchWriteOp>()
             entries.forEach { (studentId, rawStatus) ->
                 val student = studentById[studentId] ?: return@forEach
                 val boardingStatus = BusBoardingStatus.safeValueOf(rawStatus)
@@ -1213,11 +1237,8 @@ class AdvancedAttendanceRepository(
                         studentId = studentId,
                         channel = channel
                     )
-                    val logDocRef = deliveryLogsCol.document(idemKey)
-                    val alreadyLogged = runCatching {
-                        FirestoreCacheConfigurator.safeGetDocument(logDocRef)?.exists() == true
-                    }.getOrDefault(false)
-                    if (!alreadyLogged) {
+                    if (idemKey !in existingIdemKeys) {
+                        val logDocRef = deliveryLogsCol.document(idemKey)
                         val isMobileMissing = student.mobileNumber.trim().length < 10
                         val gatewayMode = if (channel == NotificationDeliveryChannel.SMS) {
                             templateConfig.resolvedSmsMode
@@ -1269,11 +1290,21 @@ class AdvancedAttendanceRepository(
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
-                        val created = runCatching {
-                            FirestoreCacheConfigurator.awaitOfflineSafe(logDocRef.set(logPayload))
-                        }.isSuccess
-                        if (created) loggedNotifications++
+                        if (markedByRole.isAdminOrPrincipal) {
+                            adminLogOps.add(FirestoreCacheConfigurator.BatchWriteOp.Set(logDocRef, logPayload))
+                        } else {
+                            // Non-admin transport crew cannot read notification_delivery_logs per rules; write idempotently per-doc
+                            val created = runCatching {
+                                FirestoreCacheConfigurator.awaitOfflineSafe(logDocRef.set(logPayload))
+                            }.isSuccess
+                            if (created) loggedNotifications++
+                        }
                     }
+                }
+            }
+            if (adminLogOps.isNotEmpty()) {
+                runCatching {
+                    loggedNotifications += FirestoreCacheConfigurator.commitBatchedWrites(db, adminLogOps)
                 }
             }
 
@@ -1288,6 +1319,11 @@ class AdvancedAttendanceRepository(
                 details = "Bus $eventCode attendance locked on $dateIso: Total=$total, Boarded=${boarded + arrivedDropped}, Absent=$absent, ParentLogs=$loggedNotifications"
             )
         }
+
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_TRANSPORT_ATTENDANCE)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_DELIVERY_LOGS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_AUDIT_LOGS)
 
         BusAttendanceSubmitSummary(
             recordId = recordId,
@@ -1346,37 +1382,36 @@ class AdvancedAttendanceRepository(
 
         // Sync Principal/Admin correction to per-student bus attendance mirrors with audit metadata
         val studentBusCol = db.collection("student_bus_attendance_records")
-        newEntries.entries.chunked(120).forEach { chunk ->
-            val batch = db.batch()
-            chunk.forEach { (studentId, rawStatus) ->
-                val stuBusDocId = com.example.util.BusCrossRouteAndDuplicateEngine.buildStudentBusDocId(
-                    ownerId = existingRecord.ownerId,
-                    studentId = studentId,
-                    dateIso = existingRecord.dateIso,
-                    eventCode = existingRecord.resolvedEventCode
-                )
-                batch.set(
-                    studentBusCol.document(stuBusDocId),
-                    mapOf(
-                        "ownerId" to existingRecord.ownerId,
-                        "studentId" to studentId,
-                        "dateIso" to existingRecord.dateIso,
-                        "tripType" to existingRecord.tripType,
-                        "eventCode" to existingRecord.resolvedEventCode,
-                        "status" to rawStatus,
-                        "busRouteId" to existingRecord.routeId,
-                        "busRouteNo" to existingRecord.routeNo,
-                        "busNumber" to existingRecord.busNumber,
-                        "reason" to newRemarks[studentId].orEmpty().take(300),
-                        "correctedByUid" to uid,
-                        "correctedByName" to modifierName,
-                        "correctionReason" to cleanReason.take(300),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    ),
-                    com.google.firebase.firestore.SetOptions.merge()
-                )
-            }
-            runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit()) }
+        val mirrorOps = newEntries.entries.map { (studentId, rawStatus) ->
+            val stuBusDocId = com.example.util.BusCrossRouteAndDuplicateEngine.buildStudentBusDocId(
+                ownerId = existingRecord.ownerId,
+                studentId = studentId,
+                dateIso = existingRecord.dateIso,
+                eventCode = existingRecord.resolvedEventCode
+            )
+            FirestoreCacheConfigurator.BatchWriteOp.Set(
+                ref = studentBusCol.document(stuBusDocId),
+                data = mapOf(
+                    "ownerId" to existingRecord.ownerId,
+                    "studentId" to studentId,
+                    "dateIso" to existingRecord.dateIso,
+                    "tripType" to existingRecord.tripType,
+                    "eventCode" to existingRecord.resolvedEventCode,
+                    "status" to rawStatus,
+                    "busRouteId" to existingRecord.routeId,
+                    "busRouteNo" to existingRecord.routeNo,
+                    "busNumber" to existingRecord.busNumber,
+                    "reason" to newRemarks[studentId].orEmpty().take(300),
+                    "correctedByUid" to uid,
+                    "correctedByName" to modifierName,
+                    "correctionReason" to cleanReason.take(300),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                merge = true
+            )
+        }
+        runCatching {
+            FirestoreCacheConfigurator.commitBatchedWrites(db, mirrorOps, chunkSize = 120)
         }
 
         writeModificationAudit(
@@ -1399,28 +1434,28 @@ class AdvancedAttendanceRepository(
             reason = cleanReason,
             modifiedAtMillis = nowMillis
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_TRANSPORT_ATTENDANCE)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_MODIFICATION_LOGS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_AUDIT_LOGS)
     }
 
     // =========================================================================
     // 4. CLASS TEACHER BUS ATTENDANCE REVIEW CONFIRMATIONS
     // =========================================================================
 
-    fun observeClassTeacherConfirmations(ownerId: String): Flow<List<ClassTeacherBusConfirmation>> = flow {
+    fun observeClassTeacherConfirmations(ownerId: String): Flow<List<ClassTeacherBusConfirmation>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            confirmationsCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        ClassTeacherBusConfirmation::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.confirmedAtMillis }
-                }
-                .catch { emit(emptyList()) }
+        if (cleanOwner.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "ct_confirmations_$cleanOwner",
+            collectionGroup = COLLECTION_CONFIRMATIONS,
+            queryProvider = { confirmationsCol.whereEqualTo("ownerId", cleanOwner) },
+            mapper = { snap ->
+                snap.toObjects(
+                    ClassTeacherBusConfirmation::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.confirmedAtMillis }
+            }
         )
     }
 
@@ -1473,47 +1508,113 @@ class AdvancedAttendanceRepository(
             targetName = "Class $className-$section ($cleanEvent)",
             details = "Class Teacher reviewed bus $cleanEvent attendance on $dateIso (status=$status, discrepancies=$discrepancyCount)"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_CONFIRMATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_AUDIT_LOGS)
     }
 
     // =========================================================================
     // 5. IMMUTABLE MODIFICATION LOGS, DELIVERY LOGS & TEMPLATE CONFIG
     // =========================================================================
 
-    fun observeAttendanceModificationLogs(ownerId: String): Flow<List<AttendanceModificationAudit>> = flow {
+    fun observeAttendanceModificationLogs(ownerId: String): Flow<List<AttendanceModificationAudit>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            modLogsCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        AttendanceModificationAudit::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.modifiedAtMillis }
-                }
-                .catch { emit(emptyList()) }
+        if (cleanOwner.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "att_mod_logs_$cleanOwner",
+            collectionGroup = COLLECTION_MODIFICATION_LOGS,
+            queryProvider = {
+                modLogsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("modifiedAtMillis", Query.Direction.DESCENDING)
+                    .limit(50)
+            },
+            mapper = { snap ->
+                snap.toObjects(
+                    AttendanceModificationAudit::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.modifiedAtMillis }
+            }
         )
     }
 
-    fun observeNotificationDeliveryLogs(ownerId: String): Flow<List<NotificationDeliveryLog>> = flow {
+    suspend fun loadAttendanceModificationLogsPage(
+        ownerId: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 50
+    ): FirestoreCachedQueryStore.FirestorePageResult<AttendanceModificationAudit> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            deliveryLogsCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        NotificationDeliveryLog::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.updatedAtMillis }
+        if (cleanOwner.isBlank()) return FirestoreCachedQueryStore.FirestorePageResult(emptyList())
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "att_mod_logs_page_$cleanOwner",
+            collectionGroup = COLLECTION_MODIFICATION_LOGS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                modLogsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("modifiedAtMillis", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(
+                            AttendanceModificationAudit::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }.getOrNull()
                 }
-                .catch { emit(emptyList()) }
+            }
+        )
+    }
+
+    fun observeNotificationDeliveryLogs(ownerId: String): Flow<List<NotificationDeliveryLog>> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "notif_delivery_logs_$cleanOwner",
+            collectionGroup = COLLECTION_DELIVERY_LOGS,
+            queryProvider = {
+                deliveryLogsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("submittedAtMillis", Query.Direction.DESCENDING)
+                    .limit(50)
+            },
+            mapper = { snap ->
+                snap.toObjects(
+                    NotificationDeliveryLog::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.updatedAtMillis }
+            }
+        )
+    }
+
+    suspend fun loadNotificationDeliveryLogsPage(
+        ownerId: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 50
+    ): FirestoreCachedQueryStore.FirestorePageResult<NotificationDeliveryLog> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return FirestoreCachedQueryStore.FirestorePageResult(emptyList())
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "notif_delivery_logs_page_$cleanOwner",
+            collectionGroup = COLLECTION_DELIVERY_LOGS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                deliveryLogsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("submittedAtMillis", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(
+                            NotificationDeliveryLog::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }.getOrNull()
+                }
+            }
         )
     }
 
@@ -1537,28 +1638,26 @@ class AdvancedAttendanceRepository(
                 )
             )
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_DELIVERY_LOGS)
     }
 
-    fun observeNotificationTemplateConfig(ownerId: String): Flow<NotificationTemplateConfig> = flow {
+    fun observeNotificationTemplateConfig(ownerId: String): Flow<NotificationTemplateConfig> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(NotificationTemplateConfig())
-            return@flow
-        }
-        emitAll(
-            notifConfigCol.document(cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    if (snap.exists()) {
-                        snap.toObject(
-                            NotificationTemplateConfig::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        ) ?: NotificationTemplateConfig(ownerId = cleanOwner)
-                    } else {
-                        NotificationTemplateConfig(ownerId = cleanOwner)
-                    }
+        if (cleanOwner.isBlank()) return kotlinx.coroutines.flow.flowOf(NotificationTemplateConfig())
+        return FirestoreCachedQueryStore.observeCachedDocument(
+            cacheKey = "notif_template_config_$cleanOwner",
+            collectionGroup = COLLECTION_NOTIFICATION_CONFIGS,
+            docRefProvider = { notifConfigCol.document(cleanOwner) },
+            mapper = { snap ->
+                if (snap != null && snap.exists()) {
+                    snap.toObject(
+                        NotificationTemplateConfig::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ) ?: NotificationTemplateConfig(ownerId = cleanOwner)
+                } else {
+                    NotificationTemplateConfig(ownerId = cleanOwner)
                 }
-                .catch { emit(NotificationTemplateConfig(ownerId = cleanOwner)) }
+            }
         )
     }
 
@@ -1601,6 +1700,7 @@ class AdvancedAttendanceRepository(
         } else {
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.update(payload))
         }
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_NOTIFICATION_CONFIGS)
     }
 
     private suspend fun writeModificationAudit(

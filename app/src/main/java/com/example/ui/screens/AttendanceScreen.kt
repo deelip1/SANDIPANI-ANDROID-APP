@@ -163,6 +163,9 @@ fun AttendanceScreen(
         returnRemarks: String
     ) -> Unit)? = null,
     onOpenEarlyDepartureReports: (() -> Unit)? = null,
+    schoolNameHi: String = com.example.data.model.SCHOOL_FULL_NAME_HI,
+    resolvedAcademicDataScope: com.example.data.model.AcademicDataScopeOverride? = null,
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scopedStudents = remember(students, teacherAccessScope) {
@@ -782,7 +785,17 @@ fun AttendanceScreen(
                         earlyDeparturesByStudentForDate = earlyDeparturesByStudentForDate,
                         canRecordEarlyDeparture = canRecordEarlyDeparture && canMark && onRecordEarlyDeparture != null,
                         onMarkEarlyDeparture = { earlyDepTargetStudent = it },
-                        onMarkStudentReturned = { stu, dep -> earlyReturnTarget = stu to dep }
+                        onMarkStudentReturned = { stu, dep -> earlyReturnTarget = stu to dep },
+                        canWhatsAppStudent = { stu ->
+                            com.example.util.StudentWhatsAppHelper.canTeacherContactStudentViaWhatsApp(
+                                student = stu,
+                                permissions = permissions,
+                                teacherClassAccessScope = teacherAccessScope,
+                                resolvedAcademicDataScope = resolvedAcademicDataScope
+                            )
+                        },
+                        schoolNameHi = schoolNameHi,
+                        onShowMessage = onShowMessage
                     )
                 }
             }
@@ -961,7 +974,17 @@ fun AttendanceScreen(
                         earlyDeparturesByStudentForDate = earlyDeparturesByStudentForDate,
                         canRecordEarlyDeparture = canRecordEarlyDeparture && canMark && onRecordEarlyDeparture != null,
                         onMarkEarlyDeparture = { earlyDepTargetStudent = it },
-                        onMarkStudentReturned = { stu, dep -> earlyReturnTarget = stu to dep }
+                        onMarkStudentReturned = { stu, dep -> earlyReturnTarget = stu to dep },
+                        canWhatsAppStudent = { stu ->
+                            com.example.util.StudentWhatsAppHelper.canTeacherContactStudentViaWhatsApp(
+                                student = stu,
+                                permissions = permissions,
+                                teacherClassAccessScope = teacherAccessScope,
+                                resolvedAcademicDataScope = resolvedAcademicDataScope
+                            )
+                        },
+                        schoolNameHi = schoolNameHi,
+                        onShowMessage = onShowMessage
                     )
 
                     item { Spacer(Modifier.height(12.dp)) }
@@ -1163,7 +1186,10 @@ private fun LazyListScope.studentRosterItems(
     earlyDeparturesByStudentForDate: Map<String, List<StudentEarlyDepartureRecord>>,
     canRecordEarlyDeparture: Boolean,
     onMarkEarlyDeparture: (Student) -> Unit,
-    onMarkStudentReturned: (Student, StudentEarlyDepartureRecord) -> Unit
+    onMarkStudentReturned: (Student, StudentEarlyDepartureRecord) -> Unit,
+    canWhatsAppStudent: (Student) -> Boolean = { false },
+    schoolNameHi: String = com.example.data.model.SCHOOL_FULL_NAME_HI,
+    onShowMessage: (String) -> Unit = {}
 ) {
     if (classStudents.isNotEmpty()) {
         item {
@@ -1285,7 +1311,10 @@ private fun LazyListScope.studentRosterItems(
                 earlyDeparturesToday = stuDepsToday,
                 canRecordEarlyDeparture = canRecordEarlyDeparture,
                 onMarkEarlyDeparture = { onMarkEarlyDeparture(student) },
-                onMarkStudentReturned = { dep -> onMarkStudentReturned(student, dep) }
+                onMarkStudentReturned = { dep -> onMarkStudentReturned(student, dep) },
+                canContactWhatsApp = canWhatsAppStudent(student),
+                schoolNameHi = schoolNameHi,
+                onWhatsAppMessage = onShowMessage
             )
         }
     }

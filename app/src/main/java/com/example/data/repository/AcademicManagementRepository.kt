@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.firestore.isFirestorePermissionDenied
@@ -23,6 +24,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -85,7 +87,6 @@ class AcademicManagementRepository(
 
     // --- REALTIME STREAMS ---
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     private inline fun <reified T : Any> observeWorkspaceCollection(
         collectionPath: String,
         userId: String,
@@ -96,17 +97,18 @@ class AcademicManagementRepository(
         val targetOwner = ownerId.ifBlank { uid }
 
         emitAll(
-            db.collection(collectionPath)
-                .whereEqualTo("ownerId", targetOwner)
-                .snapshots()
-                .map { snap ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "${collectionPath}_$targetOwner",
+                collectionGroup = collectionPath,
+                queryProvider = { db.collection(collectionPath).whereEqualTo("ownerId", targetOwner) },
+                mapper = { snap ->
                     snap.toObjects(T::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                }
-                .catch { error ->
+                },
+                onError = { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, collectionPath, uid)
                     reportIfPermissionDenied(error, collectionPath)
-                    emit(emptyList())
                 }
+            )
         )
     }
 
@@ -226,6 +228,7 @@ class AcademicManagementRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection("class_teacher_assignments")
 
             // Keep school_settings, /users/{uid}, staff_profiles/{uid}, and teacher_permission_grants synchronized
             syncClassTeacherPermissionsToBackend(
@@ -238,6 +241,8 @@ class AcademicManagementRepository(
                 className = cleanClass,
                 section = cleanSection
             )
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+            FirestoreCachedQueryStore.invalidateCollection("teacher_permission_grants")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -554,6 +559,9 @@ class AcademicManagementRepository(
                     }
                 }
             }
+            FirestoreCachedQueryStore.invalidateCollection("class_teacher_assignments")
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+            FirestoreCachedQueryStore.invalidateCollection("teacher_permission_grants")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -625,6 +633,7 @@ class AcademicManagementRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection("attendance_delegations")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -647,6 +656,7 @@ class AcademicManagementRepository(
                     )
                 )
             )
+            FirestoreCachedQueryStore.invalidateCollection("attendance_delegations")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -664,6 +674,7 @@ class AcademicManagementRepository(
             FirestoreCacheConfigurator.awaitOfflineSafe(
                 db.collection("attendance_delegations").document(delegationId).delete()
             )
+            FirestoreCachedQueryStore.invalidateCollection("attendance_delegations")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -746,6 +757,7 @@ class AcademicManagementRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection("teacher_subject_mappings")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -763,6 +775,7 @@ class AcademicManagementRepository(
             FirestoreCacheConfigurator.awaitOfflineSafe(
                 db.collection("teacher_subject_mappings").document(mappingId).delete()
             )
+            FirestoreCachedQueryStore.invalidateCollection("teacher_subject_mappings")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -900,13 +913,13 @@ class AcademicManagementRepository(
                     mappingPayloads.add(docId to payload)
                 }
             }
-            mappingPayloads.chunked(350).forEach { chunk ->
-                val batch = db.batch()
-                chunk.forEach { (docId, payload) ->
-                    batch.set(db.collection("teacher_subject_mappings").document(docId), payload)
-                }
-                FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+            val writeOps = mappingPayloads.map { (docId, payload) ->
+                FirestoreCacheConfigurator.BatchWriteOp.Set(
+                    ref = db.collection("teacher_subject_mappings").document(docId),
+                    data = payload
+                )
             }
+            FirestoreCacheConfigurator.commitBatchedWrites(db, writeOps, chunkSize = 350)
             savedSubjectMappingCount = mappingPayloads.size
 
             // 3. Best-effort sync of primary Class Teacher & Subject metadata onto staff_records & staff_profiles
@@ -976,6 +989,11 @@ class AcademicManagementRepository(
                 }
             }
 
+            FirestoreCachedQueryStore.invalidateCollection("class_teacher_assignments")
+            FirestoreCachedQueryStore.invalidateCollection("teacher_subject_mappings")
+            FirestoreCachedQueryStore.invalidateCollection("staff_records")
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+            FirestoreCachedQueryStore.invalidateCollection("audit_logs")
             Result.success(savedClassTeacherCount to savedSubjectMappingCount)
         } catch (e: CancellationException) {
             throw e
@@ -1052,6 +1070,7 @@ class AcademicManagementRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection("timetable_entries")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1069,6 +1088,7 @@ class AcademicManagementRepository(
             FirestoreCacheConfigurator.awaitOfflineSafe(
                 db.collection("timetable_entries").document(slotId).delete()
             )
+            FirestoreCachedQueryStore.invalidateCollection("timetable_entries")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1078,15 +1098,35 @@ class AcademicManagementRepository(
         }
     }
 
-    fun observeTeacherArrangements(userId: String, ownerId: String): Flow<List<TeacherArrangement>> =
-        observeWorkspaceCollection<TeacherArrangement>(COLLECTION_DAILY_ARRANGEMENTS, userId, ownerId)
-            .map { list ->
-                list.sortedWith(
-                    compareByDescending<TeacherArrangement> { it.dateIso }
-                        .thenBy { it.periodNumber }
-                        .thenBy { it.className.toIntOrNull() ?: 99 }
-                )
-            }
+    fun observeTeacherArrangements(userId: String, ownerId: String): Flow<List<TeacherArrangement>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = ownerId.ifBlank { uid }
+        emitAll(
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "${COLLECTION_DAILY_ARRANGEMENTS}_$targetOwner",
+                collectionGroup = COLLECTION_DAILY_ARRANGEMENTS,
+                queryProvider = {
+                    db.collection(COLLECTION_DAILY_ARRANGEMENTS)
+                        .whereEqualTo("ownerId", targetOwner)
+                        .orderBy("dateIso", Query.Direction.DESCENDING)
+                        .limit(120)
+                },
+                mapper = { snap ->
+                    snap.toObjects(TeacherArrangement::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(
+                            compareByDescending<TeacherArrangement> { it.dateIso }
+                                .thenBy { it.periodNumber }
+                                .thenBy { it.className.toIntOrNull() ?: 99 }
+                        )
+                },
+                onError = { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_DAILY_ARRANGEMENTS, uid)
+                    reportIfPermissionDenied(error, COLLECTION_DAILY_ARRANGEMENTS)
+                }
+            )
+        )
+    }
 
     suspend fun saveTimetableBatchEntries(
         ownerId: String,
@@ -1107,45 +1147,40 @@ class AcademicManagementRepository(
                 doc.id to (doc.getTimestamp("createdAt") to doc.getString("createdByUid"))
             } ?: emptyMap()
 
-            var written = 0
-            val chunks = slots.chunked(400)
-            for (chunk in chunks) {
-                val batch = db.batch()
-                for (slot in chunk) {
-                    val cleanClass = slot.className.trim().take(20)
-                    val cleanSection = slot.section.trim().ifBlank { "A" }.uppercase().take(10)
-                    val safePeriod = slot.periodNumber.coerceIn(1, 12)
-                    val docId = sanitizeId("${ownerId}_${cleanClass}_${cleanSection}_${slot.dayOfWeek.name}_P$safePeriod")
-                    val docRef = db.collection("timetable_entries").document(docId)
-                    val safeAuthUids = safeAuthorizedList(authorizedUids + slot.teacherAuthUid, ownerId, uid)
-                    val existingMeta = existingMetaById[docId]
-                    val payload = hashMapOf<String, Any>(
-                        "ownerId" to ownerId,
-                        "authorizedUids" to safeAuthUids,
-                        "className" to cleanClass,
-                        "section" to cleanSection,
-                        "dayOfWeek" to slot.dayOfWeek.name,
-                        "periodNumber" to safePeriod,
-                        "startTime" to slot.startTime.trim().take(20),
-                        "endTime" to slot.endTime.trim().take(20),
-                        "subjectName" to slot.subjectName.trim().take(80),
-                        "teacherUserId" to slot.teacherUserId.trim().take(64),
-                        "teacherAuthUid" to slot.teacherAuthUid.trim().take(128),
-                        "teacherName" to slot.teacherName.trim().take(120),
-                        "roomNo" to slot.roomNo.trim().take(30),
-                        "activityTags" to slot.activityTags.trim().take(120),
-                        "assignmentId" to slot.assignmentId.trim().take(160),
-                        "syncStatus" to "VALID",
-                        "syncNote" to "",
-                        "createdByUid" to (existingMeta?.second?.takeIf { it.isNotBlank() } ?: uid),
-                        "createdAt" to (existingMeta?.first ?: FieldValue.serverTimestamp()),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    batch.set(docRef, payload)
-                    written++
-                }
-                FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+            val writeOps = slots.map { slot ->
+                val cleanClass = slot.className.trim().take(20)
+                val cleanSection = slot.section.trim().ifBlank { "A" }.uppercase().take(10)
+                val safePeriod = slot.periodNumber.coerceIn(1, 12)
+                val docId = sanitizeId("${ownerId}_${cleanClass}_${cleanSection}_${slot.dayOfWeek.name}_P$safePeriod")
+                val docRef = db.collection("timetable_entries").document(docId)
+                val safeAuthUids = safeAuthorizedList(authorizedUids + slot.teacherAuthUid, ownerId, uid)
+                val existingMeta = existingMetaById[docId]
+                val payload = hashMapOf<String, Any>(
+                    "ownerId" to ownerId,
+                    "authorizedUids" to safeAuthUids,
+                    "className" to cleanClass,
+                    "section" to cleanSection,
+                    "dayOfWeek" to slot.dayOfWeek.name,
+                    "periodNumber" to safePeriod,
+                    "startTime" to slot.startTime.trim().take(20),
+                    "endTime" to slot.endTime.trim().take(20),
+                    "subjectName" to slot.subjectName.trim().take(80),
+                    "teacherUserId" to slot.teacherUserId.trim().take(64),
+                    "teacherAuthUid" to slot.teacherAuthUid.trim().take(128),
+                    "teacherName" to slot.teacherName.trim().take(120),
+                    "roomNo" to slot.roomNo.trim().take(30),
+                    "activityTags" to slot.activityTags.trim().take(120),
+                    "assignmentId" to slot.assignmentId.trim().take(160),
+                    "syncStatus" to "VALID",
+                    "syncNote" to "",
+                    "createdByUid" to (existingMeta?.second?.takeIf { it.isNotBlank() } ?: uid),
+                    "createdAt" to (existingMeta?.first ?: FieldValue.serverTimestamp()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                FirestoreCacheConfigurator.BatchWriteOp.Set(docRef, payload)
             }
+            val written = FirestoreCacheConfigurator.commitBatchedWrites(db, writeOps, chunkSize = 400)
+            FirestoreCachedQueryStore.invalidateCollection("timetable_entries")
             Result.success(written)
         } catch (e: CancellationException) {
             throw e
@@ -1224,6 +1259,7 @@ class AcademicManagementRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_DAILY_ARRANGEMENTS)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1241,6 +1277,7 @@ class AcademicManagementRepository(
             FirestoreCacheConfigurator.awaitOfflineSafe(
                 db.collection(COLLECTION_DAILY_ARRANGEMENTS).document(arrangementId).delete()
             )
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_DAILY_ARRANGEMENTS)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1301,6 +1338,7 @@ class AcademicManagementRepository(
             FirestoreCacheConfigurator.awaitTaskOfflineSafe(
                 db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS).add(payload)
             )
+            FirestoreCachedQueryStore.invalidateCollection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
         }
     }
 
@@ -1310,16 +1348,17 @@ class AcademicManagementRepository(
         val cleanOwner = ownerId.trim()
         if (cleanOwner.isBlank()) return flowOf(TimetableConfig())
         val docPath = "$COLLECTION_TIMETABLE_CONFIGS/$cleanOwner"
-        return db.collection(COLLECTION_TIMETABLE_CONFIGS)
-            .document(cleanOwner)
-            .snapshots()
-            .map { snap ->
-                snap.toObject(TimetableConfig::class.java) ?: TimetableConfig(ownerId = cleanOwner)
-            }
-            .catch { err ->
+        return FirestoreCachedQueryStore.observeCachedDocument(
+            cacheKey = "timetable_config_$cleanOwner",
+            collectionGroup = COLLECTION_TIMETABLE_CONFIGS,
+            docRefProvider = { db.collection(COLLECTION_TIMETABLE_CONFIGS).document(cleanOwner) },
+            mapper = { snap ->
+                snap?.toObject(TimetableConfig::class.java) ?: TimetableConfig(ownerId = cleanOwner)
+            },
+            onError = { err ->
                 logStreamErrorIfActive(err, OperationType.GET, docPath, auth.currentUser?.uid.orEmpty())
-                emit(TimetableConfig(ownerId = cleanOwner))
             }
+        )
     }
 
     suspend fun saveTimetableConfig(
@@ -1380,6 +1419,7 @@ class AcademicManagementRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_TIMETABLE_CONFIGS)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1402,34 +1442,65 @@ class AcademicManagementRepository(
         teacherEmail: String,
         items: List<ClassSectionSubjectBatchItem>
     ): Result<Int> {
-        if (items.isEmpty()) return Result.success(0)
-        var saved = 0
-        for (item in items.distinctBy {
-            "${it.className.trim().uppercase()}|${it.section.trim().uppercase()}|${it.subjectName.trim().lowercase()}"
-        }) {
-            val res = saveTeacherSubjectMapping(
-                ownerId = ownerId,
-                authorizedUids = authorizedUids,
-                teacherUserId = teacherUserId,
-                teacherAuthUid = teacherAuthUid,
-                teacherName = teacherName,
-                teacherEmail = teacherEmail,
-                subjectName = item.subjectName,
-                className = item.className,
-                section = item.section,
-                periodsPerWeek = item.periodsPerWeek,
-                maxPeriodsPerDay = item.maxPeriodsPerDay,
-                preferredDays = item.preferredDays,
-                preferredPeriods = item.preferredPeriods,
-                constraintsNote = item.constraintsNote,
-                existingMappingId = item.existingMappingId
-            )
-            if (res.isFailure) {
-                return Result.failure(res.exceptionOrNull() ?: IllegalStateException("Subject mapping save failed"))
-            }
-            saved++
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
         }
-        return Result.success(saved)
+        val cleanTeacherId = teacherUserId.trim().take(64)
+        val cleanTeacherName = teacherName.trim().take(120)
+        val cleanEmail = teacherEmail.trim().lowercase().take(150)
+        val cleanAuthUid = teacherAuthUid.trim().take(128)
+        val deduped = items.distinctBy {
+            "${it.className.trim().uppercase()}|${it.section.trim().uppercase()}|${it.subjectName.trim().lowercase()}"
+        }
+        if (deduped.isEmpty()) return Result.success(0)
+        return try {
+            require(cleanTeacherId.length >= 2 && cleanTeacherName.isNotBlank()) { "शिक्षक चुनें।" }
+            val safeAuthUids = safeAuthorizedList(authorizedUids + cleanAuthUid, ownerId, uid)
+            val writeOps = deduped.map { item ->
+                val cleanSubject = item.subjectName.trim().take(80)
+                val cleanClass = item.className.trim().take(20)
+                val cleanSection = item.section.trim().ifBlank { "A" }.uppercase().take(10)
+                require(cleanSubject.isNotBlank()) { "विषय का नाम दर्ज करें।" }
+                require(cleanClass.isNotBlank()) { "कक्षा चुनें।" }
+                val docId = item.existingMappingId.trim().takeIf { it.isNotBlank() }
+                    ?: sanitizeId("${ownerId}_${cleanTeacherId}_${cleanClass}_${cleanSection}_${cleanSubject.lowercase().hashCode().toUInt()}")
+                val docRef = db.collection("teacher_subject_mappings").document(docId)
+                val existing = FirestoreCacheConfigurator.getCacheFirst(docRef)
+                val payload = hashMapOf<String, Any>(
+                    "ownerId" to ownerId,
+                    "authorizedUids" to safeAuthUids,
+                    "teacherUserId" to cleanTeacherId,
+                    "teacherAuthUid" to cleanAuthUid,
+                    "teacherName" to cleanTeacherName,
+                    "teacherEmail" to cleanEmail,
+                    "subjectName" to cleanSubject,
+                    "className" to cleanClass,
+                    "section" to cleanSection,
+                    "periodsPerWeek" to item.periodsPerWeek.coerceIn(1, 42),
+                    "maxPeriodsPerDay" to item.maxPeriodsPerDay.coerceIn(1, 8),
+                    "preferredDays" to item.preferredDays.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct().take(7),
+                    "preferredPeriods" to item.preferredPeriods.filter { it in 1..12 }.distinct().take(12),
+                    "constraintsNote" to item.constraintsNote.trim().take(200),
+                    "academicSession" to "2026-27",
+                    "assignmentStatus" to "ACTIVE",
+                    "active" to true,
+                    "createdByUid" to (existing?.getString("createdByUid")?.takeIf { it.isNotBlank() } ?: uid),
+                    "createdAt" to (existing?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                FirestoreCacheConfigurator.BatchWriteOp.Set(docRef, payload)
+            }
+            val saved = FirestoreCacheConfigurator.commitBatchedWrites(db, writeOps, chunkSize = 350)
+            FirestoreCachedQueryStore.invalidateCollection("teacher_subject_mappings")
+            Result.success(saved)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "teacher_subject_mappings/batch")
+            Result.failure(e)
+        }
     }
 
     /**
@@ -1471,7 +1542,7 @@ class AcademicManagementRepository(
             //      (eliminates N sequential network round-trips and enables instant offline-first saves).
             val safeAuthUids = safeAuthorizedList(authorizedUids + cleanAuthUid, ownerId, uid)
             val cleanSession = academicSession.trim().ifBlank { "2026-27" }.take(30)
-            val batchOps = mutableListOf<(com.google.firebase.firestore.WriteBatch) -> Unit>()
+            val batchOps = mutableListOf<FirestoreCacheConfigurator.BatchWriteOp>()
 
             for ((existing, desired) in plan.toUpdate) {
                 val docId = existing.id.trim().ifBlank {
@@ -1499,7 +1570,12 @@ class AcademicManagementRepository(
                     "createdAt" to (existing.createdAt ?: FieldValue.serverTimestamp()),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                batchOps.add { b -> b.set(db.collection("teacher_subject_mappings").document(docId), payload) }
+                batchOps.add(
+                    FirestoreCacheConfigurator.BatchWriteOp.Set(
+                        ref = db.collection("teacher_subject_mappings").document(docId),
+                        data = payload
+                    )
+                )
             }
 
             for (desired in plan.toCreate) {
@@ -1529,39 +1605,41 @@ class AcademicManagementRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                batchOps.add { b -> b.set(db.collection("teacher_subject_mappings").document(docId), payload) }
+                batchOps.add(
+                    FirestoreCacheConfigurator.BatchWriteOp.Set(
+                        ref = db.collection("teacher_subject_mappings").document(docId),
+                        data = payload
+                    )
+                )
             }
 
             for (removed in plan.toRemove) {
                 if (removed.id.isNotBlank()) {
-                    val delId = removed.id
-                    batchOps.add { b -> b.delete(db.collection("teacher_subject_mappings").document(delId)) }
+                    batchOps.add(
+                        FirestoreCacheConfigurator.BatchWriteOp.Delete(
+                            db.collection("teacher_subject_mappings").document(removed.id)
+                        )
+                    )
                 }
             }
 
             for (impact in plan.affectedTimetableEntries) {
                 val entry = impact.entry
                 if (entry.id.isNotBlank()) {
-                    val entryId = entry.id
-                    val note = impact.reason.take(240)
-                    batchOps.add { b ->
-                        b.update(
-                            db.collection("timetable_entries").document(entryId),
-                            mapOf(
+                    batchOps.add(
+                        FirestoreCacheConfigurator.BatchWriteOp.Update(
+                            ref = db.collection("timetable_entries").document(entry.id),
+                            fields = mapOf(
                                 "syncStatus" to "REVIEW_REQUIRED",
-                                "syncNote" to note,
+                                "syncNote" to impact.reason.take(240),
                                 "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
-                    }
+                    )
                 }
             }
 
-            batchOps.chunked(350).forEach { ops ->
-                val batch = db.batch()
-                ops.forEach { it(batch) }
-                com.example.data.firestore.FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
-            }
+            FirestoreCacheConfigurator.commitBatchedWrites(db, batchOps, chunkSize = 350)
 
             // 5. Sync subject list onto staff_records & staff_profiles (strictly preserving Class Teacher fields)
             val finalSubjects = (plan.toCreate.map { it.subjectName } +
@@ -1657,6 +1735,11 @@ class AcademicManagementRepository(
                 )
             }
 
+            FirestoreCachedQueryStore.invalidateCollection("teacher_subject_mappings")
+            FirestoreCachedQueryStore.invalidateCollection("timetable_entries")
+            FirestoreCachedQueryStore.invalidateCollection("staff_records")
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+            FirestoreCachedQueryStore.invalidateCollection("audit_logs")
             Result.success(Triple(plan.toCreate.size, plan.toUpdate.size, plan.affectedTimetableEntries.size))
         } catch (e: CancellationException) {
             throw e
@@ -1741,13 +1824,12 @@ class AcademicManagementRepository(
                     }
                     inScope && entry.id.isNotBlank() && entry.id !in newDocIds
                 }
-                for (chunk in obsolete.chunked(350)) {
-                    val delBatch = db.batch()
-                    chunk.forEach { entry ->
-                        delBatch.delete(db.collection("timetable_entries").document(entry.id))
-                    }
-                    FirestoreCacheConfigurator.awaitOfflineSafe(delBatch.commit())
+                val deleteOps = obsolete.map { entry ->
+                    FirestoreCacheConfigurator.BatchWriteOp.Delete(
+                        db.collection("timetable_entries").document(entry.id)
+                    )
                 }
+                FirestoreCacheConfigurator.commitBatchedWrites(db, deleteOps, chunkSize = 350)
             }
             saveTimetableBatchEntries(ownerId, authorizedUids, slots)
         } catch (e: CancellationException) {
@@ -1762,18 +1844,86 @@ class AcademicManagementRepository(
 
     fun observeDailyTeacherAttendance(
         userId: String,
-        ownerId: String
-    ): Flow<List<com.example.data.model.DailyTeacherAttendanceRecord>> =
-        observeWorkspaceCollection<com.example.data.model.DailyTeacherAttendanceRecord>(
-            COLLECTION_STAFF_DAILY_ATTENDANCE,
-            userId,
-            ownerId
-        ).map { list ->
-            list.sortedWith(
-                compareByDescending<com.example.data.model.DailyTeacherAttendanceRecord> { it.dateIso }
-                    .thenBy { it.teacherName.lowercase() }
-            )
+        ownerId: String,
+        isAdminOrPrincipal: Boolean = false
+    ): Flow<List<com.example.data.model.DailyTeacherAttendanceRecord>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = ownerId.ifBlank { uid }
+        val cacheKey = if (isAdminOrPrincipal) {
+            "${COLLECTION_STAFF_DAILY_ATTENDANCE}_admin_$targetOwner"
+        } else {
+            "${COLLECTION_STAFF_DAILY_ATTENDANCE}_user_${targetOwner}_$uid"
         }
+        emitAll(
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = cacheKey,
+                collectionGroup = COLLECTION_STAFF_DAILY_ATTENDANCE,
+                queryProvider = {
+                    val base = db.collection(COLLECTION_STAFF_DAILY_ATTENDANCE)
+                        .whereEqualTo("ownerId", targetOwner)
+                    val filtered = if (isAdminOrPrincipal) {
+                        base
+                    } else {
+                        base.whereEqualTo("teacherAuthUid", uid)
+                    }
+                    filtered.orderBy("dateIso", Query.Direction.DESCENDING).limit(120)
+                },
+                mapper = { snap ->
+                    snap.toObjects(
+                        com.example.data.model.DailyTeacherAttendanceRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(
+                        compareByDescending<com.example.data.model.DailyTeacherAttendanceRecord> { it.dateIso }
+                            .thenBy { it.teacherName.lowercase() }
+                    )
+                },
+                onError = { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_STAFF_DAILY_ATTENDANCE, uid)
+                    reportIfPermissionDenied(error, COLLECTION_STAFF_DAILY_ATTENDANCE)
+                }
+            )
+        )
+    }
+
+    suspend fun loadDailyTeacherAttendancePage(
+        userId: String,
+        ownerId: String,
+        isAdminOrPrincipal: Boolean,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 120
+    ): FirestoreCachedQueryStore.FirestorePageResult<com.example.data.model.DailyTeacherAttendanceRecord> {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = ownerId.ifBlank { uid }
+        val cacheKey = if (isAdminOrPrincipal) {
+            "${COLLECTION_STAFF_DAILY_ATTENDANCE}_page_admin_$targetOwner"
+        } else {
+            "${COLLECTION_STAFF_DAILY_ATTENDANCE}_page_user_${targetOwner}_$uid"
+        }
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = cacheKey,
+            collectionGroup = COLLECTION_STAFF_DAILY_ATTENDANCE,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                val base = db.collection(COLLECTION_STAFF_DAILY_ATTENDANCE)
+                    .whereEqualTo("ownerId", targetOwner)
+                val filtered = if (isAdminOrPrincipal) base else base.whereEqualTo("teacherAuthUid", uid)
+                filtered.orderBy("dateIso", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(
+                            com.example.data.model.DailyTeacherAttendanceRecord::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }.getOrNull()
+                }
+            }
+        )
+    }
 
     suspend fun saveDailyTeacherAttendance(
         ownerId: String,
@@ -1819,6 +1969,7 @@ class AcademicManagementRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STAFF_DAILY_ATTENDANCE)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1851,35 +2002,31 @@ class AcademicManagementRepository(
                     .whereEqualTo("dateIso", cleanDate)
             )?.documents?.associate { doc -> doc.id to doc.getTimestamp("createdAt") } ?: emptyMap()
 
-            var count = 0
             val actorName = currentUserName().take(120)
-            teachers.chunked(350).forEach { chunk ->
-                val batch = db.batch()
-                for (t in chunk) {
-                    val key = t.teacherKey.ifBlank { t.teacherUserId.ifBlank { t.teacherName } }.take(140)
-                    val docId = sanitizeId("${cleanOwner}_${cleanDate}_${key}")
-                    val docRef = db.collection(COLLECTION_STAFF_DAILY_ATTENDANCE).document(docId)
-                    val safeAuthUids = safeAuthorizedList(authorizedUids + t.teacherAuthUid, cleanOwner, uid)
-                    val payload = hashMapOf<String, Any>(
-                        "ownerId" to cleanOwner,
-                        "authorizedUids" to safeAuthUids,
-                        "dateIso" to cleanDate,
-                        "teacherKey" to key,
-                        "teacherUserId" to t.teacherUserId.trim().take(64),
-                        "teacherAuthUid" to t.teacherAuthUid.trim().take(128),
-                        "teacherName" to t.teacherName.trim().take(120),
-                        "status" to com.example.data.model.TeacherDailyAttendanceStatus.PRESENT.name,
-                        "remark" to "",
-                        "markedByUid" to uid,
-                        "markedByName" to actorName,
-                        "createdAt" to (existingCreatedAtById[docId] ?: FieldValue.serverTimestamp()),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    batch.set(docRef, payload)
-                    count++
-                }
-                FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+            val writeOps = teachers.map { t ->
+                val key = t.teacherKey.ifBlank { t.teacherUserId.ifBlank { t.teacherName } }.take(140)
+                val docId = sanitizeId("${cleanOwner}_${cleanDate}_${key}")
+                val docRef = db.collection(COLLECTION_STAFF_DAILY_ATTENDANCE).document(docId)
+                val safeAuthUids = safeAuthorizedList(authorizedUids + t.teacherAuthUid, cleanOwner, uid)
+                val payload = hashMapOf<String, Any>(
+                    "ownerId" to cleanOwner,
+                    "authorizedUids" to safeAuthUids,
+                    "dateIso" to cleanDate,
+                    "teacherKey" to key,
+                    "teacherUserId" to t.teacherUserId.trim().take(64),
+                    "teacherAuthUid" to t.teacherAuthUid.trim().take(128),
+                    "teacherName" to t.teacherName.trim().take(120),
+                    "status" to com.example.data.model.TeacherDailyAttendanceStatus.PRESENT.name,
+                    "remark" to "",
+                    "markedByUid" to uid,
+                    "markedByName" to actorName,
+                    "createdAt" to (existingCreatedAtById[docId] ?: FieldValue.serverTimestamp()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                FirestoreCacheConfigurator.BatchWriteOp.Set(docRef, payload)
             }
+            val count = FirestoreCacheConfigurator.commitBatchedWrites(db, writeOps, chunkSize = 350)
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STAFF_DAILY_ATTENDANCE)
             Result.success(count)
         } catch (e: CancellationException) {
             throw e

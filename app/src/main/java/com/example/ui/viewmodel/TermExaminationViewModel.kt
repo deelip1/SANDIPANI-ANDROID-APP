@@ -53,56 +53,56 @@ class TermExaminationViewModel(
         .flatMapLatest { oid ->
             if (oid.isBlank()) flowOf(emptyList()) else repository.observeSchedules(oid)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val marks: StateFlow<List<TermExamMarkRecord>> = _ownerId
         .flatMapLatest { oid ->
             if (oid.isBlank()) flowOf(emptyList()) else repository.observeMarks(oid)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val mpbsePolicy: StateFlow<MpbseExamPolicyConfig> = _ownerId
         .flatMapLatest { oid ->
             if (oid.isBlank()) flowOf(MpbseExamPolicyConfig()) else repository.observeMpbsePolicy(oid)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), MpbseExamPolicyConfig())
+        .stateIn(viewModelScope, SharingStarted.Lazily, MpbseExamPolicyConfig())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val studentStreams: StateFlow<List<StudentStreamAssignment>> = _ownerId
         .flatMapLatest { oid ->
             if (oid.isBlank()) flowOf(emptyList()) else repository.observeStudentStreams(oid)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val ccleUmangSessions: StateFlow<List<CcleUmangSessionRecord>> = _ownerId
         .flatMapLatest { oid ->
             if (oid.isBlank()) flowOf(emptyList()) else repository.observeCcleUmangSessions(oid)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val coScholasticRecords: StateFlow<List<StudentCoScholasticRecord>> = _ownerId
         .flatMapLatest { oid ->
             if (oid.isBlank()) flowOf(emptyList()) else repository.observeCoScholasticRecords(oid)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val admitCardPolicy: StateFlow<ExamAdmitCardPolicy> = _ownerId
         .flatMapLatest { oid ->
             if (oid.isBlank()) flowOf(ExamAdmitCardPolicy()) else repository.observeAdmitCardPolicy(oid)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), ExamAdmitCardPolicy())
+        .stateIn(viewModelScope, SharingStarted.Lazily, ExamAdmitCardPolicy())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val admitCards: StateFlow<List<StudentExamAdmitCardRecord>> = _ownerId
         .flatMapLatest { oid ->
             if (oid.isBlank()) flowOf(emptyList()) else repository.observeAdmitCards(oid)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000L), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     fun saveSchedule(
         schedule: TermExamSchedule,
@@ -183,6 +183,106 @@ class TermExaminationViewModel(
                         ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
                         _statusMessage.value = msg
                         onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    suspend fun countMarksForSchedule(scheduleId: String): Pair<Int, Boolean> {
+        val ownerId = _ownerId.value
+        return repository.countMarksForSchedule(ownerId, scheduleId, marks.value)
+    }
+
+    fun archiveSchedule(
+        schedule: TermExamSchedule,
+        actorName: String,
+        actorRole: String,
+        reason: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = _ownerId.value.ifBlank { schedule.ownerId.trim() }
+        val title = "${schedule.classSectionLabel} • ${schedule.subjectName}"
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.archiveSchedule(ownerId, schedule.id, title, actorName, actorRole, reason)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "$title परीक्षा आर्काइव (Soft Delete) की गई — एडमिन इसे रिस्टोर कर सकते हैं।"
+                        )
+                        onDone(true)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "परीक्षा आर्काइव करने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun restoreSchedule(
+        schedule: TermExamSchedule,
+        actorName: String,
+        actorRole: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = _ownerId.value.ifBlank { schedule.ownerId.trim() }
+        val title = "${schedule.classSectionLabel} • ${schedule.subjectName}"
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.restoreSchedule(ownerId, schedule.id, title, actorName, actorRole)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "$title सफलतापूर्वक रिस्टोर की गई।"
+                        )
+                        onDone(true)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "रिस्टोर करने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun permanentDeleteSchedule(
+        schedule: TermExamSchedule,
+        actorName: String,
+        actorRole: String,
+        reason: String = "",
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = _ownerId.value.ifBlank { schedule.ownerId.trim() }
+        val title = "${schedule.classSectionLabel} • ${schedule.subjectName}"
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.permanentDeleteSchedule(ownerId, schedule.id, title, actorName, actorRole, reason)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "$title समय-सारिणी स्थायी रूप से हटाई गई।"
+                        )
+                        onDone(true)
+                    }
+                    .onFailure { err ->
+                        val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "स्थायी रूप से हटाने में त्रुटि हुई।", isWriteOperation = true
+                        ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                        _statusMessage.value = msg
+                        onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST)
                     }
             } finally {
                 _isBusy.value = false
@@ -572,6 +672,103 @@ class TermExaminationViewModel(
                         _statusMessage.value = msg
                         onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
                     }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun copyScheduleSetupToSections(
+        activeSchedule: TermExamSchedule,
+        targetOrSourceSections: List<String>,
+        mode: com.example.util.SectionCopyMode,
+        direction: com.example.util.SectionCopyDirection,
+        allSchedules: List<TermExamSchedule>,
+        actorUid: String,
+        actorName: String,
+        onDone: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val ownerId = _ownerId.value
+        if (ownerId.isBlank()) {
+            onDone(false, "विद्यालय सत्र लोड हो रहा है।")
+            return
+        }
+        val cleanSecs = targetOrSourceSections.map { it.trim().ifBlank { "A" }.uppercase() }.distinct()
+        if (cleanSecs.isEmpty()) return
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                val targetList = mutableListOf<TermExamSchedule>()
+                var sourceId = activeSchedule.id.ifBlank { "${activeSchedule.className}-${activeSchedule.section}" }
+                val cleanStream = activeSchedule.streamCode.trim()
+
+                if (direction == com.example.util.SectionCopyDirection.PUSH_COPY_TO_OTHERS) {
+                    cleanSecs.forEach { targetSec ->
+                        val existingTarget = allSchedules.firstOrNull {
+                            it.academicSession.trim().equals(activeSchedule.academicSession.trim(), ignoreCase = true) &&
+                                it.termType.equals(activeSchedule.termType, ignoreCase = true) &&
+                                it.className.trim().equals(activeSchedule.className.trim(), ignoreCase = true) &&
+                                it.section.trim().ifBlank { "A" }.equals(targetSec, ignoreCase = true) &&
+                                com.example.util.ExamTeacherAccessResolver.subjectsMatch(it.subjectName, activeSchedule.subjectName) &&
+                                (cleanStream.isBlank() || it.streamCode.isBlank() || it.streamCode.equals(cleanStream, ignoreCase = true))
+                        }
+                        targetList += com.example.util.ExamSectionCopyEngine.buildCopiedTermSchedule(
+                            source = activeSchedule,
+                            targetSection = targetSec,
+                            existingTarget = existingTarget,
+                            mode = mode,
+                            actorUid = actorUid
+                        )
+                    }
+                } else {
+                    val donorSec = cleanSecs.first()
+                    val donor = allSchedules.firstOrNull {
+                        it.academicSession.trim().equals(activeSchedule.academicSession.trim(), ignoreCase = true) &&
+                            it.termType.equals(activeSchedule.termType, ignoreCase = true) &&
+                            it.className.trim().equals(activeSchedule.className.trim(), ignoreCase = true) &&
+                            it.section.trim().ifBlank { "A" }.equals(donorSec, ignoreCase = true) &&
+                            com.example.util.ExamTeacherAccessResolver.subjectsMatch(it.subjectName, activeSchedule.subjectName) &&
+                            (cleanStream.isBlank() || it.streamCode.isBlank() || it.streamCode.equals(cleanStream, ignoreCase = true))
+                    }
+                    if (donor == null) {
+                        val msg = "सेक्शन $donorSec का परीक्षा सेटअप उपलब्ध नहीं है।"
+                        _statusMessage.value = msg
+                        onDone(false, msg)
+                        return@launch
+                    }
+                    sourceId = donor.id.ifBlank { "${donor.className}-${donor.section}" }
+                    targetList += com.example.util.ExamSectionCopyEngine.buildCopiedTermSchedule(
+                        source = donor,
+                        targetSection = activeSchedule.section,
+                        existingTarget = activeSchedule,
+                        mode = mode,
+                        actorUid = actorUid
+                    )
+                }
+
+                repository.copyScheduleSetupToTargetsBatch(
+                    ownerId = ownerId,
+                    schedules = targetList,
+                    copiedFromSectionId = sourceId,
+                    actorName = actorName
+                ).onSuccess { count ->
+                    val msg = FirestoreCacheConfigurator.writeFeedback(
+                        if (direction == com.example.util.SectionCopyDirection.PUSH_COPY_TO_OTHERS) {
+                            "$count सेक्शनों में परीक्षा संरचना, पूर्णांक व निर्देश कॉपी किए गए।"
+                        } else {
+                            "सेक्शन ${cleanSecs.first()} से परीक्षा संरचना सफलतापूर्वक इम्पोर्ट की गई।"
+                        }
+                    )
+                    _statusMessage.value = msg
+                    onDone(true, msg)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err, "सेक्शन सेटअप कॉपी/इम्पोर्ट करने में त्रुटि हुई।", isWriteOperation = true
+                    ) ?: FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                    _statusMessage.value = msg
+                    onDone(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
+                }
             } finally {
                 _isBusy.value = false
             }

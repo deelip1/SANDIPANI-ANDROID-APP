@@ -5,6 +5,7 @@ import com.example.R
 import com.example.auth.FirebaseAuthRoleService
 import com.example.auth.RoleAssignmentSpec
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AccountStatus
@@ -32,6 +33,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
@@ -190,54 +192,50 @@ class TeacherApprovalRepository(context: Context) {
     fun observeAllRegistrations(centralOwnerId: String): Flow<List<TeacherRegistration>> =
         observeAllRegistrationsState(centralOwnerId).map { it.registrations }
 
-    fun observeAllRegistrationsState(centralOwnerId: String): Flow<RegistrationsSnapshotState> = flow {
+    fun observeAllRegistrationsState(centralOwnerId: String): Flow<RegistrationsSnapshotState> {
         val cleanOwner = centralOwnerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(RegistrationsSnapshotState())
-            return@flow
-        }
-        emitAll(
-            registrationsCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    val list = snap.toObjects(
-                        TeacherRegistration::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.registeredAtMillis }
-                    RegistrationsSnapshotState(
-                        registrations = list,
-                        hasSnapshot = true,
-                        isServerConfirmed = !snap.metadata.isFromCache
-                    )
-                }
-                .catch { emit(RegistrationsSnapshotState()) }
+        if (cleanOwner.isBlank()) return kotlinx.coroutines.flow.flowOf(RegistrationsSnapshotState())
+        return FirestoreCachedQueryStore.observeCachedQuery(
+            cacheKey = "teacher_registrations_$cleanOwner",
+            collectionGroup = COLLECTION_TEACHER_REGISTRATIONS,
+            queryProvider = { registrationsCol.whereEqualTo("ownerId", cleanOwner) },
+            mapper = { snap ->
+                val list = snap.toObjects(
+                    TeacherRegistration::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.registeredAtMillis }
+                RegistrationsSnapshotState(
+                    registrations = list,
+                    hasSnapshot = true,
+                    isServerConfirmed = !snap.metadata.isFromCache && !FirestoreCacheConfigurator.isQuotaCooldownActive()
+                )
+            },
+            emptyValue = RegistrationsSnapshotState()
         )
     }
 
     /**
      * Explicit Firestore compound query for the Principal's TeacherApprovalModule:
      * queries `teacher_registrations` where `ownerId == centralOwnerId` AND
-     * `accountStatus == 'PENDING_APPROVAL'` in real time.
-     * Errors propagate cleanly to the ViewModel for `UiState.Error` handling.
+     * `accountStatus == 'PENDING_APPROVAL'` using session cache.
      */
-    fun observePendingApprovalRegistrations(centralOwnerId: String): Flow<List<TeacherRegistration>> = flow {
+    fun observePendingApprovalRegistrations(centralOwnerId: String): Flow<List<TeacherRegistration>> {
         val cleanOwner = centralOwnerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            registrationsCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .whereEqualTo("accountStatus", AccountStatus.PENDING_APPROVAL.name)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        TeacherRegistration::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.registeredAtMillis }
-                }
+        if (cleanOwner.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "pending_registrations_$cleanOwner",
+            collectionGroup = COLLECTION_TEACHER_REGISTRATIONS,
+            queryProvider = {
+                registrationsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .whereEqualTo("accountStatus", AccountStatus.PENDING_APPROVAL.name)
+            },
+            mapper = { snap ->
+                snap.toObjects(
+                    TeacherRegistration::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.registeredAtMillis }
+            }
         )
     }
 
@@ -440,6 +438,9 @@ class TeacherApprovalRepository(context: Context) {
             targetEmail = cleanEmail,
             details = "Self-registered as Teacher ($cleanDesignation, classes=${cleanReqClasses.joinToString(",")}, classTeacher=$requestedIsClassTeacher $ctClass-$ctSection), status=PENDING_APPROVAL"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_TEACHER_REGISTRATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_AUDIT_LOGS)
 
         TeacherRegistration(
             id = uid,
@@ -823,6 +824,13 @@ class TeacherApprovalRepository(context: Context) {
             targetEmail = registration.email,
             details = "Approved as ${cleanRole.name} (userId=$uniqueId); class_ids=${cleanClassIds.joinToString(",")}; section_ids=${cleanSectionIds.joinToString(",")}; credentialsIssued=$shouldIssueNewPassword"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_TEACHER_REGISTRATIONS)
+        FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+        FirestoreCachedQueryStore.invalidateCollection(UserRegistrationRepository.COLLECTION)
+        FirestoreCachedQueryStore.invalidateCollection("teacher_permission_grants")
+        FirestoreCachedQueryStore.invalidateCollection("class_teacher_assignments")
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_AUDIT_LOGS)
 
         ApprovalCredentialsDispatch(
             recipientName = registration.fullName.trim(),
@@ -917,6 +925,12 @@ class TeacherApprovalRepository(context: Context) {
             targetEmail = registration.email,
             details = "Rejected registration. Reason: $cleanReason"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_TEACHER_REGISTRATIONS)
+        FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+        FirestoreCachedQueryStore.invalidateCollection(UserRegistrationRepository.COLLECTION)
+        FirestoreCachedQueryStore.invalidateCollection("teacher_permission_grants")
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_AUDIT_LOGS)
     }
 
     suspend fun setTeacherActiveState(
@@ -1022,6 +1036,12 @@ class TeacherApprovalRepository(context: Context) {
                 targetEmail = registration.email,
                 details = "Account deactivated by Principal/Admin"
             )
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_TEACHER_REGISTRATIONS)
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+            FirestoreCachedQueryStore.invalidateCollection(UserRegistrationRepository.COLLECTION)
+            FirestoreCachedQueryStore.invalidateCollection("teacher_permission_grants")
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_AUDIT_LOGS)
         }
     }
 
@@ -1120,6 +1140,10 @@ class TeacherApprovalRepository(context: Context) {
             targetEmail = registration.email,
             details = "Attendance permission toggled to canMarkAttendance=$canMarkAttendance"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_TEACHER_REGISTRATIONS)
+        FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+        FirestoreCachedQueryStore.invalidateCollection("teacher_permission_grants")
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_AUDIT_LOGS)
     }
 
     private suspend fun syncTeacherPermissionGrant(
@@ -1238,6 +1262,12 @@ class TeacherApprovalRepository(context: Context) {
             targetEmail = registration.email,
             details = "Registration record & notifications deleted"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_TEACHER_REGISTRATIONS)
+        FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+        FirestoreCachedQueryStore.invalidateCollection(UserRegistrationRepository.COLLECTION)
+        FirestoreCachedQueryStore.invalidateCollection("teacher_permission_grants")
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_AUDIT_LOGS)
     }
 
     suspend fun changeOwnTeacherPassword(
@@ -1276,17 +1306,19 @@ class TeacherApprovalRepository(context: Context) {
             val linkedDocs = FirestoreCacheConfigurator.safeGetQuery(
                 registeredUsersCol.whereEqualTo("linkedAuthUid", uid)
             )
-            for (doc in linkedDocs?.documents.orEmpty()) {
-                FirestoreCacheConfigurator.awaitOfflineSafe(
-                    doc.reference.update(
-                        mapOf(
-                            "linkedAuthUid" to uid,
-                            "passwordSalt" to hashed.saltHex,
-                            "passwordHash" to hashed.hashHex,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+            val ops = linkedDocs?.documents.orEmpty().map { doc ->
+                FirestoreCacheConfigurator.BatchWriteOp.Update(
+                    ref = doc.reference,
+                    fields = mapOf(
+                        "linkedAuthUid" to uid,
+                        "passwordSalt" to hashed.saltHex,
+                        "passwordHash" to hashed.hashHex,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
+            }
+            if (ops.isNotEmpty()) {
+                FirestoreCacheConfigurator.commitBatchedWrites(db, ops)
             }
         }
 
@@ -1341,68 +1373,123 @@ class TeacherApprovalRepository(context: Context) {
     // 4. PERSISTENT DATABASE-BACKED NOTIFICATIONS & AUDIT LOGS
     // =========================================================================
 
-    fun observeAdminNotifications(centralOwnerId: String): Flow<List<AppNotification>> = flow {
+    fun observeAdminNotifications(centralOwnerId: String): Flow<List<AppNotification>> {
         val cleanOwner = centralOwnerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            notificationsCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        AppNotification::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).filter {
-                        it.targetAudience == "ADMIN_PRINCIPAL" ||
-                            it.targetAudience == "ADMINS" ||
-                            it.targetAudience == "APPROVED_STAFF"
-                    }.sortedByDescending { it.createdAtMillis }
-                }
-                .catch { emit(emptyList()) }
+        if (cleanOwner.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "admin_notifications_$cleanOwner",
+            collectionGroup = COLLECTION_APP_NOTIFICATIONS,
+            queryProvider = {
+                notificationsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .whereIn("targetAudience", listOf("ADMIN_PRINCIPAL", "ADMINS", "APPROVED_STAFF"))
+                    .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+                    .limit(50)
+            },
+            mapper = { snap ->
+                snap.toObjects(
+                    AppNotification::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.createdAtMillis }
+            }
         )
     }
 
-    fun observeStaffBroadcastNotifications(centralOwnerId: String): Flow<List<AppNotification>> = flow {
+    suspend fun loadAdminNotificationsPage(
+        centralOwnerId: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 40
+    ): FirestoreCachedQueryStore.FirestorePageResult<AppNotification> {
         val cleanOwner = centralOwnerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            notificationsCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .whereEqualTo("targetAudience", "APPROVED_STAFF")
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        AppNotification::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.createdAtMillis }
+        if (cleanOwner.isBlank()) return FirestoreCachedQueryStore.FirestorePageResult(emptyList())
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "admin_notifications_$cleanOwner",
+            collectionGroup = COLLECTION_APP_NOTIFICATIONS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                notificationsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .whereIn("targetAudience", listOf("ADMIN_PRINCIPAL", "ADMINS", "APPROVED_STAFF"))
+                    .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(AppNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull()
                 }
-                .catch { emit(emptyList()) }
+            }
         )
     }
 
-    fun observeUserNotifications(authUid: String): Flow<List<AppNotification>> = flow {
+    fun observeStaffBroadcastNotifications(centralOwnerId: String): Flow<List<AppNotification>> {
+        val cleanOwner = centralOwnerId.trim()
+        if (cleanOwner.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "staff_broadcast_notifications_$cleanOwner",
+            collectionGroup = COLLECTION_APP_NOTIFICATIONS,
+            queryProvider = {
+                notificationsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .whereEqualTo("targetAudience", "APPROVED_STAFF")
+                    .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+                    .limit(50)
+            },
+            mapper = { snap ->
+                snap.toObjects(
+                    AppNotification::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.createdAtMillis }
+            }
+        )
+    }
+
+    fun observeUserNotifications(authUid: String): Flow<List<AppNotification>> {
         val cleanUid = authUid.trim()
-        if (cleanUid.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            notificationsCol
-                .whereEqualTo("targetUid", cleanUid)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        AppNotification::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.createdAtMillis }
+        if (cleanUid.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "user_notifications_$cleanUid",
+            collectionGroup = COLLECTION_APP_NOTIFICATIONS,
+            queryProvider = {
+                notificationsCol
+                    .whereEqualTo("targetUid", cleanUid)
+                    .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+                    .limit(50)
+            },
+            mapper = { snap ->
+                snap.toObjects(
+                    AppNotification::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.createdAtMillis }
+            }
+        )
+    }
+
+    suspend fun loadUserNotificationsPage(
+        authUid: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 40
+    ): FirestoreCachedQueryStore.FirestorePageResult<AppNotification> {
+        val cleanUid = authUid.trim()
+        if (cleanUid.isBlank()) return FirestoreCachedQueryStore.FirestorePageResult(emptyList())
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "user_notifications_$cleanUid",
+            collectionGroup = COLLECTION_APP_NOTIFICATIONS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                notificationsCol
+                    .whereEqualTo("targetUid", cleanUid)
+                    .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(AppNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull()
                 }
-                .catch { emit(emptyList()) }
+            }
         )
     }
 
@@ -1449,6 +1536,7 @@ class TeacherApprovalRepository(context: Context) {
             FirestoreCacheConfigurator.awaitOfflineSafe(
                 notificationsCol.document(cleanId).update(updates)
             )
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
         }
 
     suspend fun dismissNotificationForUser(notification: AppNotification, uid: String): Result<Unit> =
@@ -1469,6 +1557,7 @@ class TeacherApprovalRepository(context: Context) {
             FirestoreCacheConfigurator.awaitOfflineSafe(
                 notificationsCol.document(cleanId).update(updates)
             )
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
         }
 
     suspend fun deleteNotification(notificationId: String): Result<Unit> = runCatching {
@@ -1476,6 +1565,7 @@ class TeacherApprovalRepository(context: Context) {
         FirestoreCacheConfigurator.awaitOfflineSafe(
             notificationsCol.document(notificationId).delete()
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
     }
 
     suspend fun syncNotificationStatusById(
@@ -1496,6 +1586,7 @@ class TeacherApprovalRepository(context: Context) {
         FirestoreCacheConfigurator.awaitOfflineSafe(
             notificationsCol.document(cleanId).update(updates)
         )
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
     }
 
     suspend fun deleteNotificationsForApplicant(
@@ -1510,11 +1601,39 @@ class TeacherApprovalRepository(context: Context) {
         if (uidSet.isEmpty() && emailLower.isBlank()) return 0
 
         return runCatching {
-            val snap = FirestoreCacheConfigurator.safeGetQuery(
-                notificationsCol.whereEqualTo("ownerId", cleanOwner)
-            )
-            var deletedCount = 0
-            for (doc in snap?.documents.orEmpty()) {
+            val candidateDocs = linkedMapOf<String, DocumentSnapshot>()
+            if (uidSet.isNotEmpty()) {
+                uidSet.chunked(10).forEach { uidChunk ->
+                    FirestoreCacheConfigurator.safeGetQuery(
+                        notificationsCol
+                            .whereEqualTo("ownerId", cleanOwner)
+                            .whereIn("applicantUid", uidChunk)
+                    )?.documents?.forEach { doc -> candidateDocs[doc.id] = doc }
+                }
+                uidSet.forEach { targetUid ->
+                    FirestoreCacheConfigurator.safeGetQuery(
+                        notificationsCol
+                            .whereEqualTo("targetUid", targetUid)
+                            .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+                            .limit(50)
+                    )?.documents?.forEach { doc ->
+                        if (doc.getString("ownerId") == cleanOwner) {
+                            candidateDocs[doc.id] = doc
+                        }
+                    }
+                }
+            }
+            if (emailLower.isNotBlank()) {
+                FirestoreCacheConfigurator.safeGetQuery(
+                    notificationsCol
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .whereIn("targetAudience", listOf("ADMIN_PRINCIPAL", "ADMINS"))
+                        .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+                        .limit(100)
+                )?.documents?.forEach { doc -> candidateDocs[doc.id] = doc }
+            }
+
+            val deleteOps = candidateDocs.values.mapNotNull { doc ->
                 val matches = ApprovalNotificationReconciler.matchesApplicant(
                     applicantUid = doc.getString("applicantUid"),
                     targetUid = doc.getString("targetUid"),
@@ -1522,34 +1641,61 @@ class TeacherApprovalRepository(context: Context) {
                     matchUids = uidSet,
                     matchEmailLower = emailLower
                 )
-                if (matches) {
-                    runCatching {
-                        FirestoreCacheConfigurator.awaitOfflineSafe(doc.reference.delete())
-                        deletedCount++
-                    }
-                }
+                if (matches) FirestoreCacheConfigurator.BatchWriteOp.Delete(doc.reference) else null
             }
-            deletedCount
+            if (deleteOps.isNotEmpty()) {
+                val deleted = FirestoreCacheConfigurator.commitBatchedWrites(db, deleteOps)
+                FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
+                deleted
+            } else 0
         }.getOrDefault(0)
     }
 
-    fun observeAuditLogs(centralOwnerId: String): Flow<List<AuditLog>> = flow {
+    fun observeAuditLogs(centralOwnerId: String): Flow<List<AuditLog>> {
         val cleanOwner = centralOwnerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            auditLogsCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        AuditLog::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.timestampMillis }.take(150)
+        if (cleanOwner.isBlank()) return kotlinx.coroutines.flow.flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "audit_logs_$cleanOwner",
+            collectionGroup = COLLECTION_AUDIT_LOGS,
+            queryProvider = {
+                auditLogsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("timestampMillis", Query.Direction.DESCENDING)
+                    .limit(50)
+            },
+            mapper = { snap ->
+                snap.toObjects(
+                    AuditLog::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.timestampMillis }
+            }
+        )
+    }
+
+    suspend fun loadAuditLogsPage(
+        centralOwnerId: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 50
+    ): FirestoreCachedQueryStore.FirestorePageResult<AuditLog> {
+        val cleanOwner = centralOwnerId.trim()
+        if (cleanOwner.isBlank()) return FirestoreCachedQueryStore.FirestorePageResult(emptyList())
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "audit_logs_$cleanOwner",
+            collectionGroup = COLLECTION_AUDIT_LOGS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                auditLogsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("timestampMillis", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(AuditLog::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull()
                 }
-                .catch { emit(emptyList()) }
+            }
         )
     }
 
@@ -1603,6 +1749,7 @@ class TeacherApprovalRepository(context: Context) {
             "updatedAt" to FieldValue.serverTimestamp()
         )
         FirestoreCacheConfigurator.awaitTaskOfflineSafe(notificationsCol.add(payload))
+        FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
         Unit
     }
 
@@ -1702,15 +1849,17 @@ class TeacherApprovalRepository(context: Context) {
                 )?.documents.orEmpty()
             } else emptyList()
             val allMatchedDocs = (linkedRegUsers?.documents.orEmpty() + emailRegUsers).distinctBy { it.id }
-            for (doc in allMatchedDocs) {
-                FirestoreCacheConfigurator.awaitOfflineSafe(
-                    doc.reference.update(
-                        mapOf(
-                            "active" to false,
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
+            val regOps = allMatchedDocs.map { doc ->
+                FirestoreCacheConfigurator.BatchWriteOp.Update(
+                    ref = doc.reference,
+                    fields = mapOf(
+                        "active" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
+            }
+            if (regOps.isNotEmpty()) {
+                FirestoreCacheConfigurator.commitBatchedWrites(db, regOps)
             }
         }
     }
@@ -1730,10 +1879,26 @@ class TeacherApprovalRepository(context: Context) {
         val reader = markReadByUid?.trim().orEmpty()
 
         runCatching {
-            val snap = FirestoreCacheConfigurator.safeGetQuery(
-                notificationsCol.whereEqualTo("ownerId", cleanOwner)
-            )
-            for (doc in snap?.documents.orEmpty()) {
+            val candidateDocs = linkedMapOf<String, DocumentSnapshot>()
+            if (cleanUid.isNotBlank()) {
+                FirestoreCacheConfigurator.safeGetQuery(
+                    notificationsCol
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .whereEqualTo("applicantUid", cleanUid)
+                )?.documents?.forEach { doc -> candidateDocs[doc.id] = doc }
+            }
+            if (emailLower.isNotBlank() || candidateDocs.isEmpty()) {
+                FirestoreCacheConfigurator.safeGetQuery(
+                    notificationsCol
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .whereIn("targetAudience", listOf("ADMIN_PRINCIPAL", "ADMINS"))
+                        .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+                        .limit(100)
+                )?.documents?.forEach { doc -> candidateDocs[doc.id] = doc }
+            }
+
+            val updateOps = mutableListOf<FirestoreCacheConfigurator.BatchWriteOp>()
+            for (doc in candidateDocs.values) {
                 val audience = doc.getString("targetAudience")
                 val isAdminNotif = audience == "ADMIN_PRINCIPAL" || audience == "ADMINS"
                 if (!isAdminNotif) continue
@@ -1752,8 +1917,12 @@ class TeacherApprovalRepository(context: Context) {
                     if (reader.isNotBlank() && newStatus != AccountStatus.PENDING_APPROVAL.name) {
                         updates["readByUids"] = FieldValue.arrayUnion(reader)
                     }
-                    runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(doc.reference.update(updates)) }
+                    updateOps.add(FirestoreCacheConfigurator.BatchWriteOp.Update(doc.reference, updates))
                 }
+            }
+            if (updateOps.isNotEmpty()) {
+                FirestoreCacheConfigurator.commitBatchedWrites(db, updateOps)
+                FirestoreCachedQueryStore.invalidateCollection(COLLECTION_APP_NOTIFICATIONS)
             }
         }
     }

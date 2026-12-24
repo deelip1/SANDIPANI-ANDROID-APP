@@ -3,6 +3,8 @@ package com.example.data.repository
 import android.content.Context
 import com.example.R
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
+import com.example.data.firestore.FirestorePageResult
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AttendanceRecord
@@ -16,6 +18,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -84,6 +87,16 @@ interface AttendanceRepository {
         userId: String,
         dateIso: String
     ): Result<List<AttendanceRecord>>
+
+    /**
+     * Cursor-paginated retrieval of historical daily attendance registers.
+     */
+    suspend fun loadAttendancePage(
+        userId: String,
+        schoolOwnerId: String? = null,
+        pageSize: Int = 60,
+        startAfterCursor: DocumentSnapshot? = null
+    ): Result<FirestorePageResult<AttendanceRecord>> = Result.success(FirestorePageResult())
 
     /**
      * One-shot retrieval of the attendance register document for [ownerId], [dateIso],
@@ -211,19 +224,25 @@ class FirestoreAttendanceRepository(
         val uid = requireUserId()
         require(uid == userId) { "Session mismatch" }
         emitAll(
-            db.collection(COLLECTION_ATTENDANCE_RECORDS)
-                .whereArrayContains("authorizedUids", uid)
-                .snapshots()
-                .map { snapshot ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "attendance:auth:$uid",
+                collectionGroup = COLLECTION_ATTENDANCE_RECORDS,
+                queryProvider = {
+                    db.collection(COLLECTION_ATTENDANCE_RECORDS)
+                        .whereArrayContains("authorizedUids", uid)
+                        .orderBy("dateIso", Query.Direction.DESCENDING)
+                        .limit(120)
+                },
+                mapper = { snapshot ->
                     snapshot.toObjects(
                         AttendanceRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedWith(ATTENDANCE_COMPARATOR)
-                }
-                .catch { error ->
+                },
+                onError = { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_ATTENDANCE_RECORDS, uid)
-                    throw error
                 }
+            )
         )
     }
 
@@ -235,30 +254,99 @@ class FirestoreAttendanceRepository(
         require(uid == userId) { "Session mismatch" }
         val targetOwner = schoolOwnerId.trim().ifBlank { uid }
         emitAll(
-            db.collection(COLLECTION_ATTENDANCE_RECORDS)
-                .whereEqualTo("ownerId", targetOwner)
-                .snapshots()
-                .map { snapshot ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "attendance:owner:$targetOwner",
+                collectionGroup = COLLECTION_ATTENDANCE_RECORDS,
+                queryProvider = {
+                    db.collection(COLLECTION_ATTENDANCE_RECORDS)
+                        .whereEqualTo("ownerId", targetOwner)
+                        .orderBy("dateIso", Query.Direction.DESCENDING)
+                        .limit(120)
+                },
+                mapper = { snapshot ->
                     snapshot.toObjects(
                         AttendanceRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedWith(ATTENDANCE_COMPARATOR)
-                }
-                .catch { error ->
+                },
+                onError = { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_ATTENDANCE_RECORDS, uid)
-                    throw error
                 }
+            )
+        )
+    }
+
+    override suspend fun loadAttendancePage(
+        userId: String,
+        schoolOwnerId: String?,
+        pageSize: Int,
+        startAfterCursor: DocumentSnapshot?
+    ): Result<FirestorePageResult<AttendanceRecord>> = runCatching {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val cleanOwner = schoolOwnerId?.trim()?.takeIf { it.isNotBlank() }
+        val cacheKey = if (cleanOwner != null) "attendance:owner:$cleanOwner" else "attendance:auth:$uid"
+        FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = cacheKey,
+            collectionGroup = COLLECTION_ATTENDANCE_RECORDS,
+            pageSize = pageSize,
+            cursor = startAfterCursor,
+            queryProvider = {
+                if (cleanOwner != null) {
+                    db.collection(COLLECTION_ATTENDANCE_RECORDS)
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .orderBy("dateIso", Query.Direction.DESCENDING)
+                } else {
+                    db.collection(COLLECTION_ATTENDANCE_RECORDS)
+                        .whereArrayContains("authorizedUids", uid)
+                        .orderBy("dateIso", Query.Direction.DESCENDING)
+                }
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    doc.toObject(
+                        AttendanceRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    )
+                }
+            },
+            onError = { error ->
+                logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_ATTENDANCE_RECORDS, uid)
+            }
         )
     }
 
     override fun observeAttendanceByDate(
         userId: String,
         dateIso: String
-    ): Flow<List<AttendanceRecord>> {
+    ): Flow<List<AttendanceRecord>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
         val targetDate = dateIso.trim()
-        return observeAttendanceRecords(userId).map { records ->
-            records.filter { it.dateIso == targetDate }
+        if (!isValidDateIso(targetDate)) {
+            emit(emptyList())
+            return@flow
         }
+        emitAll(
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "attendance:auth:$uid:date:$targetDate",
+                collectionGroup = COLLECTION_ATTENDANCE_RECORDS,
+                queryProvider = {
+                    db.collection(COLLECTION_ATTENDANCE_RECORDS)
+                        .whereArrayContains("authorizedUids", uid)
+                        .whereEqualTo("dateIso", targetDate)
+                },
+                mapper = { snapshot ->
+                    snapshot.toObjects(
+                        AttendanceRecord::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedWith(ATTENDANCE_COMPARATOR)
+                },
+                onError = { error ->
+                    logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_ATTENDANCE_RECORDS, uid)
+                }
+            )
+        )
     }
 
     override fun observeClassAttendance(
@@ -267,13 +355,11 @@ class FirestoreAttendanceRepository(
         className: String,
         section: String
     ): Flow<AttendanceRecord?> {
-        val targetDate = dateIso.trim()
         val targetClass = className.trim()
         val targetSection = section.trim()
-        return observeAttendanceRecords(userId).map { records ->
+        return observeAttendanceByDate(userId, dateIso).map { records ->
             records.firstOrNull {
-                it.dateIso == targetDate &&
-                    it.className.equals(targetClass, ignoreCase = true) &&
+                it.className.equals(targetClass, ignoreCase = true) &&
                     it.section.equals(targetSection, ignoreCase = true)
             }
         }
@@ -285,6 +371,8 @@ class FirestoreAttendanceRepository(
             require(uid == userId) { "Session mismatch" }
             val query = db.collection(COLLECTION_ATTENDANCE_RECORDS)
                 .whereArrayContains("authorizedUids", uid)
+                .orderBy("dateIso", Query.Direction.DESCENDING)
+                .limit(120)
             val snapshot = FirestoreCacheConfigurator.safeGetQuery(query)
             val records = snapshot?.toObjects(
                 AttendanceRecord::class.java,
@@ -309,6 +397,8 @@ class FirestoreAttendanceRepository(
             val targetOwner = schoolOwnerId.trim().ifBlank { uid }
             val query = db.collection(COLLECTION_ATTENDANCE_RECORDS)
                 .whereEqualTo("ownerId", targetOwner)
+                .orderBy("dateIso", Query.Direction.DESCENDING)
+                .limit(120)
             val snapshot = FirestoreCacheConfigurator.safeGetQuery(query)
             val records = snapshot?.toObjects(
                 AttendanceRecord::class.java,
@@ -331,8 +421,23 @@ class FirestoreAttendanceRepository(
         if (!isValidDateIso(targetDate)) {
             return Result.failure(IllegalArgumentException("अमान्य दिनांक प्रारूप (YYYY-MM-DD आवश्यक)।"))
         }
-        return getAttendanceRecords(userId).map { records ->
-            records.filter { it.dateIso == targetDate }
+        return try {
+            val uid = requireUserId()
+            require(uid == userId) { "Session mismatch" }
+            val query = db.collection(COLLECTION_ATTENDANCE_RECORDS)
+                .whereArrayContains("authorizedUids", uid)
+                .whereEqualTo("dateIso", targetDate)
+            val snapshot = FirestoreCacheConfigurator.safeGetQuery(query)
+            val records = snapshot?.toObjects(
+                AttendanceRecord::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ).orEmpty().sortedWith(ATTENDANCE_COMPARATOR)
+            Result.success(records)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, COLLECTION_ATTENDANCE_RECORDS)
+            Result.failure(e)
         }
     }
 
@@ -582,6 +687,8 @@ class FirestoreAttendanceRepository(
                     )
                 }
             }
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_ATTENDANCE_RECORDS)
+            FirestoreCachedQueryStore.invalidateCollection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -664,6 +771,7 @@ class FirestoreAttendanceRepository(
             FirestoreCacheConfigurator.awaitOfflineSafe(
                 db.collection(COLLECTION_ATTENDANCE_RECORDS).document(cleanId).delete()
             )
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_ATTENDANCE_RECORDS)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -872,6 +980,9 @@ class FirestoreAttendanceRepository(
                 )
             }
 
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_ATTENDANCE_RECORDS)
+            FirestoreCachedQueryStore.invalidateCollection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
+            FirestoreCachedQueryStore.invalidateCollection(TeacherApprovalRepository.COLLECTION_AUDIT_LOGS)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -999,6 +1110,8 @@ class FirestoreAttendanceRepository(
                 }
             }
 
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_ATTENDANCE_RECORDS)
+            FirestoreCachedQueryStore.invalidateCollection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
             Result.success(repairedCount)
         } catch (e: CancellationException) {
             throw e

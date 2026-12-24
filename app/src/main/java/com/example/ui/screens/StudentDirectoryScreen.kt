@@ -80,17 +80,22 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AcademicDataScopeOverride
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.EffectivePermissions
+import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.Student
 import com.example.data.model.TransportMode
 import com.example.ui.components.StudentAvatar
+import com.example.ui.components.StudentWhatsAppIconButton
 import com.example.ui.theme.AmberLeave
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.EmeraldPresent
 import com.example.util.DirectoryQuickFilter
 import com.example.util.DirectorySortOrder
 import com.example.util.StudentDirectoryFilterHelper
+import com.example.util.StudentWhatsAppHelper
+import com.example.util.TeacherClassAccessScope
 import java.util.Locale
 
 /**
@@ -114,7 +119,10 @@ fun StudentDirectoryScreen(
     initialGrade: String = StudentDirectoryFilterHelper.ALL_FILTER,
     initialSection: String = StudentDirectoryFilterHelper.ALL_FILTER,
     onOpenMinorityAutoIdentify: (() -> Unit)? = null,
-    onOpenMinorityReport: (() -> Unit)? = null
+    onOpenMinorityReport: (() -> Unit)? = null,
+    schoolNameHi: String = SCHOOL_FULL_NAME_HI,
+    teacherAccessScope: TeacherClassAccessScope = TeacherClassAccessScope.UNRESTRICTED,
+    resolvedAcademicDataScope: AcademicDataScopeOverride? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -190,7 +198,20 @@ fun StudentDirectoryScreen(
         quickFilter = DirectoryQuickFilter.ALL
     }
 
-    val canSendWhatsApp = permissions.canSendWhatsApp || permissions.actingAsPrincipal
+    val canWhatsAppStudent: (Student) -> Boolean = remember(
+        permissions,
+        teacherAccessScope,
+        resolvedAcademicDataScope
+    ) {
+        { stu ->
+            StudentWhatsAppHelper.canTeacherContactStudentViaWhatsApp(
+                student = stu,
+                permissions = permissions,
+                teacherClassAccessScope = teacherAccessScope,
+                resolvedAcademicDataScope = resolvedAcademicDataScope
+            )
+        }
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -531,6 +552,9 @@ fun StudentDirectoryScreen(
                                 student = student,
                                 attendancePercent = attendancePctById[student.id],
                                 isSelected = isSelectedOnDesktop,
+                                canContactWhatsApp = canWhatsAppStudent(student),
+                                schoolNameHi = schoolNameHi,
+                                onShowMessage = onShowMessage,
                                 onClick = {
                                     if (isWideScreen) {
                                         selectedStudentId = student.id
@@ -539,7 +563,9 @@ fun StudentDirectoryScreen(
                                     }
                                 },
                                 onQuickCall = {
-                                    val phone = student.mobileNumber.trim().ifBlank { student.alternateMobile.trim() }
+                                    val phone = student.mobileNumber.trim()
+                                        .ifBlank { student.alternateMobile.trim() }
+                                        .ifBlank { student.extraPhoneCandidates.firstOrNull { it.isNotBlank() }.orEmpty() }
                                     if (phone.filter { it.isDigit() }.length < 10) {
                                         onShowMessage("मान्य मोबाइल नंबर उपलब्ध नहीं है।")
                                     } else {
@@ -580,7 +606,8 @@ fun StudentDirectoryScreen(
                                 student = detailStudent,
                                 attendanceRecords = attendanceRecords,
                                 canEditStudent = canEditStudent(detailStudent),
-                                canSendWhatsApp = canSendWhatsApp,
+                                canSendWhatsApp = canWhatsAppStudent(detailStudent),
+                                schoolNameHi = schoolNameHi,
                                 onOpenFullProfile = { onOpenFullStudentProfile(detailStudent) },
                                 onOpenEditForm = { onOpenEditStudentForm(detailStudent) },
                                 onOpenIdCard = { onOpenStudentIdCard(detailStudent) },
@@ -611,7 +638,8 @@ fun StudentDirectoryScreen(
                 student = activeMobileSheetStudent,
                 attendanceRecords = attendanceRecords,
                 canEditStudent = canEditStudent(activeMobileSheetStudent),
-                canSendWhatsApp = canSendWhatsApp,
+                canSendWhatsApp = canWhatsAppStudent(activeMobileSheetStudent),
+                schoolNameHi = schoolNameHi,
                 onOpenFullProfile = {
                     val target = activeMobileSheetStudent
                     mobileSheetStudentId = null
@@ -767,11 +795,13 @@ private fun StudentDirectoryCard(
     student: Student,
     attendancePercent: Double?,
     isSelected: Boolean,
+    canContactWhatsApp: Boolean,
+    schoolNameHi: String,
+    onShowMessage: (String) -> Unit,
     onClick: () -> Unit,
     onQuickCall: () -> Unit
 ) {
-    val hasPhone = student.mobileNumber.filter { it.isDigit() }.length >= 10 ||
-        student.alternateMobile.filter { it.isDigit() }.length >= 10
+    val hasPhone = StudentWhatsAppHelper.hasValidStudentWhatsAppPhone(student)
     val attendanceAccent = when {
         attendancePercent == null -> MaterialTheme.colorScheme.outline
         attendancePercent >= 75.0 -> EmeraldPresent
@@ -929,25 +959,37 @@ private fun StudentDirectoryCard(
                 }
             }
 
-            if (hasPhone) {
-                IconButton(
-                    onClick = onQuickCall,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("directory_quick_call_${student.id}")
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.size(36.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                StudentWhatsAppIconButton(
+                    student = student,
+                    visible = canContactWhatsApp,
+                    schoolNameHi = schoolNameHi,
+                    onShowMessage = onShowMessage,
+                    compact = true
+                )
+                if (hasPhone) {
+                    IconButton(
+                        onClick = onQuickCall,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("directory_quick_call_${student.id}")
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Call,
-                                contentDescription = "${student.name} के अभिभावक को कॉल करें",
-                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Call,
+                                    contentDescription = "${student.name} के अभिभावक को कॉल करें",
+                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }

@@ -142,7 +142,7 @@ class AttendanceViewModel(
             }
             .stateIn(
                 scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+                started = SharingStarted.Lazily,
                 initialValue = UiState.Loading
             )
 
@@ -156,7 +156,7 @@ class AttendanceViewModel(
                 .filter { it.dateIso == dateIso }
         }.stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            started = SharingStarted.Lazily,
             initialValue = emptyList()
         )
 
@@ -176,7 +176,7 @@ class AttendanceViewModel(
             }
         }.stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            started = SharingStarted.Lazily,
             initialValue = null
         )
 

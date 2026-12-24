@@ -4,6 +4,7 @@ import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import java.util.Locale
 
 val PRATIBHA_PARV_CLASSES: List<String> = listOf("3", "4", "5", "6", "7", "8")
@@ -93,6 +94,9 @@ data class PratibhaParvQuestionItem(
     val questionType: String = "",
     val chapterOrTopic: String = ""
 ) {
+    val hasMappedLo: Boolean
+        get() = loCode.isNotBlank() || loDescriptionHi.isNotBlank() || loDescriptionEn.isNotBlank()
+
     val displayLoLabel: String
         get() = buildString {
             if (loCode.isNotBlank()) append(loCode.trim())
@@ -212,6 +216,19 @@ data class PratibhaParvExam(
     val gradeBands: List<PratibhaParvGradeBand> = PratibhaParvGradeBand.default60MarkBands(),
     val createdByUid: String = "",
     val updatedByUid: String = "",
+    val copiedFromSectionId: String = "",
+    val copiedByUid: String = "",
+    val copiedByName: String = "",
+    val copiedAt: Timestamp? = null,
+    @get:PropertyName("isDeleted")
+    @PropertyName("isDeleted")
+    val isDeleted: Boolean = false,
+    val deletedAt: Long = 0L,
+    val deletedByUid: String = "",
+    val deletedByName: String = "",
+    val deleteReason: String = "",
+    val restoredAt: Long = 0L,
+    val restoredByUid: String = "",
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
@@ -395,6 +412,10 @@ data class PratibhaParvSheet(
     val publishedAtMillis: Long = 0L,
     val auditLogs: List<PratibhaParvAuditEntry> = emptyList(),
     val updatedByUid: String = "",
+    val copiedFromSectionId: String = "",
+    val copiedByUid: String = "",
+    val copiedByName: String = "",
+    val copiedAt: Timestamp? = null,
     val createdAt: Timestamp? = null,
     val updatedAt: Timestamp? = null
 ) {
@@ -569,6 +590,34 @@ data class PratibhaParvConsolidatedDashboard(
     val remedialInProgressCount: Int,
     val remedialCompletedCount: Int,
     val remedialReassessedCount: Int
+)
+
+/**
+ * Persisted Submission / Analysis Snapshot for Prapatra-2 and Prapatra-3 stored in
+ * `/pratibha_parv_snapshots/{snapshotId}`.
+ */
+@Keep
+@IgnoreExtraProperties
+data class PratibhaParvSnapshot(
+    @DocumentId val id: String = "",
+    val ownerId: String = "",
+    val reportType: String = "prapatra_2", // "prapatra_2" | "prapatra_3"
+    val academicSession: String = "2026-27",
+    val scopeLabel: String = "",
+    val className: String = "",
+    val sectionName: String = "",
+    val subjectName: String = "",
+    val examId: String = "",
+    val tableA: List<Map<String, Any>> = emptyList(),
+    val tableB: List<Map<String, Any>> = emptyList(),
+    val reconciled: Boolean = false,
+    val reconciliationSummary: String = "",
+    val savedByUid: String = "",
+    val savedByName: String = "",
+    val note: String = "",
+    val savedAt: Timestamp? = null,
+    val createdAt: Timestamp? = null,
+    val updatedAt: Timestamp? = null
 )
 
 fun formatPratibhaNumber(value: Double): String {

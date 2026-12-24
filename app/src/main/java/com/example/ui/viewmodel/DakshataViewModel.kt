@@ -72,14 +72,14 @@ class DakshataViewModel(
             if (ownerId.isBlank()) flowOf(DakshataExamConfig())
             else repository.observeExamConfig(ownerId)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DakshataExamConfig())
+        .stateIn(viewModelScope, SharingStarted.Lazily, DakshataExamConfig())
 
     val exams: StateFlow<List<DakshataExam>> = _centralOwnerId
         .flatMapLatest { ownerId ->
             if (ownerId.isBlank()) flowOf(emptyList())
             else repository.observeExams(ownerId)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val marksSheets: StateFlow<List<DakshataMarksSheet>> = combine(_centralOwnerId, _isStudentOrParent) { ownerId, restricted ->
         ownerId to restricted
@@ -90,14 +90,14 @@ class DakshataViewModel(
             if (ownerId.isBlank() || restricted) flowOf(emptyList())
             else repository.observeMarksSheets(ownerId)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     private val customCompetencies: StateFlow<List<DakshataCompetency>> = _centralOwnerId
         .flatMapLatest { ownerId ->
             if (ownerId.isBlank()) flowOf(emptyList())
             else repository.observeCustomCompetencies(ownerId)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val allCompetencies: StateFlow<List<DakshataCompetency>> = combine(
         _centralOwnerId,
@@ -106,21 +106,21 @@ class DakshataViewModel(
         val builtIn = DakshataDefaults.defaultCompetencyBank().map { it.copy(ownerId = ownerId) }
         val customIds = customList.map { it.id }.toSet()
         builtIn.filter { it.id !in customIds } + customList
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DakshataDefaults.defaultCompetencyBank())
+    }.stateIn(viewModelScope, SharingStarted.Lazily, DakshataDefaults.defaultCompetencyBank())
 
     val competencyRecords: StateFlow<List<DakshataCompetencyRecord>> = _centralOwnerId
         .flatMapLatest { ownerId ->
             if (ownerId.isBlank()) flowOf(emptyList())
             else repository.observeCompetencyRecords(ownerId)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val remedialPlans: StateFlow<List<DakshataRemedialPlan>> = _centralOwnerId
         .flatMapLatest { ownerId ->
             if (ownerId.isBlank()) flowOf(emptyList())
             else repository.observeRemedialPlans(ownerId)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     fun bindCentralOwnerId(ownerId: String) {
         val clean = ownerId.trim()
@@ -247,6 +247,121 @@ class DakshataViewModel(
                             _statusMessage.value = safe
                         } else {
                             _errorMessage.value = safe
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    suspend fun countMarksForExam(examId: String): Pair<Int, Boolean> {
+        val ownerId = _centralOwnerId.value
+        return repository.countMarksForExam(ownerId, examId, marksSheets.value)
+    }
+
+    fun archiveExam(
+        exam: DakshataExam,
+        actorName: String,
+        actorRole: String,
+        reason: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = _centralOwnerId.value.ifBlank { exam.ownerId.trim() }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            try {
+                repository.archiveExam(ownerId, exam.id, exam.examName, actorName, actorRole, reason)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "परीक्षा '${exam.examName}' आर्काइव (Soft Delete) की गई।"
+                        )
+                        onDone(true)
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "परीक्षा आर्काइव करने में त्रुटि हुई।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                            onDone(true)
+                        } else {
+                            _errorMessage.value = safe
+                            onDone(false)
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun restoreExam(
+        exam: DakshataExam,
+        actorName: String,
+        actorRole: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = _centralOwnerId.value.ifBlank { exam.ownerId.trim() }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            try {
+                repository.restoreExam(ownerId, exam.id, exam.examName, actorName, actorRole)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "परीक्षा '${exam.examName}' सफलतापूर्वक रिस्टोर की गई।"
+                        )
+                        onDone(true)
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "परीक्षा रिस्टोर करने में त्रुटि हुई।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                            onDone(true)
+                        } else {
+                            _errorMessage.value = safe
+                            onDone(false)
+                        }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun permanentDeleteExam(
+        exam: DakshataExam,
+        actorName: String,
+        actorRole: String,
+        reason: String = "",
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = _centralOwnerId.value.ifBlank { exam.ownerId.trim() }
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            try {
+                repository.permanentDeleteExam(ownerId, exam.id, exam.examName, actorName, actorRole, reason)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                            "परीक्षा '${exam.examName}' स्थायी रूप से हटा दी गई।"
+                        )
+                        onDone(true)
+                    }
+                    .onFailure { err ->
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                            err, "परीक्षा स्थायी रूप से हटाने में त्रुटि हुई।", isWriteOperation = true
+                        )
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                            _statusMessage.value = safe
+                            onDone(true)
+                        } else {
+                            _errorMessage.value = safe
+                            onDone(false)
                         }
                     }
             } finally {
@@ -479,6 +594,127 @@ class DakshataViewModel(
                             _errorMessage.value = safe
                         }
                     }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun copyExamSetupToSections(
+        activeExam: DakshataExam,
+        targetOrSourceSections: List<String>,
+        mode: com.example.util.SectionCopyMode,
+        direction: com.example.util.SectionCopyDirection,
+        allExams: List<DakshataExam>,
+        allSheets: List<DakshataMarksSheet>,
+        actorUid: String,
+        actorName: String,
+        onCompleted: () -> Unit = {}
+    ) {
+        val ownerId = _centralOwnerId.value
+        if (ownerId.isBlank()) {
+            _errorMessage.value = "विद्यालय डेटाबेस अभी जुड़ा नहीं है।"
+            return
+        }
+        val cleanSecs = targetOrSourceSections.map { it.trim().ifBlank { "A" }.uppercase() }.distinct()
+        if (cleanSecs.isEmpty()) return
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            try {
+                val targetExams = mutableListOf<DakshataExam>()
+                val syncedSheets = mutableListOf<DakshataMarksSheet>()
+                var sourceId = activeExam.id.ifBlank { "${activeExam.className}-${activeExam.section}" }
+
+                if (direction == com.example.util.SectionCopyDirection.PUSH_COPY_TO_OTHERS) {
+                    cleanSecs.forEach { targetSec ->
+                        val existingTarget = allExams.firstOrNull {
+                            it.academicSession.trim().equals(activeExam.academicSession.trim(), ignoreCase = true) &&
+                                it.examType.equals(activeExam.examType, ignoreCase = true) &&
+                                it.className.trim().equals(activeExam.className.trim(), ignoreCase = true) &&
+                                it.section.trim().ifBlank { "A" }.equals(targetSec, ignoreCase = true) &&
+                                com.example.util.ExamTeacherAccessResolver.subjectsMatch(it.subjectName, activeExam.subjectName)
+                        }
+                        val copied = com.example.util.ExamSectionCopyEngine.buildCopiedDakshataExam(
+                            source = activeExam,
+                            targetSection = targetSec,
+                            existingTarget = existingTarget,
+                            mode = mode,
+                            actorUid = actorUid,
+                            actorName = actorName
+                        )
+                        targetExams += copied
+                        allSheets.filter { s ->
+                            s.statusEnum.isTeacherEditable &&
+                                s.className.trim().equals(activeExam.className.trim(), ignoreCase = true) &&
+                                s.section.trim().ifBlank { "A" }.equals(targetSec, ignoreCase = true) &&
+                                s.examType.equals(activeExam.examType, ignoreCase = true) &&
+                                com.example.util.ExamTeacherAccessResolver.subjectsMatch(s.subjectName, activeExam.subjectName)
+                        }.forEach { s ->
+                            syncedSheets += s.copy(maxMarks = copied.maxMarks, passingMarks = copied.passingMarks)
+                        }
+                    }
+                } else {
+                    val donorSec = cleanSecs.first()
+                    val donor = allExams.firstOrNull {
+                        it.academicSession.trim().equals(activeExam.academicSession.trim(), ignoreCase = true) &&
+                            it.examType.equals(activeExam.examType, ignoreCase = true) &&
+                            it.className.trim().equals(activeExam.className.trim(), ignoreCase = true) &&
+                            it.section.trim().ifBlank { "A" }.equals(donorSec, ignoreCase = true) &&
+                            com.example.util.ExamTeacherAccessResolver.subjectsMatch(it.subjectName, activeExam.subjectName)
+                    }
+                    if (donor == null) {
+                        _errorMessage.value = "सेक्शन $donorSec की दक्षता परीक्षा संरचना उपलब्ध नहीं है।"
+                        return@launch
+                    }
+                    sourceId = donor.id.ifBlank { "${donor.className}-${donor.section}" }
+                    val copied = com.example.util.ExamSectionCopyEngine.buildCopiedDakshataExam(
+                        source = donor,
+                        targetSection = activeExam.section,
+                        existingTarget = activeExam,
+                        mode = mode,
+                        actorUid = actorUid,
+                        actorName = actorName
+                    )
+                    targetExams += copied
+                    allSheets.filter { s ->
+                        s.statusEnum.isTeacherEditable &&
+                            s.className.trim().equals(activeExam.className.trim(), ignoreCase = true) &&
+                            s.section.trim().ifBlank { "A" }.equals(activeExam.section.trim().ifBlank { "A" }, ignoreCase = true) &&
+                            s.examType.equals(activeExam.examType, ignoreCase = true) &&
+                            com.example.util.ExamTeacherAccessResolver.subjectsMatch(s.subjectName, activeExam.subjectName)
+                    }.forEach { s ->
+                        syncedSheets += s.copy(maxMarks = copied.maxMarks, passingMarks = copied.passingMarks)
+                    }
+                }
+
+                repository.copyExamSetupToTargetsBatch(
+                    ownerId = ownerId,
+                    targetExams = targetExams,
+                    sheetsToUpdateSetupOnly = syncedSheets,
+                    copiedFromSectionId = sourceId,
+                    actorName = actorName
+                ).onSuccess { count ->
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        if (direction == com.example.util.SectionCopyDirection.PUSH_COPY_TO_OTHERS) {
+                            "$count सेक्शनों में दक्षता परीक्षा संरचना व दक्षताएँ कॉपी की गईं।"
+                        } else {
+                            "सेक्शन ${cleanSecs.first()} से दक्षता परीक्षा सेटअप इम्पोर्ट किया गया।"
+                        }
+                    )
+                    onCompleted()
+                }.onFailure { err ->
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err, "सेक्शन सेटअप कॉपी/इम्पोर्ट करने में त्रुटि हुई।", isWriteOperation = true
+                    )
+                    if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = safe
+                        onCompleted()
+                    } else {
+                        _errorMessage.value = safe
+                    }
+                }
             } finally {
                 _isBusy.value = false
             }

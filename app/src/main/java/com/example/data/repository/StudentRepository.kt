@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import com.example.R
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.BOOTSTRAP_PRINCIPAL_EMAIL
@@ -22,6 +23,8 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import com.example.util.ClassSectionKey
 import kotlinx.coroutines.CancellationException
@@ -189,6 +192,19 @@ interface StudentRepository {
         effectiveRoleOverride: StaffRole? = null,
         onProgress: ((completed: Int, total: Int) -> Unit)? = null
     ): Result<Int>
+
+    suspend fun loadStudentsPage(
+        userId: String,
+        schoolOwnerId: String,
+        className: String? = null,
+        section: String? = null,
+        pageSize: Int = 60,
+        cursor: DocumentSnapshot? = null
+    ): Result<FirestoreCachedQueryStore.FirestorePageResult<Student>> =
+        Result.success(FirestoreCachedQueryStore.FirestorePageResult(emptyList(), null, false))
+
+    suspend fun getStudentFullMedia(studentId: String): Result<Pair<String, String>> =
+        Result.success("" to "")
 }
 
 /**
@@ -317,19 +333,20 @@ class FirestoreStudentRepository(
         val uid = requireUserId()
         require(uid == userId) { "Session mismatch" }
         emitAll(
-            db.collection(COLLECTION_STUDENTS)
-                .whereArrayContains("authorizedUids", uid)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        Student::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedWith(STUDENT_COMPARATOR)
-                }
-                .catch { error ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "students:auth:$uid",
+                collectionGroup = COLLECTION_STUDENTS,
+                queryProvider = {
+                    db.collection(COLLECTION_STUDENTS)
+                        .whereArrayContains("authorizedUids", uid)
+                },
+                mapper = { snapshot ->
+                    Student.fromQuerySnapshot(snapshot).sortedWith(STUDENT_COMPARATOR)
+                },
+                onError = { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_STUDENTS, uid)
-                    throw error
                 }
+            )
         )
     }
 
@@ -338,19 +355,20 @@ class FirestoreStudentRepository(
         require(uid == userId) { "Session mismatch" }
         val targetOwner = schoolOwnerId.trim().ifBlank { uid }
         emitAll(
-            db.collection(COLLECTION_STUDENTS)
-                .whereEqualTo("ownerId", targetOwner)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        Student::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedWith(STUDENT_COMPARATOR)
-                }
-                .catch { error ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "students:owner:$targetOwner",
+                collectionGroup = COLLECTION_STUDENTS,
+                queryProvider = {
+                    db.collection(COLLECTION_STUDENTS)
+                        .whereEqualTo("ownerId", targetOwner)
+                },
+                mapper = { snapshot ->
+                    Student.fromQuerySnapshot(snapshot).sortedWith(STUDENT_COMPARATOR)
+                },
+                onError = { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_STUDENTS, uid)
-                    throw error
                 }
+            )
         )
     }
 
@@ -372,21 +390,22 @@ class FirestoreStudentRepository(
         val perClassFlows: List<Flow<List<Student>>> = distinctScopes.map { scopeKey ->
             val cls = scopeKey.normalizedClass
             val sec = scopeKey.normalizedSection
-            db.collection(COLLECTION_STUDENTS)
-                .whereEqualTo("ownerId", targetOwner)
-                .whereEqualTo("className", cls)
-                .whereEqualTo("section", sec)
-                .snapshots()
-                .map { snapshot ->
-                    snapshot.toObjects(
-                        Student::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
-                .catch { error ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "students:scope:$targetOwner:$cls:$sec",
+                collectionGroup = COLLECTION_STUDENTS,
+                queryProvider = {
+                    db.collection(COLLECTION_STUDENTS)
+                        .whereEqualTo("ownerId", targetOwner)
+                        .whereEqualTo("className", cls)
+                        .whereEqualTo("section", sec)
+                },
+                mapper = { snapshot ->
+                    Student.fromQuerySnapshot(snapshot)
+                },
+                onError = { error ->
                     logStreamErrorIfActive(error, OperationType.LIST, "$COLLECTION_STUDENTS/$cls-$sec", uid)
-                    emit(emptyList())
                 }
+            )
         }
         emitAll(
             combine(perClassFlows) { arrays ->
@@ -402,15 +421,31 @@ class FirestoreStudentRepository(
         userId: String,
         className: String,
         section: String?
-    ): Flow<List<Student>> {
+    ): Flow<List<Student>> = flow {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
         val targetClass = className.trim()
-        val targetSection = section?.trim()?.takeIf { it.isNotEmpty() }
-        return observeStudents(userId).map { students ->
-            students.filter { student ->
-                student.className.equals(targetClass, ignoreCase = true) &&
-                    (targetSection == null || student.section.equals(targetSection, ignoreCase = true))
-            }
+        val targetSection = section?.trim()?.takeIf { it.isNotEmpty() && !it.equals("ALL", ignoreCase = true) }
+        if (targetClass.isBlank()) {
+            emit(emptyList())
+            return@flow
         }
+        emitAll(
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "students:auth:$uid:cls:$targetClass:${targetSection.orEmpty()}",
+                collectionGroup = COLLECTION_STUDENTS,
+                queryProvider = {
+                    val base = db.collection(COLLECTION_STUDENTS)
+                        .whereArrayContains("authorizedUids", uid)
+                        .whereEqualTo("className", targetClass)
+                    if (targetSection != null) base.whereEqualTo("section", targetSection) else base
+                },
+                mapper = { snapshot ->
+                    Student.fromQuerySnapshot(snapshot).sortedWith(STUDENT_COMPARATOR)
+                },
+                onError = { error -> logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_STUDENTS, uid) }
+            )
+        )
     }
 
     override fun observeStudentById(userId: String, studentId: String): Flow<Student?> = flow {
@@ -419,21 +454,17 @@ class FirestoreStudentRepository(
         require(studentId.isNotBlank()) { "अमान्य विद्यार्थी आईडी।" }
         val docPath = "$COLLECTION_STUDENTS/$studentId"
         emitAll(
-            db.collection(COLLECTION_STUDENTS)
-                .document(studentId)
-                .snapshots()
-                .map { snap ->
-                    if (snap.exists()) {
-                        snap.toObject(
-                            Student::class.java,
-                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                        )
-                    } else null
-                }
-                .catch { error ->
+            FirestoreCachedQueryStore.observeCachedDocument(
+                cacheKey = "students:doc:$studentId",
+                collectionGroup = COLLECTION_STUDENTS,
+                docRefProvider = { db.collection(COLLECTION_STUDENTS).document(studentId) },
+                mapper = { snap ->
+                    Student.fromSnapshot(snap)
+                },
+                onError = { error ->
                     logStreamErrorIfActive(error, OperationType.GET, docPath, uid)
-                    throw error
                 }
+            )
         )
     }
 
@@ -451,20 +482,17 @@ class FirestoreStudentRepository(
             return@flow
         }
         val docFlows: List<Flow<Student?>> = distinctIds.map { sid ->
-            db.collection(COLLECTION_STUDENTS)
-                .document(sid)
-                .snapshots()
-                .map { snap ->
-                    if (!snap.exists()) null
-                    else snap.toObject(
-                        Student::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )?.takeIf { it.ownerId == targetOwner }
-                }
-                .catch { error ->
+            FirestoreCachedQueryStore.observeCachedDocument(
+                cacheKey = "students:doc:$targetOwner:$sid",
+                collectionGroup = COLLECTION_STUDENTS,
+                docRefProvider = { db.collection(COLLECTION_STUDENTS).document(sid) },
+                mapper = { snap ->
+                    Student.fromSnapshot(snap)?.takeIf { it.ownerId == targetOwner }
+                },
+                onError = { error ->
                     logStreamErrorIfActive(error, OperationType.GET, "$COLLECTION_STUDENTS/$sid", uid)
-                    emit(null)
                 }
+            )
         }
         emitAll(
             combine(docFlows) { results ->
@@ -489,10 +517,7 @@ class FirestoreStudentRepository(
             val query = db.collection(COLLECTION_STUDENTS)
                 .whereArrayContains("authorizedUids", uid)
             val snapshot = FirestoreCacheConfigurator.safeGetQuery(query)
-            val students = snapshot?.toObjects(
-                Student::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ).orEmpty().sortedWith(STUDENT_COMPARATOR)
+            val students = Student.fromQuerySnapshot(snapshot).sortedWith(STUDENT_COMPARATOR)
             Result.success(students)
         } catch (e: CancellationException) {
             throw e
@@ -510,10 +535,7 @@ class FirestoreStudentRepository(
             val query = db.collection(COLLECTION_STUDENTS)
                 .whereEqualTo("ownerId", targetOwner)
             val snapshot = FirestoreCacheConfigurator.safeGetQuery(query)
-            val students = snapshot?.toObjects(
-                Student::class.java,
-                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-            ).orEmpty().sortedWith(STUDENT_COMPARATOR)
+            val students = Student.fromQuerySnapshot(snapshot).sortedWith(STUDENT_COMPARATOR)
             Result.success(students)
         } catch (e: CancellationException) {
             throw e
@@ -528,8 +550,24 @@ class FirestoreStudentRepository(
         query: String,
         className: String?,
         section: String?
-    ): Result<List<Student>> = getStudents(userId).map { students ->
-        students.filter { matchesSearchCriteria(it, query, className, section) }
+    ): Result<List<Student>> = try {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetClass = className?.trim()?.takeIf { it.isNotEmpty() && !it.equals("ALL", ignoreCase = true) }
+        val targetSection = section?.trim()?.takeIf { it.isNotEmpty() && !it.equals("ALL", ignoreCase = true) }
+        var fsQuery: Query = db.collection(COLLECTION_STUDENTS).whereArrayContains("authorizedUids", uid)
+        if (targetClass != null) fsQuery = fsQuery.whereEqualTo("className", targetClass)
+        if (targetSection != null) fsQuery = fsQuery.whereEqualTo("section", targetSection)
+        val snapshot = FirestoreCacheConfigurator.safeGetQuery(fsQuery.limit(200))
+        val students = Student.fromQuerySnapshot(snapshot)
+            .filter { matchesSearchCriteria(it, query, className, section) }
+            .sortedWith(STUDENT_COMPARATOR)
+        Result.success(students)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.LIST, COLLECTION_STUDENTS)
+        Result.failure(e)
     }
 
     override suspend fun scanStudentsMissingInfo(
@@ -537,17 +575,28 @@ class FirestoreStudentRepository(
         className: String?,
         section: String?,
         schoolOwnerId: String?
-    ): Result<MissingInfoScanReport> {
+    ): Result<MissingInfoScanReport> = try {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
         val targetOwner = schoolOwnerId?.trim().orEmpty()
-        val source = if (targetOwner.isNotBlank()) {
-            getStudentsForSchool(userId, targetOwner)
+        val targetClass = className?.trim()?.takeIf { it.isNotEmpty() && !it.equals("ALL", ignoreCase = true) }
+        val targetSection = section?.trim()?.takeIf { it.isNotEmpty() && !it.equals("ALL", ignoreCase = true) }
+        var fsQuery: Query = if (targetOwner.isNotBlank()) {
+            db.collection(COLLECTION_STUDENTS).whereEqualTo("ownerId", targetOwner)
         } else {
-            getStudents(userId)
+            db.collection(COLLECTION_STUDENTS).whereArrayContains("authorizedUids", uid)
         }
-        return source.map { students ->
-            val scoped = students.filter { matchesSearchCriteria(it, "", className, section) }
-            StudentMissingInfoScanner.analyze(scoped)
-        }
+        if (targetClass != null) fsQuery = fsQuery.whereEqualTo("className", targetClass)
+        if (targetSection != null) fsQuery = fsQuery.whereEqualTo("section", targetSection)
+        val snapshot = FirestoreCacheConfigurator.safeGetQuery(fsQuery)
+        val scoped = Student.fromQuerySnapshot(snapshot)
+            .filter { matchesSearchCriteria(it, "", className, section) }
+        Result.success(StudentMissingInfoScanner.analyze(scoped))
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        handleFirestoreError(e, OperationType.LIST, COLLECTION_STUDENTS)
+        Result.failure(e)
     }
 
     override suspend fun getStudentsByClass(
@@ -556,16 +605,76 @@ class FirestoreStudentRepository(
         section: String?
     ): Result<List<Student>> {
         val targetClass = className.trim()
-        val targetSection = section?.trim()?.takeIf { it.isNotEmpty() }
+        val targetSection = section?.trim()?.takeIf { it.isNotEmpty() && !it.equals("ALL", ignoreCase = true) }
         if (targetClass.isEmpty()) {
             return Result.failure(IllegalArgumentException("कक्षा चुनना आवश्यक है।"))
         }
-        return getStudents(userId).map { students ->
-            students.filter { student ->
-                student.className.equals(targetClass, ignoreCase = true) &&
-                    (targetSection == null || student.section.equals(targetSection, ignoreCase = true))
-            }
+        return try {
+            val uid = requireUserId()
+            require(uid == userId) { "Session mismatch" }
+            var fsQuery: Query = db.collection(COLLECTION_STUDENTS)
+                .whereArrayContains("authorizedUids", uid)
+                .whereEqualTo("className", targetClass)
+            if (targetSection != null) fsQuery = fsQuery.whereEqualTo("section", targetSection)
+            val snapshot = FirestoreCacheConfigurator.safeGetQuery(fsQuery)
+            val students = Student.fromQuerySnapshot(snapshot).sortedWith(STUDENT_COMPARATOR)
+            Result.success(students)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, COLLECTION_STUDENTS)
+            Result.failure(e)
         }
+    }
+
+    override suspend fun loadStudentsPage(
+        userId: String,
+        schoolOwnerId: String,
+        className: String?,
+        section: String?,
+        pageSize: Int,
+        cursor: DocumentSnapshot?
+    ): Result<FirestoreCachedQueryStore.FirestorePageResult<Student>> = runCatching {
+        val uid = requireUserId()
+        require(uid == userId) { "Session mismatch" }
+        val targetOwner = schoolOwnerId.trim().ifBlank { uid }
+        val cls = className?.trim()?.takeIf { it.isNotEmpty() && !it.equals("ALL", ignoreCase = true) }
+        val sec = section?.trim()?.takeIf { it.isNotEmpty() && !it.equals("ALL", ignoreCase = true) }
+        FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "stu_page_${targetOwner}_${cls.orEmpty()}_${sec.orEmpty()}",
+            collectionGroup = COLLECTION_STUDENTS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                var q: Query = db.collection(COLLECTION_STUDENTS).whereEqualTo("ownerId", targetOwner)
+                if (cls != null) q = q.whereEqualTo("className", cls)
+                if (sec != null && cls != null) q = q.whereEqualTo("section", sec)
+                q.orderBy("name", Query.Direction.ASCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { snap -> Student.fromSnapshot(snap) }
+            },
+            onError = { error -> logStreamErrorIfActive(error, OperationType.LIST, COLLECTION_STUDENTS, uid) }
+        )
+    }
+
+    override suspend fun getStudentFullMedia(studentId: String): Result<Pair<String, String>> = runCatching {
+        requireUserId()
+        val cleanId = studentId.trim()
+        if (cleanId.isBlank()) return@runCatching "" to ""
+        val mediaSnap = FirestoreCacheConfigurator.getCacheFirst(
+            db.collection(COLLECTION_STUDENT_MEDIA).document(cleanId)
+        )
+        val photo = mediaSnap?.getString("photoBase64").orEmpty().trim()
+        val parentsPhoto = mediaSnap?.getString("parentsPhotoBase64").orEmpty().trim()
+        if (photo.isNotBlank() || parentsPhoto.isNotBlank()) {
+            return@runCatching photo to parentsPhoto
+        }
+        val legacySnap = FirestoreCacheConfigurator.getCacheFirst(
+            db.collection(COLLECTION_STUDENTS).document(cleanId)
+        )
+        legacySnap?.getString("photoBase64").orEmpty().trim() to
+            legacySnap?.getString("parentsPhotoBase64").orEmpty().trim()
     }
 
     override suspend fun getStudentById(studentId: String): Result<Student?> {
@@ -576,12 +685,7 @@ class FirestoreStudentRepository(
             val snap = FirestoreCacheConfigurator.safeGetDocument(
                 db.collection(COLLECTION_STUDENTS).document(studentId)
             )
-            val student = if (snap != null && snap.exists()) {
-                snap.toObject(
-                    Student::class.java,
-                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                )
-            } else null
+            val student = Student.fromSnapshot(snap)
             Result.success(student)
         } catch (e: CancellationException) {
             throw e
@@ -617,8 +721,18 @@ class FirestoreStudentRepository(
             val docRef = db.collection(COLLECTION_STUDENTS).document()
             docPath = docRef.path
             val safeAuthorized = (authorizedUids + ownerId + uid).distinct().take(50)
-            val payload = buildCreatePayload(student, ownerId, safeAuthorized, uid, currentUserName())
-            FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            val staffName = currentUserName()
+            val payload = buildCreatePayload(student, ownerId, safeAuthorized, uid, staffName)
+            val mediaPayload = buildMediaPayloadIfNeeded(student, docRef.id, ownerId, safeAuthorized, uid)
+            if (mediaPayload != null) {
+                val batch = db.batch()
+                batch.set(docRef, payload)
+                batch.set(db.collection(COLLECTION_STUDENT_MEDIA).document(docRef.id), mediaPayload)
+                FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+            } else {
+                FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            }
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STUDENTS)
             Result.success(docRef.id)
         } catch (e: CancellationException) {
             throw e
@@ -653,6 +767,7 @@ class FirestoreStudentRepository(
                 }
                 FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
             }
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STUDENTS)
             Result.success(importedCount)
         } catch (e: CancellationException) {
             throw e
@@ -723,6 +838,7 @@ class FirestoreStudentRepository(
                 }
             }
 
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STUDENTS)
             Result.success(updatedCount to addedCount)
         } catch (e: CancellationException) {
             throw e
@@ -751,17 +867,43 @@ class FirestoreStudentRepository(
             validateRequiredStudentFields(updated)
 
             val diff = buildUpdateDiff(existing, updated)
-            if (diff.isEmpty()) {
+            val hasFullPhotoChange = (existing.photoBase64 != updated.photoBase64 || existing.parentsPhotoBase64 != updated.parentsPhotoBase64) &&
+                (updated.photoBase64.isNotBlank() || updated.parentsPhotoBase64.isNotBlank()) &&
+                updated.photoThumbnailBase64.isNotBlank()
+            if (diff.isEmpty() && !hasFullPhotoChange) {
                 return Result.success(Unit)
             }
 
-            diff["updatedByUid"] = uid
-            diff["updatedByName"] = currentUserName()
-            diff["updatedAt"] = FieldValue.serverTimestamp()
+            if (diff.isNotEmpty()) {
+                diff["updatedByUid"] = uid
+                diff["updatedByName"] = currentUserName()
+                diff["updatedAt"] = FieldValue.serverTimestamp()
+            }
 
-            FirestoreCacheConfigurator.awaitOfflineSafe(
-                db.collection(COLLECTION_STUDENTS).document(existing.id).update(diff)
-            )
+            val studentRef = db.collection(COLLECTION_STUDENTS).document(existing.id)
+            if (hasFullPhotoChange) {
+                val mediaRef = db.collection(COLLECTION_STUDENT_MEDIA).document(existing.id)
+                val existingMedia = FirestoreCacheConfigurator.safeGetDocument(mediaRef)
+                val mediaPayload = hashMapOf<String, Any>(
+                    "ownerId" to existing.ownerId,
+                    "authorizedUids" to existing.authorizedUids.ifEmpty { listOf(existing.ownerId, uid) }.distinct().take(50),
+                    "studentId" to existing.id,
+                    "className" to updated.className.trim().take(20),
+                    "section" to updated.section.trim().take(10),
+                    "photoBase64" to updated.photoBase64.take(450000),
+                    "parentsPhotoBase64" to updated.parentsPhotoBase64.take(250000),
+                    "updatedByUid" to uid,
+                    "createdAt" to (existingMedia?.getTimestamp("createdAt") ?: FieldValue.serverTimestamp()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                val batch = db.batch()
+                if (diff.isNotEmpty()) batch.update(studentRef, diff)
+                batch.set(mediaRef, mediaPayload)
+                FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
+            } else {
+                FirestoreCacheConfigurator.awaitOfflineSafe(studentRef.update(diff))
+            }
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STUDENTS)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -790,9 +932,11 @@ class FirestoreStudentRepository(
                 actionLabel = "डिलीट (Delete)",
                 effectiveRoleOverride = effectiveRoleOverride
             )
-            FirestoreCacheConfigurator.awaitOfflineSafe(
-                db.collection(COLLECTION_STUDENTS).document(studentId).delete()
-            )
+            val delBatch = db.batch()
+            delBatch.delete(db.collection(COLLECTION_STUDENTS).document(studentId))
+            delBatch.delete(db.collection(COLLECTION_STUDENT_MEDIA).document(studentId))
+            FirestoreCacheConfigurator.awaitOfflineSafe(delBatch.commit())
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STUDENTS)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -853,6 +997,7 @@ class FirestoreStudentRepository(
                 FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit())
                 onProgress?.invoke(updatedCount, total)
             }
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION_STUDENTS)
             Result.success(updatedCount)
         } catch (e: CancellationException) {
             throw e
@@ -864,6 +1009,7 @@ class FirestoreStudentRepository(
 
     companion object {
         const val COLLECTION_STUDENTS = "students"
+        const val COLLECTION_STUDENT_MEDIA = "student_media"
         const val COLLECTION_STAFF_PROFILES = "staff_profiles"
         const val COLLECTION_SCHOOL_SETTINGS = "school_settings"
 
@@ -1048,9 +1194,9 @@ class FirestoreStudentRepository(
             "apaarId" to student.apaarId.trim().take(20),
             "udiseStatus" to UdiseStatus.safeValueOf(student.udiseStatus).name,
             "eduPortalStatus" to EduPortalStatus.safeValueOf(student.eduPortalStatus).name,
-            "photoBase64" to student.photoBase64.take(350000),
+            "photoBase64" to if (student.photoThumbnailBase64.isNotBlank()) "" else student.photoBase64.take(350000),
             "photoThumbnailBase64" to student.photoThumbnailBase64.take(65000),
-            "parentsPhotoBase64" to student.parentsPhotoBase64.take(150000),
+            "parentsPhotoBase64" to if (student.photoThumbnailBase64.isNotBlank()) "" else student.parentsPhotoBase64.take(150000),
             "studentPhotoUrl" to student.studentPhotoUrl.trim().take(500),
             "parentsPhotoUrl" to student.parentsPhotoUrl.trim().take(500),
             "aadhaarCardDocRef" to student.aadhaarCardDocRef.trim().take(300),
@@ -1123,14 +1269,19 @@ class FirestoreStudentRepository(
             val newPortal = EduPortalStatus.safeValueOf(updated.eduPortalStatus).name
             if (existing.eduPortalStatus != newPortal) diff["eduPortalStatus"] = newPortal
 
-            if (existing.photoBase64 != updated.photoBase64) {
-                diff["photoBase64"] = updated.photoBase64.take(350000)
-            }
             if (existing.photoThumbnailBase64 != updated.photoThumbnailBase64) {
                 diff["photoThumbnailBase64"] = updated.photoThumbnailBase64.take(65000)
             }
-            if (existing.parentsPhotoBase64 != updated.parentsPhotoBase64) {
-                diff["parentsPhotoBase64"] = updated.parentsPhotoBase64.take(150000)
+            if (updated.photoThumbnailBase64.isNotBlank()) {
+                if (existing.photoBase64.isNotBlank()) diff["photoBase64"] = ""
+                if (existing.parentsPhotoBase64.isNotBlank()) diff["parentsPhotoBase64"] = ""
+            } else {
+                if (existing.photoBase64 != updated.photoBase64) {
+                    diff["photoBase64"] = updated.photoBase64.take(350000)
+                }
+                if (existing.parentsPhotoBase64 != updated.parentsPhotoBase64) {
+                    diff["parentsPhotoBase64"] = updated.parentsPhotoBase64.take(150000)
+                }
             }
             putIfChanged("studentPhotoUrl", existing.studentPhotoUrl, updated.studentPhotoUrl, 500)
             putIfChanged("parentsPhotoUrl", existing.parentsPhotoUrl, updated.parentsPhotoUrl, 500)
@@ -1143,6 +1294,29 @@ class FirestoreStudentRepository(
                 diff["documentRefs"] = sanitizedDocRefs
             }
             return diff
+        }
+
+        internal fun buildMediaPayloadIfNeeded(
+            student: Student,
+            studentId: String,
+            ownerId: String,
+            safeAuthorized: List<String>,
+            uid: String
+        ): Map<String, Any>? {
+            val hasFullPhoto = student.photoBase64.isNotBlank() || student.parentsPhotoBase64.isNotBlank()
+            if (student.photoThumbnailBase64.isBlank() || !hasFullPhoto) return null
+            return mapOf(
+                "ownerId" to ownerId,
+                "authorizedUids" to safeAuthorized,
+                "studentId" to studentId,
+                "className" to student.className.trim().take(20),
+                "section" to student.section.trim().take(10),
+                "photoBase64" to student.photoBase64.take(450000),
+                "parentsPhotoBase64" to student.parentsPhotoBase64.take(250000),
+                "updatedByUid" to uid,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
         }
     }
 }

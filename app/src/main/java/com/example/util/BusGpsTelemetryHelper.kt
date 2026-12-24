@@ -146,10 +146,8 @@ object BusGpsTelemetryHelper {
         }
         val cleanEndpoint = webhookOrApiEndpoint.trim()
         if (trackingMode == GpsTrackingMode.HARDWARE_GPS_API && cleanEndpoint.isNotBlank()) {
-            val validScheme = cleanEndpoint.startsWith("https://", ignoreCase = true) ||
-                cleanEndpoint.startsWith("http://", ignoreCase = true)
-            if (!validScheme) {
-                return "कृपया मान्य Webhook/API URL दर्ज करें (https://...)"
+            if (!ExternalUrlGuard.isSafeHttpsUrl(cleanEndpoint)) {
+                return "सुरक्षा नियम: केवल मान्य सार्वजनिक HTTPS Webhook/API URL दर्ज करें (https://... • http:// या लोकल IP अनुमत नहीं)।"
             }
         }
         if (simOrProvider.trim().length > 80) {

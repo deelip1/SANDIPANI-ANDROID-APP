@@ -67,9 +67,9 @@ data class PresentationSlide(
 }
 
 /**
- * Complete 30-Slide Bilingual (Hindi + English) Master Deck Catalog covering ALL 22 Modules,
- * 85+ sub-modules, facilities, per-module workflows, high-resolution UI screenshots,
- * stakeholder benefits, and creator credit for SVBP Sandipani Vidyalaya, Shajapur.
+ * Complete 33-Slide Bilingual (Hindi + English) Master Deck Catalog covering ALL 22 Modules,
+ * 85+ sub-modules, facilities, per-module workflows, anti-fraud & DPDP Act 2023 security controls,
+ * high-resolution UI screenshots, stakeholder benefits, and creator credit for SVBP Sandipani Vidyalaya, Shajapur.
  */
 object AppPresentationSlideContent {
 
@@ -186,8 +186,8 @@ object AppPresentationSlideContent {
                 accentHex = "1E3A8A",
                 highlightStrip = pick(
                     lang,
-                    "30-स्लाइड संपूर्ण ग्राफ़िकल मास्टर डेक • PowerPoint (.pptx) + प्रिंट-रेडी PDF (.pdf) • केवल Super Admin कंसोल",
-                    "30-Slide Graphical Master Presentation Deck • PowerPoint (.pptx) + Print-Ready PDF (.pdf) • Super Admin Exclusive"
+                    "33-स्लाइड संपूर्ण ग्राफ़िकल मास्टर डेक • PowerPoint (.pptx) + प्रिंट-रेडी PDF (.pdf) • केवल Super Admin कंसोल",
+                    "33-Slide Graphical Master Presentation Deck • PowerPoint (.pptx) + Print-Ready PDF (.pdf) • Super Admin Exclusive"
                 ),
                 moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
                 screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_MODULES_OVERVIEW,
@@ -438,8 +438,8 @@ object AppPresentationSlideContent {
                     ),
                     pick(
                         lang,
-                        "तत्काल खोज व संपर्क: नाम, रोल नंबर, स्कॉलर नं. या अभिभावक मोबाइल से 1 सेकंड में खोज और सीधा कॉल/WhatsApp।",
-                        "Instant Search & Connect: Search by name, roll no, scholar no or mobile with direct 1-tap Call & WhatsApp."
+                        "तत्काल खोज व कक्षा-स्कोप्ड WhatsApp संपर्क: नाम, रोल नं. या मोबाइल से खोजकर आवंटित छात्र के 91XXXXXXXXXX पर 1-टैप कॉल/WhatsApp (शून्य अंक/आधार PII संदेश)।",
+                        "Instant Search & Teacher-Scoped WhatsApp: Search by name/roll/mobile and tap green WhatsApp (91XXXXXXXXXX) strictly for assigned classes with zero-PII generic greetings."
                     )
                 ),
                 moduleWorkflowSteps = listOf(
@@ -552,8 +552,8 @@ object AppPresentationSlideContent {
                     ),
                     pick(
                         lang,
-                        "अनुमोदन व आधिकारिक PDF: ड्राफ्ट -> प्रस्तुत -> प्राचार्य अनुमोदन -> प्रकाशित + उपचारात्मक ट्रैकिंग व सिंगल-लोगो 3-पेज PDF।",
-                        "Approval Workflow & Official PDF: Draft -> Submitted -> Principal Approved -> Published + Remedial Plans & Single-Logo 3-Page PDF."
+                        "अनुमोदन, सुरक्षित आर्काइव व आधिकारिक PDF: ड्राफ्ट -> प्राचार्य अनुमोदन -> प्रकाशित + सॉफ्ट-आर्काइव/रिस्टोर व सुपर एडमिन स्थायी डिलीट ऑडिट + 3-पेज PDF।",
+                        "Approval, Safe Archive & Official PDF: Draft -> Principal Approved -> Published + Soft-Archive/Restore, Super-Admin-only permanent delete audit & 3-Page PDF."
                     )
                 ),
                 moduleWorkflowSteps = listOf(
@@ -1024,7 +1024,7 @@ object AppPresentationSlideContent {
             PresentationSlide(
                 slideNumber = 17,
                 badge = pick(lang, "मॉड्यूल 14 • रिपोर्ट्स, क्लास टीचर रिपोर्ट व PPTX स्टूडियो", "MODULE 14 • REPORTS CENTER, CLASS REPORTS & PPTX"),
-                title = pick(lang, "आधिकारिक रिपोर्ट सेंटर: मासिक 1–31, क्लास टीचर, अल्पसंख्यक व 30-स्लाइड PPTX", "Official Reports: Monthly Register, Class Teacher, Minority & PPTX"),
+                title = pick(lang, "आधिकारिक रिपोर्ट सेंटर: मासिक 1–31, क्लास टीचर, अल्पसंख्यक व 33-स्लाइड PPTX", "Official Reports: Monthly Register, Class Teacher, Minority & PPTX"),
                 subtitle = pick(
                     lang,
                     "सभी रिपोर्ट्स व ID कार्ड में एकसमान SVBP सांदीपनि लोगो मानक — DEO / BEO निरीक्षण हेतु 1-क्लिक तैयार",
@@ -1035,7 +1035,7 @@ object AppPresentationSlideContent {
                     pick(lang, "क्लास टीचर रिपोर्ट्स", "Class Teacher Reports"),
                     pick(lang, "अल्पसंख्यक व अर्ली डिपार्चर", "Minority & Early Exit"),
                     pick(lang, "दक्षता HPC व प्रतिभा PDF", "HPC & Pratibha PDF"),
-                    pick(lang, "30-स्लाइड PPTX व PDF", "30-Slide PPTX Studio")
+                    pick(lang, "33-स्लाइड PPTX व PDF", "33-Slide PPTX Studio")
                 ),
                 bullets = listOf(
                     pick(
@@ -1055,8 +1055,8 @@ object AppPresentationSlideContent {
                     ),
                     pick(
                         lang,
-                        "इन-ऐप PowerPoint (.pptx) व PDF प्रेजेंटेशन स्टूडियो: हिंदी, English और द्विभाषी संस्करणों में 30-स्लाइड आधिकारिक डेक।",
-                        "In-App PowerPoint (.pptx) & PDF Studio: Generates complete 30-slide official presentation in Hindi, English & Bilingual."
+                        "इन-ऐप PowerPoint (.pptx) व PDF प्रेजेंटेशन स्टूडियो: हिंदी, English और द्विभाषी संस्करणों में 33-स्लाइड आधिकारिक डेक।",
+                        "In-App PowerPoint (.pptx) & PDF Studio: Generates complete 33-slide official presentation in Hindi, English & Bilingual."
                     )
                 ),
                 moduleWorkflowSteps = listOf(
@@ -1279,8 +1279,8 @@ object AppPresentationSlideContent {
                     ),
                     pick(
                         lang,
-                        "एक्सक्लूसिव Super Admin PPTX व PDF स्टूडियो: आधिकारिक 30-स्लाइड प्रस्तुति अब केवल सत्यापित Super Admin स्क्रीन पर सुरक्षित रूप से उपलब्ध है।",
-                        "Exclusive Super Admin PPTX & PDF Studio: Official 30-slide presentation deck is securely restricted exclusively to the verified Super Admin Governance Console."
+                        "एक्सक्लूसिव Super Admin PPTX, डुअल-मोड डेटाबेस बैकअप व MySQL स्विच: आधिकारिक 33-स्लाइड प्रस्तुति, रीड-लिमिट सुरक्षित चंक JSON बैकअप (13 कलेक्शन) और /api/health जाँच + 1-क्लिक Firebase Rollback केवल Super Admin कंसोल में उपलब्ध।",
+                        "Exclusive Super Admin PPTX, Dual-Mode Backup & Zero-Downtime Switch: 33-slide deck, read-limit-safe chunked JSON backup (13 collections), live /api/health parity gate & 1-click Firebase Rollback exclusively in Super Admin Console."
                     )
                 ),
                 moduleWorkflowSteps = listOf(
@@ -1493,8 +1493,8 @@ object AppPresentationSlideContent {
                     ),
                     pick(
                         lang,
-                        "सुपर एडमिन विशेषाधिकार: डायनामिक रोल/यूज़र अनुमति मैट्रिक्स, प्राचार्य/उप-प्राचार्य नियुक्ति, स्कूल डिफ़ॉल्ट थीम, साइलेंट नोटिफिकेशन व एक्सक्लूसिव 30-स्लाइड PPTX स्टूडियो।",
-                        "Super Admin Privileges: Dynamic role/user permission matrix, Principal/VP appointments, school default theme, silent mode & exclusive 30-slide PPTX Studio."
+                        "सुपर एडमिन विशेषाधिकार: डायनामिक रोल/यूज़र अनुमति मैट्रिक्स, प्राचार्य/उप-प्राचार्य नियुक्ति, स्कूल डिफ़ॉल्ट थीम, साइलेंट नोटिफिकेशन व एक्सक्लूसिव 33-स्लाइड PPTX स्टूडियो।",
+                        "Super Admin Privileges: Dynamic role/user permission matrix, Principal/VP appointments, school default theme, silent mode & exclusive 33-slide PPTX Studio."
                     ),
                     pick(
                         lang,
@@ -1522,6 +1522,168 @@ object AppPresentationSlideContent {
                 moduleDrawableRes = R.drawable.img_ppt_dashboard_attendance_1796386931667,
                 screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_RBAC_SECURITY,
                 screenshotCaption = pick(lang, "मॉड्यूल 22 स्क्रीनशॉट: डायनामिक RBAC व ज़ीरो-ट्रस्ट सुरक्षा", "Module 22 Screenshot: Dynamic RBAC & Zero-Trust Security")
+            ),
+
+            // Slide 26: Anti-Fraud & Zero Unauthorized Data Sharing
+            PresentationSlide(
+                slideNumber = 26,
+                badge = pick(lang, "सुरक्षा 1 • एंटी-फ्रॉड एवं डेटा संरक्षण", "SECURITY 1 • ANTI-FRAUD & DATA PROTECTION"),
+                title = pick(lang, "एंटी-फ्रॉड सुरक्षा, SHA-256 वॉटरमार्क एवं अपरिवर्तनीय ऑडिट लॉग", "Anti-Fraud Controls, SHA-256 Watermarks & Immutable Audit Logs"),
+                subtitle = pick(
+                    lang,
+                    "अनाधिकृत डेटा साझाकरण, अंकों से छेड़छाड़ व असुरक्षित बाहरी लिंक के विरुद्ध बहु-स्तरीय रक्षा",
+                    "Layered safeguards against unauthorized sharing, marks tampering & unsafe external endpoints"
+                ),
+                subModules = listOf(
+                    pick(lang, "SHA-256 सत्यापन कोड", "SHA-256 Doc Ref ID"),
+                    pick(lang, "अंक सीमा व अनलॉक कारण", "Marks Bounds & Unlock"),
+                    pick(lang, "HTTPS-Only लिंक गार्ड", "HTTPS-Only URL Guard"),
+                    pick(lang, "अपरिवर्तनीय ऑडिट लॉग", "Immutable Audit Trail")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "PDF, HTML एवं Excel वॉटरमार्क: प्रपत्र-1/2/3, प्रवेश पत्र, DPI प्रीबोर्ड, MPBSE अंकसूची व उपस्थिति रिपोर्ट पर डाउनलोडकर्ता, समय व SHA-256 Ref ID अंकित।",
+                        "Watermarked Exports: Every PDF, HTML & XLSX report stamps downloader identity, timestamp & deterministic SHA-256 verification Ref ID."
+                    ),
+                    pick(
+                        lang,
+                        "अंक छेड़छाड़ रोकथाम: प्रतिभा पर्व अंक 0..प्रश्न-अधिकतम सीमा में सत्यापित होते हैं; स्वीकृत/प्रकाशित शीट को अनलॉक करने हेतु स्पष्ट लिखित कारण अनिवार्य।",
+                        "Marks Integrity Guards: Pratibha Parv scores are bounded to 0..questionMax; unlocking APPROVED/PUBLISHED sheets requires a written justification."
+                    ),
+                    pick(
+                        lang,
+                        "असुरक्षित लिंक व HTTP अवरोध: केवल HTTPS वेबहुक, Google Maps व आधिकारिक WhatsApp ग्रुप लिंक अनुमत; प्राइवेट IP व localhost ब्लॉक।",
+                        "Strict HTTPS-Only Links: External URL guard enforces HTTPS across GPS webhooks, maps & WhatsApp links while rejecting cleartext HTTP and private IPs."
+                    ),
+                    pick(
+                        lang,
+                        "अपरिवर्तनीय सुरक्षा व परीक्षा आर्काइव ऑडिट (audit_logs / security_audit_logs): परीक्षा सॉफ्ट-आर्काइव (EXAM_ARCHIVED), रिस्टोर (EXAM_RESTORED), सुपर एडमिन स्थायी डिलीट (EXAM_PERMANENTLY_DELETED), बल्क एक्सपोर्ट व अनलॉक स्थायी रूप से दर्ज (Update/Delete पूर्णतः बंद)।",
+                        "Append-Only Security & Exam Archive Logs: EXAM_ARCHIVED, EXAM_RESTORED, EXAM_PERMANENTLY_DELETED (Super-Admin-only), bulk exports & unlocks are immutably logged with zero update/delete."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. इनपुट व HTTPS जाँच", "1. Validate Bounds & HTTPS"),
+                    pick(lang, "2. SHA-256 Ref ID निर्माण", "2. Stamp SHA-256 Ref"),
+                    pick(lang, "3. सुरक्षा ऑडिट लॉग", "3. Log Immutable Event"),
+                    pick(lang, "4. एडमिन अलर्ट निगरानी", "4. Admin Alert Review")
+                ),
+                accentHex = "0F172A",
+                highlightStrip = pick(
+                    lang,
+                    "हर डाउनलोड और संवेदनशील बदलाव पर पूर्ण जवाबदेही • अनधिकृत साझाकरण पर रोक",
+                    "Accountable Exports & Tamper-Evident Controls Across School Operations"
+                ),
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_ANTI_FRAUD_GOVERNANCE,
+                screenshotCaption = pick(lang, "एंटी-फ्रॉड व सुरक्षा नियंत्रण डैशबोर्ड", "Anti-Fraud & Export Verification Dashboard")
+            ),
+
+            // Slide 27: Privacy Shield & DPDP Act 2023 Charter
+            PresentationSlide(
+                slideNumber = 27,
+                badge = pick(lang, "सुरक्षा 2 • गोपनीयता व DPDP 2023", "SECURITY 2 • PRIVACY & DPDP ACT 2023"),
+                title = pick(lang, "AI प्राइवेसी शील्ड, डिवाइस सुरक्षा एवं DPDP Act 2023 चार्टर", "Client-Side AI Privacy Shield, Device Hygiene & DPDP Act 2023"),
+                subtitle = pick(
+                    lang,
+                    "विद्यार्थी पहचान डेटा भेजने से पहले डिवाइस पर ही मास्क • साझा डिवाइस पर 1-टैप कैश सफाई व निष्क्रिय सत्र लॉक",
+                    "PII redacted on-device before AI prompts • shared-device sign-out cache clear & idle auto-lock"
+                ),
+                subModules = listOf(
+                    pick(lang, "AI प्राइवेसी शील्ड", "On-Device AI Redaction"),
+                    pick(lang, "बैकअप सुरक्षा नियम", "Excluded Cloud Backups"),
+                    pick(lang, "साझा डिवाइस कैश सफाई", "Clear Cache Sign-Out"),
+                    pick(lang, "निष्क्रिय सत्र लॉक", "Idle Session Auto-Lock")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "क्लाइंट-साइड AI प्राइवेसी शील्ड: आधार, समग्र ID, फ़ोन, ईमेल, GPS व छात्र नाम सभी 4 Gemini AI मॉड्यूल (स्कैनर, FLN, पाठ योजना, चैट) से पहले स्वतः मास्क।",
+                        "On-Device AI Redaction: Aadhaar, Samagra ID, phone numbers, emails, GPS coords & student names are redacted before prompts leave the device."
+                    ),
+                    pick(
+                        lang,
+                        "डिवाइस व बैकअप हार्डनिंग: network_security_config से cleartext HTTP बंद तथा Room डेटाबेस, SharedPreferences, exports व camera_scans क्लाउड बैकअप से बाहर।",
+                        "Device & Backup Hygiene: Cleartext HTTP disabled app-wide; Room database, preferences, exports & camera scans excluded from unencrypted cloud backups."
+                    ),
+                    pick(
+                        lang,
+                        "साझा डिवाइस सुरक्षा: साइन-आउट संवाद में 'ऑफ़लाइन डेटा साफ करें' विकल्प तथा 45 मिनट निष्क्रियता पर गैर-विनाशकारी सत्र लॉक (30/45/60 मिनट विकल्प)।",
+                        "Shared Device Controls: Optional local cache/export wipe on sign-out plus configurable 30/45/60-min idle session lock warning."
+                    ),
+                    pick(
+                        lang,
+                        "द्विभाषी DPDP Act 2023 चार्टर: लॉगिन स्क्रीन व सुपर एडमिन कंसोल पर उपलब्ध; शिकायत निवारण हेतु प्राचार्य संपर्क व cybercrime.gov.in / 1930 संदर्भ।",
+                        "Bilingual DPDP Act 2023 Charter: Accessible on Auth Screen & Super Admin Console with school grievance contact and cybercrime.gov.in / 1930 notice."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. PII स्वतः मास्किंग", "1. Mask PII Locally"),
+                    pick(lang, "2. एन्क्रिप्टेड HTTPS ट्रांसफर", "2. Encrypted HTTPS Send"),
+                    pick(lang, "3. निष्क्रियता ऑटो-लॉक", "3. Idle Auto-Lock"),
+                    pick(lang, "4. साइन-आउट कैश सफाई", "4. Wipe Local Cache")
+                ),
+                accentHex = "0F766E",
+                highlightStrip = pick(
+                    lang,
+                    "विद्यार्थी व अभिभावक गोपनीयता सर्वप्रथम • DPDP Act 2023 सिद्धांतों के अनुरूप",
+                    "Student & Family Privacy First • Aligned with India DPDP Act, 2023"
+                ),
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_PRIVACY_DPDP_CHARTER,
+                screenshotCaption = pick(lang, "DPDP 2023 गोपनीयता चार्टर एवं AI प्राइवेसी शील्ड", "DPDP 2023 Privacy Charter & AI Shield")
+            ),
+
+            // Slide 28: Security & App Check Verification Matrix
+            PresentationSlide(
+                slideNumber = 28,
+                badge = pick(lang, "सुरक्षा 3 • App Check व सत्यापन", "SECURITY 3 • APP CHECK & VERIFICATION"),
+                title = pick(lang, "Firebase App Check पेपर स्कैनर सुधार एवं सुरक्षा सत्यापन मैट्रिक्स", "Firebase App Check Paper-Scanner Fix & Verification Matrix"),
+                subtitle = pick(
+                    lang,
+                    "टोकन प्री-फ़ेच, 1-बार फ़ोर्स रिफ़्रेश रिट्राई, JPEG पेलोड बजट और Firestore एम्यूलेटर सत्यापित नियम",
+                    "Token pre-fetch, single forced-refresh retry, JPEG budget & emulator-verified rules"
+                ),
+                subModules = listOf(
+                    pick(lang, "App Check प्री-फ़ेच", "Token Pre-Fetch & Retry"),
+                    pick(lang, "डायग्नोस्टिक कोड", "Diagnostic Error Codes"),
+                    pick(lang, "सुरक्षित पेलोड बजट", "JPEG Payload Budget"),
+                    pick(lang, "एम्यूलेटर सत्यापित नियम", "Emulator-Tested Rules")
+                ),
+                bullets = listOf(
+                    pick(
+                        lang,
+                        "AI प्रश्नपत्र स्कैनर फिक्स: चारों Gemini कॉलर में AppCheckTokenHelper द्वारा प्री-फ़ेच + 1-बार फ़ोर्स टोकन रिफ़्रेश रिट्राई एवं समय-सिंक (autoTimeEnabled) जाँच।",
+                        "App Check Hardening: All 4 Gemini callers use AppCheckTokenHelper for pre-fetch, 1-time forced token refresh retry & device clock-skew check."
+                    ),
+                    pick(
+                        lang,
+                        "संरचित त्रुटि संवाद व गैर-AI विकल्प: ERR_AI_CREDITS_DEPLETED / ERR_AI_RATE_LIMIT हेतु भूमिका-अनुसार संदेश (शिक्षक को बिलिंग URL नहीं); अन्य सेक्शन से LO कॉपी, मैन्युअल प्रविष्टि, CSV/JSON इम्पोर्ट व सुरक्षित Retry।",
+                        "Resilient Credit/Quota UX & Non-AI Fallbacks: Role-aware ERR_AI_CREDITS_DEPLETED & ERR_AI_RATE_LIMIT handling (no billing URLs for teachers), Copy from Section, Manual Edit, CSV/JSON Blueprint Import & preserved-page Retry."
+                    ),
+                    pick(
+                        lang,
+                        "JPEG कम्प्रेशन बजट: अपलोड से पहले इमेज को स्वचालित रूप से संपीड़ित किया जाता है ताकि नेटवर्क टाइमआउट व टोकन लागत कम रहे।",
+                        "Payload Optimization: Bitmaps are compressed within a tighter JPEG budget prior to upload to avoid timeouts and excess token usage."
+                    ),
+                    pick(
+                        lang,
+                        "PERMISSION_DENIED व Dual-Mode सुरक्षा (Changelog): pratibha_parv_snapshots व dakshata_competencies नियम, रोल-केसिंग नॉर्मलाइजेशन, HTTPS-ओनली Hostinger MySQL /api/health पैरिटी गेट, इन-मेमोरी Bearer टोकन (Logout पर साफ़) व 1-क्लिक Firebase Rollback।",
+                        "Rule Alignment & Dual-Mode Switch Safeguards (Changelog): Restored pratibha_parv_snapshots & dakshata_competencies rules, HTTPS-only Hostinger MySQL /api/health parity gate, volatile in-memory Bearer token cleared on logout & 1-click Firebase Rollback."
+                    )
+                ),
+                moduleWorkflowSteps = listOf(
+                    pick(lang, "1. टोकन प्री-फ़ेच", "1. Pre-Fetch Token"),
+                    pick(lang, "2. प्राइवेसी शील्ड + JPEG", "2. Redact & Compress"),
+                    pick(lang, "3. 1-बार रिफ़्रेश रिट्राई", "3. Force-Refresh Retry"),
+                    pick(lang, "4. सुरक्षित परिणाम / Retry", "4. Safe UI & Diagnostics")
+                ),
+                accentHex = "1D4ED8",
+                highlightStrip = pick(
+                    lang,
+                    "बिना App Check सुरक्षा कमजोर किए विश्वसनीय AI पेपर स्कैनिंग व सुरक्षित क्लाउड पहुँच",
+                    "Reliable AI Paper Scanning with Strict App Check Enforcement Intact"
+                ),
+                screenshotTemplateKey = AppPresentationScreenshotRenderer.KEY_SECURITY_VERIFICATION_MATRIX,
+                screenshotCaption = pick(lang, "App Check व सुरक्षा सत्यापन मैट्रिक्स", "App Check & Verification Matrix")
             ),
 
             // Slide 26: Benefits for School & Administration
@@ -1552,8 +1714,8 @@ object AppPresentationSlideContent {
                     ),
                     pick(
                         lang,
-                        "निरीक्षण-रेडी आधिकारिक दस्तावेज़: मासिक 1–31 रजिस्टर, क्लास टीचर/अल्पसंख्यक रिपोर्ट, 3-पेज प्रतिभा पर्व, HPC व 30-स्लाइड PPTX 1 क्लिक में।",
-                        "Inspection-Ready Exports: Monthly 1–31 PDFs, Class Teacher/Minority reports, Pratibha Parv PDFs, HPC cards & 30-slide PPTX in 1 click."
+                        "निरीक्षण-रेडी आधिकारिक दस्तावेज़: मासिक 1–31 रजिस्टर, क्लास टीचर/अल्पसंख्यक रिपोर्ट, 3-पेज प्रतिभा पर्व, HPC व 33-स्लाइड PPTX 1 क्लिक में।",
+                        "Inspection-Ready Exports: Monthly 1–31 PDFs, Class Teacher/Minority reports, Pratibha Parv PDFs, HPC cards & 33-slide PPTX in 1 click."
                     ),
                     pick(
                         lang,
@@ -1722,8 +1884,8 @@ object AppPresentationSlideContent {
                     ),
                     pick(
                         lang,
-                        "धन्यवाद! यह संपूर्ण 30-स्लाइड ग्राफ़िकल प्रस्तुति (सभी 22 मॉड्यूल सहित) हिंदी, English एवं द्विभाषी रूपों (PowerPoint .pptx + Print PDF) में केवल Super Admin कंसोल में उपलब्ध है।",
-                        "Thank You! This complete 30-slide graphical deck (all 22 modules) is available in Hindi, English & Bilingual formats (PowerPoint .pptx + Print PDF) exclusively on the Super Admin screen."
+                        "धन्यवाद! यह संपूर्ण 33-स्लाइड ग्राफ़िकल प्रस्तुति (सभी 22 मॉड्यूल व एंटी-फ्रॉड/DPDP सुरक्षा सहित) हिंदी, English एवं द्विभाषी रूपों (PowerPoint .pptx + Print PDF) में केवल Super Admin कंसोल में उपलब्ध है।",
+                        "Thank You! This complete 33-slide graphical deck (all 22 modules + Anti-Fraud & DPDP Privacy controls) is available in Hindi, English & Bilingual formats (PowerPoint .pptx + Print PDF) exclusively on the Super Admin screen."
                     )
                 ),
                 accentHex = "1E3A8A",

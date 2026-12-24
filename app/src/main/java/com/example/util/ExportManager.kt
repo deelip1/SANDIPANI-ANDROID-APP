@@ -250,7 +250,14 @@ object ExportManager {
 
         summary.classSummaries.forEachIndexed { index, row ->
             if (y > pageHeight - 95f) {
-                pdf.finishPage(page)
+                DocumentVerificationHelper.drawCanvasWatermarkFooter(
+                    canvas = canvas,
+                    pageWidth = pageWidth.toFloat(),
+                    baselineY = pageHeight - 12f,
+                    documentType = "Attendance Summary (P$pageNumber)",
+                    audit = ExportAuditContext(documentScope = "Attendance|Classes_${summary.classSummaries.size}|P$pageNumber")
+                )
+        pdf.finishPage(page)
                 pageNumber++
                 page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
                 canvas = page.canvas
@@ -334,6 +341,13 @@ object ExportManager {
             y,
             contentWidth.toInt(),
             Layout.Alignment.ALIGN_OPPOSITE
+        )
+        DocumentVerificationHelper.drawCanvasWatermarkFooter(
+            canvas = canvas,
+            pageWidth = pageWidth.toFloat(),
+            baselineY = pageHeight - 14f,
+            documentType = "Attendance Report (${summary.dateIso})",
+            audit = ExportAuditContext(documentScope = "Attendance|${summary.dateIso}")
         )
 
         pdf.finishPage(page)
@@ -839,6 +853,13 @@ object ExportManager {
             y,
             contentWidth.toInt(),
             Layout.Alignment.ALIGN_OPPOSITE
+        )
+        DocumentVerificationHelper.drawCanvasWatermarkFooter(
+            canvas = canvas,
+            pageWidth = pageWidth.toFloat(),
+            baselineY = pageHeight - 12f,
+            documentType = "Bus Route ${route.routeNo} ($dateIso)",
+            audit = ExportAuditContext(documentScope = "Bus|${route.routeNo}|$dateIso")
         )
 
         pdf.finishPage(page)

@@ -42,7 +42,7 @@ class PsychometricCounselingViewModel(application: Application) : AndroidViewMod
         .flatMapLatest { b ->
             if (b.ownerId.isBlank()) flowOf(emptyList()) else repo.observeCustomTests(b.ownerId)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val results: StateFlow<List<StudentPsychometricResult>> = _binding
         .flatMapLatest { b ->
@@ -53,7 +53,7 @@ class PsychometricCounselingViewModel(application: Application) : AndroidViewMod
                 else -> flowOf(emptyList())
             }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     /**
      * Strictly privacy-gated stream: only attaches Firestore listener when the active user holds
@@ -67,7 +67,7 @@ class PsychometricCounselingViewModel(application: Application) : AndroidViewMod
                 repo.observePrivateCaseNotes(b.ownerId)
             }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val ptmRecords: StateFlow<List<PtmCounselingRecord>> = _binding
         .flatMapLatest { b ->
@@ -77,12 +77,12 @@ class PsychometricCounselingViewModel(application: Application) : AndroidViewMod
                 repo.observePtmRecords(b.ownerId)
             }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val allTestTemplates: StateFlow<List<PsychometricTestTemplate>> = combine(_binding, customTests) { b, custom ->
         val builtIns = if (b.ownerId.isBlank()) emptyList() else PsychometricAssessmentEngine.builtInTestTemplates(b.ownerId)
         builtIns + custom.filter { it.active }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()

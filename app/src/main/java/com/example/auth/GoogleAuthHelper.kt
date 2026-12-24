@@ -13,6 +13,7 @@ import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -172,6 +173,8 @@ fun signOutUser(
             } catch (e: Exception) {
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}")
             } finally {
+                com.example.data.migration.DatabaseProviderManager.onUserSignOut()
+                FirestoreCachedQueryStore.clearMemoryCache()
                 Firebase.auth.signOut()
                 withContext(Dispatchers.Main) { onSignOutComplete() }
             }

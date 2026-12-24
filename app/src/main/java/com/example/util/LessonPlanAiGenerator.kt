@@ -7,6 +7,8 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.util.Log
+import com.example.auth.AiDiagnosticCode
+import com.example.auth.AppCheckTokenHelper
 import com.example.data.model.InstructionMedium
 import com.example.data.model.LessonPlanFormatMode
 import com.example.data.model.LessonPlanRecord
@@ -334,46 +336,47 @@ object LessonPlanAiGenerator {
         val subjectRule = buildSubjectStrategyGuidance(request.subjectName)
         val (verificationStatus, defaultVerificationNote) = determineSyllabusVerification(request, hasMedia)
 
+        val rawPromptText = buildString {
+            appendLine("Prepare a practical Daily Lesson Plan for a Madhya Pradesh Government School (Sandipani Vidyalaya) teacher.")
+            appendLine("School Name: ${request.schoolName.ifBlank { SCHOOL_FULL_NAME_HI }}")
+            appendLine("Academic Session: ${request.academicSession}")
+            appendLine("Teaching Date: ${request.teachingDateIso}")
+            appendLine("Class & Section: Class ${request.className} - Section ${request.section}")
+            appendLine("Subject: ${request.subjectName}")
+            if (request.chapterName.isNotBlank()) appendLine("Chapter Name: ${request.chapterName}")
+            if (request.topicName.isNotBlank()) appendLine("Topic / Subtopic: ${request.topicName}")
+            request.matchedSyllabusEntry?.let { entry ->
+                if (entry.textbookName.isNotBlank()) appendLine("Configured Textbook Reference: ${entry.textbookName}")
+                if (entry.topics.isNotEmpty()) appendLine("Configured Syllabus Subtopics: ${entry.topics.joinToString(", ")}")
+            }
+            if (request.periodNumber.isNotBlank()) appendLine("Period Number: ${request.periodNumber}")
+            appendLine("Duration: ${request.durationMinutes} minutes")
+            appendLine("Medium of Instruction: ${request.medium.labelHi} (${request.medium.labelEn})")
+            appendLine("Lesson Type: ${request.lessonType.labelHi} (${request.lessonType.labelEn})")
+            appendLine("Preferred Primary View: ${request.preferredFormat.labelHi}")
+            appendLine()
+            appendLine("Pedagogy Requirement: $pedagogyRule")
+            appendLine("Subject Strategy Requirement: $subjectRule")
+            appendLine()
+            if (hasMedia) {
+                appendLine("UPLOADED SOURCE MATERIAL: ${boundedBitmaps.size} page(s) of textbook/worksheet/diagram are attached above.")
+                appendLine("PRIORITIZE the attached page(s): combine content from ALL ${boundedBitmaps.size} page(s), extract the exact chapter/topic, exercises, diagrams, and examples visible in the pages, and base every section of the lesson plan directly on that material. Never invent textbook facts not shown. If the photo is blurry or unreadable, set sourceImageReadable=false and explain in imageClarityFeedbackHi.")
+            } else {
+                appendLine("No image/PDF attached; set sourceImageReadable=true and imageClarityFeedbackHi=\"\".")
+                if (verificationStatus == SyllabusVerificationStatus.TEACHER_VERIFY_REQUIRED) {
+                    appendLine("Note: Chapter/topic was manually entered and not matched to a verified catalog entry. Do NOT claim official MP Board/NCERT approval; advise teacher to verify textbook alignment in syllabusVerificationNoteHi.")
+                }
+            }
+            appendLine()
+            appendLine("Generate BOTH:")
+            appendLine("1) Compact 1-page Brief Teacher Diary fields (diarySubjectAndLesson..diaryHomework) in very concise, practical Hindi sentences ready to copy by hand into a Teacher Diary.")
+            appendLine("2) Full 19-point Detailed Lesson Plan fields, exactly 2 oral questions, 2 written questions, 1 application/activity question, and 3 differentiated/remedial support fields.")
+        }
+        val safePromptText = AiPrivacyGuard.sanitizePrompt(rawPromptText).sanitizedText
+
         val prompt = content {
             boundedBitmaps.forEach { bmp -> image(bmp) }
-            text(
-                buildString {
-                    appendLine("Prepare a practical Daily Lesson Plan for a Madhya Pradesh Government School (Sandipani Vidyalaya) teacher.")
-                    appendLine("School Name: ${request.schoolName.ifBlank { SCHOOL_FULL_NAME_HI }}")
-                    appendLine("Academic Session: ${request.academicSession}")
-                    appendLine("Teaching Date: ${request.teachingDateIso}")
-                    appendLine("Class & Section: Class ${request.className} - Section ${request.section}")
-                    appendLine("Subject: ${request.subjectName}")
-                    if (request.chapterName.isNotBlank()) appendLine("Chapter Name: ${request.chapterName}")
-                    if (request.topicName.isNotBlank()) appendLine("Topic / Subtopic: ${request.topicName}")
-                    request.matchedSyllabusEntry?.let { entry ->
-                        if (entry.textbookName.isNotBlank()) appendLine("Configured Textbook Reference: ${entry.textbookName}")
-                        if (entry.topics.isNotEmpty()) appendLine("Configured Syllabus Subtopics: ${entry.topics.joinToString(", ")}")
-                    }
-                    if (request.periodNumber.isNotBlank()) appendLine("Period Number: ${request.periodNumber}")
-                    appendLine("Duration: ${request.durationMinutes} minutes")
-                    appendLine("Medium of Instruction: ${request.medium.labelHi} (${request.medium.labelEn})")
-                    appendLine("Lesson Type: ${request.lessonType.labelHi} (${request.lessonType.labelEn})")
-                    appendLine("Preferred Primary View: ${request.preferredFormat.labelHi}")
-                    appendLine()
-                    appendLine("Pedagogy Requirement: $pedagogyRule")
-                    appendLine("Subject Strategy Requirement: $subjectRule")
-                    appendLine()
-                    if (hasMedia) {
-                        appendLine("UPLOADED SOURCE MATERIAL: ${boundedBitmaps.size} page(s) of textbook/worksheet/diagram are attached above.")
-                        appendLine("PRIORITIZE the attached page(s): combine content from ALL ${boundedBitmaps.size} page(s), extract the exact chapter/topic, exercises, diagrams, and examples visible in the pages, and base every section of the lesson plan directly on that material. Never invent textbook facts not shown. If the photo is blurry or unreadable, set sourceImageReadable=false and explain in imageClarityFeedbackHi.")
-                    } else {
-                        appendLine("No image/PDF attached; set sourceImageReadable=true and imageClarityFeedbackHi=\"\".")
-                        if (verificationStatus == SyllabusVerificationStatus.TEACHER_VERIFY_REQUIRED) {
-                            appendLine("Note: Chapter/topic was manually entered and not matched to a verified catalog entry. Do NOT claim official MP Board/NCERT approval; advise teacher to verify textbook alignment in syllabusVerificationNoteHi.")
-                        }
-                    }
-                    appendLine()
-                    appendLine("Generate BOTH:")
-                    appendLine("1) Compact 1-page Brief Teacher Diary fields (diarySubjectAndLesson..diaryHomework) in very concise, practical Hindi sentences ready to copy by hand into a Teacher Diary.")
-                    appendLine("2) Full 19-point Detailed Lesson Plan fields, exactly 2 oral questions, 2 written questions, 1 application/activity question, and 3 differentiated/remedial support fields.")
-                }
-            )
+            text(safePromptText)
         }
 
         return try {
@@ -384,7 +387,13 @@ object LessonPlanAiGenerator {
                     "कक्षा ${request.className} • ${request.subjectName} के लिए AI दैनिक पाठ योजना तैयार हो रही है..."
                 }
             )
-            val (rawJson, modelUsed) = generateWithFailover(prompt, onStatusUpdate)
+            val (rawJson, modelUsed) = AppCheckTokenHelper.runWithAppCheckRefreshRetry(
+                onRetryRefreshNotice = {
+                    onStatusUpdate("App Check टोकन रीफ़्रेश कर पुनः प्रयास किया जा रहा है...")
+                }
+            ) {
+                generateWithFailover(prompt, onStatusUpdate)
+            }
             val outcome = parseLessonPlanJson(
                 rawJson = rawJson,
                 request = request,
@@ -443,6 +452,7 @@ object LessonPlanAiGenerator {
     }
 
     private fun isTransientFailoverEligible(error: Throwable): Boolean {
+        if (AppCheckTokenHelper.isBillingCreditsDepleted(error)) return false
         if (error is RequestTimeoutException || error is QuotaExceededException) return true
         if (error is ServerException) {
             val msg = error.message.orEmpty().lowercase()
@@ -457,6 +467,8 @@ object LessonPlanAiGenerator {
     private fun friendlyErrorMessage(e: Throwable): String {
         val raw = e.message.orEmpty()
         return when {
+            AppCheckTokenHelper.isBillingCreditsDepleted(e) ->
+                AiDiagnosticCode.ERR_AI_CREDITS_DEPLETED.userGuidanceHi
             e is TimeoutCancellationException || e is RequestTimeoutException ->
                 "पाठ योजना तैयार करने में अधिक समय लगा (Timeout)। कृपया नेटवर्क जांचें और पुनः प्रयास करें।"
             e is QuotaExceededException || raw.contains("429") || raw.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ->

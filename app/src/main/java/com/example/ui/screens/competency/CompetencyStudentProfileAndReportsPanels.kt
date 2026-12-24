@@ -78,6 +78,7 @@ import com.example.util.CompetencyReportExcelExporter
 import com.example.util.CompetencyReportPdfExporter
 import com.example.util.ExportedArtifact
 import com.example.util.LowAttendanceExportHelper
+import com.example.util.ResolvedExamAccess
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -526,6 +527,9 @@ internal fun CompetencyRemedialPanel(
 @Composable
 internal fun CompetencyReportsExportPanel(
     schoolNameHi: String,
+    hasSchoolWideAccess: Boolean,
+    resolvedAccess: ResolvedExamAccess,
+    allowedClasses: List<String>,
     allStudents: List<Student>,
     masterItems: List<CompetencyMasterItem>,
     schedules: List<CompetencyAssessmentSchedule>,
@@ -541,6 +545,49 @@ internal fun CompetencyReportsExportPanel(
     var previewPages by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var isGenerating by remember { mutableStateOf(false) }
 
+    var selectedClassFilter by remember(allowedClasses) {
+        mutableStateOf(if (allowedClasses.size == 1) allowedClasses.first() else "ALL")
+    }
+    val availableSectionsForClass = remember(selectedClassFilter, hasSchoolWideAccess, resolvedAccess, allStudents) {
+        if (selectedClassFilter == "ALL") {
+            allStudents.map { it.section.trim().ifBlank { "A" }.uppercase() }.distinct().sorted()
+        } else if (hasSchoolWideAccess) {
+            allStudents.filter { it.className.trim().equals(selectedClassFilter, true) }
+                .map { it.section.trim().ifBlank { "A" }.uppercase() }.distinct().sorted()
+        } else {
+            resolvedAccess.sectionsForClass(selectedClassFilter)
+        }
+    }
+    val showCombinedSections = availableSectionsForClass.size >= 2
+    var selectedSectionFilter by remember(selectedClassFilter, availableSectionsForClass) {
+        mutableStateOf("ALL_MY_SECTIONS")
+    }
+
+    val filteredStudents = remember(allStudents, selectedClassFilter, selectedSectionFilter) {
+        allStudents.filter { stu ->
+            (selectedClassFilter == "ALL" || stu.className.trim().equals(selectedClassFilter, true)) &&
+                (selectedSectionFilter == "ALL_MY_SECTIONS" || stu.section.trim().ifBlank { "A" }.equals(selectedSectionFilter, true))
+        }
+    }
+    val filteredAssessments = remember(assessments, selectedClassFilter, selectedSectionFilter) {
+        assessments.filter { a ->
+            (selectedClassFilter == "ALL" || a.className.trim().equals(selectedClassFilter, true)) &&
+                (selectedSectionFilter == "ALL_MY_SECTIONS" || a.section.trim().ifBlank { "A" }.equals(selectedSectionFilter, true))
+        }
+    }
+    val filteredWrittenTests = remember(writtenTests, selectedClassFilter, selectedSectionFilter) {
+        writtenTests.filter { w ->
+            (selectedClassFilter == "ALL" || w.className.trim().equals(selectedClassFilter, true)) &&
+                (selectedSectionFilter == "ALL_MY_SECTIONS" || w.section.trim().ifBlank { "A" }.equals(selectedSectionFilter, true))
+        }
+    }
+    val filteredRemedials = remember(remedialPlans, selectedClassFilter, selectedSectionFilter) {
+        remedialPlans.filter { r ->
+            (selectedClassFilter == "ALL" || r.className.trim().equals(selectedClassFilter, true)) &&
+                (selectedSectionFilter == "ALL_MY_SECTIONS" || r.section.trim().ifBlank { "A" }.equals(selectedSectionFilter, true))
+        }
+    }
+
     fun openPreview(result: Result<ExportedArtifact>) {
         result.onSuccess { art ->
             previewArtifact = art
@@ -553,12 +600,12 @@ internal fun CompetencyReportsExportPanel(
         }.onFailure { onShowMessage("रिपोर्ट त्रुटि: ${it.localizedMessage}") }
     }
 
-    val dashSummary = remember(allStudents, assessments, writtenTests, remedialPlans) {
+    val dashSummary = remember(filteredStudents, filteredAssessments, filteredWrittenTests, filteredRemedials) {
         CompetencyAssessmentAnalyticsEngine.computeDashboardSummary(
-            allStudents = allStudents,
-            assessments = assessments,
-            writtenTests = writtenTests,
-            remedialPlans = remedialPlans,
+            allStudents = filteredStudents,
+            assessments = filteredAssessments,
+            writtenTests = filteredWrittenTests,
+            remedialPlans = filteredRemedials,
             filter = CompetencyDashboardFilter()
         )
     }
@@ -568,6 +615,45 @@ internal fun CompetencyReportsExportPanel(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item {
+            Card(shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("रिपोर्ट एवं एक्सपोर्ट स्कोप (Multi-Section Filter)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (allowedClasses.size > 1) {
+                            item {
+                                FilterChip(selected = selectedClassFilter == "ALL", onClick = { selectedClassFilter = "ALL" }, label = { Text("सभी मेरी कक्षाएँ") })
+                            }
+                        }
+                        items(allowedClasses) { c ->
+                            FilterChip(selected = selectedClassFilter == c, onClick = { selectedClassFilter = c }, label = { Text("कक्षा $c") })
+                        }
+                    }
+                    if (availableSectionsForClass.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (showCombinedSections) {
+                                item {
+                                    FilterChip(
+                                        selected = selectedSectionFilter == "ALL_MY_SECTIONS",
+                                        onClick = { selectedSectionFilter = "ALL_MY_SECTIONS" },
+                                        label = { Text(if (hasSchoolWideAccess) "सभी सेक्शन (${availableSectionsForClass.size})" else "सभी मेरे सेक्शन (${availableSectionsForClass.size})") },
+                                        modifier = Modifier.testTag("comp_report_combined_sections_chip")
+                                    )
+                                }
+                            }
+                            items(availableSectionsForClass) { sec ->
+                                FilterChip(
+                                    selected = selectedSectionFilter == sec,
+                                    onClick = { selectedSectionFilter = sec },
+                                    label = { Text("Sec $sec") }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Card(shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, EmeraldPresent.copy(alpha = 0.5f))) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -581,10 +667,10 @@ internal fun CompetencyReportsExportPanel(
                                     CompetencyReportExcelExporter.generateCompleteAssessmentWorkbook(
                                         context = context,
                                         academicSession = "2026-27",
-                                        assessments = assessments,
-                                        writtenTests = writtenTests,
+                                        assessments = filteredAssessments,
+                                        writtenTests = filteredWrittenTests,
                                         masterItems = masterItems,
-                                        remedialPlans = remedialPlans,
+                                        remedialPlans = filteredRemedials,
                                         schedules = schedules
                                     )
                                 }
@@ -608,15 +694,15 @@ internal fun CompetencyReportsExportPanel(
         }
 
         val reportButtons: List<Triple<String, String, suspend () -> Result<ExportedArtifact>>> = listOf(
-            Triple("1. मौखिक परीक्षा अभिलेख PDF", "Oral Assessment Record (${assessments.count { it.modeEnum.isOralFamily }} अभिलेख)") {
-                CompetencyReportPdfExporter.generateOralRecordsPdf(context, schoolNameHi, "सत्र 2026-27", assessments)
+            Triple("1. मौखिक परीक्षा अभिलेख PDF", "Oral Assessment Record (${filteredAssessments.count { it.modeEnum.isOralFamily }} अभिलेख)") {
+                CompetencyReportPdfExporter.generateOralRecordsPdf(context, schoolNameHi, "सत्र 2026-27", filteredAssessments)
             },
-            Triple("2. लिखित परीक्षा अभिलेख PDF", "Written Assessment Record (${writtenTests.size} टेस्ट)") {
-                val wt = writtenTests.firstOrNull() ?: CompetencyWrittenTest(testName = "लिखित परीक्षा", className = "6", section = "A", subjectName = "Mathematics", assessmentDateIso = "2026-10-15")
+            Triple("2. लिखित परीक्षा अभिलेख PDF", "Written Assessment Record (${filteredWrittenTests.size} टेस्ट)") {
+                val wt = filteredWrittenTests.firstOrNull() ?: CompetencyWrittenTest(testName = "लिखित परीक्षा", className = allowedClasses.firstOrNull() ?: "6", section = "A", subjectName = "Mathematics", assessmentDateIso = "2026-10-15")
                 CompetencyReportPdfExporter.generateWrittenTestRecordPdf(context, schoolNameHi, wt)
             },
-            Triple("3. उपचारात्मक शिक्षण रिपोर्ट PDF", "Remedial Teaching Report (${remedialPlans.size} योजनाएँ)") {
-                CompetencyReportPdfExporter.generateRemedialReportPdf(context, schoolNameHi, "सत्र 2026-27", remedialPlans)
+            Triple("3. उपचारात्मक शिक्षण रिपोर्ट PDF", "Remedial Teaching Report (${filteredRemedials.size} योजनाएँ)") {
+                CompetencyReportPdfExporter.generateRemedialReportPdf(context, schoolNameHi, "सत्र 2026-27", filteredRemedials)
             },
             Triple("4. शिक्षकवार मूल्यांकन पूर्णता रिपोर्ट PDF", "Teacher-wise Assessment Completion (Supportive Review)") {
                 val rows = dashSummary.teacherCompletionSummaries.mapIndexed { i, t ->

@@ -126,6 +126,86 @@ class CompetencyAssessmentViewModel(application: Application) : AndroidViewModel
         }
     }
 
+    fun archiveMasterItem(
+        item: CompetencyMasterItem,
+        actorName: String,
+        actorRole: String,
+        reason: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = boundOwnerId ?: item.ownerId.trim()
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.archiveMasterItem(ownerId, item.id, item.titleHi.ifBlank { item.titleEn }, actorName, actorRole, reason)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("दक्षता आर्काइव (Soft Delete) की गई।")
+                        onDone(true)
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "दक्षता आर्काइव करने में त्रुटि।", isWriteOperation = true)
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) { _statusMessage.value = safe; onDone(true) }
+                        else { _errorMessage.value = safe; onDone(false) }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun restoreMasterItem(
+        item: CompetencyMasterItem,
+        actorName: String,
+        actorRole: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = boundOwnerId ?: item.ownerId.trim()
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.restoreMasterItem(ownerId, item.id, item.titleHi.ifBlank { item.titleEn }, actorName, actorRole)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("दक्षता रिस्टोर की गई।")
+                        onDone(true)
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "दक्षता रिस्टोर करने में त्रुटि।", isWriteOperation = true)
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) { _statusMessage.value = safe; onDone(true) }
+                        else { _errorMessage.value = safe; onDone(false) }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun permanentDeleteMasterItem(
+        item: CompetencyMasterItem,
+        actorName: String,
+        actorRole: String,
+        reason: String = "",
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = boundOwnerId ?: item.ownerId.trim()
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.permanentDeleteMasterItem(ownerId, item.id, item.titleHi.ifBlank { item.titleEn }, actorName, actorRole, reason)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("दक्षता स्थायी रूप से हटाई गई।")
+                        onDone(true)
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "दक्षता स्थायी रूप से हटाने में त्रुटि।", isWriteOperation = true)
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) { _statusMessage.value = safe; onDone(true) }
+                        else { _errorMessage.value = safe; onDone(false) }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun deleteMasterItem(itemId: String) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -158,6 +238,86 @@ class CompetencyAssessmentViewModel(application: Application) : AndroidViewModel
                         )
                         if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
                         else _errorMessage.value = safe
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun archiveSchedule(
+        schedule: CompetencyAssessmentSchedule,
+        actorName: String,
+        actorRole: String,
+        reason: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = boundOwnerId ?: schedule.ownerId.trim()
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.archiveSchedule(ownerId, schedule.id, schedule.title, actorName, actorRole, reason)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("अनुसूची आर्काइव (Soft Delete) की गई।")
+                        onDone(true)
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "अनुसूची आर्काइव करने में त्रुटि।", isWriteOperation = true)
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) { _statusMessage.value = safe; onDone(true) }
+                        else { _errorMessage.value = safe; onDone(false) }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun restoreSchedule(
+        schedule: CompetencyAssessmentSchedule,
+        actorName: String,
+        actorRole: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = boundOwnerId ?: schedule.ownerId.trim()
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.restoreSchedule(ownerId, schedule.id, schedule.title, actorName, actorRole)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("अनुसूची रिस्टोर की गई।")
+                        onDone(true)
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "अनुसूची रिस्टोर करने में त्रुटि।", isWriteOperation = true)
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) { _statusMessage.value = safe; onDone(true) }
+                        else { _errorMessage.value = safe; onDone(false) }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun permanentDeleteSchedule(
+        schedule: CompetencyAssessmentSchedule,
+        actorName: String,
+        actorRole: String,
+        reason: String = "",
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = boundOwnerId ?: schedule.ownerId.trim()
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.permanentDeleteSchedule(ownerId, schedule.id, schedule.title, actorName, actorRole, reason)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("अनुसूची स्थायी रूप से हटाई गई।")
+                        onDone(true)
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "अनुसूची स्थायी रूप से हटाने में त्रुटि।", isWriteOperation = true)
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) { _statusMessage.value = safe; onDone(true) }
+                        else { _errorMessage.value = safe; onDone(false) }
                     }
             } finally {
                 _isBusy.value = false
@@ -334,6 +494,99 @@ class CompetencyAssessmentViewModel(application: Application) : AndroidViewModel
         }
     }
 
+    suspend fun countMarksForWrittenTest(test: CompetencyWrittenTest): Pair<Int, Boolean> {
+        val ownerId = boundOwnerId ?: test.ownerId.trim()
+        return repository.countMarksForWrittenTest(ownerId, test)
+    }
+
+    suspend fun countAssessmentsForMasterOrSchedule(): Pair<Int, Boolean> {
+        val ownerId = boundOwnerId.orEmpty()
+        return repository.countAssessmentsForMasterOrSchedule(ownerId)
+    }
+
+    fun archiveWrittenTest(
+        test: CompetencyWrittenTest,
+        actorName: String,
+        actorRole: String,
+        reason: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = boundOwnerId ?: test.ownerId.trim()
+        val title = "${test.testName.ifBlank { test.assessmentPeriod }} (${test.className}-${test.section} • ${test.subjectName})"
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.archiveWrittenTest(ownerId, test.id, title, actorName, actorRole, reason)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("लिखित परीक्षा आर्काइव (Soft Delete) की गई।")
+                        onDone(true)
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "लिखित परीक्षा आर्काइव करने में त्रुटि।", isWriteOperation = true)
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) { _statusMessage.value = safe; onDone(true) }
+                        else { _errorMessage.value = safe; onDone(false) }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun restoreWrittenTest(
+        test: CompetencyWrittenTest,
+        actorName: String,
+        actorRole: String,
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = boundOwnerId ?: test.ownerId.trim()
+        val title = "${test.testName.ifBlank { test.assessmentPeriod }} (${test.className}-${test.section} • ${test.subjectName})"
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.restoreWrittenTest(ownerId, test.id, title, actorName, actorRole)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("लिखित परीक्षा रिस्टोर की गई।")
+                        onDone(true)
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "लिखित परीक्षा रिस्टोर करने में त्रुटि।", isWriteOperation = true)
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) { _statusMessage.value = safe; onDone(true) }
+                        else { _errorMessage.value = safe; onDone(false) }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun permanentDeleteWrittenTest(
+        test: CompetencyWrittenTest,
+        actorName: String,
+        actorRole: String,
+        reason: String = "",
+        onDone: (Boolean) -> Unit = {}
+    ) {
+        val ownerId = boundOwnerId ?: test.ownerId.trim()
+        val title = "${test.testName.ifBlank { test.assessmentPeriod }} (${test.className}-${test.section} • ${test.subjectName})"
+        viewModelScope.launch {
+            _isBusy.value = true
+            try {
+                repository.permanentDeleteWrittenTest(ownerId, test.id, title, actorName, actorRole, reason)
+                    .onSuccess {
+                        _statusMessage.value = FirestoreCacheConfigurator.writeFeedback("लिखित परीक्षा स्थायी रूप से हटाई गई।")
+                        onDone(true)
+                    }
+                    .onFailure {
+                        val safe = FirestoreCacheConfigurator.formatOfflineSafeError(it, "लिखित परीक्षा स्थायी रूप से हटाने में त्रुटि।", isWriteOperation = true)
+                        if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) { _statusMessage.value = safe; onDone(true) }
+                        else { _errorMessage.value = safe; onDone(false) }
+                    }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
     fun deleteWrittenTest(testId: String) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -399,6 +652,104 @@ class CompetencyAssessmentViewModel(application: Application) : AndroidViewModel
                         if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) _statusMessage.value = safe
                         else _errorMessage.value = safe
                     }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun copyWrittenTestSetupToSections(
+        activeTest: CompetencyWrittenTest,
+        targetOrSourceSections: List<String>,
+        mode: com.example.util.SectionCopyMode,
+        direction: com.example.util.SectionCopyDirection,
+        allTests: List<CompetencyWrittenTest>,
+        actorUid: String,
+        actorName: String,
+        onCompleted: () -> Unit = {}
+    ) {
+        val ownerId = boundOwnerId ?: return
+        val cleanSecs = targetOrSourceSections.map { it.trim().ifBlank { "A" }.uppercase() }.distinct()
+        if (cleanSecs.isEmpty()) return
+
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            try {
+                val targets = mutableListOf<CompetencyWrittenTest>()
+                val existingIds = mutableSetOf<String>()
+                var sourceId = activeTest.id.ifBlank { "${activeTest.className}-${activeTest.section}" }
+
+                if (direction == com.example.util.SectionCopyDirection.PUSH_COPY_TO_OTHERS) {
+                    cleanSecs.forEach { targetSec ->
+                        val existing = allTests.firstOrNull {
+                            it.academicSession.trim().equals(activeTest.academicSession.trim(), ignoreCase = true) &&
+                                it.assessmentPeriod.equals(activeTest.assessmentPeriod, ignoreCase = true) &&
+                                it.className.trim().equals(activeTest.className.trim(), ignoreCase = true) &&
+                                it.section.trim().ifBlank { "A" }.equals(targetSec, ignoreCase = true) &&
+                                com.example.util.ExamTeacherAccessResolver.subjectsMatch(it.subjectName, activeTest.subjectName)
+                        }
+                        if (existing?.id?.isNotBlank() == true) existingIds += existing.id
+                        targets += com.example.util.ExamSectionCopyEngine.buildCopiedWrittenTest(
+                            source = activeTest,
+                            targetSection = targetSec,
+                            existingTarget = existing,
+                            mode = mode,
+                            actorUid = actorUid,
+                            actorName = actorName
+                        )
+                    }
+                } else {
+                    val donorSec = cleanSecs.first()
+                    val donor = allTests.firstOrNull {
+                        it.academicSession.trim().equals(activeTest.academicSession.trim(), ignoreCase = true) &&
+                            it.assessmentPeriod.equals(activeTest.assessmentPeriod, ignoreCase = true) &&
+                            it.className.trim().equals(activeTest.className.trim(), ignoreCase = true) &&
+                            it.section.trim().ifBlank { "A" }.equals(donorSec, ignoreCase = true) &&
+                            com.example.util.ExamTeacherAccessResolver.subjectsMatch(it.subjectName, activeTest.subjectName)
+                    }
+                    if (donor == null) {
+                        _errorMessage.value = "सेक्शन $donorSec का लिखित परीक्षण सेटअप उपलब्ध नहीं है।"
+                        return@launch
+                    }
+                    sourceId = donor.id.ifBlank { "${donor.className}-${donor.section}" }
+                    if (activeTest.id.isNotBlank()) existingIds += activeTest.id
+                    targets += com.example.util.ExamSectionCopyEngine.buildCopiedWrittenTest(
+                        source = donor,
+                        targetSection = activeTest.section,
+                        existingTarget = activeTest,
+                        mode = mode,
+                        actorUid = actorUid,
+                        actorName = actorName
+                    )
+                }
+
+                repository.copyWrittenTestSetupToTargetsBatch(
+                    ownerId = ownerId,
+                    targetTests = targets,
+                    existingTargetIds = existingIds,
+                    copiedFromSectionId = sourceId,
+                    actorName = actorName
+                ).onSuccess { count ->
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        if (direction == com.example.util.SectionCopyDirection.PUSH_COPY_TO_OTHERS) {
+                            "$count सेक्शनों में प्रश्न एवं दक्षता सेटअप कॉपी किया गया (विद्यार्थी अंक सुरक्षित)।"
+                        } else {
+                            "सेक्शन ${cleanSecs.first()} से लिखित परीक्षण सेटअप इम्पोर्ट किया गया।"
+                        }
+                    )
+                    onCompleted()
+                }.onFailure {
+                    val safe = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        it, "सेटअप कॉपी/इम्पोर्ट करने में त्रुटि।", isWriteOperation = true
+                    )
+                    if (safe == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        _statusMessage.value = safe
+                        onCompleted()
+                    } else {
+                        _errorMessage.value = safe
+                    }
+                }
             } finally {
                 _isBusy.value = false
             }

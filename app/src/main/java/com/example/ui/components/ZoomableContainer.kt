@@ -2,17 +2,23 @@ package com.example.ui.components
 
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateOffsetAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -47,8 +53,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,12 +66,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -76,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -84,6 +100,7 @@ import kotlin.math.roundToInt
  */
 object ZoomMath {
     const val MIN_SCALE = 1.0f
+    const val GLOBAL_MIN_SCALE = 0.75f
     const val MAX_SCALE = 3.0f
     const val DOUBLE_TAP_SCALE = 2.0f
     const val STEP_DELTA = 0.25f
@@ -137,7 +154,413 @@ object ZoomMath {
         )
     }
 
+    fun computeFocalPinchOffset(
+        currentOffset: Offset,
+        currentScale: Float,
+        targetScale: Float,
+        centroid: Offset,
+        panChange: Offset,
+        viewportWidth: Float,
+        viewportHeight: Float
+    ): Offset {
+        if (targetScale <= 1.01f || viewportWidth <= 0f || viewportHeight <= 0f) return Offset.Zero
+        val safeCurrent = currentScale.coerceAtLeast(0.5f)
+        val safeOffset = if (currentOffset.x.isFinite() && currentOffset.y.isFinite()) {
+            currentOffset
+        } else {
+            Offset.Zero
+        }
+        val safePan = if (panChange.x.isFinite() && panChange.y.isFinite()) {
+            panChange
+        } else {
+            Offset.Zero
+        }
+        val focalFromCenter = if (centroid.isSpecified && centroid.x.isFinite() && centroid.y.isFinite()) {
+            Offset(centroid.x - viewportWidth / 2f, centroid.y - viewportHeight / 2f)
+        } else {
+            Offset.Zero
+        }
+        val ratio = targetScale / safeCurrent
+        val rawOffset = (safeOffset - focalFromCenter) * ratio + focalFromCenter + safePan
+        return clampOffset(rawOffset, targetScale, viewportWidth, viewportHeight)
+    }
+
     fun formatPercent(scale: Float): String = "${(clampScale(scale, 0.5f, 5.0f) * 100f).roundToInt()}%"
+}
+
+/**
+ * Coordinates between the app-root [GlobalAppPinchZoomBox] and screen-specific nested [ZoomableContainer]
+ * instances so multi-touch pinches inside dedicated report/timetable/photo containers are handled
+ * locally by that inner container rather than double-zooming.
+ */
+internal class ZoomScopeRegistry {
+    private val nextId = AtomicInteger(1)
+    private val innerBoundsInRoot = mutableStateMapOf<Int, Rect>()
+
+    fun allocateId(): Int = nextId.getAndIncrement()
+
+    fun updateBounds(id: Int, rect: Rect) {
+        if (!rect.isEmpty) {
+            innerBoundsInRoot[id] = rect
+        }
+    }
+
+    fun unregister(id: Int) {
+        innerBoundsInRoot.remove(id)
+    }
+
+    fun isPointInsideInnerContainer(pointInRoot: Offset): Boolean {
+        if (!pointInRoot.isSpecified) return false
+        return innerBoundsInRoot.values.any { rect -> rect.contains(pointInRoot) }
+    }
+}
+
+private val LocalZoomScopeRegistry = compositionLocalOf<ZoomScopeRegistry?> { null }
+
+private enum class GlobalPinchGestureMode {
+    NONE,
+    INNER_DELEGATED,
+    GLOBAL_PINCH,
+    GLOBAL_PAN
+}
+
+/**
+ * App-wide pinch-to-zoom wrapper enabling 2-finger pinch zoom-in (`100%..300%`) and zoom-out
+ * (`75%..100%`) on every screen—Home, Attendance, Students, Birthdays, Bus, Reports, Admin,
+ * Auth, Registration gates, and sub-modules—without interfering with 1-finger scrolling or taps.
+ */
+@Composable
+fun GlobalAppPinchZoomBox(
+    modifier: Modifier = Modifier,
+    minScale: Float = ZoomMath.GLOBAL_MIN_SCALE,
+    maxScale: Float = ZoomMath.MAX_SCALE,
+    testTagPrefix: String = "global_app_zoom",
+    content: @Composable BoxScope.() -> Unit
+) {
+    val zoomRegistry = remember { ZoomScopeRegistry() }
+    var targetScale by remember { mutableFloatStateOf(1.0f) }
+    var targetOffset by remember { mutableStateOf(Offset.Zero) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var rootCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var isGestureActive by remember { mutableStateOf(false) }
+
+    val displayedScale by animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = if (isGestureActive) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        },
+        label = "global_zoom_scale"
+    )
+    val displayedOffset by animateOffsetAsState(
+        targetValue = targetOffset,
+        animationSpec = if (isGestureActive) {
+            snap()
+        } else {
+            spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        },
+        label = "global_zoom_offset"
+    )
+
+    val applyScaleAndOffset: (Float, Offset) -> Unit = { newScale, newOffset ->
+        val clampedScale = ZoomMath.clampScale(newScale, minScale, maxScale)
+        val clampedOffset = ZoomMath.clampOffset(
+            offset = newOffset,
+            scale = clampedScale,
+            viewportWidth = viewportSize.width.toFloat(),
+            viewportHeight = viewportSize.height.toFloat()
+        )
+        targetScale = clampedScale
+        targetOffset = clampedOffset
+    }
+
+    val resetZoom: () -> Unit = {
+        isGestureActive = false
+        targetScale = 1.0f
+        targetOffset = Offset.Zero
+    }
+
+    CompositionLocalProvider(LocalZoomScopeRegistry provides zoomRegistry) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .clipToBounds()
+                .onGloballyPositioned { coords -> rootCoordinates = coords }
+                .onSizeChanged { newSize ->
+                    viewportSize = newSize
+                    targetOffset = ZoomMath.clampOffset(
+                        offset = targetOffset,
+                        scale = targetScale,
+                        viewportWidth = newSize.width.toFloat(),
+                        viewportHeight = newSize.height.toFloat()
+                    )
+                }
+                .pointerInput(minScale, maxScale) {
+                    val touchSlop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var panExceededSlop = false
+                        var accumulatedPan = Offset.Zero
+                        var mode = GlobalPinchGestureMode.NONE
+
+                        do {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val pressedCount = event.changes.count { it.pressed }
+
+                            if (pressedCount >= 2) {
+                                if (mode == GlobalPinchGestureMode.NONE || mode == GlobalPinchGestureMode.GLOBAL_PAN) {
+                                    val localCentroid = event.calculateCentroid(useCurrent = true)
+                                    val rootPoint = if (localCentroid.isSpecified) {
+                                        rootCoordinates?.localToRoot(localCentroid) ?: localCentroid
+                                    } else {
+                                        Offset.Unspecified
+                                    }
+                                    val insideInner = zoomRegistry.isPointInsideInnerContainer(rootPoint) &&
+                                        abs(targetScale - 1.0f) <= 0.03f
+                                    mode = if (insideInner) {
+                                        GlobalPinchGestureMode.INNER_DELEGATED
+                                    } else {
+                                        GlobalPinchGestureMode.GLOBAL_PINCH
+                                    }
+                                }
+
+                                if (mode == GlobalPinchGestureMode.GLOBAL_PINCH) {
+                                    isGestureActive = true
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = true)
+                                    if (abs(zoomChange - 1f) > 0.001f || panChange != Offset.Zero) {
+                                        val updatedScale = ZoomMath.clampScale(
+                                            targetScale * zoomChange,
+                                            minScale,
+                                            maxScale
+                                        )
+                                        val updatedOffset = ZoomMath.computeFocalPinchOffset(
+                                            currentOffset = targetOffset,
+                                            currentScale = targetScale,
+                                            targetScale = updatedScale,
+                                            centroid = centroid,
+                                            panChange = panChange,
+                                            viewportWidth = viewportSize.width.toFloat(),
+                                            viewportHeight = viewportSize.height.toFloat()
+                                        )
+                                        targetScale = updatedScale
+                                        targetOffset = updatedOffset
+                                    }
+                                    event.changes.forEach { change ->
+                                        if (change.positionChanged()) change.consume()
+                                    }
+                                }
+                            } else if (
+                                pressedCount == 1 &&
+                                mode != GlobalPinchGestureMode.INNER_DELEGATED &&
+                                mode != GlobalPinchGestureMode.GLOBAL_PINCH &&
+                                targetScale > 1.02f
+                            ) {
+                                val panChange = event.calculatePan()
+                                if (!panExceededSlop) {
+                                    accumulatedPan += panChange
+                                    if (accumulatedPan.getDistance() > touchSlop) {
+                                        panExceededSlop = true
+                                        mode = GlobalPinchGestureMode.GLOBAL_PAN
+                                        isGestureActive = true
+                                        applyScaleAndOffset(targetScale, targetOffset + accumulatedPan)
+                                        event.changes.forEach { change ->
+                                            if (change.positionChanged()) change.consume()
+                                        }
+                                    }
+                                } else if (panChange != Offset.Zero) {
+                                    isGestureActive = true
+                                    applyScaleAndOffset(targetScale, targetOffset + panChange)
+                                    event.changes.forEach { change ->
+                                        if (change.positionChanged()) change.consume()
+                                    }
+                                }
+                            }
+                        } while (event.changes.any { it.pressed })
+
+                        if (mode == GlobalPinchGestureMode.GLOBAL_PINCH && abs(targetScale - 1.0f) <= 0.03f) {
+                            targetScale = 1.0f
+                            targetOffset = Offset.Zero
+                        }
+                        isGestureActive = false
+                    }
+                }
+                .testTag("${testTagPrefix}_container")
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = displayedScale
+                        scaleY = displayedScale
+                        translationX = displayedOffset.x
+                        translationY = displayedOffset.y
+                    }
+            ) {
+                content()
+            }
+
+            val isZoomed = abs(targetScale - 1.0f) > 0.02f || targetOffset != Offset.Zero
+            val canZoomOut = targetScale > minScale + 0.02f
+            val canZoomIn = targetScale < maxScale - 0.02f
+            val currentDensity = LocalDensity.current
+
+            AnimatedVisibility(
+                visible = isZoomed,
+                enter = fadeIn() + scaleIn(initialScale = 0.9f),
+                exit = fadeOut() + scaleOut(targetScale = 0.9f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(bottom = 88.dp, start = 14.dp, end = 14.dp)
+            ) {
+                CompositionLocalProvider(
+                    LocalDensity provides Density(
+                        density = currentDensity.density,
+                        fontScale = currentDensity.fontScale.coerceIn(0.85f, 1.10f)
+                    )
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        tonalElevation = 8.dp,
+                        shadowElevation = 8.dp,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.95f),
+                        border = BorderStroke(
+                            1.dp,
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                        ),
+                        modifier = Modifier.testTag("${testTagPrefix}_control_pill")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = canZoomOut) {
+                                        val next = ZoomMath.stepScale(
+                                            currentScale = targetScale,
+                                            delta = -ZoomMath.STEP_DELTA,
+                                            minScale = minScale,
+                                            maxScale = maxScale
+                                        )
+                                        val snapped = if (abs(next - 1.0f) <= 0.03f) 1.0f else next
+                                        applyScaleAndOffset(snapped, if (snapped <= 1.01f) Offset.Zero else targetOffset)
+                                    }
+                                    .testTag("${testTagPrefix}_pill_out"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Remove,
+                                    contentDescription = "ज़ूम आउट (Zoom Out)",
+                                    tint = if (canZoomOut) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .heightIn(min = 34.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { resetZoom() }
+                                    .padding(horizontal = 8.dp)
+                                    .testTag("${testTagPrefix}_pill_percent"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = ZoomMath.formatPercent(targetScale),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = canZoomIn) {
+                                        val next = ZoomMath.stepScale(
+                                            currentScale = targetScale,
+                                            delta = ZoomMath.STEP_DELTA,
+                                            minScale = minScale,
+                                            maxScale = maxScale
+                                        )
+                                        val snapped = if (abs(next - 1.0f) <= 0.03f) 1.0f else next
+                                        applyScaleAndOffset(snapped, if (snapped <= 1.01f) Offset.Zero else targetOffset)
+                                    }
+                                    .testTag("${testTagPrefix}_pill_in"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "ज़ूम इन (Zoom In)",
+                                    tint = if (canZoomIn) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .heightIn(min = 34.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { resetZoom() }
+                                    .padding(horizontal = 8.dp)
+                                    .testTag("${testTagPrefix}_pill_reset"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.RestartAlt,
+                                        contentDescription = "100% रीसेट (Reset Zoom)",
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Reset",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**
@@ -160,6 +583,14 @@ fun ZoomableContainer(
     testTagPrefix: String = "zoomable",
     content: @Composable BoxScope.() -> Unit
 ) {
+    val zoomRegistry = LocalZoomScopeRegistry.current
+    val registrationId = remember(zoomRegistry) { zoomRegistry?.allocateId() ?: -1 }
+    if (zoomRegistry != null && registrationId >= 0) {
+        DisposableEffect(zoomRegistry, registrationId) {
+            onDispose { zoomRegistry.unregister(registrationId) }
+        }
+    }
+
     var targetScale by remember(minScale, maxScale) { mutableFloatStateOf(minScale) }
     var targetOffset by remember { mutableStateOf(Offset.Zero) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -211,6 +642,11 @@ fun ZoomableContainer(
     Box(
         modifier = modifier
             .clipToBounds()
+            .onGloballyPositioned { coords ->
+                if (zoomRegistry != null && registrationId >= 0) {
+                    zoomRegistry.updateBounds(registrationId, coords.boundsInRoot())
+                }
+            }
             .onSizeChanged { newSize ->
                 viewportSize = newSize
                 targetOffset = ZoomMath.clampOffset(
@@ -248,34 +684,42 @@ fun ZoomableContainer(
             .pointerInput(minScale, maxScale) {
                 val touchSlop = viewConfiguration.touchSlop
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     var panExceededSlop = false
                     var accumulatedPan = Offset.Zero
+                    var wasPinching = false
 
                     do {
-                        val event = awaitPointerEvent()
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
                         val pressedPointers = event.changes.count { it.pressed }
                         if (pressedPointers >= 2) {
+                            wasPinching = true
                             isGestureActive = true
                             val zoomChange = event.calculateZoom()
                             val panChange = event.calculatePan()
+                            val centroid = event.calculateCentroid(useCurrent = true)
                             if (abs(zoomChange - 1f) > 0.001f || panChange != Offset.Zero) {
                                 val updatedScale = ZoomMath.clampScale(
                                     targetScale * zoomChange,
                                     minScale,
                                     maxScale
                                 )
-                                val updatedOffset = if (updatedScale <= minScale + 0.01f) {
-                                    Offset.Zero
-                                } else {
-                                    targetOffset * (updatedScale / targetScale.coerceAtLeast(0.5f)) + panChange
-                                }
-                                applyScaleAndOffset(updatedScale, updatedOffset)
+                                val updatedOffset = ZoomMath.computeFocalPinchOffset(
+                                    currentOffset = targetOffset,
+                                    currentScale = targetScale,
+                                    targetScale = updatedScale,
+                                    centroid = centroid,
+                                    panChange = panChange,
+                                    viewportWidth = viewportSize.width.toFloat(),
+                                    viewportHeight = viewportSize.height.toFloat()
+                                )
+                                targetScale = updatedScale
+                                targetOffset = updatedOffset
                             }
                             event.changes.forEach { change ->
                                 if (change.positionChanged()) change.consume()
                             }
-                        } else if (pressedPointers == 1 && targetScale > minScale + 0.02f) {
+                        } else if (pressedPointers == 1 && !wasPinching && targetScale > minScale + 0.02f) {
                             val panChange = event.calculatePan()
                             if (!panExceededSlop) {
                                 accumulatedPan += panChange
@@ -295,7 +739,7 @@ fun ZoomableContainer(
                                 }
                             }
                         }
-                        // When 1 finger and at 1.0x scale: intentionally do NOT consume so parent lists scroll normally.
+                        // When 1 finger and at min scale: intentionally do NOT consume so parent lists scroll normally.
                     } while (event.changes.any { it.pressed })
 
                     isGestureActive = false

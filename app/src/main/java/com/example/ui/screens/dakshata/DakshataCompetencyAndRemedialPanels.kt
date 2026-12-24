@@ -66,11 +66,14 @@ import com.example.ui.theme.RoyalIndigo
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
 import com.example.util.DakshataCalculationEngine
+import com.example.util.ResolvedExamAccess
 import com.example.util.TeacherClassAccessScope
 
 @Composable
 internal fun DakshataCompetencyPanel(
     isPrincipalOrAdmin: Boolean,
+    hasSchoolWideAccess: Boolean,
+    resolvedAccess: ResolvedExamAccess,
     allowedClasses: List<String>,
     teacherAccessScope: TeacherClassAccessScope,
     students: List<Student>,
@@ -81,18 +84,24 @@ internal fun DakshataCompetencyPanel(
     onSaveCompetencyRecord: (DakshataCompetencyRecord) -> Unit
 ) {
     var selectedClass by remember { mutableStateOf(allowedClasses.firstOrNull() ?: "1") }
-    val sections = remember(selectedClass, students, isPrincipalOrAdmin, teacherAccessScope) {
-        val list = students.filter { it.className.equals(selectedClass, true) }.map { it.section.ifBlank { "A" } }.distinct().sorted()
+    val sections = remember(selectedClass, students, hasSchoolWideAccess, resolvedAccess) {
+        val list = students.filter { it.className.equals(selectedClass, true) }.map { it.section.trim().ifBlank { "A" }.uppercase() }.distinct().sorted()
         val base = list.ifEmpty { DAKSHATA_DEFAULT_SECTIONS }
-        if (isPrincipalOrAdmin || !teacherAccessScope.isRestrictedToAssignedClasses) base
-        else base.filter { teacherAccessScope.canAccessClass(selectedClass, it) }.ifEmpty { base }
+        if (hasSchoolWideAccess) base
+        else resolvedAccess.sectionsForClass(selectedClass).ifEmpty {
+            base.filter { resolvedAccess.canViewEntry(selectedClass, it) }.ifEmpty { base }
+        }
     }
     var selectedSection by remember(sections) { mutableStateOf(sections.firstOrNull() ?: "A") }
     val scopedStudents = remember(students, selectedClass, selectedSection) {
         students.filter { it.className.equals(selectedClass, true) && it.section.equals(selectedSection, true) }
     }
     var selectedStudentId by remember(scopedStudents) { mutableStateOf(scopedStudents.firstOrNull()?.id.orEmpty()) }
-    val subjects = remember(selectedClass, examConfig) { examConfig.subjectsForClass(selectedClass).map { it.name } }
+    val subjects = remember(selectedClass, examConfig, hasSchoolWideAccess, resolvedAccess) {
+        val base = examConfig.subjectsForClass(selectedClass).map { it.name }
+        if (hasSchoolWideAccess) base
+        else resolvedAccess.subjectsForClass(selectedClass, base).ifEmpty { base }
+    }
     var selectedSubject by remember(subjects) { mutableStateOf(subjects.firstOrNull() ?: "Hindi") }
 
     val subjectCompetencies = remember(allCompetencies, selectedSubject, selectedClass) {

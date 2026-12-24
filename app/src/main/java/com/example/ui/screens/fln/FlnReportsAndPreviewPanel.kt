@@ -72,7 +72,9 @@ fun FlnOriginalReportsAndPreviewPanel(
     onSelectQuickTemplate: (className: String, subject: FlnSubject) -> Unit,
     onExportOriginalPdf: (printDirectly: Boolean) -> Unit,
     onExportExcelXlsx: () -> Unit,
-    onExportSchoolConsolidatedPdf: () -> Unit
+    onExportSchoolConsolidatedPdf: () -> Unit,
+    allowedClasses: List<String> = listOf("1", "2", "3", "4", "5"),
+    scopeSummaryLabel: String = ""
 ) {
     val pages = remember(rows, template) {
         FlnAnalyticsEngine.paginateRegisterForOriginalPrint(rows, template)
@@ -81,24 +83,34 @@ fun FlnOriginalReportsAndPreviewPanel(
     val safePageIdx = previewPageIdx.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
     val activePage = pages[safePageIdx]
 
-    val quickForms = listOf(
-        Triple("H1", "1", FlnSubject.HINDI),
-        Triple("M1", "1", FlnSubject.MATH),
-        Triple("H2", "2", FlnSubject.HINDI),
-        Triple("M2", "2", FlnSubject.MATH),
-        Triple("H3", "3", FlnSubject.HINDI),
-        Triple("M3", "3", FlnSubject.MATH),
-        Triple("H4*", "4", FlnSubject.HINDI),
-        Triple("M4*", "4", FlnSubject.MATH),
-        Triple("H5*", "5", FlnSubject.HINDI),
-        Triple("M5*", "5", FlnSubject.MATH)
-    )
+    val quickForms = remember(allowedClasses) {
+        listOf(
+            Triple("H1", "1", FlnSubject.HINDI),
+            Triple("M1", "1", FlnSubject.MATH),
+            Triple("H2", "2", FlnSubject.HINDI),
+            Triple("M2", "2", FlnSubject.MATH),
+            Triple("H3", "3", FlnSubject.HINDI),
+            Triple("M3", "3", FlnSubject.MATH),
+            Triple("H4*", "4", FlnSubject.HINDI),
+            Triple("M4*", "4", FlnSubject.MATH),
+            Triple("H5*", "5", FlnSubject.HINDI),
+            Triple("M5*", "5", FlnSubject.MATH)
+        ).filter { (_, cls, _) -> cls in allowedClasses }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         // 6 Original Templates + Class 4-5 Quick Selector
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("मूल 6 शासकीय FLN प्रपत्र (H1–M3) एवं कक्षा 4–5 कॉन्फ़िगर प्रपत्र (*)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                if (scopeSummaryLabel.isNotBlank()) {
+                    Text(
+                        text = scopeSummaryLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)

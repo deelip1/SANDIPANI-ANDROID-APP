@@ -7,6 +7,8 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.util.Log
+import com.example.auth.AiDiagnosticCode
+import com.example.auth.AppCheckTokenHelper
 import com.example.data.model.PRATIBHA_PARV_CLASSES
 import com.example.data.model.PratibhaParvLearningOutcome
 import com.example.data.model.PratibhaParvQuestionItem
@@ -29,6 +31,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -62,9 +65,18 @@ sealed interface PratibhaPaperAiUiState {
     ) : PratibhaPaperAiUiState
 
     data class Error(
-        val message: String
+        val message: String,
+        val diagnosticCode: AiDiagnosticCode? = null,
+        val autoTimeEnabled: Boolean = true
     ) : PratibhaPaperAiUiState
 }
+
+class PratibhaPaperAiAnalysisException(
+    message: String,
+    val diagnosticCode: AiDiagnosticCode,
+    val autoTimeEnabled: Boolean,
+    cause: Throwable? = null
+) : IllegalStateException(message, cause)
 
 /**
  * Multimodal Gemini AI Exam Paper Analyzer powered by Firebase AI Logic (`Firebase.ai`) and App Check.
@@ -181,7 +193,7 @@ object PratibhaParvPaperAiAnalyzer {
     suspend fun decodeScaledBitmapForAi(
         context: Context,
         uri: Uri,
-        maxDimensionPx: Int = 1600
+        maxDimensionPx: Int = 1400
     ): Bitmap? = withContext(Dispatchers.IO) {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -223,13 +235,36 @@ object PratibhaParvPaperAiAnalyzer {
     }
 
     /**
+     * Re-encodes a bitmap via JPEG within a per-page byte budget (~1.1 MB max) so up to 8 exam pages
+     * stay well inside Firebase AI Logic payload limits while keeping Devanagari text crisp.
+     */
+    suspend fun compressBitmapForPayloadBudget(
+        bitmap: Bitmap,
+        maxBytes: Int = 1_100_000
+    ): Bitmap = withContext(Dispatchers.IO) {
+        runCatching {
+            val out = ByteArrayOutputStream()
+            var quality = 84
+            bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            while (out.size() > maxBytes && quality > 52) {
+                out.reset()
+                quality -= 10
+                bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+            }
+            val bytes = out.toByteArray()
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: bitmap
+        }.getOrDefault(bitmap)
+    }
+
+    /**
      * Analyzes 1..8 photographed exam paper pages using Firebase AI Logic (`Firebase.ai`)
-     * with streaming + split-timeout automatic failover (`gemini-4-hydrogen` -> `gemini-3.5-flash-lite`).
+     * with App Check token pre-fetch + single refresh retry and streaming failover.
      */
     suspend fun analyzeExamPaperBitmaps(
         bitmaps: List<Bitmap>,
         expectedClass: String,
         expectedSubject: String,
+        context: Context? = null,
         onStatusUpdate: (String) -> Unit = {}
     ): Result<PratibhaAiPaperAnalysisResult> {
         if (bitmaps.isEmpty()) {
@@ -237,26 +272,38 @@ object PratibhaParvPaperAiAnalyzer {
         }
 
         val boundedBitmaps = bitmaps.take(MAX_SCAN_PAGES)
+        val perPageBudget = if (boundedBitmaps.size >= 5) 650_000 else 900_000
+        val preparedBitmaps = boundedBitmaps.map { bmp ->
+            compressBitmapForPayloadBudget(bmp, perPageBudget)
+        }
+        val rawPromptText = buildString {
+            append("Analyze these ${preparedBitmaps.size} page(s) of a Madhya Pradesh Government School (MP Board / RSK MP / NCERT) Pratibha Parv examination paper.\n")
+            if (expectedClass.isNotBlank()) {
+                append("Selected Exam Context — Class: Class $expectedClass")
+                if (expectedSubject.isNotBlank()) append(", Subject: $expectedSubject")
+                append(". (Verify from the printed paper header; if the paper clearly belongs to another class/subject, report what is printed on the paper.)\n")
+            }
+            append("Extract every visible question in order, its maximum marks, concise question text, question type, NCERT chapter/topic, official NCERT/MP Board Learning Outcome code (loCode), and both Hindi (loDescriptionHi) and English (loDescriptionEn) descriptions.")
+        }
+        val safePromptText = AiPrivacyGuard.sanitizePrompt(rawPromptText).sanitizedText
+
         val prompt = content {
-            boundedBitmaps.forEach { bmp ->
+            preparedBitmaps.forEach { bmp ->
                 image(bmp)
             }
-            text(
-                buildString {
-                    append("Analyze these ${boundedBitmaps.size} page(s) of a Madhya Pradesh Government School (MP Board / RSK MP / NCERT) Pratibha Parv examination paper.\n")
-                    if (expectedClass.isNotBlank()) {
-                        append("Selected Exam Context — Class: Class $expectedClass")
-                        if (expectedSubject.isNotBlank()) append(", Subject: $expectedSubject")
-                        append(". (Verify from the printed paper header; if the paper clearly belongs to another class/subject, report what is printed on the paper.)\n")
-                    }
-                    append("Extract every visible question in order, its maximum marks, concise question text, question type, NCERT chapter/topic, official NCERT/MP Board Learning Outcome code (loCode), and both Hindi (loDescriptionHi) and English (loDescriptionEn) descriptions.")
-                }
-            )
+            text(safePromptText)
         }
 
         return try {
-            onStatusUpdate("MP Board / NCERT प्रश्नपत्र का AI विश्लेषण जारी है (${boundedBitmaps.size} पृष्ठ)...")
-            val (rawJson, modelUsed) = generateWithFailover(prompt, onStatusUpdate)
+            onStatusUpdate("App Check सुरक्षा सत्यापन एवं AI विश्लेषण जारी है (${preparedBitmaps.size} पृष्ठ)...")
+            val (rawJson, modelUsed) = AppCheckTokenHelper.runWithAppCheckRefreshRetry(
+                context = context,
+                onRetryRefreshNotice = {
+                    onStatusUpdate("App Check टोकन रीफ़्रेश कर पुनः प्रयास किया जा रहा है...")
+                }
+            ) {
+                generateWithFailover(prompt, onStatusUpdate)
+            }
             val parsed = parseAnalysisJson(
                 rawJson = rawJson,
                 fallbackClass = expectedClass,
@@ -275,7 +322,16 @@ object PratibhaParvPaperAiAnalyzer {
             throw ce
         } catch (e: Exception) {
             Log.e(TAG, "AI exam paper analysis failed", e)
-            Result.failure(IllegalStateException(friendlyErrorMessage(e), e))
+            val code = AppCheckTokenHelper.classifyDiagnosticCode(e, context)
+            val autoTime = AppCheckTokenHelper.isAutoTimeEnabled(context)
+            Result.failure(
+                PratibhaPaperAiAnalysisException(
+                    message = friendlyErrorMessage(e, code, autoTime),
+                    diagnosticCode = code,
+                    autoTimeEnabled = autoTime,
+                    cause = e
+                )
+            )
         }
     }
 
@@ -323,36 +379,51 @@ object PratibhaParvPaperAiAnalyzer {
     }
 
     private fun isTransientFailoverEligible(error: Throwable): Boolean {
-        if (error is RequestTimeoutException || error is QuotaExceededException) return true
+        if (AppCheckTokenHelper.isBillingCreditsDepleted(error)) return false
+        if (error is QuotaExceededException) return false
+        val rawMsg = error.message.orEmpty().lowercase()
+        if ("app check" in rawMsg || "appcheck" in rawMsg || "429" in rawMsg ||
+            "resource_exhausted" in rawMsg || "quota" in rawMsg || "rate limit" in rawMsg ||
+            Regex("\\b(?:400|401|402|403)\\b").containsMatchIn(rawMsg)
+        ) {
+            return false
+        }
+        if (error is RequestTimeoutException) return true
         if (error is ServerException) {
-            val msg = error.message.orEmpty().lowercase()
-            // Fail over only on transient 429 / 503 / 504 server responses; NEVER on 400/401/403 or App Check
-            if ("app check" in msg || "appcheck" in msg || Regex("\\b(?:400|401|403)\\b").containsMatchIn(msg)) {
-                return false
-            }
-            return msg.contains("429") || msg.contains("503") || msg.contains("504") ||
-                msg.contains("unavailable") || msg.contains("resource_exhausted") ||
-                msg.contains("overloaded") || msg.contains("high demand")
+            return rawMsg.contains("503") || rawMsg.contains("504") ||
+                rawMsg.contains("unavailable") || rawMsg.contains("overloaded") || rawMsg.contains("high demand")
         }
         return false
     }
 
-    private fun friendlyErrorMessage(e: Throwable): String {
+    private fun friendlyErrorMessage(
+        e: Throwable,
+        code: AiDiagnosticCode = AiDiagnosticCode.ERR_UNKNOWN,
+        autoTimeEnabled: Boolean = true
+    ): String {
         val raw = e.message.orEmpty()
         return when {
+            code == AiDiagnosticCode.ERR_AI_CREDITS_DEPLETED || AppCheckTokenHelper.isBillingCreditsDepleted(e) ->
+                AiDiagnosticCode.ERR_AI_CREDITS_DEPLETED.userGuidanceHi
             e is TimeoutCancellationException || e is RequestTimeoutException ->
-                "AI विश्लेषण में अधिक समय लगा (Timeout)। कृपया इंटरनेट कनेक्शन जांचें और कम पृष्ठों या स्पष्ट फोटो के साथ पुनः प्रयास करें।"
-            e is QuotaExceededException || raw.contains("429") || raw.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ->
-                "AI सेवा अभी व्यस्त है (Quota/Rate limit)। कृपया कुछ सेकंड बाद पुनः प्रयास करें।"
-            raw.contains("403") ||
-                raw.contains("App Check", ignoreCase = true) ||
-                raw.contains("AppCheck", ignoreCase = true) ||
-                raw.contains("APP_CHECK", ignoreCase = true) ->
-                "ऐप सत्यापन (App Check) त्रुटि: कृपया सुनिश्चित करें कि डिवाइस में इंटरनेट व Google Play Services सक्रिय हैं और ऐप का नवीनतम संस्करण इंस्टॉल है। ($raw)"
-            raw.contains("UnknownHostException", ignoreCase = true) || raw.contains("Unable to resolve host", ignoreCase = true) ->
-                "इंटरनेट कनेक्शन उपलब्ध नहीं है। AI प्रश्नपत्र विश्लेषण के लिए सक्रिय नेटवर्क आवश्यक है।"
+                AiDiagnosticCode.ERR_NETWORK_TIMEOUT.userGuidanceHi
+            e is QuotaExceededException || code == AiDiagnosticCode.ERR_AI_RATE_LIMIT ->
+                AiDiagnosticCode.ERR_AI_RATE_LIMIT.userGuidanceHi
+            code == AiDiagnosticCode.ERR_OFFLINE ->
+                AiDiagnosticCode.ERR_OFFLINE.userGuidanceHi
+            code == AiDiagnosticCode.ERR_APPCHECK_CLOCK_SKEW ||
+                code == AiDiagnosticCode.ERR_APPCHECK_TOKEN_EXPIRED ||
+                code == AiDiagnosticCode.ERR_APPCHECK_UNREGISTERED_APK ->
+                buildString {
+                    append(code.userGuidanceHi)
+                    if (!autoTimeEnabled) {
+                        append(" (Device Auto-Time: OFF)")
+                    }
+                }
+            code == AiDiagnosticCode.ERR_API_KEY_BLOCKED ->
+                AiDiagnosticCode.ERR_API_KEY_BLOCKED.userGuidanceHi
             raw.isNotBlank() -> raw
-            else -> "AI प्रश्नपत्र विश्लेषण पूर्ण नहीं हो सका। कृपया पुनः प्रयास करें।"
+            else -> AiDiagnosticCode.ERR_UNKNOWN.userGuidanceHi
         }
     }
 

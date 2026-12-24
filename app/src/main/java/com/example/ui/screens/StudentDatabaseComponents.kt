@@ -59,8 +59,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.EffectivePermissions
+import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.Student
 import com.example.ui.components.StudentAvatar
+import com.example.ui.components.StudentWhatsAppIconButton
 import com.example.ui.theme.CrimsonAbsent
 import com.example.ui.theme.CrimsonAbsentContainer
 import com.example.ui.theme.EmeraldPresent
@@ -174,7 +176,10 @@ fun StudentDatabaseDesktopTable(
     onEmailStudent: (Student) -> Unit,
     onOpenMaps: (Student) -> Unit,
     modifier: Modifier = Modifier,
-    canEditStudent: (Student) -> Boolean = { permissions.canEditAnyStudentField }
+    canEditStudent: (Student) -> Boolean = { permissions.canEditAnyStudentField },
+    canWhatsAppStudent: (Student) -> Boolean = { canSendWhatsApp },
+    schoolNameHi: String = SCHOOL_FULL_NAME_HI,
+    onShowMessage: (String) -> Unit = {}
 ) {
     val activeStudent = remember(students, selectedStudentId) {
         students.firstOrNull { it.id == selectedStudentId } ?: students.firstOrNull()
@@ -236,7 +241,7 @@ fun StudentDatabaseDesktopTable(
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.width(96.dp)
+                        modifier = Modifier.width(140.dp)
                     )
                 }
 
@@ -338,10 +343,17 @@ fun StudentDatabaseDesktopTable(
                             }
                         }
                         Row(
-                            modifier = Modifier.width(100.dp),
+                            modifier = Modifier.width(140.dp),
                             horizontalArrangement = Arrangement.End,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            StudentWhatsAppIconButton(
+                                student = student,
+                                visible = canWhatsAppStudent(student),
+                                schoolNameHi = schoolNameHi,
+                                onShowMessage = onShowMessage,
+                                compact = true
+                            )
                             val canEditRow = canEditStudent(student)
                             if (canEditRow) {
                                 IconButton(
@@ -383,7 +395,7 @@ fun StudentDatabaseDesktopTable(
             StudentInspectorPane(
                 student = activeStudent,
                 permissions = permissions,
-                canSendWhatsApp = canSendWhatsApp,
+                canSendWhatsApp = canWhatsAppStudent(activeStudent),
                 canEditThisStudent = canEditStudent(activeStudent),
                 onOpenFullProfile = { onOpenFullProfile(activeStudent) },
                 onQuickEdit = { onQuickEdit(activeStudent) },
@@ -413,7 +425,9 @@ private fun StudentInspectorPane(
     onOpenMaps: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val hasPhone = student.mobileNumber.isNotBlank() || student.alternateMobile.isNotBlank()
+    val hasPhone = com.example.util.StudentWhatsAppHelper.hasValidStudentWhatsAppPhone(student) ||
+        student.mobileNumber.isNotBlank() || student.alternateMobile.isNotBlank()
+    val hasValidWa = com.example.util.StudentWhatsAppHelper.hasValidStudentWhatsAppPhone(student)
     Card(
         modifier = modifier.testTag("student_inspector_pane"),
         shape = RoundedCornerShape(18.dp),
@@ -506,16 +520,25 @@ private fun StudentInspectorPane(
                         Text("कॉल", style = MaterialTheme.typography.labelSmall)
                     }
                 }
-                if (canSendWhatsApp && hasPhone) {
+                if (canSendWhatsApp) {
                     OutlinedButton(
                         onClick = onWhatsAppStudent,
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null, tint = EmeraldPresent, modifier = Modifier.size(15.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.Chat,
+                            contentDescription = if (hasValidWa) "WhatsApp" else "नंबर दर्ज नहीं",
+                            tint = if (hasValidWa) EmeraldPresent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.size(15.dp)
+                        )
                         Spacer(Modifier.width(4.dp))
-                        Text("WhatsApp", style = MaterialTheme.typography.labelSmall, color = EmeraldPresent)
+                        Text(
+                            text = if (hasValidWa) "WhatsApp" else "नंबर नहीं",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasValidWa) EmeraldPresent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                        )
                     }
                 }
                 if (student.email.isNotBlank()) {

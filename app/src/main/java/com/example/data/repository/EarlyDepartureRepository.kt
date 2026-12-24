@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import com.example.R
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.model.AttendanceStatus
 import com.example.data.model.AuditLogAction
 import com.example.data.model.CollectorRelationship
@@ -22,15 +23,11 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
-import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import java.util.UUID
 
 /**
@@ -79,83 +76,107 @@ class EarlyDepartureRepository(context: Context) {
         teacherClassSections: List<ClassSectionKey>,
         wingClassSections: List<ClassSectionKey>,
         wingHasSchoolWideReports: Boolean
-    ): Flow<List<StudentEarlyDepartureRecord>> = flow {
+    ): Flow<List<StudentEarlyDepartureRecord>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
 
-        when {
-            role.isTransportCrew -> emit(emptyList())
+        return when {
+            role.isTransportCrew -> flowOf(emptyList())
 
             role.isAdminOrPrincipal || (role == StaffRole.WING_INCHARGE && wingHasSchoolWideReports) -> {
-                emitAll(
-                    departuresCol
-                        .whereEqualTo("ownerId", cleanOwner)
-                        .snapshots()
-                        .map { snap ->
-                            snap.toObjects(
-                                StudentEarlyDepartureRecord::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            ).sortedWith(
-                                compareByDescending<StudentEarlyDepartureRecord> { it.dateIso }
-                                    .thenByDescending { it.departureTimeMillis }
-                            )
-                        }
-                        .catch { emit(emptyList()) }
+                FirestoreCachedQueryStore.observeCachedList(
+                    cacheKey = "$COL_EARLY_DEPARTURES:$cleanOwner:all",
+                    collectionGroup = COL_EARLY_DEPARTURES,
+                    queryProvider = {
+                        departuresCol
+                            .whereEqualTo("ownerId", cleanOwner)
+                            .orderBy("dateIso", Query.Direction.DESCENDING)
+                            .orderBy("departureTimeMillis", Query.Direction.DESCENDING)
+                            .limit(60)
+                    },
+                    mapper = { snap ->
+                        snap.toObjects(
+                            StudentEarlyDepartureRecord::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ).sortedWith(
+                            compareByDescending<StudentEarlyDepartureRecord> { it.dateIso }
+                                .thenByDescending { it.departureTimeMillis }
+                        )
+                    }
                 )
             }
 
             role.isStudentOrParent -> {
                 val ids = linkedStudentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(10)
-                if (ids.isEmpty()) {
-                    emit(emptyList())
-                    return@flow
-                }
+                if (ids.isEmpty()) return flowOf(emptyList())
                 val perChildFlows = ids.map { sid ->
-                    departuresCol
-                        .whereEqualTo("ownerId", cleanOwner)
-                        .whereEqualTo("studentId", sid)
-                        .snapshots()
-                        .map { snap ->
+                    FirestoreCachedQueryStore.observeCachedList(
+                        cacheKey = "$COL_EARLY_DEPARTURES:$cleanOwner:stu:$sid",
+                        collectionGroup = COL_EARLY_DEPARTURES,
+                        queryProvider = {
+                            departuresCol
+                                .whereEqualTo("ownerId", cleanOwner)
+                                .whereEqualTo("studentId", sid)
+                                .orderBy("dateIso", Query.Direction.DESCENDING)
+                                .orderBy("departureTimeMillis", Query.Direction.DESCENDING)
+                                .limit(40)
+                        },
+                        mapper = { snap ->
                             snap.toObjects(
                                 StudentEarlyDepartureRecord::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                             )
                         }
-                        .catch { emit(emptyList()) }
+                    )
                 }
-                emitAll(
-                    combine(perChildFlows) { lists ->
-                        lists.flatMap { it }
-                            .distinctBy { it.id }
-                            .sortedWith(
-                                compareByDescending<StudentEarlyDepartureRecord> { it.dateIso }
-                                    .thenByDescending { it.departureTimeMillis }
-                            )
-                    }
-                )
+                combine(perChildFlows) { lists ->
+                    lists.flatMap { it }
+                        .distinctBy { it.id }
+                        .sortedWith(
+                            compareByDescending<StudentEarlyDepartureRecord> { it.dateIso }
+                                .thenByDescending { it.departureTimeMillis }
+                        )
+                }
             }
 
             role == StaffRole.WING_INCHARGE -> {
                 val sections = wingClassSections.distinct().take(25)
-                if (sections.isEmpty()) {
-                    emit(emptyList())
-                    return@flow
-                }
-                emitAll(observeByClassSections(cleanOwner, sections))
+                if (sections.isEmpty()) flowOf(emptyList()) else observeByClassSections(cleanOwner, sections)
             }
 
             else -> {
                 val sections = teacherClassSections.distinct().take(25)
-                if (sections.isEmpty()) {
-                    emit(emptyList())
-                    return@flow
-                }
-                emitAll(observeByClassSections(cleanOwner, sections))
+                if (sections.isEmpty()) flowOf(emptyList()) else observeByClassSections(cleanOwner, sections)
             }
         }
+    }
+
+    suspend fun loadEarlyDeparturesPage(
+        ownerId: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 50
+    ): FirestoreCachedQueryStore.FirestorePageResult<StudentEarlyDepartureRecord> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return FirestoreCachedQueryStore.FirestorePageResult(emptyList())
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "$COL_EARLY_DEPARTURES:$cleanOwner:all",
+            collectionGroup = COL_EARLY_DEPARTURES,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                departuresCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("dateIso", Query.Direction.DESCENDING)
+                    .orderBy("departureTimeMillis", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(StudentEarlyDepartureRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull()
+                }
+            }
+        )
     }
 
     private fun observeByClassSections(
@@ -163,18 +184,25 @@ class EarlyDepartureRepository(context: Context) {
         sections: List<ClassSectionKey>
     ): Flow<List<StudentEarlyDepartureRecord>> {
         val flows = sections.map { key ->
-            departuresCol
-                .whereEqualTo("ownerId", ownerId)
-                .whereEqualTo("className", key.className)
-                .whereEqualTo("section", key.section)
-                .snapshots()
-                .map { snap ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "$COL_EARLY_DEPARTURES:$ownerId:sec:${key.className}_${key.section}",
+                collectionGroup = COL_EARLY_DEPARTURES,
+                queryProvider = {
+                    departuresCol
+                        .whereEqualTo("ownerId", ownerId)
+                        .whereEqualTo("className", key.className)
+                        .whereEqualTo("section", key.section)
+                        .orderBy("dateIso", Query.Direction.DESCENDING)
+                        .orderBy("departureTimeMillis", Query.Direction.DESCENDING)
+                        .limit(40)
+                },
+                mapper = { snap ->
                     snap.toObjects(
                         StudentEarlyDepartureRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
                 }
-                .catch { emit(emptyList()) }
+            )
         }
         return combine(flows) { lists ->
             lists.flatMap { it }
@@ -367,6 +395,11 @@ class EarlyDepartureRepository(context: Context) {
             targetName = "${student.name} (${student.className}-${student.section})",
             details = "${verification.initialStatus.name} at $effectiveDepLabel by ${collectorName.trim()} (${collectorRelation.englishLabel}). ${verification.verificationNote}"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COL_EARLY_DEPARTURES)
+        if (verification.initialStatus == EarlyDepartureStatus.LEFT_SCHOOL) {
+            FirestoreCachedQueryStore.invalidateCollection(FamilyPrivacyWorkflowRepository.COL_FAMILY_NOTIFICATIONS)
+        }
+        FirestoreCachedQueryStore.invalidateCollection("audit_logs")
 
         savedRecord
     }
@@ -453,6 +486,9 @@ class EarlyDepartureRepository(context: Context) {
             targetName = "${record.studentName} (${record.className}-${record.section})",
             details = "Student returned to school at $effectiveLabel brought by ${returnedByPersonName.trim()}"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COL_EARLY_DEPARTURES)
+        FirestoreCachedQueryStore.invalidateCollection(FamilyPrivacyWorkflowRepository.COL_FAMILY_NOTIFICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection("audit_logs")
     }
 
     /**
@@ -520,6 +556,11 @@ class EarlyDepartureRepository(context: Context) {
             targetName = "${record.studentName} (${record.className}-${record.section})",
             details = "${if (approve) "Approved" else "Rejected"} exceptional handover for ${record.collectorName}: ${approvalRemarks.trim()}"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COL_EARLY_DEPARTURES)
+        if (approve) {
+            FirestoreCachedQueryStore.invalidateCollection(FamilyPrivacyWorkflowRepository.COL_FAMILY_NOTIFICATIONS)
+        }
+        FirestoreCachedQueryStore.invalidateCollection("audit_logs")
     }
 
     /**
@@ -583,6 +624,8 @@ class EarlyDepartureRepository(context: Context) {
             targetName = "${record.studentName} (${record.className}-${record.section})",
             details = "Admin correction on early departure: ${correctionReason.trim()}"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COL_EARLY_DEPARTURES)
+        FirestoreCachedQueryStore.invalidateCollection("audit_logs")
     }
 
     private suspend fun emitFamilyEarlyDepartureNotification(

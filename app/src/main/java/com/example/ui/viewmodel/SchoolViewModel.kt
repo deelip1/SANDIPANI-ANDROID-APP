@@ -33,9 +33,16 @@ import com.example.data.model.StaffProfile
 import com.example.data.model.StaffRole
 import com.example.data.model.Student
 import com.example.data.model.StudentDocument
+import com.example.data.model.AcademicDataScopeOverride
+import com.example.data.model.AppModuleKey
+import com.example.data.model.ModuleActionKey
+import com.example.data.model.PermissionAuditLogDoc
 import com.example.data.model.TransportAttendanceRecord
+import com.example.data.model.TriStateOverride
+import com.example.data.model.UserPermissionOverrideDoc
 import com.example.data.model.WorkspaceAccessState
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.repository.FirestoreStudentRepository
 import com.example.data.repository.OfflineSchoolCacheRepository
 import com.example.data.repository.PrincipalAttendanceAggregator
@@ -47,6 +54,7 @@ import com.example.util.OfflineFastStartHelper
 import com.example.util.isLikelyOfflineError
 import com.example.util.mergeCloudAndPendingOfflineStudents
 import com.example.util.newOfflineStudentId
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -114,7 +122,7 @@ class SchoolViewModel(
 
     val previewTeacherMode: StateFlow<Boolean> = _previewRoleOverride
         .map { it == StaffRole.TEACHER }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), initialPortal == LoginPortalChoice.TEACHER)
+        .stateIn(viewModelScope, SharingStarted.Lazily, initialPortal == LoginPortalChoice.TEACHER)
 
     private val _initializedProfile = MutableStateFlow<StaffProfile?>(null)
 
@@ -168,7 +176,7 @@ class SchoolViewModel(
 
     val latestAppRelease: StateFlow<AppReleaseInfo?> =
         repository.observeLatestAppRelease()
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+            .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     fun dismissAppUpdateBanner(versionCode: Int) {
         _dismissedUpdateVersionCode.value = versionCode
@@ -180,6 +188,15 @@ class SchoolViewModel(
 
     fun refreshWorkspaceAccess() {
         initializeWorkspace()
+    }
+
+    fun refreshAllWorkspaceData() {
+        FirestoreCachedQueryStore.refreshAll()
+        _statusMessage.value = if (FirestoreCacheConfigurator.isOnlineNow()) {
+            "डेटा सिंक किया जा रहा है… (Syncing latest cloud records)"
+        } else {
+            "ऑफ़लाइन मोड — कैश डेटा दिखाया जा रहा है।"
+        }
     }
 
     fun initializeWorkspace() {
@@ -357,7 +374,7 @@ class SchoolViewModel(
                         .catch { emit(handleStreamError("staffProfile", it)) }
                 }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+            .stateIn(viewModelScope, SharingStarted.Lazily, UiState.Loading)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val settingsState: StateFlow<UiState<SchoolSettings>> =
@@ -378,7 +395,7 @@ class SchoolViewModel(
                         .catch { emit(handleStreamError("settings", it)) }
                 }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+            .stateIn(viewModelScope, SharingStarted.Lazily, UiState.Loading)
 
     /**
      * Database-level student query scope:
@@ -475,7 +492,10 @@ class SchoolViewModel(
                         }
                     } else {
                         combine(
-                            cloudFlow.onStart { emit(emptyList()) }.catch { emit(emptyList()) },
+                            cloudFlow.onStart { emit(emptyList()) }.catch {
+                                handleStreamError("students_cloud", it)
+                                emit(emptyList())
+                            },
                             cacheRepo.allStudents.catch { emit(emptyList()) },
                             cacheRepo.pendingSyncStudents.catch { emit(emptyList()) },
                             _optimisticStudentUpserts,
@@ -496,7 +516,7 @@ class SchoolViewModel(
                     }
                 }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+            .stateIn(viewModelScope, SharingStarted.Lazily, UiState.Loading)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val attendanceState: StateFlow<UiState<List<AttendanceRecord>>> =
@@ -532,7 +552,7 @@ class SchoolViewModel(
                     }
                 }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+            .stateIn(viewModelScope, SharingStarted.Lazily, UiState.Loading)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val documentsState: StateFlow<UiState<List<StudentDocument>>> =
@@ -548,21 +568,7 @@ class SchoolViewModel(
                         .catch { emit(handleStreamError("documents", it)) }
                 }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    val locationCheckInsState: StateFlow<UiState<List<LocationCheckIn>>> =
-        _centralSchoolOwnerId
-            .flatMapLatest { ownerId ->
-                if (ownerId.isNullOrBlank()) {
-                    flowOf<UiState<List<LocationCheckIn>>>(UiState.Success(emptyList()))
-                } else {
-                    repository.observeLocationCheckIns(currentUserId, ownerId)
-                        .map<List<LocationCheckIn>, UiState<List<LocationCheckIn>>> { UiState.Success(it) }
-                        .catch { emit(handleStreamError("location_checkins", it)) }
-                }
-            }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+            .stateIn(viewModelScope, SharingStarted.Lazily, UiState.Loading)
 
     private val autoCleanedBusRouteOwners = mutableSetOf<String>()
     private val _rawBusRouteDuplicateCount = MutableStateFlow(0)
@@ -583,7 +589,7 @@ class SchoolViewModel(
                         .catch { emit(handleStreamError("bus_routes", it)) }
                 }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+            .stateIn(viewModelScope, SharingStarted.Lazily, UiState.Loading)
 
     // transportAttendanceState is declared below accessibleBusRoutes to support assignment-scoped queries for transport crew.
 
@@ -599,7 +605,7 @@ class SchoolViewModel(
                         .catch { emit(handleStreamError("bus_live_locations", it)) }
                 }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+            .stateIn(viewModelScope, SharingStarted.Lazily, UiState.Loading)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val busGpsDevicesState: StateFlow<UiState<List<BusGpsDevice>>> =
@@ -613,7 +619,7 @@ class SchoolViewModel(
                         .catch { emit(handleStreamError("bus_gps_devices", it)) }
                 }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+            .stateIn(viewModelScope, SharingStarted.Lazily, UiState.Loading)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val schoolStaffState: StateFlow<List<StaffProfile>> =
@@ -623,7 +629,7 @@ class SchoolViewModel(
                 else repository.observeSchoolStaffProfiles(currentUserId, ownerId)
             }
             .catch { emit(emptyList()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val userAuthRoleState: StateFlow<UserAuthRoleProfile?> =
@@ -633,7 +639,17 @@ class SchoolViewModel(
                 else repository.observeCurrentUserAuthRole()
             }
             .catch { emit(null) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+            .stateIn(viewModelScope, SharingStarted.Lazily, null)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val ownUserPermissionOverrideState: StateFlow<UserPermissionOverrideDoc?> =
+        _centralSchoolOwnerId
+            .flatMapLatest { ownerId ->
+                if (ownerId.isNullOrBlank()) flowOf(null)
+                else repository.observeOwnUserPermissionOverride(currentUserId)
+            }
+            .catch { emit(null) }
+            .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val registeredUsersState: StateFlow<List<RegisteredUser>> =
@@ -684,7 +700,7 @@ class SchoolViewModel(
                 else repository.observeRegisteredUsers(currentUserId, adminOwnerId)
             }
             .catch { emit(emptyList()) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     /**
      * Real-time active registered session: automatically merges live Firestore updates from
@@ -704,7 +720,7 @@ class SchoolViewModel(
                     (current.email.isNotBlank() && candidate.email.equals(current.email, ignoreCase = true))
             } ?: current
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+    }.stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     val birthdayCelebrants: StateFlow<List<BirthdayCelebrant>> =
         combine(studentsState, schoolStaffState) { stuState, staffList ->
@@ -713,12 +729,12 @@ class SchoolViewModel(
                 students = students,
                 staffMembers = staffList
             )
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val todaysBirthdays: StateFlow<List<BirthdayCelebrant>> =
         birthdayCelebrants
             .map { list -> list.filter { it.isToday } }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val currentStaffRole: StateFlow<StaffRole> = combine(
         workspaceAccessState,
@@ -764,7 +780,114 @@ class SchoolViewModel(
             regRole != null -> regRole
             else -> StaffRole.safeValueOf(profile.role)
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), StaffRole.TEACHER)
+    }.stateIn(viewModelScope, SharingStarted.Lazily, StaffRole.TEACHER)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val allUserPermissionOverridesState: StateFlow<List<UserPermissionOverrideDoc>> =
+        combine(_centralSchoolOwnerId, currentStaffRole, ownUserPermissionOverrideState, settingsState) { ownerId, role, ownOverride, setState ->
+            val settings = (setState as? UiState.Success)?.data
+            val email = auth.currentUser?.email.orEmpty()
+            val canManage = role.isAdminOrPrincipal ||
+                com.example.util.DynamicRbacEngine.isVerifiedSuperAdmin(role, email) ||
+                (settings != null && com.example.util.ModulePermissionResolver.resolveAction(
+                    module = AppModuleKey.USER_PERMISSIONS,
+                    action = ModuleActionKey.MANAGE,
+                    role = role,
+                    settings = settings,
+                    overrideDoc = ownOverride,
+                    userUid = currentUserId,
+                    userEmail = email
+                ))
+            if (!ownerId.isNullOrBlank() && canManage) ownerId else null
+        }
+            .flatMapLatest { adminOwnerId ->
+                if (adminOwnerId.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeUserPermissionOverridesForSchool(adminOwnerId)
+            }
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    private val _extraPermissionAuditLogs = MutableStateFlow<List<PermissionAuditLogDoc>>(emptyList())
+    private val _hasMorePermissionAuditLogs = MutableStateFlow(true)
+    val hasMorePermissionAuditLogs: StateFlow<Boolean> = _hasMorePermissionAuditLogs.asStateFlow()
+    private val _isLoadingMorePermissionAuditLogs = MutableStateFlow(false)
+    val isLoadingMorePermissionAuditLogs: StateFlow<Boolean> = _isLoadingMorePermissionAuditLogs.asStateFlow()
+    private var permissionAuditLogsCursor: DocumentSnapshot? = null
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val permissionAuditLogsState: StateFlow<List<PermissionAuditLogDoc>> =
+        combine(_centralSchoolOwnerId, currentStaffRole, ownUserPermissionOverrideState, settingsState) { ownerId, role, ownOverride, setState ->
+            val settings = (setState as? UiState.Success)?.data
+            val email = auth.currentUser?.email.orEmpty()
+            val canViewLogs = role.isAdminOrPrincipal ||
+                com.example.util.DynamicRbacEngine.isVerifiedSuperAdmin(role, email) ||
+                (settings != null && com.example.util.ModulePermissionResolver.resolveAction(
+                    module = AppModuleKey.USER_PERMISSIONS,
+                    action = ModuleActionKey.VIEW,
+                    role = role,
+                    settings = settings,
+                    overrideDoc = ownOverride,
+                    userUid = currentUserId,
+                    userEmail = email
+                ))
+            if (!ownerId.isNullOrBlank() && canViewLogs) ownerId else null
+        }
+            .flatMapLatest { adminOwnerId ->
+                _extraPermissionAuditLogs.value = emptyList()
+                permissionAuditLogsCursor = null
+                _hasMorePermissionAuditLogs.value = true
+                if (adminOwnerId.isNullOrBlank()) flowOf(emptyList())
+                else combine(
+                    repository.observePermissionAuditLogsForSchool(adminOwnerId),
+                    _extraPermissionAuditLogs
+                ) { base, extra ->
+                    if (extra.isEmpty() && base.size < 50) {
+                        _hasMorePermissionAuditLogs.value = false
+                    }
+                    (base + extra)
+                        .distinctBy { it.id }
+                        .sortedByDescending { it.timestampMillis }
+                }
+            }
+            .catch { emit(emptyList()) }
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
+
+    fun loadMorePermissionAuditLogs() {
+        val ownerId = _centralSchoolOwnerId.value?.trim().orEmpty()
+        if (ownerId.isBlank() || _isLoadingMorePermissionAuditLogs.value || !_hasMorePermissionAuditLogs.value) return
+        viewModelScope.launch {
+            _isLoadingMorePermissionAuditLogs.value = true
+            try {
+                val existingIds = permissionAuditLogsState.value.mapTo(mutableSetOf()) { it.id }
+                var cursor = permissionAuditLogsCursor
+                var page = repository.loadPermissionAuditLogsPage(
+                    ownerId = ownerId,
+                    pageSize = if (cursor == null) 50 else 40,
+                    startAfterCursor = cursor
+                ).getOrNull()
+                if (page != null && cursor == null && page.hasMore && page.lastCursor != null &&
+                    page.items.all { it.id in existingIds }
+                ) {
+                    cursor = page.lastCursor
+                    page = repository.loadPermissionAuditLogsPage(
+                        ownerId = ownerId,
+                        pageSize = 40,
+                        startAfterCursor = cursor
+                    ).getOrNull()
+                }
+                if (page != null) {
+                    permissionAuditLogsCursor = page.lastCursor
+                    _hasMorePermissionAuditLogs.value = page.hasMore
+                    if (page.items.isNotEmpty()) {
+                        _extraPermissionAuditLogs.value = (_extraPermissionAuditLogs.value + page.items)
+                            .distinctBy { it.id }
+                    }
+                }
+            } finally {
+                _isLoadingMorePermissionAuditLogs.value = false
+            }
+        }
+    }
 
     private fun observeRealtimeRoleAndAccessChanges() {
         // 1. Live role sync: when Principal/Admin promotes or demotes this user in Firestore,
@@ -862,7 +985,7 @@ class SchoolViewModel(
         _previewRoleOverride
     ) { authoritative, preview ->
         FirestoreStudentRepository.resolveEffectiveRole(authoritative, preview)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), StaffRole.TEACHER)
+    }.stateIn(viewModelScope, SharingStarted.Lazily, StaffRole.TEACHER)
 
     val isActualPrincipal: StateFlow<Boolean> = combine(
         workspaceAccessState,
@@ -870,7 +993,88 @@ class SchoolViewModel(
     ) { access, role ->
         access is WorkspaceAccessState.Approved &&
             (role.isAdminOrPrincipal || access.centralOwnerId == currentUserId)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), false)
+    }.stateIn(viewModelScope, SharingStarted.Lazily, false)
+
+    private val _extraLocationCheckIns = MutableStateFlow<List<LocationCheckIn>>(emptyList())
+    private val _hasMoreLocationCheckIns = MutableStateFlow(true)
+    val hasMoreLocationCheckIns: StateFlow<Boolean> = _hasMoreLocationCheckIns.asStateFlow()
+    private val _isLoadingMoreLocationCheckIns = MutableStateFlow(false)
+    val isLoadingMoreLocationCheckIns: StateFlow<Boolean> = _isLoadingMoreLocationCheckIns.asStateFlow()
+    private var locationCheckInsCursor: DocumentSnapshot? = null
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val locationCheckInsState: StateFlow<UiState<List<LocationCheckIn>>> =
+        combine(_centralSchoolOwnerId, isActualPrincipal) { ownerId, isAdmin ->
+            ownerId to isAdmin
+        }
+            .flatMapLatest { (ownerId, isAdmin) ->
+                _extraLocationCheckIns.value = emptyList()
+                locationCheckInsCursor = null
+                _hasMoreLocationCheckIns.value = true
+                if (ownerId.isNullOrBlank()) {
+                    flowOf<UiState<List<LocationCheckIn>>>(UiState.Success(emptyList()))
+                } else {
+                    combine(
+                        repository.observeLocationCheckIns(
+                            userId = currentUserId,
+                            schoolOwnerId = ownerId,
+                            isAdminOrPrincipal = isAdmin
+                        ),
+                        _extraLocationCheckIns
+                    ) { base, extra ->
+                        if (extra.isEmpty() && base.size < 80) {
+                            _hasMoreLocationCheckIns.value = false
+                        }
+                        val merged = (base + extra)
+                            .distinctBy { it.id }
+                            .sortedByDescending { it.capturedAtMillis }
+                        UiState.Success(merged) as UiState<List<LocationCheckIn>>
+                    }.catch { emit(handleStreamError("location_checkins", it)) }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.Lazily, UiState.Loading)
+
+    fun loadMoreLocationCheckIns() {
+        val ownerId = _centralSchoolOwnerId.value?.trim().orEmpty()
+        if (ownerId.isBlank() || _isLoadingMoreLocationCheckIns.value || !_hasMoreLocationCheckIns.value) return
+        viewModelScope.launch {
+            _isLoadingMoreLocationCheckIns.value = true
+            try {
+                val existingIds = ((locationCheckInsState.value as? UiState.Success)?.data.orEmpty())
+                    .mapTo(mutableSetOf()) { it.id }
+                var cursor = locationCheckInsCursor
+                var page = repository.loadLocationCheckInsPage(
+                    userId = currentUserId,
+                    schoolOwnerId = ownerId,
+                    isAdminOrPrincipal = isActualPrincipal.value,
+                    pageSize = if (cursor == null) 80 else 40,
+                    startAfterCursor = cursor
+                ).getOrNull()
+                if (page != null && cursor == null && page.hasMore && page.lastCursor != null &&
+                    page.items.all { it.id in existingIds }
+                ) {
+                    cursor = page.lastCursor
+                    page = repository.loadLocationCheckInsPage(
+                        userId = currentUserId,
+                        schoolOwnerId = ownerId,
+                        isAdminOrPrincipal = isActualPrincipal.value,
+                        pageSize = 40,
+                        startAfterCursor = cursor
+                    ).getOrNull()
+                }
+                if (page != null) {
+                    locationCheckInsCursor = page.lastCursor
+                    _hasMoreLocationCheckIns.value = page.hasMore
+                    if (page.items.isNotEmpty()) {
+                        _extraLocationCheckIns.value = (_extraLocationCheckIns.value + page.items)
+                            .distinctBy { it.id }
+                    }
+                }
+            } finally {
+                _isLoadingMoreLocationCheckIns.value = false
+            }
+        }
+    }
 
     val isVerifiedSuperAdminOwner: StateFlow<Boolean> = combine(
         currentStaffRole,
@@ -878,9 +1082,9 @@ class SchoolViewModel(
     ) { role, _ ->
         val email = auth.currentUser?.email.orEmpty()
         com.example.util.DynamicRbacEngine.isVerifiedSuperAdmin(role, email)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), false)
+    }.stateIn(viewModelScope, SharingStarted.Lazily, false)
 
-    val effectivePermissions: StateFlow<EffectivePermissions> =
+    private val baseEffectivePermissions: StateFlow<EffectivePermissions> =
         combine(
             settingsState,
             effectiveRole,
@@ -901,7 +1105,36 @@ class SchoolViewModel(
             )
         }.stateIn(
             viewModelScope,
-            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            SharingStarted.Lazily,
+            EffectivePermissions.from(SchoolSettings(), StaffRole.TEACHER)
+        )
+
+    val effectivePermissions: StateFlow<EffectivePermissions> =
+        combine(
+            baseEffectivePermissions,
+            settingsState,
+            effectiveRole,
+            ownUserPermissionOverrideState,
+            _previewRoleOverride
+        ) { base, setState, role, ownOverride, previewOverride ->
+            if (previewOverride != null) {
+                base
+            } else {
+                val settings = (setState as? UiState.Success)?.data ?: SchoolSettings()
+                val email = auth.currentUser?.email ?: _initializedProfile.value?.email.orEmpty()
+                com.example.util.ModulePermissionResolver.applyUserOverridesToEffectivePermissions(
+                    base = base,
+                    role = role,
+                    settings = settings,
+                    overrideDoc = ownOverride,
+                    staffProfile = _initializedProfile.value,
+                    userUid = currentUserId,
+                    userEmail = email
+                )
+            }
+        }.stateIn(
+            viewModelScope,
+            SharingStarted.Lazily,
             EffectivePermissions.from(SchoolSettings(), StaffRole.TEACHER)
         )
 
@@ -913,7 +1146,7 @@ class SchoolViewModel(
                 (docState as? UiState.Success)?.data.orEmpty()
                     .filter { perms.canAccessDocType(it.docType) }
             }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val accessibleBusRoutes: StateFlow<List<BusRoute>> =
         combine(busRoutesState, effectiveRole, isActualPrincipal, staffProfileState) { routeState, role, actualPrincipal, profState ->
@@ -937,7 +1170,7 @@ class SchoolViewModel(
             } else {
                 allRoutes
             }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val transportAttendanceState: StateFlow<UiState<List<TransportAttendanceRecord>>> =
@@ -965,7 +1198,7 @@ class SchoolViewModel(
                         .catch { emit(handleStreamError("transport_attendance", it)) }
                 }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+            .stateIn(viewModelScope, SharingStarted.Lazily, UiState.Loading)
 
     val overallAttendanceSummary: StateFlow<OverallAttendanceSummary> =
         combine(
@@ -987,7 +1220,7 @@ class SchoolViewModel(
             )
         }.stateIn(
             viewModelScope,
-            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            SharingStarted.Lazily,
             OverallAttendanceSummary(todayIso(), 0, 0, 0, 0, 0, 0, 0, emptyList())
         )
 
@@ -1002,7 +1235,7 @@ class SchoolViewModel(
             )
         }.stateIn(
             viewModelScope,
-            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            SharingStarted.Lazily,
             PrincipalDashboardAnalytics(dateIso = todayIso())
         )
 
@@ -1018,13 +1251,13 @@ class SchoolViewModel(
             }
         }.stateIn(
             viewModelScope,
-            SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            SharingStarted.Lazily,
             MissingInfoScanReport()
         )
 
     val missingDataCounts: StateFlow<Map<MissingFieldFilter, Int>> =
         missingInfoReport.map { it.fieldCounts }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyMap())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyMap())
 
     val filteredStudents: StateFlow<List<Student>> = combine(
         studentsState,
@@ -1041,7 +1274,7 @@ class SchoolViewModel(
                 section = sectionFilter
             )
         }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+    }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     init {
         initializeWorkspace()
@@ -2128,6 +2361,24 @@ class SchoolViewModel(
         }
     }
 
+    /**
+     * Fetches the full base64 document payload on demand from `student_document_blobs/{docId}`
+     * only when the user actually opens/previews a split-media document.
+     */
+    suspend fun loadStudentDocumentContent(document: StudentDocument): Result<StudentDocument> {
+        if (document.contentBase64.isNotBlank()) return Result.success(document)
+        return repository.getStudentDocumentContent(document).map { content ->
+            document.copy(contentBase64 = content)
+        }
+    }
+
+    /**
+     * Fetches full-resolution student & parents photos on demand from `student_media/{studentId}`
+     * when opening detail zoom or editing a student record.
+     */
+    suspend fun loadStudentFullMedia(studentId: String): Result<Pair<String, String>> =
+        repository.getStudentFullMedia(studentId)
+
     fun saveAttendance(
         dateIso: String,
         className: String,
@@ -2395,6 +2646,145 @@ class SchoolViewModel(
                     val savedOffline = msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
                     onComplete(savedOffline)
                     onDetailedResult?.invoke(savedOffline, if (savedOffline) null else msg)
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun saveUserPermissionOverride(
+        targetProfile: StaffProfile,
+        modules: Map<AppModuleKey, Map<ModuleActionKey, TriStateOverride>>,
+        dataScope: AcademicDataScopeOverride,
+        note: String,
+        expiresAtMillis: Long,
+        onComplete: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val settings = (settingsState.value as? UiState.Success)?.data
+            val ownerId = settings?.ownerId ?: _centralSchoolOwnerId.value.orEmpty()
+            if (ownerId.isBlank()) {
+                val msg = "विद्यालय कार्यक्षेत्र उपलब्ध नहीं है।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+                return@launch
+            }
+            val actorRole = currentStaffRole.value
+            val actorEmail = auth.currentUser?.email.orEmpty()
+            val canManage = com.example.util.ModulePermissionResolver.canEditTargetUserPermissions(
+                actorRole = actorRole,
+                actorEmail = actorEmail,
+                actorPermissions = effectivePermissions.value,
+                targetRole = targetProfile.roleEnum,
+                targetEmail = targetProfile.email
+            )
+            if (!canManage) {
+                val msg = "इस उपयोगकर्ता की अनुमतियाँ बदलने का अधिकार नहीं है (Super Admin खाता सुरक्षित है)।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+                return@launch
+            }
+            _isBusy.value = true
+            try {
+                val targetUid = targetProfile.userId.ifBlank { targetProfile.id }.trim()
+                val previous = allUserPermissionOverridesState.value.firstOrNull {
+                    it.userId == targetUid || it.id == targetUid
+                }
+                val res = repository.saveUserPermissionOverride(
+                    ownerId = ownerId,
+                    targetProfile = targetProfile,
+                    modules = modules,
+                    dataScope = dataScope,
+                    note = note,
+                    expiresAtMillis = expiresAtMillis,
+                    actorRole = actorRole,
+                    actorEmail = actorEmail,
+                    actorName = auth.currentUser?.displayName.orEmpty().ifBlank { targetProfile.displayName },
+                    previousDoc = previous,
+                    isReset = false
+                )
+                res.onSuccess {
+                    val feedback = FirestoreCacheConfigurator.writeFeedback(
+                        "${targetProfile.displayName} की व्यक्तिगत अनुमतियाँ सफलतापूर्वक सहेजी गईं।"
+                    )
+                    _statusMessage.value = feedback
+                    onComplete(true, null)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "व्यक्तिगत अनुमति सहेजना विफल।",
+                        isWriteOperation = true
+                    ) ?: "व्यक्तिगत अनुमति सहेजना विफल।"
+                    _statusMessage.value = msg
+                    val savedOffline = msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST
+                    onComplete(savedOffline, if (savedOffline) null else msg)
+                }
+            } finally {
+                _isBusy.value = false
+            }
+        }
+    }
+
+    fun resetUserPermissionOverride(
+        targetProfile: StaffProfile,
+        note: String = "भूमिका डिफ़ॉल्ट पर रीसेट किया गया",
+        onComplete: (Boolean, String?) -> Unit = { _, _ -> }
+    ) {
+        viewModelScope.launch {
+            val settings = (settingsState.value as? UiState.Success)?.data
+            val ownerId = settings?.ownerId ?: _centralSchoolOwnerId.value.orEmpty()
+            if (ownerId.isBlank()) {
+                onComplete(false, "विद्यालय कार्यक्षेत्र उपलब्ध नहीं है।")
+                return@launch
+            }
+            val actorRole = currentStaffRole.value
+            val actorEmail = auth.currentUser?.email.orEmpty()
+            if (!com.example.util.ModulePermissionResolver.canEditTargetUserPermissions(
+                    actorRole = actorRole,
+                    actorEmail = actorEmail,
+                    actorPermissions = effectivePermissions.value,
+                    targetRole = targetProfile.roleEnum,
+                    targetEmail = targetProfile.email
+                )
+            ) {
+                val msg = "इस उपयोगकर्ता की अनुमतियाँ रीसेट करने का अधिकार नहीं है।"
+                _statusMessage.value = msg
+                onComplete(false, msg)
+                return@launch
+            }
+            _isBusy.value = true
+            try {
+                val targetUid = targetProfile.userId.ifBlank { targetProfile.id }.trim()
+                val previous = allUserPermissionOverridesState.value.firstOrNull {
+                    it.userId == targetUid || it.id == targetUid
+                }
+                val res = repository.saveUserPermissionOverride(
+                    ownerId = ownerId,
+                    targetProfile = targetProfile,
+                    modules = emptyMap(),
+                    dataScope = AcademicDataScopeOverride.INHERIT,
+                    note = note,
+                    expiresAtMillis = 0L,
+                    actorRole = actorRole,
+                    actorEmail = actorEmail,
+                    actorName = auth.currentUser?.displayName.orEmpty(),
+                    previousDoc = previous,
+                    isReset = true
+                )
+                res.onSuccess {
+                    _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
+                        "${targetProfile.displayName} के सभी ओवरराइड रीसेट कर भूमिका डिफ़ॉल्ट लागू किया गया।"
+                    )
+                    onComplete(true, null)
+                }.onFailure { err ->
+                    val msg = FirestoreCacheConfigurator.formatOfflineSafeError(
+                        err,
+                        "ओवरराइड रीसेट विफल।",
+                        isWriteOperation = true
+                    ) ?: "ओवरराइड रीसेट विफल।"
+                    _statusMessage.value = msg
+                    onComplete(msg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST, msg)
                 }
             } finally {
                 _isBusy.value = false

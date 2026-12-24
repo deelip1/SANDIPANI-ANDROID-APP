@@ -77,11 +77,19 @@ fun FlnAssessmentRegisterPanel(
         teacherRemarks: String,
         parentGuidance: String,
         nextAssessmentDate: String
-    ) -> Unit
+    ) -> Unit,
+    canEditStudentRow: (Student) -> Boolean = { canEdit },
+    onDirtyStateChanged: (isDirty: Boolean, flushSave: (() -> Unit)?) -> Unit = { _, _ -> }
 ) {
     var mode by remember { mutableIntStateOf(1) } // 1 = Spreadsheet Register (default), 0 = Individual Assessment
     var searchQuery by remember { mutableStateOf("") }
     var selectedStudentId by remember(rows) { mutableStateOf(rows.firstOrNull()?.student?.id.orEmpty()) }
+
+    if (mode == 1) {
+        androidx.compose.runtime.LaunchedEffect(mode) {
+            onDirtyStateChanged(false, null)
+        }
+    }
 
     val filteredRows = remember(rows, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -222,6 +230,8 @@ fun FlnAssessmentRegisterPanel(
                                 }
                             }
 
+                            val rowEditable = canEditStudentRow(row.student)
+
                             // Not Assessed (N/A) toggle cell (explicitly separate from Level 0!)
                             val isNotAssessed = !row.assessed || row.highestLevel < 0
                             Box(
@@ -230,7 +240,7 @@ fun FlnAssessmentRegisterPanel(
                                     .height(50.dp)
                                     .border(0.5.dp, borderColor)
                                     .background(if (isNotAssessed) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f) else Color.Transparent)
-                                    .clickable(enabled = canEdit) { onQuickTickStudent(row, -1) }
+                                    .clickable(enabled = rowEditable) { onQuickTickStudent(row, -1) }
                                     .testTag("fln_cell_${row.student.id}_na"),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -248,7 +258,7 @@ fun FlnAssessmentRegisterPanel(
                                         .height(50.dp)
                                         .border(0.5.dp, borderColor)
                                         .background(if (ticked) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-                                        .clickable(enabled = canEdit) {
+                                        .clickable(enabled = rowEditable) {
                                             onQuickTickStudent(row, col.level)
                                         }
                                         .testTag("fln_cell_${row.student.id}_l${col.level}"),
@@ -294,11 +304,12 @@ fun FlnAssessmentRegisterPanel(
                 periodLabel = periodLabel,
                 studentHistory = allAssessmentsForClass.filter { it.studentId == currentRow.student.id }
                     .sortedByDescending { it.assessmentDateIso },
-                canEdit = canEdit,
+                canEdit = canEditStudentRow(currentRow.student),
                 onSelectStudent = { selectedStudentId = it },
                 onSaveDetailed = { lvl, ev, rem, guide, nextDt ->
                     onSaveDetailedStudent(currentRow, lvl, ev, rem, guide, nextDt)
-                }
+                },
+                onDirtyStateChanged = onDirtyStateChanged
             )
         }
     }
@@ -333,22 +344,45 @@ private fun IndividualStudentFlnEditor(
     studentHistory: List<FlnAssessmentRecord>,
     canEdit: Boolean,
     onSelectStudent: (String) -> Unit,
-    onSaveDetailed: (Int, String, String, String, String) -> Unit
+    onSaveDetailed: (Int, String, String, String, String) -> Unit,
+    onDirtyStateChanged: (Boolean, (() -> Unit)?) -> Unit
 ) {
+    val initialLevel = if (row.assessed) row.highestLevel else -1
+    val initialEv = row.assessment?.evidenceNote.orEmpty()
+    val initialRem = row.assessment?.teacherRemarks.orEmpty()
+    val initialGuide = row.assessment?.parentGuidance.orEmpty()
+    val initialNext = row.assessment?.nextAssessmentDate.orEmpty()
+
     var selectedLevel by remember(row.student.id, row.assessment?.id, row.highestLevel) {
-        mutableIntStateOf(if (row.assessed) row.highestLevel else -1)
+        mutableIntStateOf(initialLevel)
     }
     var evidenceNote by remember(row.student.id, row.assessment?.id) {
-        mutableStateOf(row.assessment?.evidenceNote.orEmpty())
+        mutableStateOf(initialEv)
     }
     var teacherRemarks by remember(row.student.id, row.assessment?.id) {
-        mutableStateOf(row.assessment?.teacherRemarks.orEmpty())
+        mutableStateOf(initialRem)
     }
     var parentGuidance by remember(row.student.id, row.assessment?.id) {
-        mutableStateOf(row.assessment?.parentGuidance.orEmpty())
+        mutableStateOf(initialGuide)
     }
     var nextDate by remember(row.student.id, row.assessment?.id) {
-        mutableStateOf(row.assessment?.nextAssessmentDate.orEmpty())
+        mutableStateOf(initialNext)
+    }
+
+    val isDirty = canEdit && (
+        selectedLevel != initialLevel ||
+            evidenceNote != initialEv ||
+            teacherRemarks != initialRem ||
+            parentGuidance != initialGuide ||
+            nextDate != initialNext
+        )
+    androidx.compose.runtime.LaunchedEffect(isDirty, row.student.id, selectedLevel, evidenceNote, teacherRemarks, parentGuidance, nextDate) {
+        onDirtyStateChanged(
+            isDirty,
+            if (isDirty) {
+                { onSaveDetailed(selectedLevel, evidenceNote, teacherRemarks, parentGuidance, nextDate) }
+            } else null
+        )
     }
 
     val currentIndex = allRows.indexOfFirst { it.student.id == row.student.id }.coerceAtLeast(0)

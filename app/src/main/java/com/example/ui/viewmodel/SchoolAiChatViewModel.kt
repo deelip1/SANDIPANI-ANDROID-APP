@@ -3,8 +3,11 @@ package com.example.ui.viewmodel
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.auth.AiDiagnosticCode
+import com.example.auth.AppCheckTokenHelper
 import com.example.data.model.SCHOOL_FULL_NAME_EN
 import com.example.data.model.SCHOOL_FULL_NAME_HI
+import com.example.util.AiPrivacyGuard
 import com.google.firebase.Firebase
 import com.google.firebase.ai.Chat
 import com.google.firebase.ai.ai
@@ -92,26 +95,30 @@ class SchoolAiChatViewModel : ViewModel() {
         _messages.value = _messages.value + userMsg + placeholderAssistant
         _chatState.value = AiChatUiState.Loading
 
-        val promptWithContext = if (liveSchoolContext.isNotBlank()) {
+        val rawPromptWithContext = if (liveSchoolContext.isNotBlank()) {
             "[Live School Context: $liveSchoolContext]\n\nUser Question: $trimmed"
         } else {
             trimmed
         }
+        val promptWithContext = AiPrivacyGuard.sanitizePrompt(rawPromptWithContext).sanitizedText
 
         viewModelScope.launch {
             val accumulated = StringBuilder()
             try {
                 val chat = getOrStartChat()
-                withTimeout(60_000L) {
-                    chat.sendMessageStream(promptWithContext).collect { chunk ->
-                        val piece = chunk.text.orEmpty()
-                        if (piece.isNotEmpty()) {
-                            accumulated.append(piece)
-                            updateAssistantMessage(
-                                id = assistantMsgId,
-                                newText = accumulated.toString(),
-                                streaming = true
-                            )
+                AppCheckTokenHelper.runWithAppCheckRefreshRetry {
+                    accumulated.clear()
+                    withTimeout(60_000L) {
+                        chat.sendMessageStream(promptWithContext).collect { chunk ->
+                            val piece = chunk.text.orEmpty()
+                            if (piece.isNotEmpty()) {
+                                accumulated.append(piece)
+                                updateAssistantMessage(
+                                    id = assistantMsgId,
+                                    newText = accumulated.toString(),
+                                    streaming = true
+                                )
+                            }
                         }
                     }
                 }
@@ -135,9 +142,12 @@ class SchoolAiChatViewModel : ViewModel() {
             } catch (e: Exception) {
                 Log.e(TAG, "Firebase AI chat generation failed", e)
                 removeMessageById(assistantMsgId)
-                _chatState.value = AiChatUiState.Error(
+                val friendlyMessage = if (AppCheckTokenHelper.isBillingCreditsDepleted(e)) {
+                    AiDiagnosticCode.ERR_AI_CREDITS_DEPLETED.userGuidanceHi
+                } else {
                     e.localizedMessage ?: "Gemini AI से संपर्क करने में त्रुटि हुई।"
-                )
+                }
+                _chatState.value = AiChatUiState.Error(friendlyMessage)
             }
         }
     }

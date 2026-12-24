@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.AttendanceStatus
 import com.example.data.model.BusTripType
+import com.example.data.model.SCHOOL_FULL_NAME_HI
 import com.example.data.model.Student
 import com.example.data.repository.ClassBusCrossCheckSummary
 import com.example.data.repository.StudentBusAttendanceBadge
@@ -531,7 +532,10 @@ fun StudentAttendanceRow(
     earlyDeparturesToday: List<com.example.data.model.StudentEarlyDepartureRecord> = emptyList(),
     canRecordEarlyDeparture: Boolean = false,
     onMarkEarlyDeparture: (() -> Unit)? = null,
-    onMarkStudentReturned: ((com.example.data.model.StudentEarlyDepartureRecord) -> Unit)? = null
+    onMarkStudentReturned: ((com.example.data.model.StudentEarlyDepartureRecord) -> Unit)? = null,
+    canContactWhatsApp: Boolean = false,
+    schoolNameHi: String = SCHOOL_FULL_NAME_HI,
+    onWhatsAppMessage: (String) -> Unit = {}
 ) {
     val isPresent = status == AttendanceStatus.PRESENT
     val isLeave = status.isLeaveVariant
@@ -754,8 +758,15 @@ fun StudentAttendanceRow(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                StudentWhatsAppIconButton(
+                    student = student,
+                    visible = canContactWhatsApp,
+                    schoolNameHi = schoolNameHi,
+                    onShowMessage = onWhatsAppMessage,
+                    compact = true
+                )
                 if (onOpenProfile != null) {
                     IconButton(
                         onClick = onOpenProfile,

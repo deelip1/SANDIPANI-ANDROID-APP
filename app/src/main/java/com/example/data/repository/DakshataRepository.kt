@@ -3,6 +3,7 @@ package com.example.data.repository
 import android.content.Context
 import com.example.R
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.DakshataCompetency
@@ -22,13 +23,11 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.snapshots
+import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
 import java.util.UUID
 
 /**
@@ -57,111 +56,167 @@ class DakshataRepository(
             ?: throw IllegalStateException("उपयोगकर्ता साइन-इन नहीं है। कृपया पहले लॉगिन करें।")
 
     // =========================================================================
-    // 1. REAL-TIME OBSERVERS
+    // 1. SESSION-CACHED OBSERVERS (WRITE-INVALIDATED)
     // =========================================================================
 
-    fun observeExamConfig(ownerId: String): Flow<DakshataExamConfig> = flow {
+    fun observeExamConfig(ownerId: String): Flow<DakshataExamConfig> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(DakshataExamConfig())
-            return@flow
-        }
-        emitAll(
-            configsCol.document(cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    if (snap.exists()) {
-                        snap.toObject(DakshataExamConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                            ?: DakshataExamConfig(ownerId = cleanOwner)
-                    } else {
-                        DakshataExamConfig(ownerId = cleanOwner)
-                    }
+        if (cleanOwner.isBlank()) return flowOf(DakshataExamConfig())
+        return FirestoreCachedQueryStore.observeCachedDocument(
+            cacheKey = "$COL_EXAM_CONFIGS:$cleanOwner",
+            collectionGroup = COL_EXAM_CONFIGS,
+            docRefProvider = { configsCol.document(cleanOwner) },
+            mapper = { snap ->
+                if (snap != null && snap.exists()) {
+                    snap.toObject(DakshataExamConfig::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        ?: DakshataExamConfig(ownerId = cleanOwner)
+                } else {
+                    DakshataExamConfig(ownerId = cleanOwner)
                 }
-                .catch { emit(DakshataExamConfig(ownerId = cleanOwner)) }
+            }
         )
     }
 
-    fun observeExams(ownerId: String): Flow<List<DakshataExam>> = flow {
+    fun observeExams(ownerId: String): Flow<List<DakshataExam>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            examsCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(DakshataExam::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedWith(compareByDescending<DakshataExam> { it.createdAt?.seconds ?: 0L }.thenBy { it.examName })
-                }
-                .catch { emit(emptyList()) }
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_EXAMS:$cleanOwner",
+            collectionGroup = COL_EXAMS,
+            queryProvider = {
+                examsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("createdAt", Query.Direction.DESCENDING)
+                    .limit(80)
+            },
+            mapper = { snap ->
+                snap.toObjects(DakshataExam::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedWith(compareByDescending<DakshataExam> { it.createdAt?.seconds ?: 0L }.thenBy { it.examName })
+            }
         )
     }
 
-    fun observeMarksSheets(ownerId: String): Flow<List<DakshataMarksSheet>> = flow {
+    fun observeMarksSheets(ownerId: String): Flow<List<DakshataMarksSheet>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            marksSheetsCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(DakshataMarksSheet::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.updatedAt?.seconds ?: 0L }
-                }
-                .catch { emit(emptyList()) }
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_MARKS_SHEETS:$cleanOwner",
+            collectionGroup = COL_MARKS_SHEETS,
+            queryProvider = {
+                marksSheetsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(100)
+            },
+            mapper = { snap ->
+                snap.toObjects(DakshataMarksSheet::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+            }
         )
     }
 
-    fun observeCustomCompetencies(ownerId: String): Flow<List<DakshataCompetency>> = flow {
+    suspend fun loadMarksSheetsPage(
+        ownerId: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 80
+    ): FirestoreCachedQueryStore.FirestorePageResult<DakshataMarksSheet> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            competenciesCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(DakshataCompetency::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        if (cleanOwner.isBlank()) return FirestoreCachedQueryStore.FirestorePageResult(emptyList())
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "$COL_MARKS_SHEETS:$cleanOwner:page",
+            collectionGroup = COL_MARKS_SHEETS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                marksSheetsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(DakshataMarksSheet::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull()
                 }
-                .catch { emit(emptyList()) }
+            }
         )
     }
 
-    fun observeCompetencyRecords(ownerId: String): Flow<List<DakshataCompetencyRecord>> = flow {
+    fun observeCustomCompetencies(ownerId: String): Flow<List<DakshataCompetency>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            competencyRecordsCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(DakshataCompetencyRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.assessedAtMillis }
-                }
-                .catch { emit(emptyList()) }
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_COMPETENCIES:$cleanOwner",
+            collectionGroup = COL_COMPETENCIES,
+            queryProvider = { competenciesCol.whereEqualTo("ownerId", cleanOwner) },
+            mapper = { snap ->
+                snap.toObjects(DakshataCompetency::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            }
         )
     }
 
-    fun observeRemedialPlans(ownerId: String): Flow<List<DakshataRemedialPlan>> = flow {
+    fun observeCompetencyRecords(ownerId: String): Flow<List<DakshataCompetencyRecord>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            remedialPlansCol.whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(DakshataRemedialPlan::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                        .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_COMPETENCY_RECORDS:$cleanOwner",
+            collectionGroup = COL_COMPETENCY_RECORDS,
+            queryProvider = {
+                competencyRecordsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("assessedAtMillis", Query.Direction.DESCENDING)
+                    .limit(150)
+            },
+            mapper = { snap ->
+                snap.toObjects(DakshataCompetencyRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.assessedAtMillis }
+            }
+        )
+    }
+
+    suspend fun loadCompetencyRecordsPage(
+        ownerId: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 100
+    ): FirestoreCachedQueryStore.FirestorePageResult<DakshataCompetencyRecord> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return FirestoreCachedQueryStore.FirestorePageResult(emptyList())
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "$COL_COMPETENCY_RECORDS:$cleanOwner:page",
+            collectionGroup = COL_COMPETENCY_RECORDS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                competencyRecordsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("assessedAtMillis", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(DakshataCompetencyRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    }.getOrNull()
                 }
-                .catch { emit(emptyList()) }
+            }
+        )
+    }
+
+    fun observeRemedialPlans(ownerId: String): Flow<List<DakshataRemedialPlan>> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_REMEDIAL_PLANS:$cleanOwner",
+            collectionGroup = COL_REMEDIAL_PLANS,
+            queryProvider = {
+                remedialPlansCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(100)
+            },
+            mapper = { snap ->
+                snap.toObjects(DakshataRemedialPlan::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.updatedAt?.seconds ?: 0L }
+            }
         )
     }
 
@@ -198,6 +253,7 @@ class DakshataRepository(
                 payload["createdAt"] = FieldValue.serverTimestamp()
                 FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             }
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAM_CONFIGS)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -231,6 +287,7 @@ class DakshataRepository(
                 payload["createdAt"] = FieldValue.serverTimestamp()
                 FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             }
+            FirestoreCachedQueryStore.invalidateCollection(COL_COMPETENCIES)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -274,6 +331,7 @@ class DakshataRepository(
             "resultPublishDateDdMmYyyy" to exam.resultPublishDateDdMmYyyy.trim().take(20),
             "competenciesTested" to exam.competenciesTested.take(40),
             "status" to exam.statusEnum.name,
+            "isDeleted" to exam.isDeleted,
             "createdByUid" to (exam.createdByUid.ifBlank { uid }),
             "createdByName" to (exam.createdByName.ifBlank { actorName }).trim().take(120),
             "updatedAt" to FieldValue.serverTimestamp()
@@ -285,6 +343,7 @@ class DakshataRepository(
                 payload["createdAt"] = FieldValue.serverTimestamp()
                 FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             }
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAMS)
             docId
         } catch (e: CancellationException) {
             throw e
@@ -294,15 +353,237 @@ class DakshataRepository(
         }
     }
 
+    suspend fun countMarksForExam(
+        ownerId: String,
+        examId: String,
+        cachedSheets: List<DakshataMarksSheet>
+    ): Pair<Int, Boolean> {
+        val cleanOwner = ownerId.trim()
+        val cleanId = examId.trim()
+        val localStudents = cachedSheets
+            .filter { it.examId == cleanId }
+            .sumOf { it.entries.size }
+        val serverCount = if (cleanOwner.isNotBlank() && cleanId.isNotBlank()) {
+            FirestoreCacheConfigurator.safeCountFromServer(
+                marksSheetsCol.whereEqualTo("ownerId", cleanOwner).whereEqualTo("examId", cleanId)
+            )
+        } else null
+        val resolved = when {
+            localStudents > 0 -> localStudents
+            (serverCount ?: 0L) > 0L -> serverCount!!.toInt().coerceAtLeast(1)
+            else -> 0
+        }
+        return resolved to (serverCount != null)
+    }
+
+    suspend fun archiveExam(
+        ownerId: String,
+        examId: String,
+        examTitle: String,
+        actorName: String,
+        actorRole: String,
+        reason: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        require(examId.isNotBlank())
+        try {
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                examsCol.document(examId).update(
+                    ExamArchiveAuditHelper.buildSoftArchivePayload(uid, actorName, reason)
+                )
+            )
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAMS)
+            ExamArchiveAuditHelper.logExamLifecycleAudit(
+                db = db,
+                ownerId = ownerId,
+                action = com.example.data.model.AuditLogAction.EXAM_ARCHIVED,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = actorRole,
+                targetId = examId,
+                targetTitle = examTitle,
+                details = "Module=DAKSHATA_EXAMS; Mode=SOFT_ARCHIVE; Reason=${reason.trim().ifBlank { "Archived by authorized staff" }}"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "$COL_EXAMS/$examId")
+            throw e
+        }
+    }
+
+    suspend fun restoreExam(
+        ownerId: String,
+        examId: String,
+        examTitle: String,
+        actorName: String,
+        actorRole: String
+    ): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        require(examId.isNotBlank())
+        try {
+            FirestoreCacheConfigurator.awaitOfflineSafe(
+                examsCol.document(examId).update(
+                    ExamArchiveAuditHelper.buildRestorePayload(uid)
+                )
+            )
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAMS)
+            ExamArchiveAuditHelper.logExamLifecycleAudit(
+                db = db,
+                ownerId = ownerId,
+                action = com.example.data.model.AuditLogAction.EXAM_RESTORED,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = actorRole,
+                targetId = examId,
+                targetTitle = examTitle,
+                details = "Module=DAKSHATA_EXAMS; Mode=RESTORED"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "$COL_EXAMS/$examId")
+            throw e
+        }
+    }
+
+    suspend fun permanentDeleteExam(
+        ownerId: String,
+        examId: String,
+        examTitle: String,
+        actorName: String,
+        actorRole: String,
+        reason: String = ""
+    ): Result<Unit> = runCatching {
+        val uid = requireUserId()
+        require(examId.isNotBlank())
+        try {
+            FirestoreCacheConfigurator.awaitOfflineSafe(examsCol.document(examId).delete())
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAMS)
+            ExamArchiveAuditHelper.logExamLifecycleAudit(
+                db = db,
+                ownerId = ownerId,
+                action = com.example.data.model.AuditLogAction.EXAM_PERMANENTLY_DELETED,
+                actorUid = uid,
+                actorName = actorName,
+                actorRole = actorRole,
+                targetId = examId,
+                targetTitle = examTitle,
+                details = "Module=DAKSHATA_EXAMS; Mode=PERMANENT_DELETE; Reason=${reason.trim().ifBlank { "Super Admin confirmed DELETE" }}"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, "$COL_EXAMS/$examId")
+            throw e
+        }
+    }
+
     suspend fun deleteExam(examId: String): Result<Unit> = runCatching {
         requireUserId()
         require(examId.isNotBlank())
         try {
             FirestoreCacheConfigurator.awaitOfflineSafe(examsCol.document(examId).delete())
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAMS)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, "$COL_EXAMS/$examId")
+            throw e
+        }
+    }
+
+    suspend fun copyExamSetupToTargetsBatch(
+        ownerId: String,
+        targetExams: List<DakshataExam>,
+        sheetsToUpdateSetupOnly: List<DakshataMarksSheet>,
+        copiedFromSectionId: String,
+        actorName: String
+    ): Result<Int> = runCatching {
+        val uid = requireUserId()
+        val cleanOwner = ownerId.trim()
+        require(cleanOwner.isNotBlank()) { "School ownerId required." }
+        if (targetExams.isEmpty() && sheetsToUpdateSetupOnly.isEmpty()) return@runCatching 0
+
+        val writes = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+        targetExams.forEach { exam ->
+            val docId = exam.id.ifBlank {
+                com.example.util.ExamSectionCopyEngine.buildDeterministicDakshataExamId(
+                    ownerId = cleanOwner,
+                    academicSession = exam.academicSession,
+                    examType = exam.examTypeEnum.name,
+                    unitTestNumber = exam.unitTestNumber,
+                    className = exam.className,
+                    section = exam.section,
+                    subjectName = exam.subjectName
+                )
+            }
+            val ref = examsCol.document(docId)
+            val existingSnap = FirestoreCacheConfigurator.safeGetDocument(ref)
+            val isExisting = (existingSnap?.exists() == true) || exam.createdAt != null
+            val payload = hashMapOf<String, Any>(
+                "academicSession" to exam.academicSession.trim().ifBlank { "2026-27" }.take(30),
+                "examName" to exam.examName.trim().take(140),
+                "examType" to exam.examTypeEnum.name,
+                "unitTestNumber" to exam.unitTestNumber.coerceIn(0, 50),
+                "className" to exam.className.trim().take(20),
+                "section" to exam.section.trim().ifBlank { "A" }.take(20),
+                "subjectName" to exam.subjectName.trim().take(80),
+                "topicOrChapter" to exam.topicOrChapter.trim().take(200),
+                "examDateDdMmYyyy" to exam.examDateDdMmYyyy.trim().take(20),
+                "maxMarks" to exam.maxMarks,
+                "passingMarks" to exam.passingMarks,
+                "assessmentCategory" to exam.assessmentCategory.trim().ifBlank { "Summative" }.take(80),
+                "durationMinutes" to exam.durationMinutes.coerceIn(0, 600),
+                "marksDeadlineDdMmYyyy" to exam.marksDeadlineDdMmYyyy.trim().take(20),
+                "resultPublishDateDdMmYyyy" to exam.resultPublishDateDdMmYyyy.trim().take(20),
+                "competenciesTested" to exam.competenciesTested.take(40),
+                "status" to exam.statusEnum.name,
+                "createdByName" to exam.createdByName.ifBlank { actorName }.trim().take(120),
+                "copiedFromSectionId" to copiedFromSectionId.take(120),
+                "copiedByUid" to uid,
+                "copiedByName" to actorName.trim().take(120),
+                "copiedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (!isExisting) {
+                payload["ownerId"] = cleanOwner
+                payload["createdByUid"] = uid
+                payload["createdAt"] = FieldValue.serverTimestamp()
+            }
+            writes += ref to payload
+        }
+
+        // Update maxMarks/passingMarks on DRAFT/RETURNED sheets via merge WITHOUT overwriting `entries`!
+        sheetsToUpdateSetupOnly.forEach { sheet ->
+            if (sheet.id.isBlank() || !sheet.statusEnum.isTeacherEditable) return@forEach
+            val patch = hashMapOf<String, Any>(
+                "maxMarks" to sheet.maxMarks,
+                "passingMarks" to sheet.passingMarks,
+                "updatedByUid" to uid,
+                "copiedFromSectionId" to copiedFromSectionId.take(120),
+                "copiedByUid" to uid,
+                "copiedByName" to actorName.trim().take(120),
+                "copiedAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            writes += marksSheetsCol.document(sheet.id) to patch
+        }
+
+        try {
+            val writeOps = writes.map { (ref, payload) ->
+                FirestoreCacheConfigurator.BatchWriteOp.Set(ref, payload, merge = true)
+            }
+            FirestoreCacheConfigurator.commitBatchedWrites(db, writeOps, chunkSize = 380)
+            FirestoreCachedQueryStore.invalidateCollection(COL_EXAMS)
+            if (sheetsToUpdateSetupOnly.isNotEmpty()) {
+                FirestoreCachedQueryStore.invalidateCollection(COL_MARKS_SHEETS)
+            }
+            targetExams.size
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, COL_EXAMS)
             throw e
         }
     }
@@ -418,6 +699,7 @@ class DakshataRepository(
                 payload["createdAt"] = FieldValue.serverTimestamp()
                 FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             }
+            FirestoreCachedQueryStore.invalidateCollection(COL_MARKS_SHEETS)
             if (targetStatus == MarksSheetStatus.PUBLISHED) {
                 val savedSheet = DakshataMarksSheet(
                     id = sheetId,
@@ -449,6 +731,8 @@ class DakshataRepository(
                     versionNumber = nextVersion,
                     correctionNote = finalRemarks
                 )
+                FirestoreCachedQueryStore.invalidateCollection(COL_PUBLISHED_RESULTS)
+                FirestoreCachedQueryStore.invalidateCollection(FirestoreAttendanceRepository.COLLECTION_FAMILY_NOTIFICATIONS)
             }
             sheetId
         } catch (e: CancellationException) {
@@ -516,6 +800,7 @@ class DakshataRepository(
 
         try {
             FirestoreCacheConfigurator.awaitOfflineSafe(marksSheetsCol.document(sheet.id).update(updates))
+            FirestoreCachedQueryStore.invalidateCollection(COL_MARKS_SHEETS)
             if (newStatus == MarksSheetStatus.PUBLISHED) {
                 syncPublishedStudentResults(
                     ownerId = sheet.ownerId,
@@ -534,10 +819,13 @@ class DakshataRepository(
                     versionNumber = nextVersion,
                     correctionNote = auditReason.ifBlank { remarks }
                 )
+                FirestoreCachedQueryStore.invalidateCollection(COL_PUBLISHED_RESULTS)
+                FirestoreCachedQueryStore.invalidateCollection(FirestoreAttendanceRepository.COLLECTION_FAMILY_NOTIFICATIONS)
             } else if (sheet.statusEnum == MarksSheetStatus.PUBLISHED &&
                 (newStatus == MarksSheetStatus.RETURNED || newStatus == MarksSheetStatus.REJECTED || newStatus == MarksSheetStatus.DRAFT)
             ) {
                 unpublishStudentResultsForSheet(sheet.ownerId, sheet)
+                FirestoreCachedQueryStore.invalidateCollection(COL_PUBLISHED_RESULTS)
             }
         } catch (e: CancellationException) {
             throw e
@@ -587,56 +875,58 @@ class DakshataRepository(
         val istDateTime = com.example.util.IstDateTimeHelper.formatTimestampIst(publishedAtMillis)
         val todayIso = com.example.util.IstDateTimeHelper.todayIsoIst(publishedAtMillis)
 
-        publishedList.chunked(120).forEach { chunk ->
-            val batch = db.batch()
-            chunk.forEach { res ->
-                val payload = hashMapOf<String, Any>(
-                    "ownerId" to res.ownerId,
-                    "academicSession" to res.academicSession,
-                    "examId" to res.examId,
-                    "examName" to res.examName,
-                    "examType" to res.examType,
-                    "sheetId" to res.sheetId,
-                    "studentId" to res.studentId,
-                    "studentName" to res.studentName,
-                    "admissionNo" to res.admissionNo,
-                    "className" to res.className,
-                    "section" to res.section,
-                    "subjectName" to res.subjectName,
-                    "markStatus" to res.markStatus,
-                    "marksObtained" to res.marksObtained,
-                    "maxMarks" to res.maxMarks,
-                    "passingMarks" to res.passingMarks,
-                    "percentage" to res.percentage,
-                    "grade" to res.grade,
-                    "remark" to res.remark,
-                    "published" to true,
-                    "versionNumber" to res.versionNumber,
-                    "approvedByUid" to res.approvedByUid,
-                    "approvedByName" to res.approvedByName,
-                    "publishedByUid" to res.publishedByUid,
-                    "publishedByName" to res.publishedByName,
-                    "publishedAtMillis" to res.publishedAtMillis,
-                    "updatedAt" to FieldValue.serverTimestamp()
+        val publishOps = mutableListOf<FirestoreCacheConfigurator.BatchWriteOp>()
+        publishedList.forEach { res ->
+            val payload = hashMapOf<String, Any>(
+                "ownerId" to res.ownerId,
+                "academicSession" to res.academicSession,
+                "examId" to res.examId,
+                "examName" to res.examName,
+                "examType" to res.examType,
+                "sheetId" to res.sheetId,
+                "studentId" to res.studentId,
+                "studentName" to res.studentName,
+                "admissionNo" to res.admissionNo,
+                "className" to res.className,
+                "section" to res.section,
+                "subjectName" to res.subjectName,
+                "markStatus" to res.markStatus,
+                "marksObtained" to res.marksObtained,
+                "maxMarks" to res.maxMarks,
+                "passingMarks" to res.passingMarks,
+                "percentage" to res.percentage,
+                "grade" to res.grade,
+                "remark" to res.remark,
+                "published" to true,
+                "versionNumber" to res.versionNumber,
+                "approvedByUid" to res.approvedByUid,
+                "approvedByName" to res.approvedByName,
+                "publishedByUid" to res.publishedByUid,
+                "publishedByName" to res.publishedByName,
+                "publishedAtMillis" to res.publishedAtMillis,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (res.correctionHistory.isNotEmpty()) {
+                payload["correctionHistory"] = FieldValue.arrayUnion(*res.correctionHistory.toTypedArray())
+            }
+            publishOps.add(
+                FirestoreCacheConfigurator.BatchWriteOp.Set(
+                    ref = publishedResultsCol.document(res.id),
+                    data = payload,
+                    merge = true
                 )
-                if (res.correctionHistory.isNotEmpty()) {
-                    payload["correctionHistory"] = FieldValue.arrayUnion(*res.correctionHistory.toTypedArray())
-                }
-                batch.set(
-                    publishedResultsCol.document(res.id),
-                    payload,
-                    com.google.firebase.firestore.SetOptions.merge()
-                )
+            )
 
-                val stu = studentsById[res.studentId]
-                val recipients = buildList {
-                    stu?.linkedParentUids?.forEach { if (it.isNotBlank()) add(it.trim()) }
-                    stu?.linkedStudentUid?.takeIf { it.isNotBlank() }?.let { add(it.trim()) }
-                }.distinct().take(20)
-                val notifId = "res_${res.id}_v${res.versionNumber}".take(120)
-                batch.set(
-                    familyNotifsCol.document(notifId),
-                    mapOf(
+            val stu = studentsById[res.studentId]
+            val recipients = buildList {
+                stu?.linkedParentUids?.forEach { if (it.isNotBlank()) add(it.trim()) }
+                stu?.linkedStudentUid?.takeIf { it.isNotBlank() }?.let { add(it.trim()) }
+            }.distinct().take(20)
+            val notifId = "res_${res.id}_v${res.versionNumber}".take(120)
+            publishOps.add(
+                FirestoreCacheConfigurator.BatchWriteOp.Set(
+                    ref = familyNotifsCol.document(notifId),
+                    data = mapOf(
                         "ownerId" to ownerId,
                         "studentId" to res.studentId,
                         "studentName" to res.studentName.ifBlank { "Student" },
@@ -657,35 +947,32 @@ class DakshataRepository(
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     ),
-                    com.google.firebase.firestore.SetOptions.merge()
+                    merge = true
                 )
-            }
-            runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit()) }
+            )
         }
+        runCatching { FirestoreCacheConfigurator.commitBatchedWrites(db, publishOps, chunkSize = 240) }
     }
 
     private suspend fun unpublishStudentResultsForSheet(ownerId: String, sheet: DakshataMarksSheet) {
         if (ownerId.isBlank() || sheet.entries.isEmpty()) return
-        sheet.entries.keys.chunked(180).forEach { chunk ->
-            val batch = db.batch()
-            chunk.forEach { studentId ->
-                val docId = com.example.util.ExamResultApprovalEngine.buildPublishedResultDocId(
-                    ownerId = ownerId,
-                    examId = sheet.examId,
-                    subjectName = sheet.subjectName,
-                    studentId = studentId
-                )
-                batch.set(
-                    publishedResultsCol.document(docId),
-                    mapOf(
-                        "published" to false,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    ),
-                    com.google.firebase.firestore.SetOptions.merge()
-                )
-            }
-            runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(batch.commit()) }
+        val unpublishOps = sheet.entries.keys.map { studentId ->
+            val docId = com.example.util.ExamResultApprovalEngine.buildPublishedResultDocId(
+                ownerId = ownerId,
+                examId = sheet.examId,
+                subjectName = sheet.subjectName,
+                studentId = studentId
+            )
+            FirestoreCacheConfigurator.BatchWriteOp.Set(
+                ref = publishedResultsCol.document(docId),
+                data = mapOf(
+                    "published" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                merge = true
+            )
         }
+        runCatching { FirestoreCacheConfigurator.commitBatchedWrites(db, unpublishOps, chunkSize = 360) }
     }
 
     // =========================================================================
@@ -728,6 +1015,7 @@ class DakshataRepository(
                 payload["createdAt"] = FieldValue.serverTimestamp()
                 FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             }
+            FirestoreCachedQueryStore.invalidateCollection(COL_COMPETENCY_RECORDS)
             docId
         } catch (e: CancellationException) {
             throw e
@@ -777,6 +1065,7 @@ class DakshataRepository(
                 payload["createdAt"] = FieldValue.serverTimestamp()
                 FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
             }
+            FirestoreCachedQueryStore.invalidateCollection(COL_REMEDIAL_PLANS)
             docId
         } catch (e: CancellationException) {
             throw e
@@ -807,6 +1096,7 @@ class DakshataRepository(
                     )
                 )
             )
+            FirestoreCachedQueryStore.invalidateCollection(COL_REMEDIAL_PLANS)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

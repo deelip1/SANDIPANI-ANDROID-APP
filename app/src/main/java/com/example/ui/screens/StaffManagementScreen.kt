@@ -590,14 +590,14 @@ fun StaffManagementScreen(
             com.example.ui.components.ProfilePhotoEditorDialog(
                 personName = targetStaff.fullName,
                 personSubtitle = "${targetStaff.designation.ifBlank { targetStaff.staffRoleEnum.hindiLabel }} • ${targetStaff.employeeCode}",
-                existingPhotoBase64 = targetStaff.photoBase64,
+                existingPhotoBase64 = targetStaff.displayPhotoBase64,
                 isSaving = isBusy,
                 onSavePhoto = { photoBase64, thumbBase64 ->
                     onUpdateStaffPhoto(targetStaff, photoBase64, thumbBase64) { ok ->
                         if (ok) photoEditTarget = null
                     }
                 },
-                onRemovePhoto = if (targetStaff.photoBase64.isNotBlank()) {
+                onRemovePhoto = if (targetStaff.displayPhotoBase64.isNotBlank()) {
                     {
                         onUpdateStaffPhoto(targetStaff, "", "") { ok ->
                             if (ok) photoEditTarget = null
@@ -991,7 +991,7 @@ private fun StaffProfileCard(
             ) {
                 com.example.ui.components.UserProfileAvatar(
                     name = record.fullName,
-                    photoBase64 = record.photoBase64,
+                    photoBase64 = record.displayPhotoBase64,
                     size = 48.dp,
                     onClick = onChangePhoto,
                     showEditBadge = canManageStaff && onChangePhoto != null,

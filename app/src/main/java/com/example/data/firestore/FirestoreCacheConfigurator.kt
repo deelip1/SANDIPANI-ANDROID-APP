@@ -6,6 +6,7 @@ import com.example.R
 import com.example.util.NetworkConnectivityMonitor
 import com.example.util.isLikelyOfflineError
 import com.google.android.gms.tasks.Task
+import com.google.firebase.firestore.AggregateSource
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
@@ -18,6 +19,9 @@ import com.google.firebase.firestore.firestoreSettings
 import com.google.firebase.firestore.persistentCacheSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withTimeout
 
@@ -31,25 +35,69 @@ enum class WriteSyncOutcome {
  * modules (Attendance, Term Examinations, Pratibha Parv, Timetable, Students, Staff, Rubrics,
  * Bus GPS, WhatsApp Groups, Notifications) work seamlessly offline and automatically sync in the
  * background as soon as internet connectivity is restored.
+ *
+ * Also manages quota-exhaustion circuit breaking (`RESOURCE_EXHAUSTED`) so daily read-limit errors
+ * stop retry loops immediately and seamlessly serve persistent local cache.
  */
 object FirestoreCacheConfigurator {
     private const val TAG = "FirestoreCacheConfig"
     const val OFFLINE_READ_TIMEOUT_MS = 1500L
     const val OFFLINE_WRITE_TIMEOUT_MS = 1500L
+    const val QUOTA_COOLDOWN_MS = 10 * 60 * 1000L
     const val OFFLINE_SAVED_TOAST = "ऑफ़लाइन सेव किया गया • इंटरनेट आने पर स्वतः सिंक होगा"
+    const val QUOTA_EXCEEDED_TOAST =
+        "दैनिक डेटाबेस रीड सीमा समाप्त हो गई है — कैश डेटा दिखाया जा रहा है, कृपया बाद में पुनः प्रयास करें।"
 
     @Volatile
     private var configured = false
     @Volatile
+    private var defaultDbConfigured = false
+    @Volatile
     private var appContextRef: Context? = null
+    @Volatile
+    private var quotaCooldownUntilMillis: Long = 0L
+
+    private val _quotaExceededNotice = MutableStateFlow<String?>(null)
+    val quotaExceededNotice: StateFlow<String?> = _quotaExceededNotice.asStateFlow()
 
     fun isOnlineNow(): Boolean {
         val ctx = appContextRef ?: return true
         return NetworkConnectivityMonitor.isOnlineNow(ctx)
     }
 
+    fun isQuotaCooldownActive(): Boolean = System.currentTimeMillis() < quotaCooldownUntilMillis
+
+    fun markQuotaExceeded() {
+        quotaCooldownUntilMillis = System.currentTimeMillis() + QUOTA_COOLDOWN_MS
+        _quotaExceededNotice.value = QUOTA_EXCEEDED_TOAST
+        Log.w(TAG, "Firestore RESOURCE_EXHAUSTED detected — entering ${QUOTA_COOLDOWN_MS / 60000}m cache-only cooldown.")
+    }
+
+    fun resetQuotaCooldown() {
+        quotaCooldownUntilMillis = 0L
+        _quotaExceededNotice.value = null
+    }
+
+    fun dismissQuotaNotice() {
+        _quotaExceededNotice.value = null
+    }
+
+    fun isQuotaExceededThrowable(error: Throwable?): Boolean {
+        if (error == null) return false
+        val chain = generateSequence(error) { it.cause }.toList()
+        return chain.any { err ->
+            val msg = err.message.orEmpty()
+            (err is FirebaseFirestoreException &&
+                err.code == FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED) ||
+                msg.contains("RESOURCE_EXHAUSTED", ignoreCase = true) ||
+                msg.contains("resource-exhausted", ignoreCase = true) ||
+                msg.contains("quota exceeded", ignoreCase = true)
+        }
+    }
+
     fun isOfflineThrowable(error: Throwable?): Boolean {
         if (error == null) return false
+        if (isQuotaExceededThrowable(error)) return false
         if (error is TimeoutCancellationException) return true
         if (isLikelyOfflineError(error)) return true
         val chain = generateSequence(error) { it.cause }.toList()
@@ -72,6 +120,7 @@ object FirestoreCacheConfigurator {
 
     /**
      * Converts any [error] into a user-safe message:
+     * - Detects `RESOURCE_EXHAUSTED` first and returns [QUOTA_EXCEEDED_TOAST] while activating cooldown.
      * - Never surfaces raw `"Failed to get document because the client is offline"` text.
      * - For offline read failures (`isWriteOperation == false`), returns `null` so the UI
      *   silently relies on cached state instead of showing an error toast.
@@ -82,6 +131,10 @@ object FirestoreCacheConfigurator {
         fallback: String,
         isWriteOperation: Boolean = false
     ): String? {
+        if (isQuotaExceededThrowable(error)) {
+            markQuotaExceeded()
+            return QUOTA_EXCEEDED_TOAST
+        }
         val raw = buildString {
             error?.message?.let { append(it).append(' ') }
             error?.localizedMessage?.let { append(it) }
@@ -111,23 +164,27 @@ object FirestoreCacheConfigurator {
 
     fun ensureConfigured(context: Context) {
         appContextRef = context.applicationContext
-        if (configured) return
+        if (configured && defaultDbConfigured) return
         synchronized(this) {
-            if (configured) return
-            runCatching {
-                val db = getDatabase(context)
-                db.firestoreSettings = firestoreSettings {
-                    setLocalCacheSettings(
-                        persistentCacheSettings {
-                            setSizeBytes(FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED)
-                        }
-                    )
+            if (!configured) {
+                runCatching {
+                    val db = getDatabase(context)
+                    db.firestoreSettings = firestoreSettings {
+                        setLocalCacheSettings(
+                            persistentCacheSettings {
+                                setSizeBytes(FirebaseFirestoreSettings.CACHE_SIZE_UNLIMITED)
+                            }
+                        )
+                    }
+                    configured = true
+                    Log.d(TAG, "Firestore unlimited persistent offline cache configured.")
+                }.onFailure { err ->
+                    configured = true
+                    Log.w(TAG, "Firestore cache already active or skipped: ${err.message}")
                 }
-                configured = true
-                Log.d(TAG, "Firestore unlimited persistent offline cache configured.")
-            }.onFailure { err ->
-                configured = true
-                Log.w(TAG, "Firestore cache already active or skipped: ${err.message}")
+            }
+            if (!defaultDbConfigured) {
+                defaultDbConfigured = true
             }
         }
     }
@@ -146,17 +203,16 @@ object FirestoreCacheConfigurator {
     }
 
     /**
-     * Offline-safe single-document read:
-     * - If offline, reads directly from `Source.CACHE` and returns `null` if not cached yet.
-     * - If online, tries `Source.DEFAULT` with a bounded [onlineTimeoutMs] (default 1500ms);
-     *   if that fails due to offline/unavailable network or times out, falls back to `Source.CACHE`
-     *   and returns `null` cleanly — NEVER throwing "Failed to get document because the client is offline".
+     * Offline-safe & quota-safe single-document read:
+     * - If offline OR in quota cooldown, reads directly from `Source.CACHE` (0 server reads).
+     * - If online, tries `Source.DEFAULT` with bounded [onlineTimeoutMs]; on `RESOURCE_EXHAUSTED`
+     *   marks cooldown immediately and falls back to `Source.CACHE`.
      */
     suspend fun safeGetDocument(
         docRef: DocumentReference,
         onlineTimeoutMs: Long = OFFLINE_READ_TIMEOUT_MS
     ): DocumentSnapshot? {
-        if (!isOnlineNow()) {
+        if (!isOnlineNow() || isQuotaCooldownActive()) {
             return runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
         }
         return try {
@@ -167,26 +223,26 @@ object FirestoreCacheConfigurator {
             if (ce !is TimeoutCancellationException) throw ce
             runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
         } catch (e: Exception) {
-            if (isOfflineThrowable(e)) {
-                runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
-            } else {
+            if (isQuotaExceededThrowable(e)) {
+                markQuotaExceeded()
+            } else if (!isOfflineThrowable(e)) {
                 Log.w(TAG, "safeGetDocument fallback to cache for ${docRef.path}: ${e.message}")
-                runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
             }
+            runCatching { docRef.get(Source.CACHE).await() }.getOrNull()
         }
     }
 
     /**
-     * Offline-safe collection/query read:
-     * - If offline, reads directly from `Source.CACHE` and returns `null` if unavailable.
-     * - If online, tries `Source.DEFAULT` with a bounded [onlineTimeoutMs] (default 1500ms);
-     *   on offline/timeout/network failure, falls back to `Source.CACHE`.
+     * Offline-safe & quota-safe collection/query read:
+     * - If offline OR in quota cooldown, reads directly from `Source.CACHE` (0 server reads).
+     * - If online, tries `Source.DEFAULT` with bounded [onlineTimeoutMs]; on `RESOURCE_EXHAUSTED`,
+     *   marks cooldown immediately and falls back to `Source.CACHE`.
      */
     suspend fun safeGetQuery(
         query: Query,
         onlineTimeoutMs: Long = OFFLINE_READ_TIMEOUT_MS
     ): QuerySnapshot? {
-        if (!isOnlineNow()) {
+        if (!isOnlineNow() || isQuotaCooldownActive()) {
             return runCatching { query.get(Source.CACHE).await() }.getOrNull()
         }
         return try {
@@ -197,19 +253,43 @@ object FirestoreCacheConfigurator {
             if (ce !is TimeoutCancellationException) throw ce
             runCatching { query.get(Source.CACHE).await() }.getOrNull()
         } catch (e: Exception) {
-            if (isOfflineThrowable(e)) {
-                runCatching { query.get(Source.CACHE).await() }.getOrNull()
-            } else {
+            if (isQuotaExceededThrowable(e)) {
+                markQuotaExceeded()
+            } else if (!isOfflineThrowable(e)) {
                 Log.w(TAG, "safeGetQuery fallback to cache: ${e.message}")
-                runCatching { query.get(Source.CACHE).await() }.getOrNull()
             }
+            runCatching { query.get(Source.CACHE).await() }.getOrNull()
         }
     }
 
     /**
-     * Cache-first single-document read for instant offline-first UX:
-     * 1) Reads local persistent cache immediately (sub-5ms).
-     * 2) Only falls back to server (with a bounded timeout) if missing locally AND online.
+     * Lightweight server-side count using `AggregateSource.SERVER` (costs max 1 read per 1,000 docs).
+     * Returns `null` cleanly if offline, in quota cooldown, or if permission/timeout prevents aggregation.
+     */
+    suspend fun safeCountFromServer(
+        query: Query,
+        onlineTimeoutMs: Long = OFFLINE_READ_TIMEOUT_MS
+    ): Long? {
+        if (!isOnlineNow() || isQuotaCooldownActive()) return null
+        return try {
+            withTimeout(onlineTimeoutMs) {
+                query.count().get(AggregateSource.SERVER).await().count
+            }
+        } catch (ce: CancellationException) {
+            if (ce !is TimeoutCancellationException) throw ce
+            null
+        } catch (e: Exception) {
+            if (isQuotaExceededThrowable(e)) {
+                markQuotaExceeded()
+            }
+            null
+        }
+    }
+
+    /**
+     * Cache-first single-document read for instant offline-first & quota-saving UX:
+     * 1) Reads local persistent cache immediately (sub-5ms, 0 server reads).
+     * 2) Only falls back to server (with a bounded timeout) if missing locally AND online AND not quota-limited.
      */
     suspend fun getCacheFirst(
         docRef: DocumentReference,
@@ -241,6 +321,10 @@ object FirestoreCacheConfigurator {
             Log.d(TAG, "Firestore write queued locally for background sync after ${onlineTimeoutMs}ms.")
             WriteSyncOutcome.QUEUED_OFFLINE
         } catch (e: Exception) {
+            if (isQuotaExceededThrowable(e)) {
+                markQuotaExceeded()
+                throw e
+            }
             if (isOfflineThrowable(e)) {
                 Log.d(TAG, "Firestore write queued locally due to offline/unavailable network: ${e.message}")
                 WriteSyncOutcome.QUEUED_OFFLINE
@@ -284,6 +368,10 @@ object FirestoreCacheConfigurator {
             Log.d(TAG, "Firestore task queued locally for background sync after ${onlineTimeoutMs}ms.")
             null
         } catch (e: Exception) {
+            if (isQuotaExceededThrowable(e)) {
+                markQuotaExceeded()
+                throw e
+            }
             if (isOfflineThrowable(e)) {
                 Log.d(TAG, "Firestore task queued locally due to offline/unavailable network: ${e.message}")
                 null
@@ -292,5 +380,53 @@ object FirestoreCacheConfigurator {
             }
         }
     }
+
+    sealed class BatchWriteOp {
+        data class Set(
+            val ref: DocumentReference,
+            val data: Map<String, Any>,
+            val merge: Boolean = false
+        ) : BatchWriteOp()
+
+        data class Update(
+            val ref: DocumentReference,
+            val fields: Map<String, Any>
+        ) : BatchWriteOp()
+
+        data class Delete(val ref: DocumentReference) : BatchWriteOp()
+    }
+
+    /**
+     * Commits arbitrarily large write lists atomically in safe chunks (`<= 450`, default `380`)
+     * so callers NEVER exceed Firestore's hard 500-operation per-batch cap.
+     */
+    suspend fun commitBatchedWrites(
+        db: FirebaseFirestore,
+        ops: List<BatchWriteOp>,
+        chunkSize: Int = 380,
+        onlineTimeoutMs: Long = OFFLINE_WRITE_TIMEOUT_MS
+    ): Int {
+        if (ops.isEmpty()) return 0
+        val safeChunk = chunkSize.coerceIn(1, 450)
+        var committed = 0
+        ops.chunked(safeChunk).forEach { chunk ->
+            val batch = db.batch()
+            chunk.forEach { op ->
+                when (op) {
+                    is BatchWriteOp.Set -> if (op.merge) {
+                        batch.set(op.ref, op.data, com.google.firebase.firestore.SetOptions.merge())
+                    } else {
+                        batch.set(op.ref, op.data)
+                    }
+                    is BatchWriteOp.Update -> batch.update(op.ref, op.fields)
+                    is BatchWriteOp.Delete -> batch.delete(op.ref)
+                }
+            }
+            awaitOfflineSafe(batch.commit(), onlineTimeoutMs)
+            committed += chunk.size
+        }
+        return committed
+    }
 }
+
 

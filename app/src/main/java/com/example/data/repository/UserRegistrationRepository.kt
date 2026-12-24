@@ -1,6 +1,7 @@
 package com.example.data.repository
 
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.AccountStatus
@@ -13,6 +14,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -51,19 +53,22 @@ class UserRegistrationRepository(
         val targetOwner = ownerId.ifBlank { uid }
         val path = COLLECTION
         emitAll(
-            db.collection(path)
-                .whereEqualTo("ownerId", targetOwner)
-                .snapshots()
-                .map { snapshot ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "registered_users:$targetOwner",
+                collectionGroup = path,
+                queryProvider = {
+                    db.collection(path).whereEqualTo("ownerId", targetOwner)
+                },
+                mapper = { snapshot ->
                     snapshot.toObjects(
                         RegisteredUser::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).sortedWith(compareBy({ it.role }, { it.userId.lowercase() }))
-                }
-                .catch { error ->
+                },
+                onError = { error ->
                     handleFirestoreError(error, OperationType.LIST, path)
-                    emit(emptyList())
                 }
+            )
         )
     }
 
@@ -188,6 +193,7 @@ class UserRegistrationRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION)
 
             if (normalizedEmail.isNotBlank()) {
                 syncEmailAuthorizationInSettings(
@@ -247,6 +253,8 @@ class UserRegistrationRepository(
             var skippedDuplicates = 0
             val updatedRoleMap = existingRoleByEmail.toMutableMap()
 
+            val pendingCreates = mutableListOf<Triple<FirestoreCacheConfigurator.BatchWriteOp.Set, com.example.util.ImportedStaffCandidate, String>>()
+
             for (candidate in candidates) {
                 val normalizedId = PasswordSecurityHelper.normalizeUserId(candidate.userId)
                 if (!PasswordSecurityHelper.isValidUserId(normalizedId)) {
@@ -302,32 +310,50 @@ class UserRegistrationRepository(
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                pendingCreates.add(
+                    Triple(
+                        FirestoreCacheConfigurator.BatchWriteOp.Set(docRef, payload),
+                        candidate.copy(userId = normalizedId, initialPassword = pwToHash),
+                        normalizedEmail
+                    )
+                )
+            }
+
+            if (pendingCreates.isNotEmpty()) {
                 try {
-                    FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
-                    imported.add(candidate.copy(userId = normalizedId, initialPassword = pwToHash))
-                    if (normalizedEmail.isNotBlank() && normalizedEmail.contains("@")) {
-                        val currentAssigned = updatedRoleMap[normalizedEmail]
-                        val isProtectedAdmin = normalizedEmail.equals("jaiswaldilip8@gmail.com", ignoreCase = true) ||
-                            currentAssigned in setOf(
-                                StaffRole.PRINCIPAL.name,
-                                StaffRole.SUPER_ADMIN.name,
-                                StaffRole.ADMIN.name
-                            )
-                        if (!isProtectedAdmin) {
-                            updatedRoleMap[normalizedEmail] = candidate.role.name
+                    FirestoreCacheConfigurator.commitBatchedWrites(
+                        db = db,
+                        ops = pendingCreates.map { it.first }
+                    )
+                    pendingCreates.forEach { (_, createdCandidate, normalizedEmail) ->
+                        imported.add(createdCandidate)
+                        if (normalizedEmail.isNotBlank() && normalizedEmail.contains("@")) {
+                            val currentAssigned = updatedRoleMap[normalizedEmail]
+                            val isProtectedAdmin = normalizedEmail.equals("jaiswaldilip8@gmail.com", ignoreCase = true) ||
+                                currentAssigned in setOf(
+                                    StaffRole.PRINCIPAL.name,
+                                    StaffRole.SUPER_ADMIN.name,
+                                    StaffRole.ADMIN.name
+                                )
+                            if (!isProtectedAdmin) {
+                                updatedRoleMap[normalizedEmail] = createdCandidate.role.name
+                            }
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    handleFirestoreError(e, OperationType.CREATE, "$COLLECTION/$normalizedId")
-                    failed.add("${candidate.fullName} ($normalizedId): ${e.localizedMessage ?: "Write error"}")
+                    handleFirestoreError(e, OperationType.CREATE, COLLECTION)
+                    pendingCreates.forEach { (_, createdCandidate, _) ->
+                        failed.add("${createdCandidate.fullName} (${createdCandidate.userId}): ${e.localizedMessage ?: "Write error"}")
+                    }
                 }
             }
 
             if (updatedRoleMap != existingRoleByEmail) {
                 updateSettingsEmailDirectory(ownerId, updatedRoleMap)
             }
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION)
 
             Result.success(
                 com.example.util.BulkStaffImportOutcome(
@@ -493,19 +519,24 @@ class UserRegistrationRepository(
                             .whereEqualTo("ownerId", existing.ownerId)
                             .whereEqualTo("email", normalizedEmail)
                     )
-                    matchedStaffRecs?.documents?.forEach { doc ->
-                        FirestoreCacheConfigurator.awaitOfflineSafe(
-                            doc.reference.update(
-                                mapOf(
-                                    "role" to role.name,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
+                    val staffRecOps = matchedStaffRecs?.documents.orEmpty().map { doc ->
+                        FirestoreCacheConfigurator.BatchWriteOp.Update(
+                            ref = doc.reference,
+                            fields = mapOf(
+                                "role" to role.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
                             )
                         )
+                    }
+                    if (staffRecOps.isNotEmpty()) {
+                        FirestoreCacheConfigurator.commitBatchedWrites(db, staffRecOps)
                     }
                 }
             }
 
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION)
+            FirestoreCachedQueryStore.invalidateCollection(StaffManagementRepository.COLLECTION_STAFF_RECORDS)
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -535,6 +566,7 @@ class UserRegistrationRepository(
                     )
                 )
             )
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -566,6 +598,7 @@ class UserRegistrationRepository(
             // so when the deleted user registers again, a fresh PENDING_APPROVAL record appears cleanly
             // in the Principal/Admin approval panel instead of colliding with stale data.
             if (ownerId.isNotBlank()) {
+                val cleanupOps = mutableListOf<FirestoreCacheConfigurator.BatchWriteOp>()
                 if (oldEmail.isNotBlank()) {
                     runCatching {
                         val regSnaps = FirestoreCacheConfigurator.safeGetQuery(
@@ -576,19 +609,18 @@ class UserRegistrationRepository(
                         for (doc in regSnaps?.documents.orEmpty()) {
                             if (doc.id != ownerId) {
                                 linkedUids.add(doc.id)
-                                runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(doc.reference.delete()) }
+                                cleanupOps.add(FirestoreCacheConfigurator.BatchWriteOp.Delete(doc.reference))
                             }
                         }
                     }
                 }
                 for (uidToDelete in linkedUids) {
-                    runCatching {
-                        FirestoreCacheConfigurator.awaitOfflineSafe(
+                    cleanupOps.add(
+                        FirestoreCacheConfigurator.BatchWriteOp.Delete(
                             db.collection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS)
                                 .document(uidToDelete)
-                                .delete()
                         )
-                    }
+                    )
                 }
 
                 // Clean school_settings: remove deleted user from authorizedUids, authorizedEmails, roleByUid, roleByEmail
@@ -632,11 +664,13 @@ class UserRegistrationRepository(
                 // Mark staff_profiles/{uid} & users/{uid} INACTIVE so deleted user cannot bypass registration gate
                 for (targetUid in linkedUids) {
                     runCatching {
-                        val spSnap = FirestoreCacheConfigurator.safeGetDocument(db.collection("staff_profiles").document(targetUid))
+                        val spRef = db.collection("staff_profiles").document(targetUid)
+                        val spSnap = FirestoreCacheConfigurator.safeGetDocument(spRef)
                         if (spSnap != null && spSnap.exists()) {
-                            FirestoreCacheConfigurator.awaitOfflineSafe(
-                                db.collection("staff_profiles").document(targetUid).update(
-                                    mapOf(
+                            cleanupOps.add(
+                                FirestoreCacheConfigurator.BatchWriteOp.Update(
+                                    ref = spRef,
+                                    fields = mapOf(
                                         "accountStatus" to com.example.data.model.AccountStatus.INACTIVE.name,
                                         "updatedAt" to FieldValue.serverTimestamp()
                                     )
@@ -645,11 +679,13 @@ class UserRegistrationRepository(
                         }
                     }
                     runCatching {
-                        val uSnap = FirestoreCacheConfigurator.safeGetDocument(db.collection("users").document(targetUid))
+                        val uRef = db.collection("users").document(targetUid)
+                        val uSnap = FirestoreCacheConfigurator.safeGetDocument(uRef)
                         if (uSnap != null && uSnap.exists()) {
-                            FirestoreCacheConfigurator.awaitOfflineSafe(
-                                db.collection("users").document(targetUid).update(
-                                    mapOf(
+                            cleanupOps.add(
+                                FirestoreCacheConfigurator.BatchWriteOp.Update(
+                                    ref = uRef,
+                                    fields = mapOf(
                                         "accountStatus" to com.example.data.model.AccountStatus.INACTIVE.name,
                                         "canMarkClassAttendance" to false,
                                         "canMarkBusAttendance" to false,
@@ -661,30 +697,57 @@ class UserRegistrationRepository(
                     }
                 }
 
-                // Permanently delete all app_notifications belonging to this deleted user
-                // (matched by linkedAuthUid or email) so no stale "Pending Approval" alerts remain.
+                // Targeted app_notifications cleanup by applicantUid + bounded admin scan for email matches
                 runCatching {
-                    val notifSnap = FirestoreCacheConfigurator.safeGetQuery(
-                        db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
-                            .whereEqualTo("ownerId", ownerId)
-                    )
-                    for (doc in notifSnap?.documents.orEmpty()) {
-                        val matches = com.example.util.ApprovalNotificationReconciler.matchesApplicant(
-                            applicantUid = doc.getString("applicantUid"),
-                            targetUid = doc.getString("targetUid"),
-                            applicantEmail = doc.getString("applicantEmail"),
-                            matchUids = linkedUids,
-                            matchEmailLower = oldEmail
+                    val notifsCol = db.collection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
+                    val matchedRefs = linkedMapOf<String, com.google.firebase.firestore.DocumentReference>()
+                    linkedUids.filter { it.isNotBlank() }.distinct().chunked(10).forEach { uidChunk ->
+                        val byUidSnap = FirestoreCacheConfigurator.safeGetQuery(
+                            notifsCol
+                                .whereEqualTo("ownerId", ownerId)
+                                .whereIn("applicantUid", uidChunk)
                         )
-                        if (matches) {
-                            runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(doc.reference.delete()) }
+                        byUidSnap?.documents.orEmpty().forEach { doc ->
+                            matchedRefs[doc.id] = doc.reference
                         }
                     }
+                    if (oldEmail.isNotBlank()) {
+                        val recentAdminNotifs = FirestoreCacheConfigurator.safeGetQuery(
+                            notifsCol
+                                .whereEqualTo("ownerId", ownerId)
+                                .whereIn("targetAudience", listOf("ADMIN_PRINCIPAL", "ADMINS"))
+                                .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+                                .limit(100)
+                        )
+                        recentAdminNotifs?.documents.orEmpty().forEach { doc ->
+                            val matches = com.example.util.ApprovalNotificationReconciler.matchesApplicant(
+                                applicantUid = doc.getString("applicantUid"),
+                                targetUid = doc.getString("targetUid"),
+                                applicantEmail = doc.getString("applicantEmail"),
+                                matchUids = linkedUids,
+                                matchEmailLower = oldEmail
+                            )
+                            if (matches) {
+                                matchedRefs[doc.id] = doc.reference
+                            }
+                        }
+                    }
+                    matchedRefs.values.forEach { ref ->
+                        cleanupOps.add(FirestoreCacheConfigurator.BatchWriteOp.Delete(ref))
+                    }
+                }
+
+                if (cleanupOps.isNotEmpty()) {
+                    runCatching { FirestoreCacheConfigurator.commitBatchedWrites(db, cleanupOps) }
                 }
             } else if (oldEmail.isNotBlank()) {
                 val updatedMap = existingRoleByEmail.toMutableMap().apply { remove(oldEmail) }
                 updateSettingsEmailDirectory(registeredUser.ownerId, updatedMap)
             }
+            FirestoreCachedQueryStore.invalidateCollection(COLLECTION)
+            FirestoreCachedQueryStore.invalidateCollection("staff_profiles")
+            FirestoreCachedQueryStore.invalidateCollection(TeacherApprovalRepository.COLLECTION_TEACHER_REGISTRATIONS)
+            FirestoreCachedQueryStore.invalidateCollection(TeacherApprovalRepository.COLLECTION_APP_NOTIFICATIONS)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

@@ -48,8 +48,10 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Slideshow
 import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -205,10 +207,14 @@ fun AdminPanelScreen(
     pendingAttendanceApprovalsCount: Int = 0,
     onOpenAttendanceApproval: () -> Unit = {},
     onOpenOwnerSuperAdminConsole: (() -> Unit)? = null,
+    onOpenDatabaseMigration: (() -> Unit)? = null,
     themeOption: com.example.util.AppThemeOption = com.example.util.AppThemeOption.CLASSIC_LIGHT,
     onOpenThemeDialog: (() -> Unit)? = null,
     userPhotoBase64: String = "",
-    onOpenProfilePhotoEditor: (() -> Unit)? = null
+    onOpenProfilePhotoEditor: (() -> Unit)? = null,
+    canManageUserPermissions: Boolean = isActualPrincipal || isVerifiedSuperAdminOwner,
+    userPermissionOverridesCount: Int = 0,
+    onOpenUserPermissionOverrides: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var newMemberUid by remember { mutableStateOf("") }
@@ -262,7 +268,7 @@ fun AdminPanelScreen(
                             color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Text(
-                            text = "प्राचार्य नियुक्ति व निरस्तीकरण • डायनामिक रोल-अनुमति मैट्रिक्स (Print/PDF/Excel) • यूज़र ओवरराइड • ऑडिट लॉग",
+                            text = "प्राचार्य नियुक्ति • रोल-अनुमति मैट्रिक्स • डेटाबेस बैकअप (.json) • Hostinger MySQL स्विच",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                         )
@@ -274,6 +280,27 @@ fun AdminPanelScreen(
                                 .testTag("admin_open_owner_console_btn")
                         ) {
                             Text("Owner / Super Admin Console खोलें")
+                        }
+                        if (onOpenDatabaseMigration != null) {
+                            FilledTonalButton(
+                                onClick = onOpenDatabaseMigration,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_open_db_migration_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Storage,
+                                    contentDescription = "Database Backup and MySQL Switch",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "डेटाबेस बैकअप व MySQL स्विच (.json)",
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
@@ -1294,6 +1321,20 @@ fun AdminPanelScreen(
                             Spacer(Modifier.width(8.dp))
                             Text("विंग प्रभारी कस्टम परमिशन प्रबंधन ($wingInchargesCount सक्रिय)")
                         }
+                        if (canManageUserPermissions) {
+                            Button(
+                                onClick = onOpenUserPermissionOverrides,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("open_user_permission_overrides_button")
+                            ) {
+                                Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("व्यक्तिगत यूज़र अनुमति ओवरराइड ($userPermissionOverridesCount सक्रिय)")
+                            }
+                        }
                     }
                 }
             }
@@ -1370,6 +1411,46 @@ fun AdminPanelScreen(
                             Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text("लाइव बस रूट मैप देखें (Live GPS Map)")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!isActualPrincipal && canManageUserPermissions && !isTransportOnlyUser) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("delegated_user_permission_overrides_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "व्यक्तिगत यूज़र अनुमति ओवरराइड (User Permissions)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "$userPermissionOverridesCount सक्रिय ओवरराइड • प्रत्येक मॉड्यूल व कक्षा दायरा (Scope) प्रबंधित करें",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                        )
+                        Button(
+                            onClick = onOpenUserPermissionOverrides,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("delegated_open_user_permission_overrides_button")
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("व्यक्तिगत यूज़र अनुमतियाँ खोलें")
                         }
                     }
                 }

@@ -87,14 +87,14 @@ class FamilyWorkflowViewModel(
             if (b.ownerId.isBlank() || b.linkedStudentIds.isEmpty()) flowOf(emptyList())
             else repository.observeStudentDailyAttendance(b.ownerId, b.linkedStudentIds)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val studentBusAttendance: StateFlow<List<StudentBusAttendanceRecord>> = _binding
         .flatMapLatest { b ->
             if (b.ownerId.isBlank() || b.linkedStudentIds.isEmpty()) flowOf(emptyList())
             else repository.observeStudentBusAttendance(b.ownerId, b.linkedStudentIds)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     /**
      * Used by Bus Crew & Principal/Admin to check whether any student has already been marked
@@ -105,25 +105,25 @@ class FamilyWorkflowViewModel(
             if (b.ownerId.isBlank() || b.role.isStudentOrParent) flowOf(emptyList())
             else repository.observeBusAttendanceForDate(b.ownerId, b.selectedDateIso)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val publishedResults: StateFlow<List<PublishedStudentResult>> = _binding
         .flatMapLatest { b ->
             if (b.ownerId.isBlank() || b.linkedStudentIds.isEmpty()) flowOf(emptyList())
             else repository.observePublishedResultsForLinkedStudents(b.ownerId, b.linkedStudentIds)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val familyNotifications: StateFlow<List<StudentFamilyNotification>> = _binding
         .flatMapLatest { b ->
             if (b.ownerId.isBlank() || b.linkedStudentIds.isEmpty()) flowOf(emptyList())
             else repository.observeFamilyNotifications(b.ownerId, b.linkedStudentIds)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val unreadFamilyNotificationCount: StateFlow<Int> = combine(familyNotifications, _binding) { list, b ->
         if (b.currentUid.isBlank()) 0 else list.count { !it.isReadBy(b.currentUid) }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    }.stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     val leaveApplications: StateFlow<List<StudentLeaveApplication>> = _binding
         .flatMapLatest { b ->
@@ -135,7 +135,7 @@ class FamilyWorkflowViewModel(
                 teacherClassSections = b.teacherClassSections
             )
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val crossRouteRequests: StateFlow<List<BusCrossRouteRequest>> = _binding
         .flatMapLatest { b ->
@@ -148,7 +148,7 @@ class FamilyWorkflowViewModel(
                 linkedStudentIds = b.linkedStudentIds
             )
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val earlyDepartures: StateFlow<List<StudentEarlyDepartureRecord>> = _binding
         .flatMapLatest { b ->
@@ -162,7 +162,7 @@ class FamilyWorkflowViewModel(
                 wingHasSchoolWideReports = b.wingHasSchoolWideReports
             )
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     fun markNotificationRead(notificationId: String) {
         viewModelScope.launch {

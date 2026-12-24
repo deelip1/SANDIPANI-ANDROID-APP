@@ -77,15 +77,19 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.PrimaryScrollableTabRow
+import com.example.data.model.AcademicDataScopeOverride
 import com.example.data.model.AdmitCardEligibilityStatus
+import com.example.data.model.AppModuleKey
 import com.example.data.model.AttendanceRecord
 import com.example.data.model.CcleUmangSessionRecord
+import com.example.data.model.ClassTeacherAssignment
 import com.example.data.model.EffectivePermissions
 import com.example.data.model.ExamAdmitCardPolicy
 import com.example.data.model.ExamTermType
@@ -94,13 +98,25 @@ import com.example.data.model.MpbseStreamGroup
 import com.example.data.model.MpbseSubjectCatalog
 import com.example.data.model.SchoolSettings
 import com.example.data.model.SchoolWing
+import com.example.data.model.StaffProfile
+import com.example.data.model.StaffRole
 import com.example.data.model.Student
 import com.example.data.model.StudentCoScholasticRecord
 import com.example.data.model.StudentExamAdmitCardRecord
 import com.example.data.model.StudentStreamAssignment
+import com.example.data.model.TeacherSubjectMapping
 import com.example.data.model.TermExamMarkRecord
 import com.example.data.model.TermExamSchedule
+import com.example.data.model.UserPermissionOverrideDoc
+import com.example.ui.components.ArchivedExamDisplayRow
+import com.example.ui.components.ArchivedExamsSectionCard
+import com.example.ui.components.ExamClassSubjectSectionBar
+import com.example.ui.components.ExamDeleteConfirmationDialog
+import com.example.ui.components.ExamSectionTabItem
+import com.example.ui.components.SectionSetupCopyDialog
+import com.example.ui.components.TeacherZeroExamAllocationsEmptyCard
 import com.example.ui.components.TermExamScheduleEditorDialog
+import com.example.ui.components.UnsavedExamMarksConfirmationDialog
 import com.example.ui.screens.mpbse.AdmitCardQrScannerDialog
 import com.example.ui.screens.mpbse.AdmitCardStudioPanel
 import com.example.ui.screens.mpbse.CcleUmangActivitiesPanel
@@ -115,7 +131,16 @@ import com.example.ui.theme.RoyalIndigo
 import com.example.ui.theme.RoyalIndigoContainer
 import com.example.ui.theme.SaffronContainer
 import com.example.ui.theme.SaffronGold
+import com.example.util.ExamClassSubjectGroup
+import com.example.util.ExamDeletePermissionHelper
+import com.example.util.ExamSectionCopyEngine
+import com.example.util.ExamTeacherAccessResolver
 import com.example.util.MpbseResultCalculationEngine
+import com.example.util.SafeExamDeleteTarget
+import com.example.util.SectionCopyDirection
+import com.example.util.SectionCopyMode
+import com.example.util.TeacherClassAccessScope
+import com.example.util.TeacherIdentitySnapshot
 import com.example.util.TermExaminationEngine
 import com.example.util.UnifiedTeacherRecord
 import java.util.Locale
@@ -174,23 +199,110 @@ fun TermExaminationHubScreen(
     onUpdateAdmitCardEligibility: (StudentExamAdmitCardRecord, AdmitCardEligibilityStatus, String) -> Unit = { _, _, _ -> },
     onExportCsv: (fileName: String, csvContent: String) -> Unit,
     onClearMessage: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    effectiveRole: StaffRole = StaffRole.PRINCIPAL,
+    actorUid: String = "",
+    currentTeacherIdentity: TeacherIdentitySnapshot = TeacherIdentitySnapshot(
+        authUid = actorUid
+    ),
+    teacherSubjectMappings: List<TeacherSubjectMapping> = emptyList(),
+    classTeacherAssignments: List<ClassTeacherAssignment> = emptyList(),
+    teacherAccessScope: TeacherClassAccessScope = TeacherClassAccessScope.UNRESTRICTED,
+    ownUserPermissionOverride: UserPermissionOverrideDoc? = null,
+    staffProfile: StaffProfile? = null,
+    resolvedAcademicDataScope: AcademicDataScopeOverride? = null,
+    onCopyScheduleSetup: (
+        activeSchedule: TermExamSchedule,
+        targetOrSourceSections: List<String>,
+        mode: SectionCopyMode,
+        direction: SectionCopyDirection,
+        allSchedules: List<TermExamSchedule>,
+        onDone: (Boolean, String) -> Unit
+    ) -> Unit = { _, _, _, _, _, cb -> cb(true, "") },
+    actorEmail: String = "",
+    rawRole: String = "",
+    isSuperAdmin: Boolean = false,
+    onCountMarksForSchedule: suspend (String) -> Pair<Int, Boolean> = { 0 to false },
+    onArchiveSchedule: (TermExamSchedule, String, (Boolean) -> Unit) -> Unit = { sc, _, cb -> onDeleteSchedule(sc); cb(true) },
+    onRestoreSchedule: (TermExamSchedule, (Boolean) -> Unit) -> Unit = { _, cb -> cb(false) },
+    onPermanentDeleteSchedule: (TermExamSchedule, String, (Boolean) -> Unit) -> Unit = { sc, _, cb -> onDeleteSchedule(sc); cb(true) }
 ) {
-    BackHandler(onBack = onBack)
+    val resolvedAccess = remember(
+        effectiveRole, permissions, settings, currentTeacherIdentity,
+        teacherSubjectMappings, classTeacherAssignments, teacherAccessScope,
+        ownUserPermissionOverride, staffProfile, resolvedAcademicDataScope
+    ) {
+        ExamTeacherAccessResolver.resolve(
+            module = AppModuleKey.TERM_EXAMS,
+            effectiveRole = effectiveRole,
+            permissions = permissions,
+            settings = settings,
+            identity = currentTeacherIdentity,
+            teacherSubjectMappings = teacherSubjectMappings,
+            classTeacherAssignments = classTeacherAssignments,
+            teacherClassAccessScope = teacherAccessScope,
+            ownOverride = ownUserPermissionOverride,
+            staffProfile = staffProfile,
+            resolvedAcademicDataScope = resolvedAcademicDataScope
+        )
+    }
 
     // 0=Scheduler, 1=Marks Entry, 2=Results & Grades, 3=9-12 Streams/Policy, 4=CCLE & UMANG, 5=MPBSE Marksheet, 6=Date Sheet Generator, 7=Admit Card Studio
-    var activeTab by remember(isStudentOrParentSelfView) { mutableIntStateOf(if (isStudentOrParentSelfView) 7 else 0) }
+    var activeTab by remember(isStudentOrParentSelfView, resolvedAccess.hasSchoolWideAccess) {
+        mutableIntStateOf(
+            when {
+                isStudentOrParentSelfView -> 7
+                !resolvedAccess.hasSchoolWideAccess && !canManageSchedules -> 1
+                else -> 0
+            }
+        )
+    }
     var selectedWing by remember { mutableStateOf(SchoolWing.MIDDLE) }
     var selectedTerm by remember { mutableStateOf(ExamTermType.QUARTERLY) }
     var selectedClassFilter by remember { mutableStateOf("ALL") }
     var showScheduleDialog by remember { mutableStateOf(false) }
     var editingSchedule by remember { mutableStateOf<TermExamSchedule?>(null) }
     var selectedScheduleId by remember { mutableStateOf("") }
+    var isCombinedAllSections by remember { mutableStateOf(false) }
     var studentSearch by remember { mutableStateOf("") }
     var draftByStudentId by remember(selectedScheduleId) { mutableStateOf<Map<String, MarkDraftRow>>(emptyMap()) }
-    var showFiltersOnMarks by remember { mutableStateOf(false) }
+    var hydratedDraftByStudentId by remember(selectedScheduleId) { mutableStateOf<Map<String, MarkDraftRow>>(emptyMap()) }
+    var showFiltersOnMarks by remember { mutableStateOf(true) }
     var showEntryQrScanner by remember { mutableStateOf(false) }
+    var copyScheduleDialogState by remember { mutableStateOf<Pair<TermExamSchedule, SectionCopyDirection>?>(null) }
+    var pendingSwitchLabel by remember { mutableStateOf("") }
+    var pendingSwitchAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var localFeedback by remember { mutableStateOf<String?>(null) }
+
+    val isSuperAdminActor = remember(isSuperAdmin, effectiveRole, rawRole, actorEmail, permissions) {
+        isSuperAdmin || ExamDeletePermissionHelper.isSuperAdminActor(effectiveRole, rawRole, actorEmail, permissions)
+    }
+    var pendingDeleteSchedulePair by remember { mutableStateOf<Pair<TermExamSchedule, SafeExamDeleteTarget>?>(null) }
+    var isLoadingDeleteMarksCount by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pendingDeleteSchedulePair?.first?.id) {
+        val pair = pendingDeleteSchedulePair ?: return@LaunchedEffect
+        isLoadingDeleteMarksCount = true
+        val (cnt, fromServer) = runCatching { onCountMarksForSchedule(pair.first.id) }.getOrDefault(0 to false)
+        if (pendingDeleteSchedulePair?.first?.id == pair.first.id) {
+            pendingDeleteSchedulePair = pair.first to pair.second.copy(
+                marksCount = cnt,
+                countLoadedFromServer = fromServer
+            )
+            isLoadingDeleteMarksCount = false
+        }
+    }
+
+    // Default Wing to the first class taught by a restricted teacher if Middle has none
+    LaunchedEffect(resolvedAccess.allocations, resolvedAccess.hasSchoolWideAccess) {
+        if (!resolvedAccess.hasSchoolWideAccess && resolvedAccess.allocations.isNotEmpty()) {
+            val taughtClasses = resolvedAccess.allowedClassNames.toSet()
+            if (taughtClasses.none { it in selectedWing.classes }) {
+                val matchingWing = SchoolWing.entries.firstOrNull { w -> taughtClasses.any { it in w.classes } }
+                if (matchingWing != null) selectedWing = matchingWing
+            }
+        }
+    }
 
     LaunchedEffect(localFeedback) {
         val msg = localFeedback
@@ -223,12 +335,88 @@ fun TermExaminationHubScreen(
             }
     }
 
-    val filteredSchedules = remember(schedules, selectedWing, selectedTerm, selectedClassFilter) {
+    val activeSchedules = remember(schedules) { schedules.filter { !it.isDeleted } }
+    val archivedSchedules = remember(schedules, selectedWing, selectedTerm, selectedClassFilter, resolvedAccess) {
         schedules.filter { sc ->
+            sc.isDeleted &&
+                sc.wingEnum == selectedWing &&
+                sc.termEnum == selectedTerm &&
+                (selectedClassFilter == "ALL" || sc.className.equals(selectedClassFilter, ignoreCase = true)) &&
+                (resolvedAccess.hasSchoolWideAccess ||
+                    resolvedAccess.canViewEntry(sc.className, sc.section, sc.subjectName, sc.streamCode))
+        }
+    }
+
+    // Merge persisted active schedules with virtual draft schedules for any allocated (Class, Section, Subject, Stream)
+    val effectiveSchedulePool = remember(activeSchedules, schedules, resolvedAccess, selectedTerm, settings.academicSession) {
+        val base = activeSchedules.toMutableList()
+        if (!resolvedAccess.hasSchoolWideAccess && resolvedAccess.allocations.isNotEmpty()) {
+            val cleanSess = settings.academicSession.ifBlank { "2026-27" }
+            val cleanOwner = settings.ownerId
+            resolvedAccess.allocations.forEach { alloc ->
+                val alreadyExists = schedules.any { sc ->
+                    sc.termEnum == selectedTerm &&
+                        sc.className.trim().equals(alloc.className, ignoreCase = true) &&
+                        sc.section.trim().ifBlank { "A" }.equals(alloc.section, ignoreCase = true) &&
+                        ExamTeacherAccessResolver.subjectsMatch(sc.subjectName, alloc.subjectName) &&
+                        (alloc.streamCode.isBlank() || sc.streamCode.isBlank() || sc.streamCode.equals(alloc.streamCode, ignoreCase = true))
+                }
+                if (!alreadyExists) {
+                    val sibling = base.firstOrNull { sc ->
+                        sc.termEnum == selectedTerm &&
+                            sc.className.trim().equals(alloc.className, ignoreCase = true) &&
+                            ExamTeacherAccessResolver.subjectsMatch(sc.subjectName, alloc.subjectName)
+                    }
+                    val bp = MpbseSubjectCatalog.findBlueprint(alloc.subjectName, alloc.className)
+                    val targetWing = SchoolWing.entries.firstOrNull { alloc.className in it.classes } ?: SchoolWing.HIGH_SCHOOL
+                    val detId = ExamSectionCopyEngine.buildDeterministicTermScheduleId(
+                        ownerId = cleanOwner,
+                        termType = selectedTerm.name,
+                        className = alloc.className,
+                        section = alloc.section,
+                        subjectName = alloc.subjectName,
+                        streamCode = alloc.streamCode
+                    )
+                    base += TermExamSchedule(
+                        id = detId,
+                        ownerId = cleanOwner,
+                        academicSession = cleanSess,
+                        wing = targetWing.name,
+                        termType = selectedTerm.name,
+                        className = alloc.className,
+                        section = alloc.section,
+                        subjectName = alloc.subjectName,
+                        subjectCode = sibling?.subjectCode?.ifBlank { bp?.subjectCode.orEmpty() } ?: bp?.subjectCode.orEmpty(),
+                        streamCode = sibling?.streamCode?.ifBlank { alloc.streamCode } ?: alloc.streamCode,
+                        maxMarks = sibling?.maxMarks ?: 100.0,
+                        passingMarks = sibling?.passingMarks ?: 33.0,
+                        theoryMaxMarks = sibling?.theoryMaxMarks ?: (bp?.theoryMax ?: 0.0),
+                        practicalMaxMarks = sibling?.practicalMaxMarks ?: (bp?.practicalMax ?: 0.0),
+                        hasPractical = sibling?.hasPractical ?: ((bp?.practicalMax ?: 0.0) > 0.0),
+                        examDateIso = sibling?.examDateIso.orEmpty(),
+                        instructions = sibling?.instructions.orEmpty()
+                    )
+                }
+            }
+        }
+        base
+    }
+
+    val filteredSchedules = remember(effectiveSchedulePool, selectedWing, selectedTerm, selectedClassFilter, resolvedAccess) {
+        effectiveSchedulePool.filter { sc ->
             sc.wingEnum == selectedWing &&
                 sc.termEnum == selectedTerm &&
-                (selectedClassFilter == "ALL" || sc.className.equals(selectedClassFilter, ignoreCase = true))
-        }
+                (selectedClassFilter == "ALL" || sc.className.equals(selectedClassFilter, ignoreCase = true)) &&
+                (resolvedAccess.hasSchoolWideAccess ||
+                    resolvedAccess.canViewEntry(sc.className, sc.section, sc.subjectName, sc.streamCode))
+        }.sortedWith(
+            compareBy<TermExamSchedule>(
+                { it.className.filter(Char::isDigit).toIntOrNull() ?: 99 },
+                { it.subjectName.lowercase(Locale.ROOT) },
+                { it.streamCode },
+                { it.section }
+            )
+        )
     }
 
     LaunchedEffect(filteredSchedules) {
@@ -237,27 +425,41 @@ fun TermExaminationHubScreen(
         }
     }
 
-    val activeSchedule = remember(schedules, selectedScheduleId, filteredSchedules) {
-        schedules.firstOrNull { it.id == selectedScheduleId } ?: filteredSchedules.firstOrNull()
+    val activeSchedule = remember(effectiveSchedulePool, selectedScheduleId, filteredSchedules) {
+        filteredSchedules.firstOrNull { it.id == selectedScheduleId }
+            ?: effectiveSchedulePool.firstOrNull { it.id == selectedScheduleId }
+            ?: filteredSchedules.firstOrNull()
     }
 
-    val marksForActiveSchedule = remember(marks, activeSchedule?.id) {
-        val id = activeSchedule?.id ?: return@remember emptyList()
-        marks.filter { it.scheduleId == id }
-    }
-
-    val studentsForActiveSchedule = remember(students, activeSchedule) {
+    val marksForActiveSchedule = remember(marks, activeSchedule) {
         val sc = activeSchedule ?: return@remember emptyList()
-        students.filter {
-            it.className.trim().equals(sc.className.trim(), ignoreCase = true) &&
-                it.section.trim().equals(sc.section.trim(), ignoreCase = true)
-        }.sortedWith(compareBy({ it.rollNo.toIntOrNull() ?: Int.MAX_VALUE }, { it.name.lowercase(Locale.ROOT) }))
+        marks.filter {
+            it.scheduleId == sc.id || (
+                it.termEnum == sc.termEnum &&
+                    it.className.trim().equals(sc.className.trim(), ignoreCase = true) &&
+                    it.section.trim().ifBlank { "A" }.equals(sc.section.trim().ifBlank { "A" }, ignoreCase = true) &&
+                    ExamTeacherAccessResolver.subjectsMatch(it.subjectName, sc.subjectName)
+                )
+        }
+    }
+
+    // Strict Class 11–12 stream filtering when loading student rosters
+    val studentsForActiveSchedule = remember(students, activeSchedule, studentStreams, settings.academicSession) {
+        val sc = activeSchedule ?: return@remember emptyList()
+        ExamTeacherAccessResolver.filterRosterWithStream(
+            students = students,
+            className = sc.className,
+            section = sc.section,
+            streamCode = sc.streamCode,
+            studentStreams = studentStreams,
+            academicSession = sc.academicSession.ifBlank { settings.academicSession }
+        ).sortedWith(compareBy({ it.rollNo.toIntOrNull() ?: Int.MAX_VALUE }, { it.name.lowercase(Locale.ROOT) }))
     }
 
     // Hydrate local mark drafts whenever activeSchedule or Firestore marks change
-    LaunchedEffect(activeSchedule?.id, marksForActiveSchedule) {
+    LaunchedEffect(activeSchedule?.id, marksForActiveSchedule, studentsForActiveSchedule) {
         val byStu = marksForActiveSchedule.associateBy { it.studentId }
-        draftByStudentId = studentsForActiveSchedule.associate { st ->
+        val hydrated = studentsForActiveSchedule.associate { st ->
             val m = byStu[st.id]
             st.id to MarkDraftRow(
                 marksText = if (m == null || m.absent) "" else TermExaminationEngine.formatMarkNumber(m.obtainedMarks),
@@ -267,6 +469,173 @@ fun TermExaminationHubScreen(
                 remarks = m?.remarks.orEmpty()
             )
         }
+        hydratedDraftByStudentId = hydrated
+        draftByStudentId = hydrated
+    }
+
+    val canEditActiveMarksFlag = remember(activeSchedule, canEnterMarks, permissions, resolvedAccess) {
+        val sc = activeSchedule ?: return@remember false
+        val mappingOrAdmin = resolvedAccess.hasSchoolWideAccess ||
+            canManageSchedules ||
+            resolvedAccess.canEditMarksOrSetup(sc.className, sc.section, sc.subjectName, sc.streamCode)
+        if (sc.isHighOrHigherSecondary) {
+            mappingOrAdmin && (canEnterMarks || permissions.canEnterMarks9To12 || permissions.isSuperAdminOwner || resolvedAccess.canEditMarksOrSetup(sc.className, sc.section, sc.subjectName, sc.streamCode))
+        } else {
+            mappingOrAdmin && (canEnterMarks || resolvedAccess.canEditMarksOrSetup(sc.className, sc.section, sc.subjectName, sc.streamCode))
+        }
+    }
+
+    val hasUnsavedMarksChanges = remember(activeTab, canEditActiveMarksFlag, draftByStudentId, hydratedDraftByStudentId) {
+        activeTab == 1 && canEditActiveMarksFlag && draftByStudentId != hydratedDraftByStudentId
+    }
+
+    fun requestSafeSwitch(targetLabel: String, action: () -> Unit) {
+        if (hasUnsavedMarksChanges) {
+            pendingSwitchLabel = targetLabel
+            pendingSwitchAction = action
+        } else {
+            action()
+        }
+    }
+
+    fun saveCurrentMarksDraft(onDone: (Boolean) -> Unit = {}) {
+        val sc = activeSchedule ?: run { onDone(false); return }
+        val bp = if (sc.isHighOrHigherSecondary) {
+            MpbseSubjectCatalog.findBlueprint(sc.subjectCode.ifBlank { sc.subjectName }, sc.className)
+        } else null
+        val pMax = when {
+            sc.effectivePracticalMax > 0.0 -> sc.effectivePracticalMax
+            bp != null && sc.maxMarks >= 99.0 -> bp.practicalMax
+            else -> 0.0
+        }
+        val tMax = if (pMax > 0.0) (sc.maxMarks - pMax).coerceAtLeast(0.0) else sc.maxMarks
+        val splitMode = pMax > 0.0
+        val toSave = studentsForActiveSchedule.mapNotNull { st ->
+            val d = draftByStudentId[st.id] ?: return@mapNotNull null
+            if (splitMode) {
+                if (!d.absent && d.theoryText.isBlank() && d.practicalText.isBlank()) return@mapNotNull null
+                val tVal = d.theoryText.toDoubleOrNull() ?: 0.0
+                val pVal = d.practicalText.toDoubleOrNull() ?: 0.0
+                TermExamMarkRecord(
+                    studentId = st.id,
+                    studentName = st.name,
+                    rollNo = st.rollNo,
+                    subjectCode = sc.subjectCode.ifBlank { bp?.subjectCode.orEmpty() },
+                    theoryMarks = if (d.absent) 0.0 else tVal.coerceIn(0.0, tMax),
+                    practicalMarks = if (d.absent) 0.0 else pVal.coerceIn(0.0, pMax),
+                    theoryMaxMarks = tMax,
+                    practicalMaxMarks = pMax,
+                    obtainedMarks = if (d.absent) 0.0 else (tVal + pVal).coerceIn(0.0, sc.maxMarks),
+                    absent = d.absent,
+                    remarks = d.remarks
+                )
+            } else {
+                if (!d.absent && d.marksText.isBlank()) return@mapNotNull null
+                val obt = d.marksText.toDoubleOrNull() ?: 0.0
+                TermExamMarkRecord(
+                    studentId = st.id,
+                    studentName = st.name,
+                    rollNo = st.rollNo,
+                    subjectCode = sc.subjectCode,
+                    theoryMarks = if (d.absent) 0.0 else obt,
+                    practicalMarks = 0.0,
+                    theoryMaxMarks = sc.maxMarks,
+                    practicalMaxMarks = 0.0,
+                    obtainedMarks = obt,
+                    absent = d.absent,
+                    remarks = d.remarks
+                )
+            }
+        }
+        if (toSave.isEmpty()) {
+            onDone(true)
+            return
+        }
+        val normalizedSchedule = sc.copy(
+            theoryMaxMarks = tMax,
+            practicalMaxMarks = pMax,
+            hasPractical = splitMode
+        )
+        onSaveMarksBatch(normalizedSchedule, toSave) { ok, _ ->
+            if (ok) hydratedDraftByStudentId = draftByStudentId
+            onDone(ok)
+        }
+    }
+
+    // Group filtered schedules by (Class, Subject, Stream) for ExamClassSubjectSectionBar
+    val groupedSubjectOptions = remember(filteredSchedules) {
+        val map = LinkedHashMap<String, MutableList<TermExamSchedule>>()
+        filteredSchedules.forEach { sc ->
+            val canon = ExamTeacherAccessResolver.canonicalSubjectKey(sc.subjectName)
+            val key = "${sc.className.trim()}|$canon|${sc.streamCode.trim()}"
+            map.getOrPut(key) { mutableListOf() }.add(sc)
+        }
+        map.values.map { list ->
+            val first = list.first()
+            ExamClassSubjectGroup(
+                className = first.className.trim(),
+                subjectName = first.subjectName,
+                canonicalSubjectKey = ExamTeacherAccessResolver.canonicalSubjectKey(first.subjectName),
+                streamCode = first.streamCode.trim(),
+                sections = list.map { it.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT) }.distinct().sorted(),
+                isAssignedViaMapping = true
+            )
+        }
+    }
+
+    val selectedSubjectGroup = remember(groupedSubjectOptions, activeSchedule) {
+        val sc = activeSchedule ?: return@remember groupedSubjectOptions.firstOrNull()
+        val canon = ExamTeacherAccessResolver.canonicalSubjectKey(sc.subjectName)
+        groupedSubjectOptions.firstOrNull {
+            it.className.equals(sc.className.trim(), ignoreCase = true) &&
+                it.canonicalSubjectKey.equals(canon, ignoreCase = true) &&
+                it.streamCode.equals(sc.streamCode.trim(), ignoreCase = true)
+        } ?: groupedSubjectOptions.firstOrNull()
+    }
+
+    val sectionTabsForSelectedGroup = remember(
+        selectedSubjectGroup, filteredSchedules, marks, students, studentStreams, settings.academicSession
+    ) {
+        val grp = selectedSubjectGroup ?: return@remember emptyList()
+        grp.sections.map { sec ->
+            val secSchedule = filteredSchedules.firstOrNull {
+                it.className.trim().equals(grp.className, ignoreCase = true) &&
+                    it.section.trim().ifBlank { "A" }.equals(sec, ignoreCase = true) &&
+                    ExamTeacherAccessResolver.subjectsMatch(it.subjectName, grp.subjectName) &&
+                    it.streamCode.trim().equals(grp.streamCode, ignoreCase = true)
+            }
+            val rosterCount = ExamTeacherAccessResolver.filterRosterWithStream(
+                students = students,
+                className = grp.className,
+                section = sec,
+                streamCode = grp.streamCode,
+                studentStreams = studentStreams,
+                academicSession = secSchedule?.academicSession?.ifBlank { settings.academicSession } ?: settings.academicSession
+            ).size
+            val entered = if (secSchedule == null) 0 else marks.count {
+                it.scheduleId == secSchedule.id || (
+                    it.termEnum == secSchedule.termEnum &&
+                        it.className.trim().equals(grp.className, ignoreCase = true) &&
+                        it.section.trim().ifBlank { "A" }.equals(sec, ignoreCase = true) &&
+                        ExamTeacherAccessResolver.subjectsMatch(it.subjectName, grp.subjectName)
+                    )
+            }
+            val approved = secSchedule != null && marks.any {
+                it.scheduleId == secSchedule.id &&
+                    it.approvalStatus in listOf("APPROVED", "PUBLISHED")
+            }
+            ExamSectionTabItem(
+                section = sec,
+                enteredCount = entered,
+                totalCount = rosterCount,
+                statusLabel = if (approved) "PUBLISHED" else "DRAFT",
+                isLocked = approved
+            )
+        }
+    }
+
+    BackHandler {
+        requestSafeSwitch("मुख्य स्क्रीन") { onBack() }
     }
 
     Scaffold(
@@ -292,7 +661,10 @@ fun TermExaminationHubScreen(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.testTag("term_exam_back_btn")) {
+                    IconButton(
+                        onClick = { requestSafeSwitch("मुख्य स्क्रीन") { onBack() } },
+                        modifier = Modifier.testTag("term_exam_back_btn")
+                    ) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "वापस जाएँ")
                     }
                 },
@@ -328,7 +700,7 @@ fun TermExaminationHubScreen(
             )
         },
         floatingActionButton = {
-            if (activeTab == 0 && canManageSchedules) {
+            if (activeTab == 0 && (canManageSchedules || resolvedAccess.hasSchoolWideAccess)) {
                 FloatingActionButton(
                     onClick = {
                         editingSchedule = null
@@ -351,12 +723,21 @@ fun TermExaminationHubScreen(
         ) {
             if (isBusy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
+            if (!isStudentOrParentSelfView && resolvedAccess.hasZeroAllocationsForRestrictedTeacher && !canManageSchedules) {
+                TeacherZeroExamAllocationsEmptyCard(
+                    moduleTitleHi = "टर्म व बोर्ड परीक्षा प्रणाली",
+                    teacherName = actorName,
+                    onBack = onBack
+                )
+                return@Column
+            }
+
             // Collapse Wing/Term strips during mobile Marks Entry and while keyboard is open
             if (!isStudentOrParentSelfView && (activeTab != 1 || showFiltersOnMarks) && !isKeyboardOpen) {
                 PrimaryScrollableTabRow(selectedTabIndex = activeTab, edgePadding = 8.dp) {
                     Tab(
                         selected = activeTab == 0,
-                        onClick = { activeTab = 0 },
+                        onClick = { requestSafeSwitch("समय-सारिणी") { isCombinedAllSections = false; activeTab = 0 } },
                         text = { Text("समय-सारिणी", maxLines = 1) },
                         icon = { Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         modifier = Modifier.testTag("term_tab_scheduler")
@@ -364,8 +745,11 @@ fun TermExaminationHubScreen(
                     Tab(
                         selected = activeTab == 1,
                         onClick = {
-                            activeTab = 1
-                            showFiltersOnMarks = false
+                            requestSafeSwitch("अंक प्रविष्टि") {
+                                isCombinedAllSections = false
+                                activeTab = 1
+                                showFiltersOnMarks = false
+                            }
                         },
                         text = { Text("अंक प्रविष्टि", maxLines = 1) },
                         icon = { Icon(Icons.Default.EditNote, contentDescription = null, modifier = Modifier.size(18.dp)) },
@@ -373,42 +757,42 @@ fun TermExaminationHubScreen(
                     )
                     Tab(
                         selected = activeTab == 2,
-                        onClick = { activeTab = 2 },
+                        onClick = { requestSafeSwitch("परिणाम व ग्रेड") { activeTab = 2 } },
                         text = { Text("परिणाम व ग्रेड", maxLines = 1) },
                         icon = { Icon(Icons.Default.Assessment, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         modifier = Modifier.testTag("term_tab_results")
                     )
                     Tab(
                         selected = activeTab == 3,
-                        onClick = { activeTab = 3 },
+                        onClick = { requestSafeSwitch("संकाय 9–12") { isCombinedAllSections = false; activeTab = 3 } },
                         text = { Text("संकाय 9–12", maxLines = 1) },
                         icon = { Icon(Icons.Default.School, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         modifier = Modifier.testTag("term_tab_mpbse_streams")
                     )
                     Tab(
                         selected = activeTab == 4,
-                        onClick = { activeTab = 4 },
+                        onClick = { requestSafeSwitch("CCLE व उमंग") { isCombinedAllSections = false; activeTab = 4 } },
                         text = { Text("CCLE व उमंग", maxLines = 1) },
                         icon = { Icon(Icons.Default.EmojiEvents, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         modifier = Modifier.testTag("term_tab_ccle_umang")
                     )
                     Tab(
                         selected = activeTab == 5,
-                        onClick = { activeTab = 5 },
+                        onClick = { requestSafeSwitch("MPBSE अंकसूची") { isCombinedAllSections = false; activeTab = 5 } },
                         text = { Text("MPBSE अंकसूची", maxLines = 1) },
                         icon = { Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         modifier = Modifier.testTag("term_tab_mpbse_marksheet")
                     )
                     Tab(
                         selected = activeTab == 6,
-                        onClick = { activeTab = 6 },
+                        onClick = { requestSafeSwitch("डेटशीट जनरेटर") { isCombinedAllSections = false; activeTab = 6 } },
                         text = { Text("डेटशीट जनरेटर", maxLines = 1) },
                         icon = { Icon(Icons.Default.DateRange, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         modifier = Modifier.testTag("term_tab_timetable_generator")
                     )
                     Tab(
                         selected = activeTab == 7,
-                        onClick = { activeTab = 7 },
+                        onClick = { requestSafeSwitch("प्रवेश पत्र") { isCombinedAllSections = false; activeTab = 7 } },
                         text = { Text("प्रवेश पत्र", maxLines = 1) },
                         icon = { Icon(Icons.Default.Badge, contentDescription = null, modifier = Modifier.size(18.dp)) },
                         modifier = Modifier.testTag("term_tab_admit_cards")
@@ -426,8 +810,11 @@ fun TermExaminationHubScreen(
                             FilterChip(
                                 selected = selectedWing == wing,
                                 onClick = {
-                                    selectedWing = wing
-                                    selectedClassFilter = "ALL"
+                                    requestSafeSwitch(wing.hindiLabel) {
+                                        isCombinedAllSections = false
+                                        selectedWing = wing
+                                        selectedClassFilter = "ALL"
+                                    }
                                 },
                                 label = { Text(wing.hindiLabel, maxLines = 1) },
                                 modifier = Modifier.testTag("term_wing_${wing.name.lowercase()}")
@@ -444,7 +831,12 @@ fun TermExaminationHubScreen(
                         items(ExamTermType.entries) { term ->
                             FilterChip(
                                 selected = selectedTerm == term,
-                                onClick = { selectedTerm = term },
+                                onClick = {
+                                    requestSafeSwitch(term.hindiLabel) {
+                                        isCombinedAllSections = false
+                                        selectedTerm = term
+                                    }
+                                },
                                 label = { Text(term.hindiLabel, maxLines = 1) },
                                 modifier = Modifier.testTag("term_type_${term.name.lowercase()}")
                             )
@@ -589,19 +981,142 @@ fun TermExaminationHubScreen(
                                                 Spacer(Modifier.width(4.dp))
                                                 Text("अंक दर्ज करें", fontWeight = FontWeight.Bold)
                                             }
-                                            if (canManageSchedules) {
+                                            if (canManageSchedules || resolvedAccess.canEditMarksOrSetup(sc.className, sc.section, sc.subjectName, sc.streamCode)) {
                                                 IconButton(onClick = {
                                                     editingSchedule = sc
                                                     showScheduleDialog = true
                                                 }) {
                                                     Icon(Icons.Default.Edit, contentDescription = "संपादित करें")
                                                 }
-                                                IconButton(onClick = { onDeleteSchedule(sc) }) {
-                                                    Icon(Icons.Default.Delete, contentDescription = "हटाएँ", tint = CrimsonAbsent)
+                                            }
+                                            val scheduleModule = remember(sc.termType, sc.wing, sc.className) {
+                                                ExamDeletePermissionHelper.resolveTermScheduleModule(sc.termEnum, sc.wingEnum, sc.className)
+                                            }
+                                            val canDeleteThisSchedule = remember(
+                                                scheduleModule, effectiveRole, rawRole, actorEmail,
+                                                permissions, settings, ownUserPermissionOverride, staffProfile, actorUid
+                                            ) {
+                                                ExamDeletePermissionHelper.canDeleteOrArchiveExam(
+                                                    module = scheduleModule,
+                                                    effectiveRole = effectiveRole,
+                                                    rawRole = rawRole,
+                                                    actorEmail = actorEmail,
+                                                    permissions = permissions,
+                                                    settings = settings,
+                                                    ownOverride = ownUserPermissionOverride,
+                                                    staffProfile = staffProfile,
+                                                    userUid = actorUid
+                                                )
+                                            }
+                                            if (canDeleteThisSchedule) {
+                                                IconButton(
+                                                    onClick = {
+                                                        pendingDeleteSchedulePair = sc to SafeExamDeleteTarget(
+                                                            id = sc.id,
+                                                            moduleKey = scheduleModule,
+                                                            collectionName = "term_exam_schedules",
+                                                            title = "${sc.classSectionLabel} • ${sc.subjectName}",
+                                                            subtitle = "${sc.termEnum.hindiLabel} • ${sc.wingEnum.hindiLabel} • ${sc.examDateIso}",
+                                                            isCurrentlyArchived = sc.isDeleted
+                                                        )
+                                                    },
+                                                    modifier = Modifier.testTag("term_delete_schedule_${sc.id}")
+                                                ) {
+                                                    Icon(Icons.Default.Delete, contentDescription = "परीक्षा हटाएँ / आर्काइव करें", tint = CrimsonAbsent)
+                                                }
+                                            }
+                                        }
+                                        val canCopyThisSchedule = canManageSchedules ||
+                                            resolvedAccess.canEditMarksOrSetup(sc.className, sc.section, sc.subjectName, sc.streamCode)
+                                        val multiSecPool = if (resolvedAccess.hasSchoolWideAccess) {
+                                            sectionsByClass[sc.className.trim()].orEmpty()
+                                        } else {
+                                            resolvedAccess.sectionsForClassAndSubject(sc.className, sc.subjectName, sc.streamCode)
+                                        }
+                                        if (canCopyThisSchedule && multiSecPool.size >= 2) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                OutlinedButton(
+                                                    onClick = { copyScheduleDialogState = sc to SectionCopyDirection.PUSH_COPY_TO_OTHERS },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("term_copy_sections_btn_${sc.className}_${sc.section}"),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Icon(Icons.Default.ContentCopy, contentDescription = "अन्य सेक्शनों में कॉपी करें", modifier = Modifier.size(14.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("अन्य सेक्शन में कॉपी", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                                }
+                                                OutlinedButton(
+                                                    onClick = { copyScheduleDialogState = sc to SectionCopyDirection.PULL_IMPORT_FROM_SECTION },
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("term_import_section_btn_${sc.className}_${sc.section}"),
+                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Download, contentDescription = "अन्य सेक्शन से इम्पोर्ट करें", modifier = Modifier.size(14.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text("अन्य सेक्शन से इम्पोर्ट", style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                                 }
                                             }
                                         }
                                     }
+                                }
+                            }
+                        }
+
+                        if (archivedSchedules.isNotEmpty()) {
+                            item(key = "archived_term_schedules_section") {
+                                val restorableRows = remember(
+                                    archivedSchedules, effectiveRole, rawRole, actorEmail,
+                                    permissions, settings, ownUserPermissionOverride, staffProfile, actorUid
+                                ) {
+                                    archivedSchedules.filter { sc ->
+                                        val mod = ExamDeletePermissionHelper.resolveTermScheduleModule(sc.termEnum, sc.wingEnum, sc.className)
+                                        ExamDeletePermissionHelper.canRestoreArchivedExam(
+                                            module = mod,
+                                            effectiveRole = effectiveRole,
+                                            rawRole = rawRole,
+                                            actorEmail = actorEmail,
+                                            permissions = permissions,
+                                            settings = settings,
+                                            ownOverride = ownUserPermissionOverride,
+                                            staffProfile = staffProfile,
+                                            userUid = actorUid
+                                        )
+                                    }.map { sc ->
+                                        ArchivedExamDisplayRow(
+                                            item = sc,
+                                            id = sc.id,
+                                            title = "${sc.classSectionLabel} • ${sc.subjectName}",
+                                            subtitle = "${sc.termEnum.hindiLabel} • पूर्णांक ${TermExaminationEngine.formatMarkNumber(sc.maxMarks)}",
+                                            deletedByName = sc.deletedByName,
+                                            deleteReason = sc.deleteReason
+                                        )
+                                    }
+                                }
+                                if (restorableRows.isNotEmpty()) {
+                                    ArchivedExamsSectionCard(
+                                        archivedItems = restorableRows,
+                                        canRestore = true,
+                                        isSuperAdmin = isSuperAdminActor,
+                                        onRestore = { sc -> onRestoreSchedule(sc) {} },
+                                        onRequestPermanentDelete = { sc ->
+                                            val mod = ExamDeletePermissionHelper.resolveTermScheduleModule(sc.termEnum, sc.wingEnum, sc.className)
+                                            pendingDeleteSchedulePair = sc to SafeExamDeleteTarget(
+                                                id = sc.id,
+                                                moduleKey = mod,
+                                                collectionName = "term_exam_schedules",
+                                                title = "${sc.classSectionLabel} • ${sc.subjectName}",
+                                                subtitle = "${sc.termEnum.hindiLabel} • ${sc.wingEnum.hindiLabel}",
+                                                isCurrentlyArchived = true
+                                            )
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -622,17 +1137,40 @@ fun TermExaminationHubScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         item(key = "marks_schedule_picker") {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (filteredSchedules.isNotEmpty()) {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        items(filteredSchedules, key = { it.id }) { sc ->
-                                            FilterChip(
-                                                selected = activeSchedule?.id == sc.id,
-                                                onClick = { selectedScheduleId = sc.id },
-                                                label = { Text("${sc.className}-${sc.section} • ${sc.subjectName}") }
-                                            )
-                                        }
-                                    }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (groupedSubjectOptions.isNotEmpty()) {
+                                    ExamClassSubjectSectionBar(
+                                        groups = groupedSubjectOptions,
+                                        selectedGroup = selectedSubjectGroup,
+                                        onSelectGroup = { newGroup ->
+                                            requestSafeSwitch(newGroup.displayTitle) {
+                                                isCombinedAllSections = false
+                                                val match = filteredSchedules.firstOrNull {
+                                                    it.className.trim().equals(newGroup.className, ignoreCase = true) &&
+                                                        ExamTeacherAccessResolver.subjectsMatch(it.subjectName, newGroup.subjectName) &&
+                                                        it.streamCode.trim().equals(newGroup.streamCode, ignoreCase = true)
+                                                }
+                                                if (match != null) selectedScheduleId = match.id
+                                            }
+                                        },
+                                        sectionTabs = sectionTabsForSelectedGroup,
+                                        selectedSection = activeSchedule?.section.orEmpty(),
+                                        showCombinedOption = false,
+                                        onSelectSection = { sec ->
+                                            val grp = selectedSubjectGroup ?: return@ExamClassSubjectSectionBar
+                                            requestSafeSwitch("कक्षा ${grp.className}-$sec") {
+                                                isCombinedAllSections = false
+                                                val match = filteredSchedules.firstOrNull {
+                                                    it.className.trim().equals(grp.className, ignoreCase = true) &&
+                                                        it.section.trim().ifBlank { "A" }.equals(sec, ignoreCase = true) &&
+                                                        ExamTeacherAccessResolver.subjectsMatch(it.subjectName, grp.subjectName) &&
+                                                        it.streamCode.trim().equals(grp.streamCode, ignoreCase = true)
+                                                }
+                                                if (match != null) selectedScheduleId = match.id
+                                            }
+                                        },
+                                        headerTitleHi = "${selectedTerm.hindiLabel} • कक्षा, विषय व सेक्शन चयन"
+                                    )
                                 }
                                 if (activeSchedule != null) {
                                     val resolvedBlueprint = remember(activeSchedule.id, activeSchedule.subjectName, activeSchedule.className) {
@@ -652,90 +1190,75 @@ fun TermExaminationHubScreen(
                                         (activeSchedule.maxMarks - effectivePracticalMax).coerceAtLeast(0.0)
                                     } else activeSchedule.maxMarks
                                     val isSplitMode = effectivePracticalMax > 0.0
-                                    val canEditActiveMarks = if (activeSchedule.isHighOrHigherSecondary) {
-                                        canEnterMarks && (permissions.canEnterMarks9To12 || permissions.isSuperAdminOwner)
-                                    } else canEnterMarks
+                                    val canEditActiveMarks = canEditActiveMarksFlag
+                                    val canCopyActiveSchedule = canManageSchedules ||
+                                        resolvedAccess.canEditMarksOrSetup(activeSchedule.className, activeSchedule.section, activeSchedule.subjectName, activeSchedule.streamCode)
+                                    val multiSecCount = if (resolvedAccess.hasSchoolWideAccess) {
+                                        sectionsByClass[activeSchedule.className.trim()].orEmpty().size
+                                    } else {
+                                        resolvedAccess.sectionsForClassAndSubject(activeSchedule.className, activeSchedule.subjectName, activeSchedule.streamCode).size
+                                    }
 
                                     Card(
                                         shape = RoundedCornerShape(14.dp),
                                         colors = CardDefaults.cardColors(containerColor = RoyalIndigoContainer.copy(alpha = 0.5f)),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().padding(12.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    "${activeSchedule.classSectionLabel} • ${activeSchedule.subjectName}",
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = RoyalIndigo
-                                                )
-                                                val splitSummary = if (isSplitMode) {
-                                                    " • Theory ${TermExaminationEngine.formatMarkNumber(effectiveTheoryMax)} + Prac ${TermExaminationEngine.formatMarkNumber(effectivePracticalMax)}"
-                                                } else ""
-                                                Text(
-                                                    "${activeSchedule.termEnum.hindiLabel} • पूर्णांक ${TermExaminationEngine.formatMarkNumber(activeSchedule.maxMarks)}$splitSummary • उत्तीर्णांक ${TermExaminationEngine.formatMarkNumber(activeSchedule.passingMarks)}",
-                                                    style = MaterialTheme.typography.labelSmall
-                                                )
+                                        Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        "${activeSchedule.classSectionLabel} • ${activeSchedule.subjectName}" +
+                                                            (activeSchedule.streamCode.takeIf { it.isNotBlank() && it != MpbseStreamGroup.HIGH_SCHOOL_GENERAL.code }?.let { " ($it)" } ?: ""),
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = RoyalIndigo
+                                                    )
+                                                    val splitSummary = if (isSplitMode) {
+                                                        " • Theory ${TermExaminationEngine.formatMarkNumber(effectiveTheoryMax)} + Prac ${TermExaminationEngine.formatMarkNumber(effectivePracticalMax)}"
+                                                    } else ""
+                                                    Text(
+                                                        "${activeSchedule.termEnum.hindiLabel} • पूर्णांक ${TermExaminationEngine.formatMarkNumber(activeSchedule.maxMarks)}$splitSummary • उत्तीर्णांक ${TermExaminationEngine.formatMarkNumber(activeSchedule.passingMarks)}",
+                                                        style = MaterialTheme.typography.labelSmall
+                                                    )
+                                                }
+                                                if (canEditActiveMarks && studentsForActiveSchedule.isNotEmpty()) {
+                                                    Button(
+                                                        onClick = { saveCurrentMarksDraft() },
+                                                        enabled = !isBusy,
+                                                        modifier = Modifier.heightIn(min = 48.dp).testTag("term_exam_save_marks_btn")
+                                                    ) {
+                                                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("सेव", fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
                                             }
-                                            if (canEditActiveMarks && studentsForActiveSchedule.isNotEmpty()) {
-                                                Button(
-                                                    onClick = {
-                                                        val toSave = studentsForActiveSchedule.mapNotNull { st ->
-                                                            val d = draftByStudentId[st.id] ?: return@mapNotNull null
-                                                            if (isSplitMode) {
-                                                                if (!d.absent && d.theoryText.isBlank() && d.practicalText.isBlank()) return@mapNotNull null
-                                                                val tVal = d.theoryText.toDoubleOrNull() ?: 0.0
-                                                                val pVal = d.practicalText.toDoubleOrNull() ?: 0.0
-                                                                TermExamMarkRecord(
-                                                                    studentId = st.id,
-                                                                    studentName = st.name,
-                                                                    rollNo = st.rollNo,
-                                                                    subjectCode = activeSchedule.subjectCode.ifBlank { resolvedBlueprint?.subjectCode.orEmpty() },
-                                                                    theoryMarks = if (d.absent) 0.0 else tVal.coerceIn(0.0, effectiveTheoryMax),
-                                                                    practicalMarks = if (d.absent) 0.0 else pVal.coerceIn(0.0, effectivePracticalMax),
-                                                                    theoryMaxMarks = effectiveTheoryMax,
-                                                                    practicalMaxMarks = effectivePracticalMax,
-                                                                    obtainedMarks = if (d.absent) 0.0 else (tVal + pVal).coerceIn(0.0, activeSchedule.maxMarks),
-                                                                    absent = d.absent,
-                                                                    remarks = d.remarks
-                                                                )
-                                                            } else {
-                                                                if (!d.absent && d.marksText.isBlank()) return@mapNotNull null
-                                                                val obt = d.marksText.toDoubleOrNull() ?: 0.0
-                                                                TermExamMarkRecord(
-                                                                    studentId = st.id,
-                                                                    studentName = st.name,
-                                                                    rollNo = st.rollNo,
-                                                                    subjectCode = activeSchedule.subjectCode,
-                                                                    theoryMarks = if (d.absent) 0.0 else obt,
-                                                                    practicalMarks = 0.0,
-                                                                    theoryMaxMarks = activeSchedule.maxMarks,
-                                                                    practicalMaxMarks = 0.0,
-                                                                    obtainedMarks = obt,
-                                                                    absent = d.absent,
-                                                                    remarks = d.remarks
-                                                                )
-                                                            }
-                                                        }
-                                                        if (toSave.isNotEmpty()) {
-                                                            val normalizedSchedule = activeSchedule.copy(
-                                                                theoryMaxMarks = effectiveTheoryMax,
-                                                                practicalMaxMarks = effectivePracticalMax,
-                                                                hasPractical = isSplitMode
-                                                            )
-                                                            onSaveMarksBatch(normalizedSchedule, toSave) { _, _ -> }
-                                                        }
-                                                    },
-                                                    enabled = !isBusy,
-                                                    modifier = Modifier.heightIn(min = 44.dp).testTag("term_exam_save_marks_btn")
+                                            if (canCopyActiveSchedule && multiSecCount >= 2) {
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
-                                                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                    Spacer(Modifier.width(4.dp))
-                                                    Text("सेव", fontWeight = FontWeight.Bold)
+                                                    OutlinedButton(
+                                                        onClick = { copyScheduleDialogState = activeSchedule to SectionCopyDirection.PUSH_COPY_TO_OTHERS },
+                                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("term_marks_copy_sections_btn")
+                                                    ) {
+                                                        Icon(Icons.Default.ContentCopy, contentDescription = "अन्य सेक्शनों में कॉपी करें", modifier = Modifier.size(14.dp))
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("सेटअप कॉपी करें", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                                    }
+                                                    OutlinedButton(
+                                                        onClick = { copyScheduleDialogState = activeSchedule to SectionCopyDirection.PULL_IMPORT_FROM_SECTION },
+                                                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("term_marks_import_section_btn")
+                                                    ) {
+                                                        Icon(Icons.Default.Download, contentDescription = "अन्य सेक्शन से इम्पोर्ट करें", modifier = Modifier.size(14.dp))
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text("सेटअप इम्पोर्ट करें", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                                    }
                                                 }
                                             }
                                         }
@@ -780,9 +1303,7 @@ fun TermExaminationHubScreen(
                             }
                             val theoMax = if (pracMax > 0.0) (activeSchedule.maxMarks - pracMax).coerceAtLeast(0.0) else activeSchedule.maxMarks
                             val isSplit = pracMax > 0.0
-                            val canEditThisClass = if (activeSchedule.isHighOrHigherSecondary) {
-                                canEnterMarks && (permissions.canEnterMarks9To12 || permissions.isSuperAdminOwner)
-                            } else canEnterMarks
+                            val canEditThisClass = canEditActiveMarksFlag
 
                             val visibleStudents = studentsForActiveSchedule.filter { st ->
                                 val q = studentSearch.trim().lowercase(Locale.ROOT)
@@ -839,6 +1360,19 @@ fun TermExaminationHubScreen(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
+                                            com.example.ui.components.StudentWhatsAppIconButton(
+                                                student = st,
+                                                visible = com.example.util.StudentWhatsAppHelper.canTeacherContactStudentViaWhatsApp(
+                                                    student = st,
+                                                    permissions = permissions,
+                                                    teacherClassAccessScope = teacherAccessScope,
+                                                    examAccess = resolvedAccess,
+                                                    resolvedAcademicDataScope = resolvedAcademicDataScope
+                                                ),
+                                                schoolNameHi = settings.schoolName.ifBlank { com.example.data.model.SCHOOL_FULL_NAME_HI },
+                                                onShowMessage = { localFeedback = it },
+                                                compact = true
+                                            )
                                             if (outcome != null) {
                                                 Surface(
                                                     shape = RoundedCornerShape(10.dp),
@@ -1001,6 +1535,143 @@ fun TermExaminationHubScreen(
                         contentPadding = PaddingValues(12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        if (groupedSubjectOptions.isNotEmpty()) {
+                            item(key = "results_multi_section_selector") {
+                                ExamClassSubjectSectionBar(
+                                    groups = groupedSubjectOptions,
+                                    selectedGroup = selectedSubjectGroup,
+                                    onSelectGroup = { newGroup ->
+                                        isCombinedAllSections = false
+                                        val match = filteredSchedules.firstOrNull {
+                                            it.className.trim().equals(newGroup.className, ignoreCase = true) &&
+                                                ExamTeacherAccessResolver.subjectsMatch(it.subjectName, newGroup.subjectName) &&
+                                                it.streamCode.trim().equals(newGroup.streamCode, ignoreCase = true)
+                                        }
+                                        if (match != null) selectedScheduleId = match.id
+                                    },
+                                    sectionTabs = sectionTabsForSelectedGroup,
+                                    selectedSection = activeSchedule?.section.orEmpty(),
+                                    isCombinedAllSectionsSelected = isCombinedAllSections && sectionTabsForSelectedGroup.size >= 2,
+                                    showCombinedOption = sectionTabsForSelectedGroup.size >= 2,
+                                    onSelectSection = { sec ->
+                                        isCombinedAllSections = false
+                                        val grp = selectedSubjectGroup ?: return@ExamClassSubjectSectionBar
+                                        val match = filteredSchedules.firstOrNull {
+                                            it.className.trim().equals(grp.className, ignoreCase = true) &&
+                                                it.section.trim().ifBlank { "A" }.equals(sec, ignoreCase = true) &&
+                                                ExamTeacherAccessResolver.subjectsMatch(it.subjectName, grp.subjectName) &&
+                                                it.streamCode.trim().equals(grp.streamCode, ignoreCase = true)
+                                        }
+                                        if (match != null) selectedScheduleId = match.id
+                                    },
+                                    onSelectCombinedAllSections = {
+                                        isCombinedAllSections = true
+                                    },
+                                    headerTitleHi = "परिणाम व विश्लेषण • सेक्शन चयन"
+                                )
+                            }
+                        }
+
+                        if (isCombinedAllSections && selectedSubjectGroup != null && sectionTabsForSelectedGroup.size >= 2) {
+                            item(key = "combined_multi_section_term_summary") {
+                                val grp = selectedSubjectGroup
+                                val combinedSchedules = remember(grp, filteredSchedules) {
+                                    filteredSchedules.filter {
+                                        it.className.trim().equals(grp.className, ignoreCase = true) &&
+                                            ExamTeacherAccessResolver.subjectsMatch(it.subjectName, grp.subjectName) &&
+                                            it.streamCode.trim().equals(grp.streamCode, ignoreCase = true) &&
+                                            it.section.trim().ifBlank { "A" }.uppercase(Locale.ROOT) in grp.sections.toSet()
+                                    }
+                                }
+                                val sectionBreakdowns = remember(combinedSchedules, marks, students, studentStreams, settings.academicSession) {
+                                    combinedSchedules.map { sc ->
+                                        val roster = ExamTeacherAccessResolver.filterRosterWithStream(
+                                            students = students,
+                                            className = sc.className,
+                                            section = sc.section,
+                                            streamCode = sc.streamCode,
+                                            studentStreams = studentStreams,
+                                            academicSession = sc.academicSession.ifBlank { settings.academicSession }
+                                        )
+                                        val scMarks = marks.filter { it.scheduleId == sc.id }
+                                        sc to TermExaminationEngine.computeScheduleSummary(sc, scMarks, roster)
+                                    }
+                                }
+                                val totalStudentsAll = sectionBreakdowns.sumOf { it.second.totalStudents }
+                                val totalEnteredAll = sectionBreakdowns.sumOf { it.second.enteredCount }
+                                val totalPassedAll = sectionBreakdowns.sumOf { it.second.passedCount }
+                                val combinedPassPct = if (totalEnteredAll > 0) ((totalPassedAll * 1000.0) / totalEnteredAll).toInt() / 10.0 else 0.0
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                                    modifier = Modifier.fillMaxWidth().testTag("term_combined_sections_summary_card")
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "सभी मेरे सेक्शन संयुक्त • ${grp.displayTitle} (${grp.sections.joinToString(", ")})",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                                        )
+                                        Text(
+                                            text = "कुल दर्ज: $totalEnteredAll/$totalStudentsAll • उत्तीर्ण: $totalPassedAll ($combinedPassPct%)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        sectionBreakdowns.forEach { (sc, sum) ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    "कक्षा ${sc.className}-${sc.section}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    "दर्ज ${sum.enteredCount}/${sum.totalStudents} • उत्तीर्ण ${sum.passedCount} (${sum.passPercent}%) • औसत ${sum.averagePercent}%",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                val csvRows = buildString {
+                                                    sectionBreakdowns.forEachIndexed { idx, (sc, _) ->
+                                                        val roster = ExamTeacherAccessResolver.filterRosterWithStream(
+                                                            students = students,
+                                                            className = sc.className,
+                                                            section = sc.section,
+                                                            streamCode = sc.streamCode,
+                                                            studentStreams = studentStreams,
+                                                            academicSession = sc.academicSession.ifBlank { settings.academicSession }
+                                                        )
+                                                        val scMarks = marks.filter { it.scheduleId == sc.id }
+                                                        val partCsv = TermExaminationEngine.buildScheduleMarksCsv(sc, scMarks, roster)
+                                                        if (idx == 0) append(partCsv)
+                                                        else {
+                                                            appendLine()
+                                                            append(partCsv.lineSequence().drop(1).joinToString("\n"))
+                                                        }
+                                                    }
+                                                }
+                                                val safeName = "Combined_${selectedTerm.name}_${grp.className}_${grp.subjectName}.csv"
+                                                    .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+                                                onExportCsv(safeName, csvRows)
+                                            },
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("term_combined_export_csv_btn")
+                                        ) {
+                                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("संयुक्त CSV डाउनलोड करें (${grp.sections.size} सेक्शन)")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if (activeSchedule == null || summary == null) {
                             item {
                                 Card(modifier = Modifier.fillMaxWidth()) {
@@ -1180,7 +1851,7 @@ fun TermExaminationHubScreen(
                         settings = settings,
                         mpbsePolicy = mpbsePolicy,
                         students = students,
-                        schedules = schedules,
+                        schedules = activeSchedules,
                         studentStreams = studentStreams,
                         permissions = permissions,
                         actorName = actorName,
@@ -1208,7 +1879,7 @@ fun TermExaminationHubScreen(
                         mpbsePolicy = mpbsePolicy,
                         admitPolicy = admitCardPolicy,
                         students = students,
-                        schedules = schedules,
+                        schedules = activeSchedules,
                         attendanceRecords = attendanceRecords,
                         studentStreams = studentStreams,
                         admitCards = admitCards,
@@ -1251,6 +1922,69 @@ fun TermExaminationHubScreen(
         )
     }
 
+    UnsavedExamMarksConfirmationDialog(
+        visible = pendingSwitchAction != null,
+        pendingTargetLabel = pendingSwitchLabel,
+        onSaveAndSwitch = {
+            val action = pendingSwitchAction
+            saveCurrentMarksDraft {
+                pendingSwitchAction = null
+                action?.invoke()
+            }
+        },
+        onDiscardAndSwitch = {
+            val action = pendingSwitchAction
+            draftByStudentId = hydratedDraftByStudentId
+            pendingSwitchAction = null
+            action?.invoke()
+        },
+        onDismiss = {
+            pendingSwitchAction = null
+        }
+    )
+
+    copyScheduleDialogState?.let { (sourceSchedule, direction) ->
+        val classSecs = if (resolvedAccess.hasSchoolWideAccess) {
+            sectionsByClass[sourceSchedule.className.trim()].orEmpty()
+        } else {
+            resolvedAccess.sectionsForClassAndSubject(
+                sourceSchedule.className,
+                sourceSchedule.subjectName,
+                sourceSchedule.streamCode
+            )
+        }
+        val allowedSet = if (resolvedAccess.hasSchoolWideAccess) null else classSecs.toSet()
+        val candidates = remember(sourceSchedule, classSecs, effectiveSchedulePool, marks, direction, allowedSet) {
+            ExamSectionCopyEngine.buildTermScheduleCopyCandidates(
+                sourceSchedule = sourceSchedule,
+                availableSections = classSecs,
+                allSchedules = effectiveSchedulePool,
+                allMarks = marks,
+                direction = direction,
+                allowedTargetSections = allowedSet
+            )
+        }
+        val splitInfo = if (sourceSchedule.usesSplitMarks) {
+            "Theory ${TermExaminationEngine.formatMarkNumber(sourceSchedule.effectiveTheoryMax)} + Prac ${TermExaminationEngine.formatMarkNumber(sourceSchedule.effectivePracticalMax)} = ${TermExaminationEngine.formatMarkNumber(sourceSchedule.maxMarks)}"
+        } else {
+            "पूर्णांक ${TermExaminationEngine.formatMarkNumber(sourceSchedule.maxMarks)} • उत्तीर्ण ${TermExaminationEngine.formatMarkNumber(sourceSchedule.passingMarks)}"
+        }
+        SectionSetupCopyDialog(
+            visible = true,
+            direction = direction,
+            contextHeaderLabel = "${sourceSchedule.termEnum.hindiLabel} • कक्षा ${sourceSchedule.className} • ${sourceSchedule.subjectName}",
+            activeSectionLabel = "कक्षा ${sourceSchedule.className}-${sourceSchedule.section}",
+            sourceSetupSummaryText = splitInfo,
+            candidates = candidates,
+            onConfirm = { chosenSections, mode ->
+                onCopyScheduleSetup(sourceSchedule, chosenSections, mode, direction, effectiveSchedulePool) { ok, _ ->
+                    if (ok) copyScheduleDialogState = null
+                }
+            },
+            onDismiss = { copyScheduleDialogState = null }
+        )
+    }
+
     if (showEntryQrScanner && !isStudentOrParentSelfView) {
         AdmitCardQrScannerDialog(
             initialTerm = selectedTerm,
@@ -1258,10 +1992,30 @@ fun TermExaminationHubScreen(
             students = students,
             admitCards = admitCards,
             studentStreams = studentStreams,
-            schedules = schedules,
+            schedules = activeSchedules,
             attendanceRecords = attendanceRecords,
             admitPolicy = admitCardPolicy,
             onDismiss = { showEntryQrScanner = false }
+        )
+    }
+
+    pendingDeleteSchedulePair?.let { (sc, target) ->
+        ExamDeleteConfirmationDialog(
+            target = target,
+            isLoadingMarksCount = isLoadingDeleteMarksCount,
+            isSuperAdmin = isSuperAdminActor,
+            isBusy = isBusy,
+            onDismiss = { pendingDeleteSchedulePair = null },
+            onConfirmSoftArchive = { reason ->
+                onArchiveSchedule(sc, reason) { ok ->
+                    if (ok) pendingDeleteSchedulePair = null
+                }
+            },
+            onConfirmPermanentDelete = { reason ->
+                onPermanentDeleteSchedule(sc, reason) { ok ->
+                    if (ok) pendingDeleteSchedulePair = null
+                }
+            }
         )
     }
 }

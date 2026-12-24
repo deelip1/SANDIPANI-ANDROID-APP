@@ -11,15 +11,13 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
-import com.google.firebase.firestore.snapshots
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
 
 /**
  * Firestore repository for the Student Psychological Assessment, Career Counseling,
@@ -53,125 +51,108 @@ class PsychometricCounselingRepository(context: Context) {
         return cleaned.ifBlank { "${fallbackPrefix}_${System.currentTimeMillis()}" }
     }
 
-    fun observeCustomTests(ownerId: String): Flow<List<PsychometricTestTemplate>> = flow {
+    fun observeCustomTests(ownerId: String): Flow<List<PsychometricTestTemplate>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank() || auth.currentUser == null) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            testsCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        PsychometricTestTemplate::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.updatedAt?.seconds ?: 0L }
-                }
-                .catch { e ->
-                    if (e is CancellationException) throw e
-                    Log.w(TAG, "observeCustomTests failed: ${e.message}")
-                    emit(emptyList())
-                }
+        if (cleanOwner.isBlank() || auth.currentUser == null) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_PSYCHOMETRIC_TESTS:$cleanOwner",
+            collectionGroup = COL_PSYCHOMETRIC_TESTS,
+            queryProvider = { testsCol.whereEqualTo("ownerId", cleanOwner) },
+            mapper = { snap ->
+                snap.toObjects(
+                    PsychometricTestTemplate::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.updatedAt?.seconds ?: 0L }
+            },
+            onError = { e -> Log.w(TAG, "observeCustomTests failed: ${e.message}") }
         )
     }
 
-    fun observeResultsForStaff(ownerId: String): Flow<List<StudentPsychometricResult>> = flow {
+    fun observeResultsForStaff(ownerId: String): Flow<List<StudentPsychometricResult>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank() || auth.currentUser == null) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            resultsCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        StudentPsychometricResult::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.attemptDateIso }
-                }
-                .catch { e ->
-                    if (e is CancellationException) throw e
-                    Log.w(TAG, "observeResultsForStaff failed: ${e.message}")
-                    emit(emptyList())
-                }
+        if (cleanOwner.isBlank() || auth.currentUser == null) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_STUDENT_PSYCHOMETRIC_RESULTS:$cleanOwner:staff",
+            collectionGroup = COL_STUDENT_PSYCHOMETRIC_RESULTS,
+            queryProvider = {
+                resultsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("attemptDateIso", Query.Direction.DESCENDING)
+                    .limit(100)
+            },
+            mapper = { snap ->
+                snap.toObjects(
+                    StudentPsychometricResult::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.attemptDateIso }
+            },
+            onError = { e -> Log.w(TAG, "observeResultsForStaff failed: ${e.message}") }
         )
     }
 
-    fun observeResultsForLinkedStudent(ownerId: String, studentId: String): Flow<List<StudentPsychometricResult>> = flow {
+    fun observeResultsForLinkedStudent(ownerId: String, studentId: String): Flow<List<StudentPsychometricResult>> {
         val cleanOwner = ownerId.trim()
         val cleanStudent = studentId.trim()
-        if (cleanOwner.isBlank() || cleanStudent.isBlank() || auth.currentUser == null) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            resultsCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .whereEqualTo("studentId", cleanStudent)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        StudentPsychometricResult::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.attemptDateIso }
-                }
-                .catch { e ->
-                    if (e is CancellationException) throw e
-                    Log.w(TAG, "observeResultsForLinkedStudent failed: ${e.message}")
-                    emit(emptyList())
-                }
+        if (cleanOwner.isBlank() || cleanStudent.isBlank() || auth.currentUser == null) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_STUDENT_PSYCHOMETRIC_RESULTS:$cleanOwner:$cleanStudent",
+            collectionGroup = COL_STUDENT_PSYCHOMETRIC_RESULTS,
+            queryProvider = {
+                resultsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .whereEqualTo("studentId", cleanStudent)
+            },
+            mapper = { snap ->
+                snap.toObjects(
+                    StudentPsychometricResult::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.attemptDateIso }
+            },
+            onError = { e -> Log.w(TAG, "observeResultsForLinkedStudent failed: ${e.message}") }
         )
     }
 
-    fun observePrivateCaseNotes(ownerId: String): Flow<List<CounselingCaseNote>> = flow {
+    fun observePrivateCaseNotes(ownerId: String): Flow<List<CounselingCaseNote>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank() || auth.currentUser == null) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            caseNotesCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        CounselingCaseNote::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.sessionDateIso }
-                }
-                .catch { e ->
-                    if (e is CancellationException) throw e
-                    Log.w(TAG, "observePrivateCaseNotes failed: ${e.message}")
-                    emit(emptyList())
-                }
+        if (cleanOwner.isBlank() || auth.currentUser == null) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_COUNSELING_CASE_NOTES:$cleanOwner",
+            collectionGroup = COL_COUNSELING_CASE_NOTES,
+            queryProvider = {
+                caseNotesCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("sessionDateIso", Query.Direction.DESCENDING)
+                    .limit(100)
+            },
+            mapper = { snap ->
+                snap.toObjects(
+                    CounselingCaseNote::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.sessionDateIso }
+            },
+            onError = { e -> Log.w(TAG, "observePrivateCaseNotes failed: ${e.message}") }
         )
     }
 
-    fun observePtmRecords(ownerId: String): Flow<List<PtmCounselingRecord>> = flow {
+    fun observePtmRecords(ownerId: String): Flow<List<PtmCounselingRecord>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank() || auth.currentUser == null) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            ptmCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        PtmCounselingRecord::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.ptmDateIso }
-                }
-                .catch { e ->
-                    if (e is CancellationException) throw e
-                    Log.w(TAG, "observePtmRecords failed: ${e.message}")
-                    emit(emptyList())
-                }
+        if (cleanOwner.isBlank() || auth.currentUser == null) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_PTM_COUNSELING_RECORDS:$cleanOwner",
+            collectionGroup = COL_PTM_COUNSELING_RECORDS,
+            queryProvider = {
+                ptmCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("ptmDateIso", Query.Direction.DESCENDING)
+                    .limit(100)
+            },
+            mapper = { snap ->
+                snap.toObjects(
+                    PtmCounselingRecord::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.ptmDateIso }
+            },
+            onError = { e -> Log.w(TAG, "observePtmRecords failed: ${e.message}") }
         )
     }
 
@@ -253,6 +234,7 @@ class PsychometricCounselingRepository(context: Context) {
                 "createdByName" to template.createdByName.trim().take(120)
             )
             upsertPreservingCreatedAt(docRef = docRef, uid = uid, basePayload = payload)
+            FirestoreCachedQueryStore.invalidateCollection(COL_PSYCHOMETRIC_TESTS)
             Result.success(docId)
         } catch (e: CancellationException) {
             throw e
@@ -267,6 +249,7 @@ class PsychometricCounselingRepository(context: Context) {
             requireUid()
             val docId = sanitizeDocId(testId, "invalid")
             FirestoreCacheConfigurator.awaitOfflineSafe(testsCol.document(docId).delete())
+            FirestoreCachedQueryStore.invalidateCollection(COL_PSYCHOMETRIC_TESTS)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -339,6 +322,7 @@ class PsychometricCounselingRepository(context: Context) {
                 "conductedByName" to result.conductedByName.trim().take(120)
             )
             upsertPreservingCreatedAt(docRef = docRef, uid = uid, basePayload = payload)
+            FirestoreCachedQueryStore.invalidateCollection(COL_STUDENT_PSYCHOMETRIC_RESULTS)
             Result.success(docId)
         } catch (e: CancellationException) {
             throw e
@@ -383,6 +367,7 @@ class PsychometricCounselingRepository(context: Context) {
                 "counselorName" to note.counselorName.trim().take(120)
             )
             upsertPreservingCreatedAt(docRef = docRef, uid = uid, basePayload = payload)
+            FirestoreCachedQueryStore.invalidateCollection(COL_COUNSELING_CASE_NOTES)
             Result.success(docId)
         } catch (e: CancellationException) {
             throw e
@@ -398,6 +383,7 @@ class PsychometricCounselingRepository(context: Context) {
             FirestoreCacheConfigurator.awaitOfflineSafe(
                 caseNotesCol.document(sanitizeDocId(noteId, "invalid")).delete()
             )
+            FirestoreCachedQueryStore.invalidateCollection(COL_COUNSELING_CASE_NOTES)
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -451,6 +437,7 @@ class PsychometricCounselingRepository(context: Context) {
                 "conductedByName" to record.conductedByName.trim().take(120)
             )
             upsertPreservingCreatedAt(docRef = docRef, uid = uid, basePayload = payload)
+            FirestoreCachedQueryStore.invalidateCollection(COL_PTM_COUNSELING_RECORDS)
             Result.success(docId)
         } catch (e: CancellationException) {
             throw e

@@ -2,6 +2,7 @@ package com.example.data.repository
 
 import android.util.Log
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.example.data.firestore.OperationType
 import com.example.data.firestore.handleFirestoreError
 import com.example.data.model.LessonPlanRecord
@@ -10,12 +11,10 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FirebaseFirestore
-import com.google.firebase.firestore.snapshots
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 
 /**
  * Firestore repository for AI Daily Lesson Plans (`lesson_plans`) and
@@ -41,16 +40,26 @@ class LessonPlanRepository(
         currentUid: String,
         isPrincipalOrAdmin: Boolean
     ): Flow<List<LessonPlanRecord>> {
-        if (ownerId.isBlank() || currentUid.isBlank()) return flowOf(emptyList())
+        val cleanOwner = ownerId.trim()
+        val cleanUid = currentUid.trim()
+        if (cleanOwner.isBlank() || cleanUid.isBlank()) return flowOf(emptyList())
         val query = if (isPrincipalOrAdmin) {
-            plansCol.whereEqualTo("ownerId", ownerId)
+            plansCol
+                .whereEqualTo("ownerId", cleanOwner)
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .limit(80)
         } else {
             plansCol
-                .whereEqualTo("ownerId", ownerId)
-                .whereEqualTo("teacherUid", currentUid)
+                .whereEqualTo("ownerId", cleanOwner)
+                .whereEqualTo("teacherUid", cleanUid)
+                .orderBy("updatedAt", Query.Direction.DESCENDING)
+                .limit(80)
         }
-        return query.snapshots()
-            .map { snap ->
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_LESSON_PLANS:$cleanOwner:${if (isPrincipalOrAdmin) "all" else cleanUid}",
+            collectionGroup = COL_LESSON_PLANS,
+            queryProvider = { query },
+            mapper = { snap ->
                 snap.documents.mapNotNull { doc ->
                     runCatching {
                         doc.toObject(LessonPlanRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -62,20 +71,60 @@ class LessonPlanRepository(
                     compareByDescending<LessonPlanRecord> { it.teachingDateIso }
                         .thenByDescending { it.updatedAt?.seconds ?: 0L }
                 )
-            }
-            .catch { err ->
-                if (err is CancellationException) throw err
-                Log.e(TAG, "Error observing lesson_plans", err)
-                emit(emptyList())
-            }
+            },
+            onError = { err -> Log.e(TAG, "Error observing lesson_plans", err) }
+        )
+    }
+
+    suspend fun loadLessonPlansPage(
+        ownerId: String,
+        currentUid: String,
+        isPrincipalOrAdmin: Boolean,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 80
+    ): FirestoreCachedQueryStore.FirestorePageResult<LessonPlanRecord> {
+        val cleanOwner = ownerId.trim()
+        val cleanUid = currentUid.trim()
+        if (cleanOwner.isBlank() || cleanUid.isBlank()) {
+            return FirestoreCachedQueryStore.FirestorePageResult(emptyList(), null, false)
+        }
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "${COL_LESSON_PLANS}_page:$cleanOwner:${if (isPrincipalOrAdmin) "all" else cleanUid}",
+            collectionGroup = COL_LESSON_PLANS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                if (isPrincipalOrAdmin) {
+                    plansCol
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .orderBy("updatedAt", Query.Direction.DESCENDING)
+                } else {
+                    plansCol
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .whereEqualTo("teacherUid", cleanUid)
+                        .orderBy("updatedAt", Query.Direction.DESCENDING)
+                }
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(LessonPlanRecord::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                            ?.copy(id = doc.id)
+                    }.getOrNull()
+                }
+            },
+            onError = { err -> Log.e(TAG, "Error paginating lesson_plans", err) }
+        )
     }
 
     fun observeSyllabusChapters(ownerId: String): Flow<List<SyllabusChapterEntry>> {
-        if (ownerId.isBlank()) return flowOf(emptyList())
-        return syllabusCol
-            .whereEqualTo("ownerId", ownerId)
-            .snapshots()
-            .map { snap ->
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_SYLLABUS_CHAPTERS:$cleanOwner",
+            collectionGroup = COL_SYLLABUS_CHAPTERS,
+            queryProvider = { syllabusCol.whereEqualTo("ownerId", cleanOwner) },
+            mapper = { snap ->
                 snap.documents.mapNotNull { doc ->
                     runCatching {
                         doc.toObject(SyllabusChapterEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -88,12 +137,9 @@ class LessonPlanRepository(
                         .thenBy { it.subjectName }
                         .thenBy { it.chapterNumber }
                 )
-            }
-            .catch { err ->
-                if (err is CancellationException) throw err
-                Log.e(TAG, "Error observing lesson_syllabus_chapters", err)
-                emit(emptyList())
-            }
+            },
+            onError = { err -> Log.e(TAG, "Error observing lesson_syllabus_chapters", err) }
+        )
     }
 
     suspend fun saveLessonPlan(
@@ -124,6 +170,7 @@ class LessonPlanRepository(
                 existingCreatedByUid = existingCreatedBy
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COL_LESSON_PLANS)
             Result.success(docRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -138,6 +185,7 @@ class LessonPlanRepository(
         return try {
             requireUid()
             FirestoreCacheConfigurator.awaitOfflineSafe(plansCol.document(planId).delete())
+            FirestoreCachedQueryStore.invalidateCollection(COL_LESSON_PLANS)
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce
@@ -164,6 +212,7 @@ class LessonPlanRepository(
                 existingCreatedByUid = if (existing?.exists() == true) existing.getString("createdByUid") else null
             )
             FirestoreCacheConfigurator.awaitOfflineSafe(docRef.set(payload))
+            FirestoreCachedQueryStore.invalidateCollection(COL_SYLLABUS_CHAPTERS)
             Result.success(docRef.id)
         } catch (ce: CancellationException) {
             throw ce
@@ -178,6 +227,7 @@ class LessonPlanRepository(
         return try {
             requireUid()
             FirestoreCacheConfigurator.awaitOfflineSafe(syllabusCol.document(chapterId).delete())
+            FirestoreCachedQueryStore.invalidateCollection(COL_SYLLABUS_CHAPTERS)
             Result.success(Unit)
         } catch (ce: CancellationException) {
             throw ce

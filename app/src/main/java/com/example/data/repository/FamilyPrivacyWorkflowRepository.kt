@@ -31,17 +31,15 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.example.data.firestore.FirestoreCacheConfigurator
+import com.example.data.firestore.FirestoreCachedQueryStore
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.SetOptions
-import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOf
 import java.util.UUID
 
 /**
@@ -84,161 +82,165 @@ class FamilyPrivacyWorkflowRepository(
     }
 
     // =========================================================================
-    // 1. PARENT & STUDENT PRIVACY-ISOLATED REAL-TIME OBSERVERS
+    // 1. PARENT & STUDENT PRIVACY-ISOLATED SESSION-CACHED OBSERVERS
     // =========================================================================
 
     fun observeStudentDailyAttendance(
         ownerId: String,
         linkedStudentIds: List<String>
-    ): Flow<List<StudentDailyAttendanceRecord>> = flow {
+    ): Flow<List<StudentDailyAttendanceRecord>> {
         val cleanOwner = ownerId.trim()
         val ids = linkedStudentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(15)
-        if (cleanOwner.isBlank() || ids.isEmpty()) {
-            emit(emptyList())
-            return@flow
-        }
+        if (cleanOwner.isBlank() || ids.isEmpty()) return flowOf(emptyList())
         val flows = ids.map { sid ->
-            studentDailyCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .whereEqualTo("studentId", sid)
-                .snapshots()
-                .map { snap ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "$COL_STUDENT_ATTENDANCE:$cleanOwner:$sid",
+                collectionGroup = COL_STUDENT_ATTENDANCE,
+                queryProvider = {
+                    studentDailyCol
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .whereEqualTo("studentId", sid)
+                        .orderBy("dateIso", Query.Direction.DESCENDING)
+                        .limit(90)
+                },
+                mapper = { snap ->
                     snap.toObjects(
                         StudentDailyAttendanceRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
                 }
-                .catch { emit(emptyList()) }
+            )
         }
-        emitAll(
-            combine(flows) { lists ->
-                lists.flatMap { it }
-                    .distinctBy { it.id }
-                    .sortedByDescending { it.dateIso }
-            }
-        )
+        return combine(flows) { lists ->
+            lists.flatMap { it }
+                .distinctBy { it.id }
+                .sortedByDescending { it.dateIso }
+        }
     }
 
     fun observeStudentBusAttendance(
         ownerId: String,
         linkedStudentIds: List<String>
-    ): Flow<List<StudentBusAttendanceRecord>> = flow {
+    ): Flow<List<StudentBusAttendanceRecord>> {
         val cleanOwner = ownerId.trim()
         val ids = linkedStudentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(15)
-        if (cleanOwner.isBlank() || ids.isEmpty()) {
-            emit(emptyList())
-            return@flow
-        }
+        if (cleanOwner.isBlank() || ids.isEmpty()) return flowOf(emptyList())
         val flows = ids.map { sid ->
-            studentBusCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .whereEqualTo("studentId", sid)
-                .snapshots()
-                .map { snap ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "$COL_STUDENT_BUS_ATTENDANCE:$cleanOwner:$sid",
+                collectionGroup = COL_STUDENT_BUS_ATTENDANCE,
+                queryProvider = {
+                    studentBusCol
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .whereEqualTo("studentId", sid)
+                        .orderBy("dateIso", Query.Direction.DESCENDING)
+                        .limit(90)
+                },
+                mapper = { snap ->
                     snap.toObjects(
                         StudentBusAttendanceRecord::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
                 }
-                .catch { emit(emptyList()) }
+            )
         }
-        emitAll(
-            combine(flows) { lists ->
-                lists.flatMap { it }
-                    .distinctBy { it.id }
-                    .sortedWith(compareByDescending<StudentBusAttendanceRecord> { it.dateIso }.thenByDescending { it.markedAtMillis })
-            }
-        )
+        return combine(flows) { lists ->
+            lists.flatMap { it }
+                .distinctBy { it.id }
+                .sortedWith(compareByDescending<StudentBusAttendanceRecord> { it.dateIso }.thenByDescending { it.markedAtMillis })
+        }
     }
 
     fun observeBusAttendanceForDate(
         ownerId: String,
         dateIso: String
-    ): Flow<List<StudentBusAttendanceRecord>> = flow {
+    ): Flow<List<StudentBusAttendanceRecord>> {
         val cleanOwner = ownerId.trim()
         val cleanDate = dateIso.trim()
-        if (cleanOwner.isBlank() || cleanDate.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        emitAll(
-            studentBusCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .whereEqualTo("dateIso", cleanDate)
-                .snapshots()
-                .map { snap ->
-                    snap.toObjects(
-                        StudentBusAttendanceRecord::class.java,
-                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    )
-                }
-                .catch { emit(emptyList()) }
+        if (cleanOwner.isBlank() || cleanDate.isBlank()) return flowOf(emptyList())
+        return FirestoreCachedQueryStore.observeCachedList(
+            cacheKey = "$COL_STUDENT_BUS_ATTENDANCE:$cleanOwner:date:$cleanDate",
+            collectionGroup = COL_STUDENT_BUS_ATTENDANCE,
+            ttlMs = FirestoreCachedQueryStore.SHORT_SESSION_TTL_MS,
+            queryProvider = {
+                studentBusCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .whereEqualTo("dateIso", cleanDate)
+            },
+            mapper = { snap ->
+                snap.toObjects(
+                    StudentBusAttendanceRecord::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            }
         )
     }
 
     fun observePublishedResultsForLinkedStudents(
         ownerId: String,
         linkedStudentIds: List<String>
-    ): Flow<List<PublishedStudentResult>> = flow {
+    ): Flow<List<PublishedStudentResult>> {
         val cleanOwner = ownerId.trim()
         val ids = linkedStudentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(15)
-        if (cleanOwner.isBlank() || ids.isEmpty()) {
-            emit(emptyList())
-            return@flow
-        }
+        if (cleanOwner.isBlank() || ids.isEmpty()) return flowOf(emptyList())
         val flows = ids.map { sid ->
-            publishedResultsCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .whereEqualTo("studentId", sid)
-                .whereEqualTo("published", true)
-                .snapshots()
-                .map { snap ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "$COL_PUBLISHED_RESULTS:$cleanOwner:$sid",
+                collectionGroup = COL_PUBLISHED_RESULTS,
+                queryProvider = {
+                    publishedResultsCol
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .whereEqualTo("studentId", sid)
+                        .whereEqualTo("published", true)
+                        .orderBy("publishedAtMillis", Query.Direction.DESCENDING)
+                        .limit(60)
+                },
+                mapper = { snap ->
                     snap.toObjects(
                         PublishedStudentResult::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ).filter { it.published }
                 }
-                .catch { emit(emptyList()) }
+            )
         }
-        emitAll(
-            combine(flows) { lists ->
-                lists.flatMap { it }
-                    .distinctBy { it.id }
-                    .sortedWith(compareByDescending<PublishedStudentResult> { it.publishedAtMillis }.thenBy { it.subjectName })
-            }
-        )
+        return combine(flows) { lists ->
+            lists.flatMap { it }
+                .distinctBy { it.id }
+                .sortedWith(compareByDescending<PublishedStudentResult> { it.publishedAtMillis }.thenBy { it.subjectName })
+        }
     }
 
     fun observeFamilyNotifications(
         ownerId: String,
         linkedStudentIds: List<String>
-    ): Flow<List<StudentFamilyNotification>> = flow {
+    ): Flow<List<StudentFamilyNotification>> {
         val cleanOwner = ownerId.trim()
         val ids = linkedStudentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(15)
-        if (cleanOwner.isBlank() || ids.isEmpty()) {
-            emit(emptyList())
-            return@flow
-        }
+        if (cleanOwner.isBlank() || ids.isEmpty()) return flowOf(emptyList())
         val flows = ids.map { sid ->
-            familyNotifsCol
-                .whereEqualTo("ownerId", cleanOwner)
-                .whereEqualTo("studentId", sid)
-                .snapshots()
-                .map { snap ->
+            FirestoreCachedQueryStore.observeCachedList(
+                cacheKey = "$COL_FAMILY_NOTIFICATIONS:$cleanOwner:$sid",
+                collectionGroup = COL_FAMILY_NOTIFICATIONS,
+                queryProvider = {
+                    familyNotifsCol
+                        .whereEqualTo("ownerId", cleanOwner)
+                        .whereEqualTo("studentId", sid)
+                        .orderBy("createdAtMillis", Query.Direction.DESCENDING)
+                        .limit(40)
+                },
+                mapper = { snap ->
                     snap.toObjects(
                         StudentFamilyNotification::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     )
                 }
-                .catch { emit(emptyList()) }
+            )
         }
-        emitAll(
-            combine(flows) { lists ->
-                lists.flatMap { it }
-                    .distinctBy { it.id }
-                    .sortedByDescending { it.createdAtMillis }
-            }
-        )
+        return combine(flows) { lists ->
+            lists.flatMap { it }
+                .distinctBy { it.id }
+                .sortedByDescending { it.createdAtMillis }
+        }
     }
 
     suspend fun markFamilyNotificationRead(notificationId: String): Result<Unit> = runCatching {
@@ -252,6 +254,7 @@ class FamilyPrivacyWorkflowRepository(
                 )
             )
         )
+        FirestoreCachedQueryStore.invalidateCollection(COL_FAMILY_NOTIFICATIONS)
     }
 
     // =========================================================================
@@ -263,83 +266,116 @@ class FamilyPrivacyWorkflowRepository(
         role: StaffRole,
         linkedStudentIds: List<String>,
         teacherClassSections: List<ClassSectionKey>
-    ): Flow<List<StudentLeaveApplication>> = flow {
+    ): Flow<List<StudentLeaveApplication>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        when {
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return when {
             role.isAdminOrPrincipal -> {
-                emitAll(
-                    leaveAppsCol
-                        .whereEqualTo("ownerId", cleanOwner)
-                        .snapshots()
-                        .map { snap ->
-                            snap.toObjects(
-                                StudentLeaveApplication::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            ).sortedByDescending { it.submittedAtMillis }
-                        }
-                        .catch { emit(emptyList()) }
+                FirestoreCachedQueryStore.observeCachedList(
+                    cacheKey = "$COL_LEAVE_APPLICATIONS:$cleanOwner:all",
+                    collectionGroup = COL_LEAVE_APPLICATIONS,
+                    queryProvider = {
+                        leaveAppsCol
+                            .whereEqualTo("ownerId", cleanOwner)
+                            .orderBy("submittedAtMillis", Query.Direction.DESCENDING)
+                            .limit(60)
+                    },
+                    mapper = { snap ->
+                        snap.toObjects(
+                            StudentLeaveApplication::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ).sortedByDescending { it.submittedAtMillis }
+                    }
                 )
             }
             role.isStudentOrParent -> {
                 val ids = linkedStudentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(15)
-                if (ids.isEmpty()) {
-                    emit(emptyList())
-                    return@flow
-                }
+                if (ids.isEmpty()) return flowOf(emptyList())
                 val flows = ids.map { sid ->
-                    leaveAppsCol
-                        .whereEqualTo("ownerId", cleanOwner)
-                        .whereEqualTo("studentId", sid)
-                        .snapshots()
-                        .map { snap ->
+                    FirestoreCachedQueryStore.observeCachedList(
+                        cacheKey = "$COL_LEAVE_APPLICATIONS:$cleanOwner:stu:$sid",
+                        collectionGroup = COL_LEAVE_APPLICATIONS,
+                        queryProvider = {
+                            leaveAppsCol
+                                .whereEqualTo("ownerId", cleanOwner)
+                                .whereEqualTo("studentId", sid)
+                                .orderBy("submittedAtMillis", Query.Direction.DESCENDING)
+                                .limit(40)
+                        },
+                        mapper = { snap ->
                             snap.toObjects(
                                 StudentLeaveApplication::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                             )
                         }
-                        .catch { emit(emptyList()) }
+                    )
                 }
-                emitAll(
-                    combine(flows) { lists ->
-                        lists.flatMap { it }
-                            .distinctBy { it.id }
-                            .sortedByDescending { it.submittedAtMillis }
-                    }
-                )
+                combine(flows) { lists ->
+                    lists.flatMap { it }
+                        .distinctBy { it.id }
+                        .sortedByDescending { it.submittedAtMillis }
+                }
             }
             else -> {
                 val scopes = teacherClassSections.distinct().take(20)
-                if (scopes.isEmpty()) {
-                    emit(emptyList())
-                    return@flow
-                }
+                if (scopes.isEmpty()) return flowOf(emptyList())
                 val flows = scopes.map { cs ->
-                    leaveAppsCol
-                        .whereEqualTo("ownerId", cleanOwner)
-                        .whereEqualTo("className", cs.normalizedClass)
-                        .whereEqualTo("section", cs.normalizedSection)
-                        .snapshots()
-                        .map { snap ->
+                    FirestoreCachedQueryStore.observeCachedList(
+                        cacheKey = "$COL_LEAVE_APPLICATIONS:$cleanOwner:sec:${cs.normalizedClass}_${cs.normalizedSection}",
+                        collectionGroup = COL_LEAVE_APPLICATIONS,
+                        queryProvider = {
+                            leaveAppsCol
+                                .whereEqualTo("ownerId", cleanOwner)
+                                .whereEqualTo("className", cs.normalizedClass)
+                                .whereEqualTo("section", cs.normalizedSection)
+                                .orderBy("submittedAtMillis", Query.Direction.DESCENDING)
+                                .limit(40)
+                        },
+                        mapper = { snap ->
                             snap.toObjects(
                                 StudentLeaveApplication::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                             )
                         }
-                        .catch { emit(emptyList()) }
+                    )
                 }
-                emitAll(
-                    combine(flows) { lists ->
-                        lists.flatMap { it }
-                            .distinctBy { it.id }
-                            .sortedByDescending { it.submittedAtMillis }
-                    }
-                )
+                combine(flows) { lists ->
+                    lists.flatMap { it }
+                        .distinctBy { it.id }
+                        .sortedByDescending { it.submittedAtMillis }
+                }
             }
         }
+    }
+
+    suspend fun loadLeaveApplicationsPage(
+        ownerId: String,
+        cursor: DocumentSnapshot? = null,
+        pageSize: Int = 60
+    ): FirestoreCachedQueryStore.FirestorePageResult<StudentLeaveApplication> {
+        val cleanOwner = ownerId.trim()
+        if (cleanOwner.isBlank()) return FirestoreCachedQueryStore.FirestorePageResult(emptyList())
+        return FirestoreCachedQueryStore.fetchPaginatedPage(
+            cacheKey = "$COL_LEAVE_APPLICATIONS:$cleanOwner:all_page",
+            collectionGroup = COL_LEAVE_APPLICATIONS,
+            pageSize = pageSize,
+            cursor = cursor,
+            queryProvider = {
+                leaveAppsCol
+                    .whereEqualTo("ownerId", cleanOwner)
+                    .orderBy("submittedAtMillis", Query.Direction.DESCENDING)
+            },
+            docListMapper = { docs ->
+                docs.mapNotNull { doc ->
+                    runCatching {
+                        doc.toObject(
+                            StudentLeaveApplication::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    }.getOrNull()
+                }
+            }
+        )
     }
 
     suspend fun submitLeaveApplication(
@@ -436,41 +472,43 @@ class FamilyPrivacyWorkflowRepository(
             "updatedAt" to FieldValue.serverTimestamp()
         )
         FirestoreCacheConfigurator.awaitOfflineSafe(leaveAppsCol.document(leaveId).set(payload))
+        FirestoreCachedQueryStore.invalidateCollection(COL_LEAVE_APPLICATIONS)
 
         // Notify Principal & Assigned Class Teacher using validated AppNotification schema
         val recipients = listOf(cleanOwner, assignedClassTeacherUid)
             .map { it.trim() }
             .filter { it.isNotBlank() && it != uid }
             .distinct()
-        recipients.forEach { targetUid ->
-            runCatching {
-                FirestoreCacheConfigurator.awaitOfflineSafe(
-                    appNotifsCol.document("lvreq_${leaveId}_${targetUid.take(10)}").set(
-                        mapOf(
-                            "ownerId" to cleanOwner,
-                            "type" to AppNotificationType.STUDENT_LEAVE_APPLICATION.name,
-                            "targetAudience" to if (targetUid == cleanOwner) "ADMIN_PRINCIPAL" else "USER",
-                            "targetUid" to targetUid,
-                            "title" to "नया अवकाश आवेदन • ${student.name} (${student.className}-${student.section})".take(160),
-                            "message" to "${student.name} के लिए ${IstDateTimeHelper.formatDateDdMmYyyyIst(startDateIso)} से ${IstDateTimeHelper.formatDateDdMmYyyyIst(endDateIso)} (${breakdown.totalWorkingDays} कार्यदिवस) का अवकाश आवेदन प्राप्त हुआ। कारण: ${cleanReason.take(140)}".take(1200),
-                            "applicantUid" to uid,
-                            "applicantName" to student.name.take(120),
-                            "applicantEmail" to "",
-                            "applicantMobile" to student.mobileNumber.take(20),
-                            "applicantDesignation" to "${student.className}-${student.section}".take(80),
-                            "applicantSubject" to "",
-                            "registrationStatus" to LeaveApplicationStatus.PENDING.name,
-                            "actorUid" to uid,
-                            "actorName" to applicantName.ifBlank { currentUserName() }.take(120),
-                            "readByUids" to emptyList<String>(),
-                            "isRead" to false,
-                            "createdAtMillis" to nowMillis,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        )
-                    )
+        val notifOps = recipients.map { targetUid ->
+            FirestoreCacheConfigurator.BatchWriteOp.Set(
+                ref = appNotifsCol.document("lvreq_${leaveId}_${targetUid.take(10)}"),
+                data = mapOf(
+                    "ownerId" to cleanOwner,
+                    "type" to AppNotificationType.STUDENT_LEAVE_APPLICATION.name,
+                    "targetAudience" to if (targetUid == cleanOwner) "ADMIN_PRINCIPAL" else "USER",
+                    "targetUid" to targetUid,
+                    "title" to "नया अवकाश आवेदन • ${student.name} (${student.className}-${student.section})".take(160),
+                    "message" to "${student.name} के लिए ${IstDateTimeHelper.formatDateDdMmYyyyIst(startDateIso)} से ${IstDateTimeHelper.formatDateDdMmYyyyIst(endDateIso)} (${breakdown.totalWorkingDays} कार्यदिवस) का अवकाश आवेदन प्राप्त हुआ। कारण: ${cleanReason.take(140)}".take(1200),
+                    "applicantUid" to uid,
+                    "applicantName" to student.name.take(120),
+                    "applicantEmail" to "",
+                    "applicantMobile" to student.mobileNumber.take(20),
+                    "applicantDesignation" to "${student.className}-${student.section}".take(80),
+                    "applicantSubject" to "",
+                    "registrationStatus" to LeaveApplicationStatus.PENDING.name,
+                    "actorUid" to uid,
+                    "actorName" to applicantName.ifBlank { currentUserName() }.take(120),
+                    "readByUids" to emptyList<String>(),
+                    "isRead" to false,
+                    "createdAtMillis" to nowMillis,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
                 )
-            }
+            )
+        }
+        if (notifOps.isNotEmpty()) {
+            runCatching { FirestoreCacheConfigurator.commitBatchedWrites(db, notifOps) }
+            FirestoreCachedQueryStore.invalidateCollection("app_notifications")
         }
         leaveId
     }
@@ -540,7 +578,8 @@ class FamilyPrivacyWorkflowRepository(
         val cleanReviewer = reviewerName.trim().ifBlank { currentUserName() }.take(100)
         val generatedIds = mutableListOf<String>()
 
-        // Apply APPROVED_LEAVE ONLY on conflict-free working days!
+        // Apply APPROVED_LEAVE ONLY on conflict-free working days in batched writes!
+        val approvalOps = mutableListOf<FirestoreCacheConfigurator.BatchWriteOp>()
         plan.datesToMarkApprovedLeave.forEach { dateIso ->
             val recId = FirestoreAttendanceRepository.buildRecordId(
                 leave.ownerId, dateIso, leave.className, leave.section
@@ -553,9 +592,10 @@ class FamilyPrivacyWorkflowRepository(
             val counts = FirestoreAttendanceRepository.summarizeCounts(mergedEntries)
             val docRef = classAttendanceCol.document(recId)
             if (existingRec != null) {
-                FirestoreCacheConfigurator.awaitOfflineSafe(
-                    docRef.update(
-                        mapOf(
+                approvalOps.add(
+                    FirestoreCacheConfigurator.BatchWriteOp.Update(
+                        ref = docRef,
+                        fields = mapOf(
                             "totalStudents" to counts.totalStudents,
                             "presentCount" to counts.presentCount,
                             "absentCount" to counts.absentCount,
@@ -566,9 +606,10 @@ class FamilyPrivacyWorkflowRepository(
                     )
                 )
             } else {
-                FirestoreCacheConfigurator.awaitOfflineSafe(
-                    docRef.set(
-                        FirestoreAttendanceRepository.buildCreatePayload(
+                approvalOps.add(
+                    FirestoreCacheConfigurator.BatchWriteOp.Set(
+                        ref = docRef,
+                        data = FirestoreAttendanceRepository.buildCreatePayload(
                             ownerId = leave.ownerId,
                             authorizedUids = listOf(leave.ownerId, uid).distinct(),
                             dateIso = dateIso,
@@ -588,9 +629,10 @@ class FamilyPrivacyWorkflowRepository(
             val dailyId = LeaveAttendanceIntegrationEngine.buildStudentDailyDocId(
                 leave.ownerId, leave.studentId, dateIso
             )
-            FirestoreCacheConfigurator.awaitOfflineSafe(
-                studentDailyCol.document(dailyId).set(
-                    mapOf(
+            approvalOps.add(
+                FirestoreCacheConfigurator.BatchWriteOp.Set(
+                    ref = studentDailyCol.document(dailyId),
+                    data = mapOf(
                         "ownerId" to leave.ownerId,
                         "studentId" to leave.studentId,
                         "studentName" to leave.studentName,
@@ -608,10 +650,13 @@ class FamilyPrivacyWorkflowRepository(
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     ),
-                    SetOptions.merge()
+                    merge = true
                 )
             )
             generatedIds.add(dailyId)
+        }
+        if (approvalOps.isNotEmpty()) {
+            FirestoreCacheConfigurator.commitBatchedWrites(db, approvalOps)
         }
 
         val allGeneratedIds = (leave.generatedAttendanceIds + generatedIds).distinct()
@@ -665,6 +710,11 @@ class FamilyPrivacyWorkflowRepository(
             targetName = "${leave.studentName} (${leave.className}-${leave.section})",
             details = "Approved leave ${leave.startDateIso}..${leave.endDateIso}: marked=${plan.datesToMarkApprovedLeave.size}, conflicts=${plan.conflictDates.size}"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COL_LEAVE_APPLICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COL_STUDENT_ATTENDANCE)
+        FirestoreCachedQueryStore.invalidateCollection(FirestoreAttendanceRepository.COLLECTION_ATTENDANCE_RECORDS)
+        FirestoreCachedQueryStore.invalidateCollection(COL_FAMILY_NOTIFICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection("audit_logs")
 
         LeaveApprovalSummary(
             markedDates = plan.datesToMarkApprovedLeave,
@@ -731,6 +781,9 @@ class FamilyPrivacyWorkflowRepository(
             targetName = "${leave.studentName} (${leave.className}-${leave.section})",
             details = "Rejected leave ${leave.startDateIso}..${leave.endDateIso}: $cleanRemarks"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COL_LEAVE_APPLICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COL_FAMILY_NOTIFICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection("audit_logs")
     }
 
     /**
@@ -835,6 +888,11 @@ class FamilyPrivacyWorkflowRepository(
             targetName = "${leave.studentName} ($dateIso)",
             details = "Resolved conflict on $dateIso (replace=$replaceWithApprovedLeave): $cleanReason"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COL_LEAVE_APPLICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COL_STUDENT_ATTENDANCE)
+        FirestoreCachedQueryStore.invalidateCollection(FirestoreAttendanceRepository.COLLECTION_ATTENDANCE_RECORDS)
+        FirestoreCachedQueryStore.invalidateCollection(COL_FAMILY_NOTIFICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection("audit_logs")
     }
 
     /**
@@ -857,7 +915,8 @@ class FamilyPrivacyWorkflowRepository(
         val nowMillis = System.currentTimeMillis()
         val cleanActor = actorName.trim().ifBlank { currentUserName() }.take(100)
 
-        // Revert linked APPROVED_LEAVE entries only
+        // Revert linked APPROVED_LEAVE entries only via batched write
+        val revertOps = mutableListOf<FirestoreCacheConfigurator.BatchWriteOp>()
         leave.workingDaysList.forEach { dateIso ->
             val dailyId = LeaveAttendanceIntegrationEngine.buildStudentDailyDocId(
                 leave.ownerId, leave.studentId, dateIso
@@ -869,7 +928,7 @@ class FamilyPrivacyWorkflowRepository(
                 linkedLeaveId == leave.id &&
                 dailyStatus == AttendanceStatus.APPROVED_LEAVE.name
             ) {
-                runCatching { FirestoreCacheConfigurator.awaitOfflineSafe(studentDailyCol.document(dailyId).delete()) }
+                revertOps.add(FirestoreCacheConfigurator.BatchWriteOp.Delete(studentDailyCol.document(dailyId)))
                 val recId = FirestoreAttendanceRepository.buildRecordId(
                     leave.ownerId, dateIso, leave.className, leave.section
                 )
@@ -881,9 +940,10 @@ class FamilyPrivacyWorkflowRepository(
                             rec.entries, leave.studentId
                         )
                         val counts = FirestoreAttendanceRepository.summarizeCounts(reverted)
-                        FirestoreCacheConfigurator.awaitOfflineSafe(
-                            classAttendanceCol.document(recId).update(
-                                mapOf(
+                        revertOps.add(
+                            FirestoreCacheConfigurator.BatchWriteOp.Update(
+                                ref = classAttendanceCol.document(recId),
+                                fields = mapOf(
                                     "totalStudents" to counts.totalStudents,
                                     "presentCount" to counts.presentCount,
                                     "absentCount" to counts.absentCount,
@@ -896,6 +956,9 @@ class FamilyPrivacyWorkflowRepository(
                     }
                 }
             }
+        }
+        if (revertOps.isNotEmpty()) {
+            runCatching { FirestoreCacheConfigurator.commitBatchedWrites(db, revertOps) }
         }
 
         val auditEntry = mapOf(
@@ -938,6 +1001,11 @@ class FamilyPrivacyWorkflowRepository(
             targetName = "${leave.studentName} (${leave.className}-${leave.section})",
             details = "Cancelled approved leave & reverted linked APPROVED_LEAVE attendance: $cleanReason"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COL_LEAVE_APPLICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection(COL_STUDENT_ATTENDANCE)
+        FirestoreCachedQueryStore.invalidateCollection(FirestoreAttendanceRepository.COLLECTION_ATTENDANCE_RECORDS)
+        FirestoreCachedQueryStore.invalidateCollection(COL_FAMILY_NOTIFICATIONS)
+        FirestoreCachedQueryStore.invalidateCollection("audit_logs")
     }
 
     private suspend fun emitFamilyLeaveNotification(
@@ -995,85 +1063,91 @@ class FamilyPrivacyWorkflowRepository(
         currentUid: String,
         assignedRouteIds: List<String>,
         linkedStudentIds: List<String>
-    ): Flow<List<BusCrossRouteRequest>> = flow {
+    ): Flow<List<BusCrossRouteRequest>> {
         val cleanOwner = ownerId.trim()
-        if (cleanOwner.isBlank()) {
-            emit(emptyList())
-            return@flow
-        }
-        when {
+        if (cleanOwner.isBlank()) return flowOf(emptyList())
+        return when {
             role.isAdminOrPrincipal -> {
-                emitAll(
-                    crossRouteCol
-                        .whereEqualTo("ownerId", cleanOwner)
-                        .snapshots()
-                        .map { snap ->
-                            snap.toObjects(
-                                BusCrossRouteRequest::class.java,
-                                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                            ).sortedByDescending { it.requestedAtMillis }
-                        }
-                        .catch { emit(emptyList()) }
+                FirestoreCachedQueryStore.observeCachedList(
+                    cacheKey = "$COL_CROSS_ROUTE_REQUESTS:$cleanOwner:all",
+                    collectionGroup = COL_CROSS_ROUTE_REQUESTS,
+                    queryProvider = {
+                        crossRouteCol
+                            .whereEqualTo("ownerId", cleanOwner)
+                            .orderBy("dateIso", Query.Direction.DESCENDING)
+                            .limit(60)
+                    },
+                    mapper = { snap ->
+                        snap.toObjects(
+                            BusCrossRouteRequest::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        ).sortedByDescending { it.requestedAtMillis }
+                    }
                 )
             }
             role.isStudentOrParent -> {
                 val ids = linkedStudentIds.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(15)
-                if (ids.isEmpty()) {
-                    emit(emptyList())
-                    return@flow
-                }
+                if (ids.isEmpty()) return flowOf(emptyList())
                 val flows = ids.map { sid ->
-                    crossRouteCol
-                        .whereEqualTo("ownerId", cleanOwner)
-                        .whereEqualTo("studentId", sid)
-                        .snapshots()
-                        .map { snap ->
+                    FirestoreCachedQueryStore.observeCachedList(
+                        cacheKey = "$COL_CROSS_ROUTE_REQUESTS:$cleanOwner:stu:$sid",
+                        collectionGroup = COL_CROSS_ROUTE_REQUESTS,
+                        queryProvider = {
+                            crossRouteCol
+                                .whereEqualTo("ownerId", cleanOwner)
+                                .whereEqualTo("studentId", sid)
+                        },
+                        mapper = { snap ->
                             snap.toObjects(
                                 BusCrossRouteRequest::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                             )
                         }
-                        .catch { emit(emptyList()) }
+                    )
                 }
-                emitAll(
-                    combine(flows) { lists ->
-                        lists.flatMap { it }.distinctBy { it.id }.sortedByDescending { it.requestedAtMillis }
-                    }
-                )
+                combine(flows) { lists ->
+                    lists.flatMap { it }.distinctBy { it.id }.sortedByDescending { it.requestedAtMillis }
+                }
             }
             role.isTransportStaff -> {
                 val routeFlows = assignedRouteIds.filter { it.isNotBlank() }.distinct().take(10).map { rid ->
-                    crossRouteCol
-                        .whereEqualTo("ownerId", cleanOwner)
-                        .whereEqualTo("requestedBusRouteId", rid)
-                        .snapshots()
-                        .map { snap ->
+                    FirestoreCachedQueryStore.observeCachedList(
+                        cacheKey = "$COL_CROSS_ROUTE_REQUESTS:$cleanOwner:route:$rid",
+                        collectionGroup = COL_CROSS_ROUTE_REQUESTS,
+                        queryProvider = {
+                            crossRouteCol
+                                .whereEqualTo("ownerId", cleanOwner)
+                                .whereEqualTo("requestedBusRouteId", rid)
+                        },
+                        mapper = { snap ->
                             snap.toObjects(
                                 BusCrossRouteRequest::class.java,
                                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                             )
                         }
-                        .catch { emit(emptyList()) }
+                    )
                 }
-                val ownFlow = crossRouteCol
-                    .whereEqualTo("ownerId", cleanOwner)
-                    .whereEqualTo("requestedByUid", currentUid)
-                    .snapshots()
-                    .map { snap ->
+                val ownFlow = FirestoreCachedQueryStore.observeCachedList(
+                    cacheKey = "$COL_CROSS_ROUTE_REQUESTS:$cleanOwner:reqBy:${currentUid.trim()}",
+                    collectionGroup = COL_CROSS_ROUTE_REQUESTS,
+                    queryProvider = {
+                        crossRouteCol
+                            .whereEqualTo("ownerId", cleanOwner)
+                            .whereEqualTo("requestedByUid", currentUid)
+                    },
+                    mapper = { snap ->
                         snap.toObjects(
                             BusCrossRouteRequest::class.java,
                             DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                         )
                     }
-                    .catch { emit(emptyList()) }
-
-                emitAll(
-                    combine(routeFlows + ownFlow) { lists ->
-                        lists.flatMap { it }.distinctBy { it.id }.sortedByDescending { it.requestedAtMillis }
-                    }
                 )
+
+                combine(routeFlows + ownFlow) { lists ->
+                    lists.flatMap { it }.distinctBy { it.id }.sortedByDescending { it.requestedAtMillis }
+                }
             }
-            else -> emit(emptyList())
+            else -> flowOf(emptyList())
         }
     }
 
@@ -1166,6 +1240,8 @@ class FamilyPrivacyWorkflowRepository(
                 )
             )
         }
+        FirestoreCachedQueryStore.invalidateCollection(COL_CROSS_ROUTE_REQUESTS)
+        FirestoreCachedQueryStore.invalidateCollection("app_notifications")
 
         reqId
     }
@@ -1244,6 +1320,9 @@ class FamilyPrivacyWorkflowRepository(
             targetName = "${request.studentName} -> ${request.requestedBusRouteNo}",
             details = "${newStatus.name} cross-route request for ${request.dateIso} (${request.tripType}): reason='${request.reason}', remarks='$cleanRemarks'"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COL_CROSS_ROUTE_REQUESTS)
+        FirestoreCachedQueryStore.invalidateCollection("app_notifications")
+        FirestoreCachedQueryStore.invalidateCollection("audit_logs")
     }
 
     /**
@@ -1347,6 +1426,9 @@ class FamilyPrivacyWorkflowRepository(
             targetName = "${request.studentName} (${request.requestedBusRouteNo})",
             details = "Marked approved cross-route attendance (${boardingStatus.name}) and expired single-trip permission ${request.id}"
         )
+        FirestoreCachedQueryStore.invalidateCollection(COL_STUDENT_BUS_ATTENDANCE)
+        FirestoreCachedQueryStore.invalidateCollection(COL_CROSS_ROUTE_REQUESTS)
+        FirestoreCachedQueryStore.invalidateCollection("audit_logs")
 
         stuBusDocId
     }
@@ -1396,6 +1478,8 @@ class FamilyPrivacyWorkflowRepository(
             targetName = targetName.ifBlank { targetEmail },
             details = "Updated verified linkedStudentIds for ${targetRole.name}: ${cleanIds.joinToString(",")}"
         )
+        FirestoreCachedQueryStore.invalidateCollection("students")
+        FirestoreCachedQueryStore.invalidateCollection("audit_logs")
     }
 
     private suspend fun appendAuditLog(

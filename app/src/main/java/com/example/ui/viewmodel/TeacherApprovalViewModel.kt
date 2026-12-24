@@ -91,7 +91,7 @@ class TeacherApprovalViewModel(
     // Live own registration (even while pending / rejected so status updates in real time!)
     val ownRegistration: StateFlow<TeacherRegistration?> =
         repository.observeOwnRegistration(currentUserUid)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), null)
+            .stateIn(viewModelScope, SharingStarted.Lazily, null)
 
     // Live all registrations with server-confirmation metadata for Principal/Admin approval panel
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -101,12 +101,12 @@ class TeacherApprovalViewModel(
         }.flatMapLatest { owner ->
             if (owner.isBlank()) flowOf(RegistrationsSnapshotState())
             else repository.observeAllRegistrationsState(owner)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), RegistrationsSnapshotState())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, RegistrationsSnapshotState())
 
     val allRegistrations: StateFlow<List<TeacherRegistration>> =
         registrationsSnapshotState
             .map { it.registrations }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     /**
      * Authoritative real-time state from Firestore query:
@@ -144,7 +144,7 @@ class TeacherApprovalViewModel(
                         }
                     }
             }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+        }.stateIn(viewModelScope, SharingStarted.Lazily, UiState.Loading)
 
     val pendingRegistrations: StateFlow<List<TeacherRegistration>> =
         combine(pendingRegistrationsState, allRegistrations) { pendingState, allList ->
@@ -153,7 +153,7 @@ class TeacherApprovalViewModel(
             (fromPendingQuery + fromAll)
                 .distinctBy { it.resolvedUid.ifBlank { it.id } }
                 .sortedByDescending { it.registeredAtMillis }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val approvalSummary: StateFlow<TeacherApprovalSummary> =
         combine(allRegistrations, pendingRegistrations) { allList, livePending ->
@@ -166,7 +166,7 @@ class TeacherApprovalViewModel(
             } else {
                 base
             }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), TeacherApprovalSummary())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, TeacherApprovalSummary())
 
     val approvedRegistrations: StateFlow<List<TeacherRegistration>> =
         allRegistrations
@@ -175,12 +175,12 @@ class TeacherApprovalViewModel(
                     it.statusEnum == AccountStatus.APPROVED || it.statusEnum == AccountStatus.INACTIVE
                 }
             }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val rejectedRegistrations: StateFlow<List<TeacherRegistration>> =
         allRegistrations
             .map { list -> list.filter { it.statusEnum == AccountStatus.REJECTED } }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     // Persistent Principal/Admin notifications (new teacher registrations)
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -190,12 +190,12 @@ class TeacherApprovalViewModel(
         }.flatMapLatest { owner ->
             if (owner.isBlank()) flowOf(emptyList())
             else repository.observeAdminNotifications(owner)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     // Persistent User-specific notifications (teacher approved / rejected)
     val userNotifications: StateFlow<List<AppNotification>> =
         repository.observeUserNotifications(currentUserUid)
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+            .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     // Persistent School Staff Broadcast notifications (e.g., Bus Arrival / Departure locked alerts)
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -203,7 +203,7 @@ class TeacherApprovalViewModel(
         _centralOwnerId.flatMapLatest { owner ->
             if (owner.isBlank()) flowOf(emptyList())
             else repository.observeStaffBroadcastNotifications(owner)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     private val purgedOrphanNotificationIds = mutableSetOf<String>()
     private val syncedStaleNotificationKeys = mutableSetOf<String>()
@@ -239,7 +239,7 @@ class TeacherApprovalViewModel(
                 }
                 reconciled.activeNotifications
             }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val allRelevantNotifications: StateFlow<List<AppNotification>> =
         combine(
@@ -258,12 +258,12 @@ class TeacherApprovalViewModel(
                         notif
                     }
                 }
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     val unreadNotificationCount: StateFlow<Int> =
         allRelevantNotifications
             .map { list -> list.count { !it.isReadBy(currentUserUid) } }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), 0)
+            .stateIn(viewModelScope, SharingStarted.Lazily, 0)
 
     private fun purgeOrSyncReconciledNotifications(
         orphanedIds: List<String>,
@@ -301,7 +301,7 @@ class TeacherApprovalViewModel(
         }.flatMapLatest { owner ->
             if (owner.isBlank()) flowOf(emptyList())
             else repository.observeAuditLogs(owner)
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+        }.stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
     // =========================================================================
     // ACTIONS

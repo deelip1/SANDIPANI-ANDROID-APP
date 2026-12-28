@@ -117,6 +117,8 @@ fun RecordStudentAttendanceScreen(
         onResetNext: () -> Unit
     ) -> Unit,
     onShowMessage: (String) -> Unit,
+    holidayDatesIso: Set<String> = emptySet(),
+    onOpenHolidayCalendar: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -153,7 +155,11 @@ fun RecordStudentAttendanceScreen(
         }
     }
 
-    val canMark = permissions.canMarkAttendance || permissions.actingAsPrincipal
+    val nonWorkingReason = remember(selectedDateIso, holidayDatesIso) {
+        com.example.util.SchoolHolidayCalendarHelper.nonWorkingReasonHi(selectedDateIso, holidayDatesIso)
+    }
+    val isNonWorkingDay = nonWorkingReason != null
+    val canMark = (permissions.canMarkAttendance || permissions.actingAsPrincipal) && !isNonWorkingDay
     val todayIso = remember { formatIsoDateUtc(System.currentTimeMillis()) }
     val yesterdayIso = remember {
         val cal = Calendar.getInstance()
@@ -252,7 +258,12 @@ fun RecordStudentAttendanceScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                if (!canMark) {
+                if (nonWorkingReason != null) {
+                    com.example.ui.components.NonWorkingDayAttendanceBanner(
+                        reasonHi = nonWorkingReason,
+                        onOpenHolidayCalendar = onOpenHolidayCalendar
+                    )
+                } else if (!canMark) {
                     PermissionLockedBanner(
                         "प्रिंसिपल द्वारा शिक्षकों के लिए उपस्थिति दर्ज करने की अनुमति बंद की गई है।"
                     )

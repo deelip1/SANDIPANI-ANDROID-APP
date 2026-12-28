@@ -97,7 +97,8 @@ fun RoleSessionHeaderBar(
     onOpenProfilePhotoEditor: (() -> Unit)? = null,
     onOpenThemeDialog: (() -> Unit)? = null,
     onRefreshData: (() -> Unit)? = null,
-    isRefreshingData: Boolean = false
+    isRefreshingData: Boolean = false,
+    refreshButtonLabel: String? = null
 ) {
     val isPreviewingRole = isActualPrincipal && (previewRoleOverride != null || !actingAsPrincipal)
     val badgeContainerColor = when {
@@ -330,7 +331,7 @@ fun RoleSessionHeaderBar(
                                         )
                                     }
                                     Text(
-                                        text = if (isRefreshingData) "सिंक जारी…" else "सिंक / रिफ्रेश",
+                                        text = if (isRefreshingData) "सिंक जारी…" else (refreshButtonLabel ?: "सिंक / रिफ्रेश"),
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,

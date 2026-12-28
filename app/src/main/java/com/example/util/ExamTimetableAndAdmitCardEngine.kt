@@ -568,7 +568,8 @@ object ExamTimetableAndAdmitCardEngine {
         roomCapacity: Int,
         minAttendancePercent: Double = 75.0,
         enforceAttendanceFlag: Boolean = true,
-        actorName: String = ""
+        actorName: String = "",
+        holidayDatesIso: Set<String> = emptySet()
     ): List<StudentExamAdmitCardRecord> {
         val safeCapacity = roomCapacity.coerceIn(1, 120)
         val safeStartRoom = startingRoomNumber.coerceAtLeast(1)
@@ -598,7 +599,8 @@ object ExamTimetableAndAdmitCardEngine {
                 studentId = stu.id,
                 className = stu.className,
                 section = stu.section,
-                attendanceRecords = attendanceRecords
+                attendanceRecords = attendanceRecords,
+                holidayDatesIso = holidayDatesIso
             )
             val belowThreshold = enforceAttendanceFlag &&
                 attendance.totalWorkingDays > 0 &&
@@ -749,13 +751,15 @@ object ExamTimetableAndAdmitCardEngine {
         attendanceRecords: List<AttendanceRecord>,
         termType: ExamTermType,
         policy: ExamAdmitCardPolicy,
-        academicSession: String = "2026-27"
+        academicSession: String = "2026-27",
+        holidayDatesIso: Set<String> = emptySet()
     ): PersonalizedAdmitCardData {
         val attendance = MpbseResultCalculationEngine.computeStudentAttendance(
             studentId = student.id,
             className = student.className,
             section = student.section,
-            attendanceRecords = attendanceRecords
+            attendanceRecords = attendanceRecords,
+            holidayDatesIso = holidayDatesIso
         )
         val effectiveRecord = record ?: StudentExamAdmitCardRecord(
             academicSession = academicSession,

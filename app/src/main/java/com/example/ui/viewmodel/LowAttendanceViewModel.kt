@@ -222,14 +222,24 @@ class LowAttendanceViewModel(
                     updateThresholds = isSuperAdmin
                 )
                 res.onSuccess {
+                    com.example.data.migration.HostingerSyncManager.recordLocalSchoolHolidaysChange(
+                        policy.holidayDatesIso.toSet()
+                    )
                     _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
                         "उपस्थिति नीति (Attendance Policy) सफलतापूर्वक सहेजी गई।"
                     )
                     onDone()
                 }.onFailure { err ->
-                    _statusMessage.value = FirestoreCacheConfigurator.formatOfflineSafeError(
+                    val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
                         err, "उपस्थिति नीति सहेजने में त्रुटि।", isWriteOperation = true
                     )
+                    if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        com.example.data.migration.HostingerSyncManager.recordLocalSchoolHolidaysChange(
+                            policy.holidayDatesIso.toSet()
+                        )
+                        onDone()
+                    }
+                    _statusMessage.value = safeMsg
                 }
             } finally {
                 _isBusy.value = false

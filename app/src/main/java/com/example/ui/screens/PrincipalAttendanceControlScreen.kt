@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DirectionsBus
 import androidx.compose.material.icons.filled.Edit
@@ -101,6 +102,7 @@ fun PrincipalAttendanceControlScreen(
         reason: String
     ) -> Unit,
     onOpenDeliveryCenter: () -> Unit,
+    onOpenHolidayCalendar: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -163,6 +165,14 @@ fun PrincipalAttendanceControlScreen(
                     }
                 },
                 actions = {
+                    if (onOpenHolidayCalendar != null) {
+                        IconButton(
+                            onClick = onOpenHolidayCalendar,
+                            modifier = Modifier.testTag("control_open_holiday_calendar")
+                        ) {
+                            Icon(Icons.Default.CalendarMonth, contentDescription = "अवकाश कैलेंडर खोलें")
+                        }
+                    }
                     IconButton(
                         onClick = onOpenDeliveryCenter,
                         modifier = Modifier.testTag("control_open_delivery_center")

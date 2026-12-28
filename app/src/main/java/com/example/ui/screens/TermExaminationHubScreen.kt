@@ -1841,7 +1841,8 @@ fun TermExaminationHubScreen(
                         permissions = permissions,
                         isBusy = isBusy,
                         onApproveClassMarks = onApproveClassMarks,
-                        onFeedback = { localFeedback = it }
+                        onFeedback = { localFeedback = it },
+                        holidayDatesIso = settings.holidayDatesIso.map { it.trim() }.filter { it.isNotBlank() }.toSet()
                     )
                 }
 

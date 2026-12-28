@@ -174,6 +174,7 @@ fun signOutUser(
                 Log.w(AUTH_TAG, "Failed to clear credential state: ${e.message}")
             } finally {
                 com.example.data.migration.DatabaseProviderManager.onUserSignOut()
+                com.example.data.migration.HostingerSyncManager.onUserSignOut()
                 FirestoreCachedQueryStore.clearMemoryCache()
                 Firebase.auth.signOut()
                 withContext(Dispatchers.Main) { onSignOutComplete() }

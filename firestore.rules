@@ -3805,12 +3805,26 @@ service cloud.firestore {
                                  : (sameOwnerTs() && incoming().createdByUid == existing().createdByUid && incoming().createdByRole == existing().createdByRole))
                              )))))));
       }
+      function canReadTsm(d) {
+        let uid = request.auth.uid;
+        let em = d.get('teacherEmail', '');
+        return d.get('teacherAuthUid', '') == uid ||
+          d.get('teacherUid', '') == uid ||
+          (hasVerifiedEmail() && em is string && em != '' && em.lower() == request.auth.token.email.lower()) ||
+          uid in d.get('authorizedUids', []) ||
+          ('ownerId' in d && (d.ownerId == uid || isAdminOrPrincipal(d.ownerId)));
+      }
       allow read: if isRubDefCol() && isSignedIn() && (
-        rubDefCol == 'student_rubric_evaluations'
-          ? canReadAcademicSchool()
-          : (rubDefCol == 'app_notifications'
-              ? canReadNotif(resource.data)
-              : (rubDefCol == 'registered_users' ? canReadRegUser() : canReadSchoolOrAuth(resource.data)))
+        rubDefCol == 'student_rubric_evaluations' ? canReadAcademicSchool()
+          : rubDefCol == 'app_notifications' ? canReadNotif(resource.data)
+          : rubDefCol == 'registered_users' ? canReadRegUser()
+          : rubDefCol in ['teacher_subject_mappings', 'learning_outcomes']
+            ? (isBootstrapPrincipal() || (resource != null && (
+                rubDefCol == 'teacher_subject_mappings'
+                  ? canReadTsm(resource.data)
+                  : ('ownerId' in resource.data && (resource.data.ownerId == request.auth.uid || isStaffNonFamily(resource.data.ownerId)))
+              )))
+          : canReadSchoolOrAuth(resource.data)
       );
       allow write: if isRubDefCol() && isSignedIn() && isValidId(docId) && (
         rubDefCol == 'student_rubric_evaluations'

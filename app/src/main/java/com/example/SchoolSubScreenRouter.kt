@@ -1622,6 +1622,27 @@ private fun renderApprovalAndOpsSubScreens(
         }
 
         SubScreen.PrincipalAttendanceControl -> {
+            val holidaySet = remember(session.settings.holidayDatesIso) {
+                session.settings.holidayDatesIso.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+            }
+            var showHolidayCalendarDialog by remember { mutableStateOf(false) }
+            if (showHolidayCalendarDialog) {
+                com.example.ui.components.SchoolHolidayCalendarDialog(
+                    initialHolidayDatesIso = holidaySet,
+                    canEdit = session.permissions.actingAsPrincipal || session.isSuperAdmin,
+                    onSaveHolidays = { updated ->
+                        val updatedPolicy = com.example.data.model.AttendancePolicyConfig
+                            .fromSettings(session.settings)
+                            .copy(holidayDatesIso = updated)
+                        session.lowAttendanceViewModel.saveAttendancePolicy(
+                            policy = updatedPolicy,
+                            isSuperAdmin = session.isSuperAdmin
+                        )
+                        showHolidayCalendarDialog = false
+                    },
+                    onDismiss = { showHolidayCalendarDialog = false }
+                )
+            }
             PrincipalAttendanceControlScreen(
                 students = session.students,
                 routes = session.accessibleBusRoutes,
@@ -1642,6 +1663,7 @@ private fun renderApprovalAndOpsSubScreens(
                     )
                 },
                 onOpenDeliveryCenter = { nav.subScreen = SubScreen.NotificationDeliveryCenter },
+                onOpenHolidayCalendar = { showHolidayCalendarDialog = true },
                 onBack = { nav.subScreen = SubScreen.None }
             )
             return true
@@ -1914,6 +1936,27 @@ private fun renderStudentAndAttendanceSubScreens(
         }
 
         SubScreen.RecordSingleAttendance -> {
+            val holidaySet = remember(session.settings.holidayDatesIso) {
+                session.settings.holidayDatesIso.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+            }
+            var showHolidayCalendarDialog by remember { mutableStateOf(false) }
+            if (showHolidayCalendarDialog) {
+                com.example.ui.components.SchoolHolidayCalendarDialog(
+                    initialHolidayDatesIso = holidaySet,
+                    canEdit = session.permissions.actingAsPrincipal || session.isSuperAdmin,
+                    onSaveHolidays = { updated ->
+                        val updatedPolicy = com.example.data.model.AttendancePolicyConfig
+                            .fromSettings(session.settings)
+                            .copy(holidayDatesIso = updated)
+                        session.lowAttendanceViewModel.saveAttendancePolicy(
+                            policy = updatedPolicy,
+                            isSuperAdmin = session.isSuperAdmin
+                        )
+                        showHolidayCalendarDialog = false
+                    },
+                    onDismiss = { showHolidayCalendarDialog = false }
+                )
+            }
             RecordStudentAttendanceScreen(
                 students = session.scopedStudents,
                 attendanceRecords = session.scopedAttendanceRecords,
@@ -1921,6 +1964,8 @@ private fun renderStudentAndAttendanceSubScreens(
                 permissions = session.permissions,
                 isBusy = session.isBusy || session.attendanceIsSaving,
                 snackbarHostState = session.snackbarHostState,
+                holidayDatesIso = holidaySet,
+                onOpenHolidayCalendar = { showHolidayCalendarDialog = true },
                 onBack = { nav.subScreen = SubScreen.None },
                 onSaveSingleAttendance = { student, dateIso, status, recordAnother, onResetNext ->
                     session.attendanceViewModel.saveSingleStudentAttendance(
@@ -1930,7 +1975,8 @@ private fun renderStudentAndAttendanceSubScreens(
                         dateIso = dateIso,
                         status = status,
                         permissions = session.permissions,
-                        markedByNameOverride = session.sessionDisplayName
+                        markedByNameOverride = session.sessionDisplayName,
+                        holidayDatesIso = holidaySet
                     ) { ok ->
                         if (ok) {
                             session.viewModel.setSelectedDate(dateIso)
@@ -1944,11 +1990,34 @@ private fun renderStudentAndAttendanceSubScreens(
         }
 
         SubScreen.QrAttendanceScanner -> {
+            val holidaySet = remember(session.settings.holidayDatesIso) {
+                session.settings.holidayDatesIso.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+            }
+            var showHolidayCalendarDialog by remember { mutableStateOf(false) }
+            if (showHolidayCalendarDialog) {
+                com.example.ui.components.SchoolHolidayCalendarDialog(
+                    initialHolidayDatesIso = holidaySet,
+                    canEdit = session.permissions.actingAsPrincipal || session.isSuperAdmin,
+                    onSaveHolidays = { updated ->
+                        val updatedPolicy = com.example.data.model.AttendancePolicyConfig
+                            .fromSettings(session.settings)
+                            .copy(holidayDatesIso = updated)
+                        session.lowAttendanceViewModel.saveAttendancePolicy(
+                            policy = updatedPolicy,
+                            isSuperAdmin = session.isSuperAdmin
+                        )
+                        showHolidayCalendarDialog = false
+                    },
+                    onDismiss = { showHolidayCalendarDialog = false }
+                )
+            }
             QrAttendanceScannerScreen(
                 dateIso = session.selectedDateIso,
                 students = session.scopedStudents,
                 attendanceRecords = session.scopedAttendanceRecords,
                 permissions = session.permissions,
+                holidayDatesIso = holidaySet,
+                onOpenHolidayCalendar = { showHolidayCalendarDialog = true },
                 resolveClassCapabilities = { cls, sec ->
                     com.example.util.CentralizedPermissionService.resolveClassCapabilities(
                         role = session.effectiveRole,
@@ -1972,6 +2041,7 @@ private fun renderStudentAndAttendanceSubScreens(
                         status = status,
                         permissions = session.permissions,
                         markedByNameOverride = session.sessionDisplayName,
+                        holidayDatesIso = holidaySet,
                         onResult = { ok, err ->
                             if (ok) session.viewModel.setSelectedDate(dateIso)
                             onComplete(ok, err)

@@ -391,6 +391,7 @@ class AttendanceViewModel(
         entries: Map<String, AttendanceStatus>,
         permissions: EffectivePermissions,
         markedByNameOverride: String? = null,
+        holidayDatesIso: Set<String> = emptySet(),
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -398,6 +399,12 @@ class AttendanceViewModel(
                 val msg = "प्रिंसिपल द्वारा उपस्थिति दर्ज करने की अनुमति बंद है।"
                 _errorMessage.value = msg
                 _statusMessage.value = msg
+                onComplete(false)
+                return@launch
+            }
+            com.example.util.SchoolHolidayCalendarHelper.validateAttendanceDateAllowed(dateIso, holidayDatesIso)?.let { blockedMsg ->
+                _errorMessage.value = blockedMsg
+                _statusMessage.value = blockedMsg
                 onComplete(false)
                 return@launch
             }
@@ -443,6 +450,19 @@ class AttendanceViewModel(
                         markedByNameOverride = markedByNameOverride,
                         isAutoApproved = isAutoApproved
                     )
+                    com.example.data.migration.HostingerSyncManager.recordLocalAttendanceChange(
+                        sessionId = FirestoreAttendanceRepository.buildRecordId(ownerId, dateIso, className, section),
+                        dateIso = dateIso,
+                        className = className,
+                        section = section,
+                        entries = stringEntries,
+                        markedByUid = currentUserId,
+                        markedByName = markedByNameOverride?.trim()?.takeIf { it.isNotBlank() } ?: "Staff",
+                        markedByRole = role.name,
+                        lockStatus = if (isAutoApproved) AttendanceLockStatus.LOCKED.name else AttendanceLockStatus.DRAFT.name,
+                        approvalStatus = if (isAutoApproved) AttendanceApprovalStatus.APPROVED.name else AttendanceApprovalStatus.PENDING_APPROVAL.name,
+                        recomputeCountsFromRecords = false
+                    )
                     _selectedDateIso.value = dateIso
                     _selectedClass.value = className.trim()
                     _selectedSection.value = section.trim()
@@ -469,6 +489,19 @@ class AttendanceViewModel(
                             markedByRole = role,
                             markedByNameOverride = markedByNameOverride,
                             isAutoApproved = isAutoApproved
+                        )
+                        com.example.data.migration.HostingerSyncManager.recordLocalAttendanceChange(
+                            sessionId = FirestoreAttendanceRepository.buildRecordId(ownerId, dateIso, className, section),
+                            dateIso = dateIso,
+                            className = className,
+                            section = section,
+                            entries = stringEntries,
+                            markedByUid = currentUserId,
+                            markedByName = markedByNameOverride?.trim()?.takeIf { it.isNotBlank() } ?: "Staff",
+                            markedByRole = role.name,
+                            lockStatus = if (isAutoApproved) AttendanceLockStatus.LOCKED.name else AttendanceLockStatus.DRAFT.name,
+                            approvalStatus = if (isAutoApproved) AttendanceApprovalStatus.APPROVED.name else AttendanceApprovalStatus.PENDING_APPROVAL.name,
+                            recomputeCountsFromRecords = false
                         )
                         _statusMessage.value = safeMsg
                         onComplete(true)
@@ -497,6 +530,7 @@ class AttendanceViewModel(
         status: AttendanceStatus,
         permissions: EffectivePermissions,
         markedByNameOverride: String? = null,
+        holidayDatesIso: Set<String> = emptySet(),
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
@@ -504,6 +538,12 @@ class AttendanceViewModel(
                 val msg = "प्रिंसिपल द्वारा उपस्थिति दर्ज करने की अनुमति बंद है।"
                 _errorMessage.value = msg
                 _statusMessage.value = msg
+                onComplete(false)
+                return@launch
+            }
+            com.example.util.SchoolHolidayCalendarHelper.validateAttendanceDateAllowed(dateIso, holidayDatesIso)?.let { blockedMsg ->
+                _errorMessage.value = blockedMsg
+                _statusMessage.value = blockedMsg
                 onComplete(false)
                 return@launch
             }
@@ -533,6 +573,11 @@ class AttendanceViewModel(
                                 it.className.equals(student.className, ignoreCase = true) &&
                                 it.section.equals(student.section, ignoreCase = true)
                         }
+                    val isAutoApprovedSingle = AttendanceApprovalEngine.shouldAutoApprove(
+                        role = role,
+                        rawRole = role.name,
+                        canApproveAttendance = permissions.canApproveAttendance
+                    )
                     val mergedEntries = (existing?.entries.orEmpty()) + (student.id to status.name)
                     putOptimisticRecord(
                         ownerId = ownerId,
@@ -542,11 +587,20 @@ class AttendanceViewModel(
                         entries = mergedEntries,
                         markedByRole = role,
                         markedByNameOverride = markedByNameOverride,
-                        isAutoApproved = AttendanceApprovalEngine.shouldAutoApprove(
-                            role = role,
-                            rawRole = role.name,
-                            canApproveAttendance = permissions.canApproveAttendance
-                        )
+                        isAutoApproved = isAutoApprovedSingle
+                    )
+                    com.example.data.migration.HostingerSyncManager.recordLocalAttendanceChange(
+                        sessionId = FirestoreAttendanceRepository.buildRecordId(ownerId, dateIso, student.className, student.section),
+                        dateIso = dateIso,
+                        className = student.className,
+                        section = student.section,
+                        entries = mergedEntries,
+                        markedByUid = currentUserId,
+                        markedByName = markedByNameOverride?.trim()?.takeIf { it.isNotBlank() } ?: "Staff",
+                        markedByRole = role.name,
+                        lockStatus = if (isAutoApprovedSingle) AttendanceLockStatus.LOCKED.name else AttendanceLockStatus.DRAFT.name,
+                        approvalStatus = if (isAutoApprovedSingle) AttendanceApprovalStatus.APPROVED.name else AttendanceApprovalStatus.PENDING_APPROVAL.name,
+                        recomputeCountsFromRecords = existing == null
                     )
                     _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
                         "${student.name} (${student.className}-${student.section}) की उपस्थिति ($dateIso: ${status.hindiLabel}) Firestore में सेव की गई।"
@@ -559,6 +613,42 @@ class AttendanceViewModel(
                         isWriteOperation = true
                     )
                     if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        val isAutoApprovedSingle = AttendanceApprovalEngine.shouldAutoApprove(
+                            role = role,
+                            rawRole = role.name,
+                            canApproveAttendance = permissions.canApproveAttendance
+                        )
+                        val existing = (attendanceRecordsState.value as? UiState.Success)?.data
+                            .orEmpty()
+                            .firstOrNull {
+                                it.dateIso == dateIso &&
+                                    it.className.equals(student.className, ignoreCase = true) &&
+                                    it.section.equals(student.section, ignoreCase = true)
+                            }
+                        val mergedEntries = (existing?.entries.orEmpty()) + (student.id to status.name)
+                        putOptimisticRecord(
+                            ownerId = ownerId,
+                            dateIso = dateIso,
+                            className = student.className,
+                            section = student.section,
+                            entries = mergedEntries,
+                            markedByRole = role,
+                            markedByNameOverride = markedByNameOverride,
+                            isAutoApproved = isAutoApprovedSingle
+                        )
+                        com.example.data.migration.HostingerSyncManager.recordLocalAttendanceChange(
+                            sessionId = FirestoreAttendanceRepository.buildRecordId(ownerId, dateIso, student.className, student.section),
+                            dateIso = dateIso,
+                            className = student.className,
+                            section = student.section,
+                            entries = mergedEntries,
+                            markedByUid = currentUserId,
+                            markedByName = markedByNameOverride?.trim()?.takeIf { it.isNotBlank() } ?: "Staff",
+                            markedByRole = role.name,
+                            lockStatus = if (isAutoApprovedSingle) AttendanceLockStatus.LOCKED.name else AttendanceLockStatus.DRAFT.name,
+                            approvalStatus = if (isAutoApprovedSingle) AttendanceApprovalStatus.APPROVED.name else AttendanceApprovalStatus.PENDING_APPROVAL.name,
+                            recomputeCountsFromRecords = existing == null
+                        )
                         _statusMessage.value = safeMsg
                         onComplete(true)
                     } else {
@@ -586,6 +676,7 @@ class AttendanceViewModel(
         status: AttendanceStatus,
         permissions: EffectivePermissions,
         markedByNameOverride: String? = null,
+        holidayDatesIso: Set<String> = emptySet(),
         onResult: (Boolean, String?) -> Unit
     ) {
         viewModelScope.launch {
@@ -593,6 +684,11 @@ class AttendanceViewModel(
                 val msg = "प्रिंसिपल द्वारा उपस्थिति दर्ज करने की अनुमति बंद है।"
                 _errorMessage.value = msg
                 onResult(false, msg)
+                return@launch
+            }
+            com.example.util.SchoolHolidayCalendarHelper.validateAttendanceDateAllowed(dateIso, holidayDatesIso)?.let { blockedMsg ->
+                _errorMessage.value = blockedMsg
+                onResult(false, blockedMsg)
                 return@launch
             }
 
@@ -608,8 +704,34 @@ class AttendanceViewModel(
                 canApproveAttendance = permissions.canApproveAttendance
             )
 
+            val isAutoApprovedQr = AttendanceApprovalEngine.shouldAutoApprove(
+                role = role,
+                rawRole = role.name,
+                canApproveAttendance = permissions.canApproveAttendance
+            )
             result.onSuccess {
                 _selectedDateIso.value = dateIso
+                val existing = (attendanceRecordsState.value as? UiState.Success)?.data
+                    .orEmpty()
+                    .firstOrNull {
+                        it.dateIso == dateIso &&
+                            it.className.equals(student.className, ignoreCase = true) &&
+                            it.section.equals(student.section, ignoreCase = true)
+                    }
+                val mergedEntries = (existing?.entries.orEmpty()) + (student.id to status.name)
+                com.example.data.migration.HostingerSyncManager.recordLocalAttendanceChange(
+                    sessionId = FirestoreAttendanceRepository.buildRecordId(ownerId, dateIso, student.className, student.section),
+                    dateIso = dateIso,
+                    className = student.className,
+                    section = student.section,
+                    entries = mergedEntries,
+                    markedByUid = currentUserId,
+                    markedByName = markedByNameOverride?.trim()?.takeIf { it.isNotBlank() } ?: "Staff",
+                    markedByRole = role.name,
+                    lockStatus = if (isAutoApprovedQr) AttendanceLockStatus.LOCKED.name else AttendanceLockStatus.DRAFT.name,
+                    approvalStatus = if (isAutoApprovedQr) AttendanceApprovalStatus.APPROVED.name else AttendanceApprovalStatus.PENDING_APPROVAL.name,
+                    recomputeCountsFromRecords = existing == null
+                )
                 onResult(true, null)
             }.onFailure { err ->
                 val safeMsg = FirestoreCacheConfigurator.formatOfflineSafeError(
@@ -618,6 +740,27 @@ class AttendanceViewModel(
                     isWriteOperation = true
                 )
                 if (safeMsg == FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                    val existing = (attendanceRecordsState.value as? UiState.Success)?.data
+                        .orEmpty()
+                        .firstOrNull {
+                            it.dateIso == dateIso &&
+                                it.className.equals(student.className, ignoreCase = true) &&
+                                it.section.equals(student.section, ignoreCase = true)
+                        }
+                    val mergedEntries = (existing?.entries.orEmpty()) + (student.id to status.name)
+                    com.example.data.migration.HostingerSyncManager.recordLocalAttendanceChange(
+                        sessionId = FirestoreAttendanceRepository.buildRecordId(ownerId, dateIso, student.className, student.section),
+                        dateIso = dateIso,
+                        className = student.className,
+                        section = student.section,
+                        entries = mergedEntries,
+                        markedByUid = currentUserId,
+                        markedByName = markedByNameOverride?.trim()?.takeIf { it.isNotBlank() } ?: "Staff",
+                        markedByRole = role.name,
+                        lockStatus = if (isAutoApprovedQr) AttendanceLockStatus.LOCKED.name else AttendanceLockStatus.DRAFT.name,
+                        approvalStatus = if (isAutoApprovedQr) AttendanceApprovalStatus.APPROVED.name else AttendanceApprovalStatus.PENDING_APPROVAL.name,
+                        recomputeCountsFromRecords = existing == null
+                    )
                     onResult(true, safeMsg)
                 } else {
                     val msg = safeMsg ?: "Firestore उपस्थिति अपडेट विफल हुआ।"

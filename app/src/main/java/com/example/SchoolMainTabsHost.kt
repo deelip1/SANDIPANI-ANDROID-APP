@@ -4,11 +4,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
@@ -53,6 +55,30 @@ internal fun SchoolMainTabsHost(
     nav: SchoolUiNavState
 ) {
     val isRefreshingData by FirestoreCachedQueryStore.isRefreshing.collectAsStateWithLifecycle()
+    val hostingerSyncState by com.example.data.migration.HostingerSyncManager.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(session.context) {
+        com.example.data.migration.HostingerSyncManager.init(session.context)
+    }
+
+    val isHeaderSyncRunning = isRefreshingData || hostingerSyncState.isSyncing
+    val triggerHeaderSync: () -> Unit = {
+        if (hostingerSyncState.backendMode == com.example.data.migration.SyncBackendMode.HOSTINGER_MYSQL) {
+            if (!hostingerSyncState.isSyncing) {
+                session.scope.launch {
+                    when (val outcome = com.example.data.migration.HostingerSyncManager.performTwoWaySync(session.context)) {
+                        is com.example.data.migration.TwoWaySyncOutcome.AlreadyInProgress -> Unit
+                        is com.example.data.migration.TwoWaySyncOutcome.Success ->
+                            session.viewModel.showMessage(outcome.messageHi)
+                        is com.example.data.migration.TwoWaySyncOutcome.Failure ->
+                            session.viewModel.showMessage(outcome.messageHi)
+                    }
+                }
+            }
+        } else {
+            session.viewModel.refreshAllWorkspaceData()
+        }
+    }
 
     SchoolNavigationScaffold(
         visibleTabs = session.visibleTabs,
@@ -111,8 +137,13 @@ internal fun SchoolMainTabsHost(
                 userPhotoBase64 = session.currentUserPhotoBase64,
                 onOpenProfilePhotoEditor = { nav.showProfilePhotoDialog = true },
                 onOpenThemeDialog = { nav.showThemeDialog = true },
-                onRefreshData = { session.viewModel.refreshAllWorkspaceData() },
-                isRefreshingData = isRefreshingData
+                onRefreshData = triggerHeaderSync,
+                isRefreshingData = isHeaderSyncRunning,
+                refreshButtonLabel = if (hostingerSyncState.backendMode == com.example.data.migration.SyncBackendMode.HOSTINGER_MYSQL) {
+                    "सिंक (MySQL)"
+                } else {
+                    null
+                }
             )
         }
     ) { effectiveTab ->
@@ -191,6 +222,33 @@ private fun WorkspaceTopBanners(
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 4.dp)
     )
+
+    val hostingerSyncBannerState by com.example.data.migration.HostingerSyncManager.state.collectAsStateWithLifecycle()
+    if (hostingerSyncBannerState.backendMode == com.example.data.migration.SyncBackendMode.HOSTINGER_MYSQL &&
+        !hostingerSyncBannerState.statusBannerMessage.isNullOrBlank()
+    ) {
+        com.example.ui.screens.HostingerSyncErrorBanner(
+            message = hostingerSyncBannerState.statusBannerMessage,
+            isError = hostingerSyncBannerState.statusBannerIsError,
+            onRetry = {
+                if (!hostingerSyncBannerState.isSyncing) {
+                    session.scope.launch {
+                        when (val out = com.example.data.migration.HostingerSyncManager.performTwoWaySync(session.context)) {
+                            is com.example.data.migration.TwoWaySyncOutcome.AlreadyInProgress -> Unit
+                            is com.example.data.migration.TwoWaySyncOutcome.Success ->
+                                session.viewModel.showMessage(out.messageHi)
+                            is com.example.data.migration.TwoWaySyncOutcome.Failure ->
+                                session.viewModel.showMessage(out.messageHi)
+                        }
+                    }
+                }
+            },
+            onDismiss = { com.example.data.migration.HostingerSyncManager.dismissBanner() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp)
+        )
+    }
 
     val bannerRelease = session.latestAppRelease?.takeIf {
         it.isUpdateAvailable(BuildConfig.VERSION_CODE) &&
@@ -795,6 +853,29 @@ private fun RenderAttendanceTab(
         )
     }
 
+    val holidaySet = remember(session.settings.holidayDatesIso) {
+        session.settings.holidayDatesIso.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    }
+    var showHolidayCalendarDialog by remember { mutableStateOf(false) }
+
+    if (showHolidayCalendarDialog) {
+        com.example.ui.components.SchoolHolidayCalendarDialog(
+            initialHolidayDatesIso = holidaySet,
+            canEdit = session.permissions.actingAsPrincipal || session.isSuperAdmin,
+            onSaveHolidays = { updated ->
+                val updatedPolicy = com.example.data.model.AttendancePolicyConfig
+                    .fromSettings(session.settings)
+                    .copy(holidayDatesIso = updated)
+                session.lowAttendanceViewModel.saveAttendancePolicy(
+                    policy = updatedPolicy,
+                    isSuperAdmin = session.isSuperAdmin
+                )
+                showHolidayCalendarDialog = false
+            },
+            onDismiss = { showHolidayCalendarDialog = false }
+        )
+    }
+
     AttendanceScreen(
         dateIso = session.selectedDateIso,
         initialClass = nav.targetAttendanceClass,
@@ -803,6 +884,8 @@ private fun RenderAttendanceTab(
         attendanceRecords = session.scopedAttendanceRecords,
         permissions = session.permissions,
         isBusy = session.isBusy || session.attendanceIsSaving || session.advIsBusy,
+        holidayDatesIso = holidaySet,
+        onOpenHolidayCalendar = { showHolidayCalendarDialog = true },
         onPrevDay = { session.viewModel.shiftSelectedDate(-1) },
         onNextDay = { session.viewModel.shiftSelectedDate(1) },
         onTodayClick = { session.viewModel.setTodayDate() },
@@ -819,7 +902,8 @@ private fun RenderAttendanceTab(
                     section = sec,
                     entries = entries,
                     permissions = session.permissions,
-                    markedByNameOverride = session.sessionDisplayName
+                    markedByNameOverride = session.sessionDisplayName,
+                    holidayDatesIso = holidaySet
                 )
             }
         },
@@ -868,7 +952,8 @@ private fun RenderAttendanceTab(
                     entries = entries.mapValues { it.value.name },
                     markedByRole = session.effectiveRole,
                     markedByName = session.sessionDisplayName,
-                    lockImmediately = lockNow
+                    lockImmediately = lockNow,
+                    holidayDatesIso = holidaySet
                 )
             }
         },

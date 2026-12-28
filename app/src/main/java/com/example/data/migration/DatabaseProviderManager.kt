@@ -20,11 +20,16 @@ enum class DataProviderMode(val wireValue: String, val labelHi: String, val labe
     }
 }
 
+const val REQUIRED_STRICT_PARITY_COUNT = 3
+
 data class TableCountParity(
     val tableKey: String,
     val labelHi: String,
     val firebaseCount: Long,
-    val mysqlCount: Long
+    val mysqlCount: Long,
+    val isInformational: Boolean = false,
+    val note: String = "",
+    val firebaseErrorCode: String = ""
 ) {
     val isMatch: Boolean get() = firebaseCount >= 0L && mysqlCount >= 0L && firebaseCount == mysqlCount
     val diff: Long get() = mysqlCount - firebaseCount
@@ -40,11 +45,20 @@ data class HostingerHealthCheckResult(
     val tableParities: List<TableCountParity> = emptyList(),
     val errorMessage: String? = null
 ) {
+    val strictParities: List<TableCountParity>
+        get() = tableParities.filter { !it.isInformational }
+
+    val informationalParities: List<TableCountParity>
+        get() = tableParities.filter { it.isInformational }
+
     val hasParityMismatch: Boolean
-        get() = tableParities.isNotEmpty() && tableParities.any { !it.isMatch }
+        get() = strictParities.isNotEmpty() && strictParities.any { !it.isMatch }
 
     val canSafelySwitchToMysql: Boolean
-        get() = apiReachable && databaseConnected && tableParities.size == 3 && !hasParityMismatch
+        get() = apiReachable &&
+            databaseConnected &&
+            strictParities.size == REQUIRED_STRICT_PARITY_COUNT &&
+            !hasParityMismatch
 }
 
 data class DataProviderState(
@@ -164,6 +178,15 @@ object DatabaseProviderManager {
     @Volatile
     private var appPrefsContext: Context? = null
 
+    @Volatile
+    private var lastBackupSourceCounts: Map<String, Int> = emptyMap()
+
+    fun recordLastBackupSourceCounts(counts: Map<String, Int>) {
+        lastBackupSourceCounts = counts.toMap()
+    }
+
+    fun getLastBackupSourceCounts(): Map<String, Int> = lastBackupSourceCounts
+
     fun defaultEnvApiUrl(): String =
         runCatching { BuildConfig.HOSTINGER_API_URL.trim().trimEnd('/') }.getOrDefault("")
 
@@ -267,9 +290,9 @@ object DatabaseProviderManager {
         if (!health.apiReachable || !health.databaseConnected) {
             return Result.failure(IllegalStateException("Hostinger API या MySQL डेटाबेस कनेक्शन उपलब्ध नहीं है।"))
         }
-        if (health.hasParityMismatch || health.tableParities.size != 3) {
+        if (health.hasParityMismatch || health.strictParities.size != REQUIRED_STRICT_PARITY_COUNT) {
             return Result.failure(
-                IllegalStateException("तालिका संख्या (students / exams / exam_marks) Firebase से मेल नहीं खाती। स्विच अवरुद्ध किया गया।")
+                IllegalStateException("मुख्य मॉड्यूल संख्या (students, dakshata_marks_sheets, lo_master_catalog) Firebase से मेल नहीं खाती। स्विच अवरुद्ध किया गया।")
             )
         }
         if (!health.apiUrl.equals(validUrl, ignoreCase = true)) {
@@ -323,6 +346,7 @@ object DatabaseProviderManager {
 
     fun onUserSignOut() {
         HostingerSessionTokenStore.clear()
+        lastBackupSourceCounts = emptyMap()
         _state.update { it.copy(hasSessionToken = false) }
     }
 

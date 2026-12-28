@@ -485,7 +485,7 @@ class AttendanceNoticeRepository(
         return try {
             val patch = mutableMapOf<String, Any>(
                 "excludeApprovedLeaveFromDenominator" to policy.excludeApprovedLeaveFromDenominator,
-                "holidayDatesIso" to policy.holidayDatesIso.toList().sorted().take(120),
+                "holidayDatesIso" to policy.holidayDatesIso.toList().sorted().take(366),
                 "noticeFollowUpCooldownDays" to policy.noticeFollowUpCooldownDays.coerceIn(0, 90),
                 "updatedAt" to FieldValue.serverTimestamp()
             )

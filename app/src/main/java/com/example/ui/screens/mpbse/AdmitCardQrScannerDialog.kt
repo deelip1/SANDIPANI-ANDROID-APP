@@ -183,6 +183,7 @@ fun AdmitCardQrScannerDialog(
     schedules: List<TermExamSchedule>,
     attendanceRecords: List<AttendanceRecord>,
     admitPolicy: ExamAdmitCardPolicy,
+    holidayDatesIso: Set<String> = emptySet(),
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -280,7 +281,8 @@ fun AdmitCardQrScannerDialog(
             admitPolicy = admitPolicy,
             academicSession = academicSession,
             alreadyCheckedInStudentIds = checkedInStudentIds,
-            scannedAtDisplay = timeDisplay
+            scannedAtDisplay = timeDisplay,
+            holidayDatesIso = holidayDatesIso
         )
 
         latestResult = result

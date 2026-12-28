@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Close
@@ -165,6 +166,8 @@ fun AttendanceScreen(
     onOpenEarlyDepartureReports: (() -> Unit)? = null,
     schoolNameHi: String = com.example.data.model.SCHOOL_FULL_NAME_HI,
     resolvedAcademicDataScope: com.example.data.model.AcademicDataScopeOverride? = null,
+    holidayDatesIso: Set<String> = emptySet(),
+    onOpenHolidayCalendar: (() -> Unit)? = null,
     onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -477,8 +480,12 @@ fun AttendanceScreen(
         else -> permissions.canMarkAttendance &&
             teacherAccessScope.isClassTeacherFor(selectedClass, selectedSection)
     }
-    // Non-admin users CANNOT edit locked attendance (enforced both in UI and Firestore Rules)
-    val canMark = canMarkBase && (!isRecordLocked || permissions.actingAsPrincipal)
+    val nonWorkingReason = remember(dateIso, holidayDatesIso) {
+        com.example.util.SchoolHolidayCalendarHelper.nonWorkingReasonHi(dateIso, holidayDatesIso)
+    }
+    val isNonWorkingDay = nonWorkingReason != null
+    // Non-admin users CANNOT edit locked attendance, and NO user can mark on Sundays/Holidays.
+    val canMark = canMarkBase && !isNonWorkingDay && (!isRecordLocked || permissions.actingAsPrincipal)
     val isViewOnlySubjectTeacher = !permissions.actingAsPrincipal && !canMarkBase
 
     var showLockConfirmDialog by remember { mutableStateOf(false) }
@@ -502,7 +509,9 @@ fun AttendanceScreen(
             canMarkBase)
 
     val triggerSaveAction: () -> Unit = {
+        val blockedMsg = com.example.util.SchoolHolidayCalendarHelper.validateAttendanceDateAllowed(dateIso, holidayDatesIso)
         when {
+            blockedMsg != null -> onShowMessage(blockedMsg)
             isRecordLocked && permissions.actingAsPrincipal && existingRecord != null && onAdminModifyLockedAttendance != null -> {
                 adminModifyReason = ""
                 showAdminModifyReasonDialog = true
@@ -562,6 +571,21 @@ fun AttendanceScreen(
                 onNextDay = onNextDay,
                 onTodayClick = onTodayClick
             )
+            if (nonWorkingReason != null) {
+                com.example.ui.components.NonWorkingDayAttendanceBanner(
+                    reasonHi = nonWorkingReason,
+                    onOpenHolidayCalendar = onOpenHolidayCalendar
+                )
+            } else if (onOpenHolidayCalendar != null) {
+                OutlinedButton(
+                    onClick = onOpenHolidayCalendar,
+                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("attendance_open_holiday_calendar_button")
+                ) {
+                    Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("अवकाश कैलेंडर (Holiday / Leave Calendar)")
+                }
+            }
             PermissionLockedBanner(
                 "आपकी लॉगिन आईडी पर अभी कोई कक्षा आवंटित नहीं है। प्राचार्य / एडमिन द्वारा कक्षा शिक्षक आवंटन या वैकल्पिक अनुमति (Substitute Access) मिलने पर ही उपस्थिति दर्ज की जा सकेगी।"
             )
@@ -598,6 +622,26 @@ fun AttendanceScreen(
                                 onNextDay = onNextDay,
                                 onTodayClick = onTodayClick
                             )
+                        }
+
+                        if (nonWorkingReason != null) {
+                            item {
+                                com.example.ui.components.NonWorkingDayAttendanceBanner(
+                                    reasonHi = nonWorkingReason,
+                                    onOpenHolidayCalendar = onOpenHolidayCalendar
+                                )
+                            }
+                        } else if (onOpenHolidayCalendar != null) {
+                            item {
+                                OutlinedButton(
+                                    onClick = onOpenHolidayCalendar,
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("attendance_open_holiday_calendar_wide_button")
+                                ) {
+                                    Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("अवकाश कैलेंडर (Holiday Calendar)")
+                                }
+                            }
                         }
 
                         if (teacherAccessScope.isRestrictedToAssignedClasses) {
@@ -815,6 +859,26 @@ fun AttendanceScreen(
                             onNextDay = onNextDay,
                             onTodayClick = onTodayClick
                         )
+                    }
+
+                    if (nonWorkingReason != null) {
+                        item {
+                            com.example.ui.components.NonWorkingDayAttendanceBanner(
+                                reasonHi = nonWorkingReason,
+                                onOpenHolidayCalendar = onOpenHolidayCalendar
+                            )
+                        }
+                    } else if (onOpenHolidayCalendar != null) {
+                        item {
+                            OutlinedButton(
+                                onClick = onOpenHolidayCalendar,
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("attendance_open_holiday_calendar_mobile_button")
+                            ) {
+                                Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("अवकाश कैलेंडर (Holiday Calendar)")
+                            }
+                        }
                     }
 
                     if (teacherAccessScope.isRestrictedToAssignedClasses) {

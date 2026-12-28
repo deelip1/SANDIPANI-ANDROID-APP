@@ -73,7 +73,8 @@ fun MpbseMarksheetStudioPanel(
     permissions: EffectivePermissions,
     isBusy: Boolean,
     onApproveClassMarks: (List<TermExamMarkRecord>) -> Unit,
-    onFeedback: (String) -> Unit
+    onFeedback: (String) -> Unit,
+    holidayDatesIso: Set<String> = emptySet()
 ) {
     val context = LocalContext.current
     var selectedClass by remember { mutableStateOf("10") }
@@ -91,7 +92,7 @@ fun MpbseMarksheetStudioPanel(
     val coByStudent = remember(coScholasticRecords) { coScholasticRecords.associateBy { it.studentId } }
 
     val reportCards = remember(
-        classStudents, allMarks, selectedTerm, policy, streamByStudent, coByStudent, attendanceRecords
+        classStudents, allMarks, selectedTerm, policy, streamByStudent, coByStudent, attendanceRecords, holidayDatesIso
     ) {
         MpbseResultCalculationEngine.buildRankedClassReportCards(
             students = classStudents,
@@ -100,7 +101,8 @@ fun MpbseMarksheetStudioPanel(
             policy = policy,
             streamAssignmentsByStudent = streamByStudent,
             coScholasticByStudent = coByStudent,
-            attendanceRecords = attendanceRecords
+            attendanceRecords = attendanceRecords,
+            holidayDatesIso = holidayDatesIso
         )
     }
 

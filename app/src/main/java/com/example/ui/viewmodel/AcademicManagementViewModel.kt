@@ -810,6 +810,21 @@ class AcademicManagementViewModel(
                     syncNote = ""
                 )
                 res.onSuccess {
+                    com.example.data.migration.HostingerSyncManager.recordLocalTimetableSlotChange(
+                        com.example.data.model.TimetableEntry(
+                            className = className,
+                            section = section,
+                            dayOfWeek = dayOfWeek.name,
+                            periodNumber = periodNumber,
+                            startTime = startTime,
+                            endTime = endTime,
+                            subjectName = subjectName,
+                            teacherUserId = teacherUserId,
+                            teacherAuthUid = teacherAuthUid,
+                            teacherName = teacherName,
+                            roomNo = roomNo
+                        )
+                    )
                     val warn = if (validation.warningMessage.isNotBlank()) " (${validation.warningMessage})" else ""
                     _statusMessage.value = FirestoreCacheConfigurator.writeFeedback(
                         "${dayOfWeek.hindiLabel} पीरियड $periodNumber (कक्षा $className-$section): $subjectName — $teacherName सेव किया गया।$warn"

@@ -62,6 +62,12 @@ class DatabaseProviderManagerTest {
         assertFalse(DatabaseProviderManager.state.value.hasSessionToken)
     }
 
+    private fun threeStrictParities(studentsMysql: Long = 420): List<TableCountParity> = listOf(
+        TableCountParity("students", "students", 420, studentsMysql),
+        TableCountParity("dakshata_marks_sheets", "dakshata_marks_sheets", 12, 12),
+        TableCountParity("lo_master_catalog", "lo_master_catalog", 66, 66)
+    )
+
     @Test
     fun `switch guard blocks mismatch and allows exact parity with instant rollback`() {
         val url = "https://api.sandipanischool.in"
@@ -73,11 +79,7 @@ class DatabaseProviderManagerTest {
             apiReachable = true,
             databaseConnected = true,
             httpStatusCode = 200,
-            tableParities = listOf(
-                TableCountParity("students", "students", 420, 418),
-                TableCountParity("exams", "exams", 12, 12),
-                TableCountParity("exam_marks", "exam_marks", 1800, 1800)
-            ),
+            tableParities = threeStrictParities(studentsMysql = 418),
             errorMessage = "Count mismatch"
         )
         assertFalse(mismatchHealth.canSafelySwitchToMysql)
@@ -91,10 +93,11 @@ class DatabaseProviderManagerTest {
             apiReachable = true,
             databaseConnected = true,
             httpStatusCode = 200,
-            tableParities = listOf(
-                TableCountParity("students", "students", 420, 420),
-                TableCountParity("exams", "exams", 12, 12),
-                TableCountParity("exam_marks", "exam_marks", 1800, 1800)
+            tableParities = threeStrictParities(studentsMysql = 420) + listOf(
+                TableCountParity("pratibha_parv_sheets", "pratibha_parv_sheets", 24, 19, isInformational = true),
+                TableCountParity("competency_assessments", "competency_assessments", 8, 6, isInformational = true),
+                TableCountParity("exams", "exams (counts.exams)", 12, 9, isInformational = true),
+                TableCountParity("exam_marks", "exam_marks (unpacked)", 20, 4800, isInformational = true)
             )
         )
         assertTrue(matchHealth.canSafelySwitchToMysql)
@@ -122,11 +125,7 @@ class DatabaseProviderManagerTest {
                 apiReachable = true,
                 databaseConnected = true,
                 httpStatusCode = 200,
-                tableParities = listOf(
-                    TableCountParity("students", "students", 10, 10),
-                    TableCountParity("exams", "exams", 2, 2),
-                    TableCountParity("exam_marks", "exam_marks", 50, 50)
-                )
+                tableParities = threeStrictParities(studentsMysql = 420)
             )
         )
         DatabaseProviderManager.updateApiUrlOverride(url2)
@@ -152,5 +151,156 @@ class DatabaseProviderManagerTest {
         assertFalse(DatabaseProviderManager.state.value.isApiDegraded)
         assertTrue(DatabaseProviderManager.switchToMysqlMode("Deelip Jaiswal", "2026-12-24T08:30:05Z").isFailure)
         assertEquals(DataProviderMode.FIREBASE, DatabaseProviderManager.state.value.activeMode)
+    }
+
+    @Test
+    fun `buildMigrationStatusParities evaluates 3 strict checks and 7 informational rows`() {
+        val fbCounts = mapOf(
+            "students" to 420L,
+            "pratibha_parv_sheets" to 24L,
+            "dakshata_marks_sheets" to 12L,
+            "competency_assessments" to 8L,
+            "pratibha_parv_los" to 52L,
+            "learning_outcomes" to 14L,
+            "exams" to 22L,
+            "exam_marks" to 44L,
+            "school_settings" to 1L,
+            "counseling_records" to 15L,
+            "security_audit_logs" to 90L
+        )
+        val parsed = HostingerApiClient.buildMigrationStatusParities(
+            ok = true,
+            counts = mapOf(
+                "students" to 420L,
+                "exams" to 18L,
+                "exam_marks" to 5420L
+            ),
+            logicalCounts = mapOf(
+                "pratibha_parv_sheets" to 19L,
+                "dakshata_sheets" to 12L,
+                "competency_assessments" to 5L,
+                "lo_master_catalog" to 66L,
+                "school_settings" to 1L,
+                "counseling_records" to 15L,
+                "security_audit_logs" to 90L
+            ),
+            examsByModule = mapOf(
+                "pratibha_parv" to 8L,
+                "dakshata" to 6L,
+                "term" to 4L
+            ),
+            firebaseCounts = fbCounts
+        )
+        assertTrue(parsed.ok)
+        assertNull(parsed.errorMessage)
+        assertEquals(3, parsed.parities.count { !it.isInformational })
+        assertEquals(7, parsed.parities.count { it.isInformational })
+
+        val health = HostingerHealthCheckResult(
+            checkedAtIso = "2026-12-24T10:25:00Z",
+            apiUrl = "https://api.sandipanischool.in",
+            apiReachable = true,
+            databaseConnected = true,
+            httpStatusCode = 200,
+            tableParities = parsed.parities,
+            errorMessage = parsed.errorMessage
+        )
+        // Informational differences (pratibha_parv_sheets 24 vs 19, competency_assessments 8 vs 5, exams, exam_marks) must NOT block MySQL switch
+        assertTrue(health.canSafelySwitchToMysql)
+        val loRow = parsed.parities.first { it.tableKey == "lo_master_catalog" }
+        assertEquals(66L, loRow.firebaseCount)
+        assertTrue(loRow.note.contains("pratibha_parv_los (52)"))
+        assertTrue(loRow.note.contains("learning_outcomes (14)"))
+        val ppRow = parsed.parities.first { it.tableKey == "pratibha_parv_sheets" }
+        assertTrue(ppRow.isInformational)
+        assertTrue(ppRow.note.contains("exam_marks"))
+        val examsRow = parsed.parities.first { it.tableKey == "exams" }
+        assertTrue(examsRow.isInformational)
+        assertTrue(examsRow.note.contains("school_settings"))
+        assertTrue(examsRow.note.contains("pratibha_parv: 8"))
+    }
+
+    @Test
+    fun `lo_master_catalog and dakshata errors stay distinct from 0 and show error code plus backup fallback`() {
+        val parsed = HostingerApiClient.buildMigrationStatusParities(
+            ok = true,
+            counts = mapOf("students" to 2498L, "exams" to 176L, "exam_marks" to 973L),
+            logicalCounts = mapOf(
+                "dakshata_sheets" to 1L,
+                "lo_master_catalog" to 24L,
+                "pratibha_parv_sheets" to 5L,
+                "competency_assessments" to 2L,
+                "school_settings" to 4L,
+                "counseling_records" to 0L,
+                "security_audit_logs" to 10L
+            ),
+            examsByModule = emptyMap(),
+            firebaseCounts = mapOf(
+                "students" to 2498L,
+                "dakshata_marks_sheets" to -1L,
+                "pratibha_parv_los" to -1L,
+                "learning_outcomes" to 0L,
+                "pratibha_parv_sheets" to 5L,
+                "competency_assessments" to 2L,
+                "exams" to 21L,
+                "exam_marks" to 5L,
+                "school_settings" to 2L,
+                "counseling_records" to 0L,
+                "security_audit_logs" to 4L
+            ),
+            firebaseErrors = mapOf(
+                "dakshata_marks_sheets" to "PERMISSION_DENIED",
+                "pratibha_parv_los" to "PERMISSION_DENIED",
+                "audit_logs" to "PERMISSION_DENIED"
+            ),
+            backupSourceCounts = mapOf(
+                "dakshata_marks_sheets" to 1,
+                "pratibha_parv_los" to 24,
+                "audit_logs" to 6
+            )
+        )
+        assertTrue(parsed.ok)
+
+        val dakRow = parsed.parities.first { it.tableKey == "dakshata_marks_sheets" }
+        assertEquals(-1L, dakRow.firebaseCount)
+        assertFalse(dakRow.isMatch)
+        assertEquals("PERMISSION_DENIED", dakRow.firebaseErrorCode)
+        assertTrue(dakRow.note.contains("PERMISSION_DENIED"))
+        assertTrue(dakRow.note.contains("last backup: dakshata_marks_sheets=1"))
+
+        val loRow = parsed.parities.first { it.tableKey == "lo_master_catalog" }
+        assertEquals(-1L, loRow.firebaseCount) // must NOT silently collapse to 0!
+        assertFalse(loRow.isMatch)
+        assertEquals("PERMISSION_DENIED", loRow.firebaseErrorCode)
+        assertTrue(loRow.note.contains("pratibha_parv_los (PERMISSION_DENIED)"))
+        assertTrue(loRow.note.contains("learning_outcomes (0)"))
+        assertTrue(loRow.note.contains("last backup: pratibha_parv_los=24"))
+
+        val auditRow = parsed.parities.first { it.tableKey == "security_audit_logs" }
+        assertTrue(auditRow.isInformational)
+        assertEquals(4L, auditRow.firebaseCount)
+        assertEquals("PERMISSION_DENIED", auditRow.firebaseErrorCode)
+        assertTrue(auditRow.note.contains("audit_logs: PERMISSION_DENIED"))
+        assertTrue(auditRow.note.contains("last backup: audit_logs=6"))
+
+        val health = HostingerHealthCheckResult(
+            checkedAtIso = "2026-12-24T12:00:00Z",
+            apiUrl = "https://api.sandipanischool.in",
+            apiReachable = true,
+            databaseConnected = true,
+            httpStatusCode = 200,
+            tableParities = parsed.parities,
+            errorMessage = parsed.errorMessage
+        )
+        assertFalse(health.canSafelySwitchToMysql)
+        assertTrue(parsed.errorMessage.orEmpty().contains("error code"))
+    }
+
+    @Test
+    fun `in-memory last backup source counts are stored and cleared on sign out`() {
+        DatabaseProviderManager.recordLastBackupSourceCounts(mapOf("dakshata_marks_sheets" to 1, "pratibha_parv_los" to 24))
+        assertEquals(24, DatabaseProviderManager.getLastBackupSourceCounts()["pratibha_parv_los"])
+        DatabaseProviderManager.onUserSignOut()
+        assertTrue(DatabaseProviderManager.getLastBackupSourceCounts().isEmpty())
     }
 }

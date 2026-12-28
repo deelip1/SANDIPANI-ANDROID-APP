@@ -147,7 +147,8 @@ object AdmitCardQrVerificationEngine {
         admitPolicy: ExamAdmitCardPolicy,
         academicSession: String = "2026-27",
         alreadyCheckedInStudentIds: Set<String> = emptySet(),
-        scannedAtDisplay: String = ""
+        scannedAtDisplay: String = "",
+        holidayDatesIso: Set<String> = emptySet()
     ): AdmitCardVerificationResult {
         val parsed = parseAdmitCardQrPayload(rawPayload)
             ?: return AdmitCardVerificationResult(
@@ -205,7 +206,8 @@ object AdmitCardQrVerificationEngine {
             attendanceRecords = attendanceRecords,
             termType = effectiveTerm,
             policy = admitPolicy,
-            academicSession = academicSession
+            academicSession = academicSession,
+            holidayDatesIso = holidayDatesIso
         )
 
         val isDuplicate = matchedStudent.id in alreadyCheckedInStudentIds

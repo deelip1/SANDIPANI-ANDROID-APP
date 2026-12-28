@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
@@ -1076,6 +1077,25 @@ private fun AttendancePolicyConfigDialog(
     var excludeLeave by remember { mutableStateOf(currentPolicy.excludeApprovedLeaveFromDenominator) }
     var cooldownText by remember { mutableStateOf(currentPolicy.noticeFollowUpCooldownDays.toString()) }
     var holidaysText by remember { mutableStateOf(currentPolicy.holidayDatesIso.sorted().joinToString(", ")) }
+    var showVisualHolidayCalendar by remember { mutableStateOf(false) }
+
+    if (showVisualHolidayCalendar) {
+        val currentHolidaySet = remember(holidaysText) {
+            holidaysText.split(",", "\n", " ")
+                .map { it.trim() }
+                .filter { it.matches(Regex("\\d{4}-\\d{2}-\\d{2}")) }
+                .toSet()
+        }
+        com.example.ui.components.SchoolHolidayCalendarDialog(
+            initialHolidayDatesIso = currentHolidaySet,
+            canEdit = true,
+            onSaveHolidays = { updated ->
+                holidaysText = updated.sorted().joinToString(", ")
+                showVisualHolidayCalendar = false
+            },
+            onDismiss = { showVisualHolidayCalendar = false }
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1134,6 +1154,21 @@ private fun AttendancePolicyConfigDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedButton(
+                    onClick = { showVisualHolidayCalendar = true },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("policy_open_holiday_calendar_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CalendarMonth,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("अवकाश कैलेंडर खोलें (Visual Calendar)")
+                }
                 OutlinedTextField(
                     value = holidaysText,
                     onValueChange = { holidaysText = it },

@@ -134,22 +134,28 @@ object MpbseResultCalculationEngine {
     }
 
     /**
-     * Auto-aggregates total working days and present days for a student from existing [AttendanceRecord]s.
+     * Auto-aggregates total working days and present days for a student from existing [AttendanceRecord]s,
+     * excluding Sundays and configured [holidayDatesIso] non-working days and deduplicating same-date entries.
      */
     fun computeStudentAttendance(
         studentId: String,
         className: String,
         section: String,
-        attendanceRecords: List<AttendanceRecord>
+        attendanceRecords: List<AttendanceRecord>,
+        holidayDatesIso: Set<String> = emptySet()
     ): StudentAttendanceSummary {
         if (studentId.isBlank() || attendanceRecords.isEmpty()) {
             return StudentAttendanceSummary(0, 0, 0.0)
         }
+        val validRecords = SchoolHolidayCalendarHelper.filterWorkingDayAttendanceRecords(
+            records = attendanceRecords,
+            holidayDatesIso = holidayDatesIso
+        )
         var workingDays = 0
         var presentDays = 0
         val cleanClass = className.trim()
         val cleanSection = section.trim()
-        attendanceRecords.forEach { rec ->
+        validRecords.forEach { rec ->
             val classMatches = rec.className.trim().equals(cleanClass, ignoreCase = true) &&
                 (cleanSection.isBlank() || rec.section.trim().equals(cleanSection, ignoreCase = true))
             val status = rec.entries[studentId]
@@ -182,11 +188,18 @@ object MpbseResultCalculationEngine {
         policy: MpbseExamPolicyConfig,
         streamAssignment: StudentStreamAssignment?,
         coScholastic: StudentCoScholasticRecord?,
-        attendanceRecords: List<AttendanceRecord>
+        attendanceRecords: List<AttendanceRecord>,
+        holidayDatesIso: Set<String> = emptySet()
     ): StudentMpbseReportCard {
         val studentMarks = allMarks.filter { it.studentId == student.id }
         val stream = streamAssignment?.streamEnum ?: MpbseStreamGroup.safeValueOf(null, student.className)
-        val attendance = computeStudentAttendance(student.id, student.className, student.section, attendanceRecords)
+        val attendance = computeStudentAttendance(
+            studentId = student.id,
+            className = student.className,
+            section = student.section,
+            attendanceRecords = attendanceRecords,
+            holidayDatesIso = holidayDatesIso
+        )
 
         // Collect all distinct subjects from student's marks for the requested term (or across all terms if DPI weighted Annual)
         val relevantMarks = if (examTerm == ExamTermType.ANNUAL && policy.weightageModeEnum == AnnualWeightageMode.DPI_WEIGHTED) {
@@ -424,7 +437,8 @@ object MpbseResultCalculationEngine {
         policy: MpbseExamPolicyConfig,
         streamAssignmentsByStudent: Map<String, StudentStreamAssignment>,
         coScholasticByStudent: Map<String, StudentCoScholasticRecord>,
-        attendanceRecords: List<AttendanceRecord>
+        attendanceRecords: List<AttendanceRecord>,
+        holidayDatesIso: Set<String> = emptySet()
     ): List<StudentMpbseReportCard> {
         val rawCards = students.map { student ->
             buildStudentReportCard(
@@ -434,7 +448,8 @@ object MpbseResultCalculationEngine {
                 policy = policy,
                 streamAssignment = streamAssignmentsByStudent[student.id],
                 coScholastic = coScholasticByStudent[student.id],
-                attendanceRecords = attendanceRecords
+                attendanceRecords = attendanceRecords,
+                holidayDatesIso = holidayDatesIso
             )
         }
         val rankedPassedIds = rawCards

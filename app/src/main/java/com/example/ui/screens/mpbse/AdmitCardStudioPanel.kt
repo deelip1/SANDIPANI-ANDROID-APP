@@ -148,7 +148,10 @@ fun AdmitCardStudioPanel(
             }
             return
         }
-        val ownCards = remember(students, recordsByStudentId, streamByStudentId, schedules, attendanceRecords, selectedTerm, admitPolicy) {
+        val admitHolidaySet = remember(settings.holidayDatesIso) {
+            settings.holidayDatesIso.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        }
+        val ownCards = remember(students, recordsByStudentId, streamByStudentId, schedules, attendanceRecords, selectedTerm, admitPolicy, admitHolidaySet) {
             students.map { stu ->
                 ExamTimetableAndAdmitCardEngine.buildPersonalizedAdmitCardData(
                     student = stu,
@@ -158,7 +161,8 @@ fun AdmitCardStudioPanel(
                     attendanceRecords = attendanceRecords,
                     termType = selectedTerm,
                     policy = admitPolicy,
-                    academicSession = mpbsePolicy.academicSession
+                    academicSession = mpbsePolicy.academicSession,
+                    holidayDatesIso = admitHolidaySet
                 )
             }
         }
@@ -294,8 +298,11 @@ fun AdmitCardStudioPanel(
         )
     }
 
+    val holidaySet = remember(settings.holidayDatesIso) {
+        settings.holidayDatesIso.map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    }
     val admitCardDataList = remember(
-        filteredStudents, recordsByStudentId, streamByStudentId, schedules, attendanceRecords, selectedTerm, admitPolicy, mpbsePolicy.academicSession
+        filteredStudents, recordsByStudentId, streamByStudentId, schedules, attendanceRecords, selectedTerm, admitPolicy, mpbsePolicy.academicSession, holidaySet
     ) {
         filteredStudents.map { stu ->
             ExamTimetableAndAdmitCardEngine.buildPersonalizedAdmitCardData(
@@ -306,7 +313,8 @@ fun AdmitCardStudioPanel(
                 attendanceRecords = attendanceRecords,
                 termType = selectedTerm,
                 policy = admitPolicy,
-                academicSession = mpbsePolicy.academicSession
+                academicSession = mpbsePolicy.academicSession,
+                holidayDatesIso = holidaySet
             )
         }
     }
@@ -715,7 +723,8 @@ fun AdmitCardStudioPanel(
                                         roomCapacity = roomCapText.toIntOrNull() ?: 24,
                                         minAttendancePercent = admitPolicy.minAttendancePercent,
                                         enforceAttendanceFlag = admitPolicy.enforceAttendance75Flag,
-                                        actorName = actorName
+                                        actorName = actorName,
+                                        holidayDatesIso = holidaySet
                                     )
                                     onSaveAdmitCardsBatch(allocated) { _, msg -> onFeedback(msg) }
                                 },
@@ -1118,6 +1127,7 @@ fun AdmitCardStudioPanel(
             schedules = schedules,
             attendanceRecords = attendanceRecords,
             admitPolicy = admitPolicy,
+            holidayDatesIso = holidaySet,
             onDismiss = { showQrGateScanner = false }
         )
     }

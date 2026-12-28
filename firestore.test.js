@@ -10163,5 +10163,189 @@ test("T52: Exam soft-archive, restore, Super-Admin-only hard delete & audit_logs
   }
 });
 
+test("Backup export and scoped reads for teacher_subject_mappings and learning_outcomes keep writes restricted and block outsiders/students/unauth", async () => {
+  const now = new Date(Date.now() - 2000);
+  const T53_OWNER = "t53_owner_1";
+  const T53_SA = "t53_sa_bootstrap";
+  const T53_ADMIN = "t53_admin_1";
+  const T53_PRINCIPAL = "t53_principal_1";
+  const T53_TEACHER_SELF = "t53_teacher_self";
+  const T53_TEACHER_OTHER = "t53_teacher_other";
+  const T53_STAFF_PENDING = "t53_staff_pending";
+  const T53_STUDENT = "t53_student_1";
+  const T53_OUTSIDER = "t53_outsider_1";
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("school_settings").doc(T53_OWNER).set({
+      ...validSchoolSettingsPayload(now),
+      ownerId: T53_OWNER,
+      authorizedUids: [T53_OWNER, T53_ADMIN, T53_PRINCIPAL, T53_TEACHER_SELF, T53_TEACHER_OTHER, T53_STUDENT],
+      roleByUid: {
+        [T53_OWNER]: "PRINCIPAL",
+        [T53_ADMIN]: "ADMIN",
+        [T53_PRINCIPAL]: "PRINCIPAL",
+        [T53_TEACHER_SELF]: "TEACHER",
+        [T53_TEACHER_OTHER]: "TEACHER",
+        [T53_STUDENT]: "STUDENT",
+      },
+    });
+    await db.collection("users").doc(T53_ADMIN).set({
+      uid: T53_ADMIN, ownerId: T53_OWNER, role: "ADMIN", accountStatus: "APPROVED",
+    });
+    await db.collection("users").doc(T53_PRINCIPAL).set({
+      uid: T53_PRINCIPAL, ownerId: T53_OWNER, role: "PRINCIPAL", accountStatus: "APPROVED",
+    });
+    await db.collection("users").doc(T53_TEACHER_SELF).set({
+      uid: T53_TEACHER_SELF, ownerId: T53_OWNER, role: "TEACHER", accountStatus: "APPROVED",
+    });
+    await db.collection("users").doc(T53_TEACHER_OTHER).set({
+      uid: T53_TEACHER_OTHER, ownerId: T53_OWNER, role: "TEACHER", accountStatus: "APPROVED",
+    });
+    await db.collection("users").doc(T53_STAFF_PENDING).set({
+      uid: T53_STAFF_PENDING, ownerId: T53_OWNER, role: "TEACHER", accountStatus: "PENDING_APPROVAL",
+    });
+    await db.collection("users").doc(T53_STUDENT).set({
+      uid: T53_STUDENT, ownerId: T53_OWNER, role: "STUDENT", accountStatus: "APPROVED",
+    });
+
+    // Mapping 1: minimal authorizedUids (owner only), matched via teacherUid / email
+    await db.collection("teacher_subject_mappings").doc("t53_map_self").set({
+      ownerId: T53_OWNER,
+      authorizedUids: [T53_OWNER],
+      teacherUserId: "TCH-5301",
+      teacherAuthUid: "",
+      teacherUid: T53_TEACHER_SELF,
+      teacherName: "Self Teacher",
+      teacherEmail: "self.teacher@school.edu",
+      subjectName: "Hindi",
+      className: "7",
+      section: "A",
+      periodsPerWeek: 6,
+      active: true,
+      createdByUid: T53_OWNER,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // Mapping 2: matched strictly by verified email (empty teacherAuthUid, no teacherUid)
+    await db.collection("teacher_subject_mappings").doc("t53_map_email").set({
+      ownerId: T53_OWNER,
+      authorizedUids: [T53_OWNER],
+      teacherUserId: "TCH-5302",
+      teacherAuthUid: "",
+      teacherName: "Email Teacher",
+      teacherEmail: "self.teacher@school.edu",
+      subjectName: "Sanskrit",
+      className: "7",
+      section: "B",
+      periodsPerWeek: 4,
+      active: true,
+      createdByUid: T53_OWNER,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // Legacy doc missing ownerId & authorizedUids
+    await db.collection("teacher_subject_mappings").doc("t53_map_legacy").set({
+      teacherUserId: "TCH-LEG",
+      teacherName: "Legacy Teacher",
+      subjectName: "Math",
+      className: "6",
+      section: "A",
+    });
+
+    // Learning Outcome normal & legacy doc
+    await db.collection("learning_outcomes").doc("t53_lo_1").set({
+      ownerId: T53_OWNER,
+      authorizedUids: [T53_OWNER],
+      loCode: "HIN-701",
+      className: "7",
+      subject: "Hindi",
+      domain: "Reading",
+      descriptionEn: "Reads comprehension passage",
+      descriptionHi: "गद्यांश समझता है",
+      active: true,
+      createdByUid: T53_OWNER,
+      updatedByUid: T53_OWNER,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await db.collection("learning_outcomes").doc("t53_lo_legacy").set({
+      loCode: "HIN-LEG",
+      className: "7",
+      subject: "Hindi",
+    });
+  });
+
+  const saVerifiedDb = testEnv.authenticatedContext(T53_SA, {
+    email: "jaiswaldilip8@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const saUnverifiedDb = testEnv.authenticatedContext(T53_SA, {
+    email: "jaiswaldilip8@gmail.com",
+    email_verified: false,
+  }).firestore();
+  const ownerDb = testEnv.authenticatedContext(T53_OWNER).firestore();
+  const adminDb = testEnv.authenticatedContext(T53_ADMIN).firestore();
+  const principalDb = testEnv.authenticatedContext(T53_PRINCIPAL).firestore();
+  const teacherSelfDb = testEnv.authenticatedContext(T53_TEACHER_SELF, {
+    email: "self.teacher@school.edu",
+    email_verified: true,
+  }).firestore();
+  const teacherSelfUnverifiedEmailDb = testEnv.authenticatedContext("t53_other_uid", {
+    email: "self.teacher@school.edu",
+    email_verified: false,
+  }).firestore();
+  const teacherOtherDb = testEnv.authenticatedContext(T53_TEACHER_OTHER).firestore();
+  const pendingStaffDb = testEnv.authenticatedContext(T53_STAFF_PENDING).firestore();
+  const studentDb = testEnv.authenticatedContext(T53_STUDENT).firestore();
+  const outsiderDb = testEnv.authenticatedContext(T53_OUTSIDER).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+
+  // 1. Verified bootstrap Super Admin can run unfiltered chunked backup list queries (incl. legacy docs)
+  const mapSnap = await assertSucceeds(saVerifiedDb.collection("teacher_subject_mappings").orderBy("__name__").limit(100).get());
+  if (!mapSnap.docs.some((d) => d.id === "t53_map_legacy")) {
+    throw new Error("Expected legacy teacher_subject_mappings doc in bootstrap backup query");
+  }
+  const loSnap = await assertSucceeds(saVerifiedDb.collection("learning_outcomes").orderBy("__name__").limit(100).get());
+  if (!loSnap.docs.some((d) => d.id === "t53_lo_legacy")) {
+    throw new Error("Expected legacy learning_outcomes doc in bootstrap backup query");
+  }
+
+  // Unverified spoofed owner email is DENIED
+  await assertFails(saUnverifiedDb.collection("teacher_subject_mappings").doc("t53_map_self").get());
+  await assertFails(saUnverifiedDb.collection("learning_outcomes").doc("t53_lo_1").get());
+
+  // 2. Owner, Admin, and Principal can read owner-scoped records
+  for (const db of [ownerDb, adminDb, principalDb]) {
+    await assertSucceeds(db.collection("teacher_subject_mappings").where("ownerId", "==", T53_OWNER).get());
+    await assertSucceeds(db.collection("learning_outcomes").where("ownerId", "==", T53_OWNER).get());
+  }
+
+  // 3. Teacher can read own mapping via teacherUid or verified email, NOT other teacher's mapping
+  await assertSucceeds(teacherSelfDb.collection("teacher_subject_mappings").doc("t53_map_self").get());
+  await assertSucceeds(teacherSelfDb.collection("teacher_subject_mappings").doc("t53_map_email").get());
+  await assertFails(teacherSelfUnverifiedEmailDb.collection("teacher_subject_mappings").doc("t53_map_email").get());
+  await assertFails(teacherOtherDb.collection("teacher_subject_mappings").doc("t53_map_self").get());
+  await assertFails(outsiderDb.collection("teacher_subject_mappings").doc("t53_map_self").get());
+  await assertFails(unauthDb.collection("teacher_subject_mappings").doc("t53_map_self").get());
+
+  // 4. learning_outcomes readable by approved school staff, DENIED to pending staff, student, outsider, unauth
+  await assertSucceeds(teacherSelfDb.collection("learning_outcomes").where("ownerId", "==", T53_OWNER).get());
+  await assertSucceeds(teacherOtherDb.collection("learning_outcomes").doc("t53_lo_1").get());
+  await assertFails(pendingStaffDb.collection("learning_outcomes").doc("t53_lo_1").get());
+  await assertFails(studentDb.collection("learning_outcomes").doc("t53_lo_1").get());
+  await assertFails(outsiderDb.collection("learning_outcomes").doc("t53_lo_1").get());
+  await assertFails(unauthDb.collection("learning_outcomes").doc("t53_lo_1").get());
+
+  // 5. Writes remain strictly restricted (teacher, student, outsider CANNOT write or delete)
+  await assertFails(teacherSelfDb.collection("teacher_subject_mappings").doc("t53_map_self").update({ periodsPerWeek: 10, updatedAt: new Date(Date.now() - 1000) }));
+  await assertFails(teacherSelfDb.collection("teacher_subject_mappings").doc("t53_map_self").delete());
+  await assertFails(teacherSelfDb.collection("learning_outcomes").doc("t53_lo_1").update({ active: false, updatedByUid: T53_TEACHER_SELF, updatedAt: new Date(Date.now() - 1000) }));
+  await assertFails(teacherSelfDb.collection("learning_outcomes").doc("t53_lo_1").delete());
+  await assertFails(studentDb.collection("learning_outcomes").doc("t53_lo_1").delete());
+  await assertFails(outsiderDb.collection("teacher_subject_mappings").doc("t53_map_self").delete());
+});
+
+
 
 

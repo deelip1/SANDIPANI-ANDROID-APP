@@ -246,9 +246,16 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
         markedByRole: StaffRole,
         markedByName: String,
         lockImmediately: Boolean,
+        holidayDatesIso: Set<String> = emptySet(),
         onComplete: (Boolean) -> Unit = {}
     ) {
         viewModelScope.launch {
+            com.example.util.SchoolHolidayCalendarHelper.validateAttendanceDateAllowed(dateIso, holidayDatesIso)?.let { blockedMsg ->
+                _errorMessage.value = blockedMsg
+                _statusBanner.value = blockedMsg
+                onComplete(false)
+                return@launch
+            }
             _isBusy.value = true
             try {
                 val res = repo.submitAndLockClassAttendance(
@@ -263,6 +270,23 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
                     lockImmediately = lockImmediately
                 )
                 res.onSuccess {
+                    val isAutoApproved = markedByRole.isAdminOrPrincipal
+                    val effectiveLock = if (lockImmediately || isAutoApproved) "LOCKED" else "DRAFT"
+                    val effectiveApproval = if (isAutoApproved) "APPROVED" else "PENDING_APPROVAL"
+                    com.example.data.migration.HostingerSyncManager.recordLocalAttendanceChange(
+                        context = getApplication<Application>().applicationContext,
+                        sessionId = com.example.data.repository.FirestoreAttendanceRepository.buildRecordId(ownerId, dateIso, className, section),
+                        dateIso = dateIso,
+                        className = className,
+                        section = section,
+                        entries = entries,
+                        markedByUid = _currentUid.value,
+                        markedByName = markedByName,
+                        markedByRole = markedByRole.name,
+                        lockStatus = effectiveLock,
+                        approvalStatus = effectiveApproval,
+                        recomputeCountsFromRecords = false
+                    )
                     val onlineMsg = if (lockImmediately) {
                         "कक्षा $className-$section की उपस्थिति सफलतापूर्वक सबमिट और लॉक हो गई।"
                     } else {
@@ -271,12 +295,33 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
                     _statusBanner.value = com.example.data.firestore.FirestoreCacheConfigurator.writeFeedback(onlineMsg)
                     onComplete(true)
                 }.onFailure { err ->
-                    _errorMessage.value = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
+                    val safeMsg = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
                         error = err,
                         fallback = "उपस्थिति सेव करने में त्रुटि हुई।",
                         isWriteOperation = true
                     )
-                    onComplete(false)
+                    if (safeMsg == com.example.data.firestore.FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        val isAutoApproved = markedByRole.isAdminOrPrincipal
+                        com.example.data.migration.HostingerSyncManager.recordLocalAttendanceChange(
+                            context = getApplication<Application>().applicationContext,
+                            sessionId = com.example.data.repository.FirestoreAttendanceRepository.buildRecordId(ownerId, dateIso, className, section),
+                            dateIso = dateIso,
+                            className = className,
+                            section = section,
+                            entries = entries,
+                            markedByUid = _currentUid.value,
+                            markedByName = markedByName,
+                            markedByRole = markedByRole.name,
+                            lockStatus = if (lockImmediately || isAutoApproved) "LOCKED" else "DRAFT",
+                            approvalStatus = if (isAutoApproved) "APPROVED" else "PENDING_APPROVAL",
+                            recomputeCountsFromRecords = false
+                        )
+                        _statusBanner.value = safeMsg
+                        onComplete(true)
+                    } else {
+                        _errorMessage.value = safeMsg
+                        onComplete(false)
+                    }
                 }
             } finally {
                 _isBusy.value = false
@@ -303,17 +348,67 @@ class AdvancedAttendanceViewModel(application: Application) : AndroidViewModel(a
                     adminRole = adminRole
                 )
                 res.onSuccess {
+                    val recordId = existingRecord.id.ifBlank {
+                        com.example.data.repository.FirestoreAttendanceRepository.buildRecordId(
+                            existingRecord.ownerId,
+                            existingRecord.dateIso,
+                            existingRecord.className,
+                            existingRecord.section
+                        )
+                    }
+                    com.example.data.migration.HostingerSyncManager.recordLocalAttendanceChange(
+                        context = getApplication<Application>().applicationContext,
+                        sessionId = recordId,
+                        dateIso = existingRecord.dateIso,
+                        className = existingRecord.className,
+                        section = existingRecord.section,
+                        entries = newEntries,
+                        markedByUid = _currentUid.value,
+                        markedByName = adminName,
+                        markedByRole = adminRole.name,
+                        lockStatus = "ADMIN_EDITED",
+                        approvalStatus = existingRecord.approvalStatus.ifBlank { "APPROVED" },
+                        recomputeCountsFromRecords = false
+                    )
                     _statusBanner.value = com.example.data.firestore.FirestoreCacheConfigurator.writeFeedback(
                         "लॉक्ड उपस्थिति सफलतापूर्वक संशोधित की गई (ऑडिट लॉग दर्ज)।"
                     )
                     onComplete(true)
                 }.onFailure { err ->
-                    _errorMessage.value = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
+                    val safeMsg = com.example.data.firestore.FirestoreCacheConfigurator.formatOfflineSafeError(
                         error = err,
                         fallback = "संशोधन विफल रहा।",
                         isWriteOperation = true
                     )
-                    onComplete(false)
+                    if (safeMsg == com.example.data.firestore.FirestoreCacheConfigurator.OFFLINE_SAVED_TOAST) {
+                        val recordId = existingRecord.id.ifBlank {
+                            com.example.data.repository.FirestoreAttendanceRepository.buildRecordId(
+                                existingRecord.ownerId,
+                                existingRecord.dateIso,
+                                existingRecord.className,
+                                existingRecord.section
+                            )
+                        }
+                        com.example.data.migration.HostingerSyncManager.recordLocalAttendanceChange(
+                            context = getApplication<Application>().applicationContext,
+                            sessionId = recordId,
+                            dateIso = existingRecord.dateIso,
+                            className = existingRecord.className,
+                            section = existingRecord.section,
+                            entries = newEntries,
+                            markedByUid = _currentUid.value,
+                            markedByName = adminName,
+                            markedByRole = adminRole.name,
+                            lockStatus = "ADMIN_EDITED",
+                            approvalStatus = existingRecord.approvalStatus.ifBlank { "APPROVED" },
+                            recomputeCountsFromRecords = false
+                        )
+                        _statusBanner.value = safeMsg
+                        onComplete(true)
+                    } else {
+                        _errorMessage.value = safeMsg
+                        onComplete(false)
+                    }
                 }
             } finally {
                 _isBusy.value = false

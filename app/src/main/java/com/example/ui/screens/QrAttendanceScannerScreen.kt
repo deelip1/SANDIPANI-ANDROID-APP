@@ -162,6 +162,8 @@ fun QrAttendanceScannerScreen(
         onComplete: (Boolean, String?) -> Unit
     ) -> Unit,
     onOpenStudentProfile: ((Student) -> Unit)? = null,
+    holidayDatesIso: Set<String> = emptySet(),
+    onOpenHolidayCalendar: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -228,6 +230,11 @@ fun QrAttendanceScannerScreen(
         }
     }
 
+    val nonWorkingReason = remember(dateIso, holidayDatesIso) {
+        com.example.util.SchoolHolidayCalendarHelper.nonWorkingReasonHi(dateIso, holidayDatesIso)
+    }
+    val isNonWorkingDay = nonWorkingReason != null
+
     fun handleDetectedCode(rawCode: String, bypassCooldown: Boolean = false) {
         val cleanCode = rawCode.trim()
         if (cleanCode.isBlank()) return
@@ -241,6 +248,24 @@ fun QrAttendanceScannerScreen(
 
         val tsLabel = timeFmt.format(Date(now))
         val entryId = "${now}_${cleanCode.hashCode()}"
+
+        if (isNonWorkingDay) {
+            val blockedMsg = com.example.util.SchoolHolidayCalendarHelper.validateAttendanceDateAllowed(dateIso, holidayDatesIso)
+                ?: "अवकाश दिवस पर उपस्थिति दर्ज नहीं की जा सकती।"
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            recordLog(
+                QrScanLogItem(
+                    id = entryId,
+                    rawCode = cleanCode,
+                    student = null,
+                    targetStatus = targetStatus,
+                    outcome = QrScanOutcome.LOCKED,
+                    message = blockedMsg,
+                    timestampLabel = tsLabel
+                )
+            )
+            return
+        }
 
         val matchedStudent = QrAttendanceHelper.resolveStudentFromQrCode(cleanCode, students)
         if (matchedStudent == null) {
@@ -460,6 +485,13 @@ fun QrAttendanceScannerScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            if (nonWorkingReason != null) {
+                com.example.ui.components.NonWorkingDayAttendanceBanner(
+                    reasonHi = nonWorkingReason,
+                    onOpenHolidayCalendar = onOpenHolidayCalendar,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
             // Target Attendance Status Selector Bar (defaults to PRESENT)
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,

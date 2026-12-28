@@ -66,6 +66,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.firestore.FirestoreCacheConfigurator
@@ -76,6 +78,8 @@ import com.example.data.migration.DatabaseProviderManager
 import com.example.data.migration.FirebaseBackupExporter
 import com.example.data.migration.FirebaseBackupResult
 import com.example.data.migration.HostingerApiClient
+import com.example.data.migration.HostingerSyncManager
+import com.example.data.migration.TwoWaySyncOutcome
 import com.example.util.ExportManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -98,9 +102,11 @@ fun DatabaseMigrationTab(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val providerState by DatabaseProviderManager.state.collectAsState()
+    val syncState by HostingerSyncManager.state.collectAsState()
 
     LaunchedEffect(context) {
         DatabaseProviderManager.init(context)
+        HostingerSyncManager.init(context)
     }
 
     var apiUrlInput by remember(providerState.configuredApiUrl) {
@@ -234,6 +240,52 @@ fun DatabaseMigrationTab(
             }
         }
 
+        // 1b. Hostinger 2-Way Incremental Sync Toggle & Diagnostics (Firebase default | Hostinger MySQL)
+        item {
+            HostingerSyncSettingsCard(
+                syncState = syncState,
+                onSelectBackendMode = { mode ->
+                    HostingerSyncManager.setBackendMode(context, mode)
+                    onShowMessage("सिंक मोड बदला गया: ${mode.labelHi}")
+                },
+                onSaveApiUrl = { rawUrl ->
+                    HostingerSyncManager.updateApiBaseUrl(context, rawUrl)
+                        .onSuccess { onShowMessage("Sync API URL सहेजा गया: $it") }
+                        .onFailure { onShowMessage(it.message ?: "अमान्य HTTPS URL।") }
+                },
+                onSaveSanctumToken = { rawToken ->
+                    HostingerSyncManager.saveSanctumToken(context, rawToken)
+                    onShowMessage("Sanctum Bearer टोकन सुरक्षित (AES-GCM Keystore) सहेजा गया।")
+                },
+                onClearSanctumToken = {
+                    HostingerSyncManager.clearSanctumToken(context)
+                    onShowMessage("Sanctum Bearer टोकन साफ़ किया गया।")
+                },
+                onRunTwoWaySyncNow = {
+                    scope.launch {
+                        when (val outcome = HostingerSyncManager.performTwoWaySync(context)) {
+                            is TwoWaySyncOutcome.AlreadyInProgress -> Unit
+                            is TwoWaySyncOutcome.Success -> onShowMessage(outcome.messageHi)
+                            is TwoWaySyncOutcome.Failure -> onShowMessage(outcome.messageHi)
+                        }
+                    }
+                }
+            )
+        }
+
+        item {
+            HostingerSyncDiagnosticsCard(
+                syncState = syncState,
+                onRefreshStatus = {
+                    scope.launch {
+                        HostingerSyncManager.fetchSyncStatus(context)
+                            .onSuccess { onShowMessage("Sync Status अपडेट हुआ (${it.modules.size} मॉड्यूल)।") }
+                            .onFailure { onShowMessage(it.localizedMessage ?: "Sync Status लोड नहीं हुआ।") }
+                    }
+                }
+            )
+        }
+
         // 2. One-Click Chunked Firebase JSON Backup Export Card
         item {
             Card(
@@ -333,6 +385,10 @@ fun DatabaseMigrationTab(
                                         )
                                         res.onSuccess { done ->
                                             backupResult = done
+                                            val exportedSourceCounts = done.collectionResults
+                                                .flatMap { it.sourceCounts.entries }
+                                                .associate { it.key to it.value }
+                                            DatabaseProviderManager.recordLastBackupSourceCounts(exportedSourceCounts)
                                             onShowMessage("बैकअप तैयार: ${done.totalDocuments} रिकॉर्ड (${done.fileSizeBytes / 1024} KB)।")
                                         }.onFailure { err ->
                                             backupError = err.localizedMessage ?: "बैकअप विफल रहा।"
@@ -578,7 +634,7 @@ fun DatabaseMigrationTab(
                         )
                     }
                     Text(
-                        text = "पहले GET /api/health से कनेक्टिविटी ({ ok, db_connected }) जाँची जाती है; Admin Bearer टोकन होने पर GET /api/admin/migration-status से students, exams व exam_marks की संख्या Firebase से मिलाई जाती है।",
+                        text = "पहले GET /api/health से कनेक्टिविटी ({ ok, db_connected }) जाँची जाती है; Admin Bearer टोकन होने पर GET /api/admin/migration-status से counts व logical_counts की तुलना Firebase से की जाती है।",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -590,15 +646,25 @@ fun DatabaseMigrationTab(
                             isCheckingHealth = true
                             scope.launch {
                                 try {
-                                    val fbCounts = if (activeDb != null && providerState.hasSessionToken) {
-                                        FirebaseBackupExporter.fetchParityCountsFromServer(activeDb, ownerId)
+                                    val fbResult = if (activeDb != null && providerState.hasSessionToken) {
+                                        HostingerApiClient.fetchFirestoreLogicalParityCountsWithErrors(activeDb, ownerId)
                                     } else {
-                                        emptyMap()
+                                        HostingerApiClient.FirestoreParityCountsResult(emptyMap())
                                     }
-                                    val res = HostingerApiClient.runLiveHealthCheck(targetUrl, fbCounts)
+                                    val backupSourceCounts = backupResult?.collectionResults
+                                        ?.flatMap { it.sourceCounts.entries }
+                                        ?.associate { it.key to it.value }
+                                        ?.takeIf { it.isNotEmpty() }
+                                        ?: DatabaseProviderManager.getLastBackupSourceCounts()
+                                    val res = HostingerApiClient.runLiveHealthCheck(
+                                        rawBaseUrl = targetUrl,
+                                        firebaseCounts = fbResult.counts,
+                                        firebaseErrors = fbResult.errors,
+                                        backupSourceCounts = backupSourceCounts
+                                    )
                                     when {
                                         res.canSafelySwitchToMysql ->
-                                            onShowMessage("लाइव जाँच सफल — सभी 3 टेबल संख्या मेल खाती हैं!")
+                                            onShowMessage("लाइव जाँच सफल — सभी 3 मुख्य मॉड्यूल संख्या मेल खाती हैं!")
                                         res.apiReachable && res.databaseConnected && res.tableParities.isEmpty() && !providerState.hasSessionToken ->
                                             onShowMessage(HostingerApiClient.MISSING_TOKEN_HINT_HI)
                                         else ->
@@ -669,11 +735,11 @@ fun DatabaseMigrationTab(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
-                                h.tableParities.forEach { p ->
-                                    Text(
-                                        text = "${p.labelHi}: Firebase=${p.firebaseCount} | MySQL=${p.mysqlCount} ${if (p.isMatch) "✓" else "✗ (अंतर: ${p.diff})"}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontFamily = FontFamily.Monospace
+                                if (h.tableParities.isNotEmpty()) {
+                                    Spacer(Modifier.height(4.dp))
+                                    ParityComparisonTable(
+                                        strictRows = h.strictParities,
+                                        informationalRows = h.informationalParities
                                     )
                                 }
                                 h.errorMessage?.let { msg ->
@@ -689,6 +755,34 @@ fun DatabaseMigrationTab(
                                     )
                                 }
                             }
+                        }
+                    }
+
+                    // Cutover readiness notice right next to the MySQL switch
+                    Surface(
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mysql_cutover_notice_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = "Cutover Notice",
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "सूचना: पूर्ण लाइव कटओवर (Full Live Cutover) तब तक प्रतीक्षित रहेगा जब तक Hostinger पर Attendance, Timetable, Bus GPS और Counseling API एंडपॉइंट तैनात नहीं हो जाते। तब तक डिफ़ॉल्ट प्रदाता firebase ही सक्रिय रखें।",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
                         }
                     }
 
@@ -775,3 +869,174 @@ fun DatabaseMigrationTab(
         )
     }
 }
+
+@Composable
+private fun ParityComparisonTable(
+    strictRows: List<com.example.data.migration.TableCountParity>,
+    informationalRows: List<com.example.data.migration.TableCountParity>
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("parity_comparison_table")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Table Header: Module | Firebase | Hostinger MySQL | Status
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Module",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1.7f)
+                    )
+                    Text(
+                        text = "Firebase",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(0.75f)
+                    )
+                    Text(
+                        text = "MySQL",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(0.75f)
+                    )
+                    Text(
+                        text = "Status",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(0.95f)
+                    )
+                }
+            }
+
+            if (strictRows.isNotEmpty()) {
+                Text(
+                    text = "Strict Parity (${strictRows.count { it.isMatch }}/${strictRows.size} Match)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+                strictRows.forEach { row ->
+                    ParityTableRow(row)
+                }
+            }
+
+            if (informationalRows.isNotEmpty()) {
+                HorizontalDivider(modifier = Modifier.padding(top = 2.dp))
+                Text(
+                    text = "Informational (स्विच ब्लॉक नहीं करते)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+                informationalRows.forEach { row ->
+                    ParityTableRow(row)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ParityTableRow(row: com.example.data.migration.TableCountParity) {
+    val hasFbError = row.firebaseCount < 0L && row.firebaseErrorCode.isNotBlank()
+    val fbText = when {
+        row.firebaseCount >= 0L -> row.firebaseCount.toString()
+        hasFbError -> "Err"
+        else -> "—"
+    }
+    val myText = if (row.mysqlCount >= 0L) row.mysqlCount.toString() else "—"
+    val statusText = when {
+        row.isInformational && hasFbError -> "Err"
+        row.isInformational -> "Info"
+        hasFbError -> when (row.firebaseErrorCode) {
+            "PERMISSION_DENIED" -> "DENIED"
+            "FAILED_PRECONDITION" -> "PRECOND"
+            "UNAVAILABLE" -> "OFFLINE"
+            else -> row.firebaseErrorCode.take(10)
+        }
+        row.mysqlCount < 0L || row.firebaseCount < 0L -> "Missing"
+        row.isMatch -> "✓ Match"
+        else -> "✗ ${if (row.diff > 0) "+${row.diff}" else "${row.diff}"}"
+    }
+    val statusColor = when {
+        hasFbError -> MaterialTheme.colorScheme.error
+        row.isInformational -> MaterialTheme.colorScheme.onSurfaceVariant
+        row.isMatch -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.error
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("parity_row_${row.tableKey}")
+    ) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = row.labelHi,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = if (row.isInformational) FontWeight.Normal else FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1.7f)
+            )
+            Text(
+                text = fbText,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = if (hasFbError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                fontWeight = if (hasFbError) FontWeight.Bold else FontWeight.Normal,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(0.75f)
+            )
+            Text(
+                text = myText,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                textAlign = TextAlign.End,
+                modifier = Modifier.weight(0.75f)
+            )
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = statusColor,
+                textAlign = TextAlign.End,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(0.95f)
+            )
+        }
+        if (row.note.isNotBlank()) {
+            Text(
+                text = row.note,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (hasFbError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 5.dp)
+            )
+        }
+    }
+}
+
